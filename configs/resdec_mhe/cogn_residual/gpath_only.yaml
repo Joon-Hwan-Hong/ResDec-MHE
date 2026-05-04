@@ -1,13 +1,10 @@
-# ResDec-MHE variant — target is cognition residualized against gpath only.
-# Per-fold residual targets must be precomputed via
-# scripts/resdec_mhe/cogn_residual/compute_residual_target.py and written to
-# data.residualize_against.cache_dir; TabPFN caches under tabpfn_oof_dir /
-# tabpfn_outer_dir are the variant-specific caches (Task 5 of the plan), NOT
-# the canonical caches. Variant TabPFN caches live under outputs/ (not data/)
-# because they are derived from per-fold residualized targets, not raw input.
+# ResDec-MHE on gpath-residualized cognition. Residual base: stacked
+# TabPFN+RandomForest (per-fold mean prediction averaged element-wise; per-
+# subject sigma = max(sigma_tabpfn, sigma_rf)). Cache produced by
+# build_stacked_cache_cogn_residual.py.
 
 experiment:
-  run_name: "variant_gpath_only_seed42"
+  run_name: "cogn_residual_gpath_only_seed42"
 
 model:
   n_genes: 4785
@@ -37,5 +34,5 @@ data:
   residualize_against:
     axes: ["gpath"]
     cache_dir: "outputs/canonical/cogn_residual/gpath_only/cache"
-  tabpfn_oof_dir: outputs/canonical/cogn_residual/gpath_only/tabpfn_cache
-  tabpfn_outer_dir: outputs/canonical/cogn_residual/gpath_only/tabpfn_cache
+  tabpfn_oof_dir: outputs/canonical/cogn_residual/gpath_only/stacked_cache
+  tabpfn_outer_dir: outputs/canonical/cogn_residual/gpath_only/stacked_cache

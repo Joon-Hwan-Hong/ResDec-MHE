@@ -3,7 +3,7 @@
 # data/) because they are derived from per-fold residualized targets.
 
 experiment:
-  run_name: "variant_multi_axis_seed42"
+  run_name: "cogn_residual_multi_axis_seed42"
 
 model:
   n_genes: 4785
@@ -33,5 +33,5 @@ data:
   residualize_against:
     axes: ["gpath", "tangsqrt", "amylsqrt"]
     cache_dir: "outputs/canonical/cogn_residual/multi_axis/cache"
-  tabpfn_oof_dir: outputs/canonical/cogn_residual/multi_axis/tabpfn_cache
-  tabpfn_outer_dir: outputs/canonical/cogn_residual/multi_axis/tabpfn_cache
+  tabpfn_oof_dir: outputs/canonical/cogn_residual/multi_axis/stacked_cache
+  tabpfn_outer_dir: outputs/canonical/cogn_residual/multi_axis/stacked_cache
