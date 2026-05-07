@@ -65,6 +65,9 @@ tmp_*
 # Logs
 *.log
 
+# Derived metadata cache (regenerable via scripts/resdec_mhe/resilience_ops/cache_metadata.py)
+cache/
+
 # UV
 uv.lock
 .agent/
