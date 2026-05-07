@@ -324,6 +324,34 @@ def test_recontrast_multi_output_empty_dict_raises():
         )
 
 
+def test_recontrast_writes_ccc_binned_for_square_3d_npz(tmp_path):
+    """include_methods=('ccc_binned',) with a per-edge 3D (n_subj, n_ct, n_ct)
+    array writes ccc_binned.csv via binned_subgroup_ccc."""
+    rng = np.random.default_rng(0)
+    n_subj, n_ct = 20, 5
+    subject_ids = np.array([f"S{i:02d}" for i in range(n_subj)], dtype=object)
+    npz_path = tmp_path / "ccc.npz"
+    # Per-edge CCC sub-array shape: (n_subj, n_src_ct, n_tgt_ct)
+    np.savez(npz_path, subject_ids=subject_ids,
+             attention=rng.standard_normal((n_subj, n_ct, n_ct)).astype(np.float32))
+    out_dir = tmp_path / "out"
+    recontrast_one_npz(
+        npz_path=npz_path, attribution_key="attention",
+        resilient_ids=[f"S{i:02d}" for i in range(10)],
+        vulnerable_ids=[f"S{i:02d}" for i in range(10, 20)],
+        ct_names=[f"CT{i}" for i in range(n_ct)],
+        gene_names=None,  # CCC has no gene axis; ct_importance.csv uses CT-only path
+        out_dir=out_dir, splitter_name="test",
+        include_methods=("ct_importance", "ccc_binned"),
+    )
+    assert (out_dir / "ccc_binned.csv").is_file()
+    df = pd.read_csv(out_dir / "ccc_binned.csv")
+    for col in ("ct_source", "ct_target", "mean_resilient", "mean_vulnerable",
+                "p_wilcoxon", "padj_bh"):
+        assert col in df.columns
+    assert len(df) == n_ct * n_ct  # one row per (src, tgt) pair
+
+
 def test_recontrast_writes_wasserstein_when_requested(tmp_path):
     """include_methods=('wasserstein',) writes a per-(CT, gene) W-1 distance CSV
     with columns: cell_type, gene, wasserstein_1, n_resilient, n_vulnerable."""

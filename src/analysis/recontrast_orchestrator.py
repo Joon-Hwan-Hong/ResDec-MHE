@@ -28,6 +28,7 @@ from typing import Any, Sequence
 import numpy as np
 
 from src.analysis.differential import (
+    binned_subgroup_ccc,
     binned_subgroup_dge_deseq2,
     recontrast_attribution_with_subject_groups,
 )
@@ -294,6 +295,32 @@ def recontrast_one_npz(
             out_paths["wasserstein"] = str(wass_path)
             if not wass_df.empty:
                 mean_wasserstein_per_ct = float(wass_df["wasserstein_1"].mean())
+        if (
+            "ccc_binned" in include_methods
+            and attribution.ndim == 3  # use UN-collapsed array (per-edge sub-array is 3D)
+            and attribution.shape[1] == attribution.shape[2]
+            and attribution.shape[1] == len(ct_names)
+        ):
+            # CCC per-edge sub-arrays have shape (n_subj, n_ct, n_ct) where
+            # axis-1 is src CT and axis-2 is tgt CT. Mann-Whitney per (src, tgt)
+            # pair between resilient and vulnerable subjects via binned_subgroup_ccc.
+            res_idx_ccc = np.array(
+                [i for i, s in enumerate(attribution_ids) if s in resilient_set],
+                dtype=int,
+            )
+            vul_idx_ccc = np.array(
+                [i for i, s in enumerate(attribution_ids) if s in vulnerable_set],
+                dtype=int,
+            )
+            ccc_df = binned_subgroup_ccc(
+                attribution,
+                resilient_idx=res_idx_ccc,
+                vulnerable_idx=vul_idx_ccc,
+                ct_names=ct_names,
+            )
+            ccc_path = sub_dir / "ccc_binned.csv"
+            ccc_df.to_csv(ccc_path, index=False)
+            out_paths["ccc_binned"] = str(ccc_path)
         if "dge_deseq2" in include_methods and attribution_for_call.ndim == 3 and sub_gene_names is not None:
             # Rescale attribution to integer counts for DESeq2 (per plan default).
             counts = _attribution_to_deseq2_counts(attribution_for_call)
