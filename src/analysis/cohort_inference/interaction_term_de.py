@@ -20,6 +20,25 @@ import pandas as pd
 import statsmodels.api as sm
 from numpy.typing import NDArray
 
+from src.analysis.cohort_inference.fdr import (
+    _bh_style_adjust,
+    bh_fdr,
+    storey_q_value,
+)
+
+# Backward-compat aliases: pre-existing tests import the underscored names.
+_storey_q_value = storey_q_value
+_bh_fdr = bh_fdr
+
+__all__ = [
+    "_bh_fdr",
+    "_bh_style_adjust",
+    "_storey_q_value",
+    "bh_fdr",
+    "fit_interaction_term_de",
+    "storey_q_value",
+]
+
 
 class _RowDict(TypedDict):
     cell_type: str
@@ -31,86 +50,6 @@ class _RowDict(TypedDict):
     n_used: int
     effect_size: float
     effect_sign: float
-
-
-def _bh_style_adjust(p_finite: NDArray, scale: float) -> NDArray:
-    """Shared BH-style adjustment: cumulative-min-from-right with optional scaling.
-
-    Implements ``scale * n * p_(i) / i`` on ascending-sorted p-values, then
-    enforces monotone non-decreasing q in ascending-p-rank by taking
-    ``cumulative-min-from-right`` over the raw_q array, then clamps to 1.
-
-    Parameters
-    ----------
-    p_finite
-        1-D array of finite p-values (no NaN). Order is arbitrary; output is
-        re-aligned to match input order.
-    scale
-        Scalar multiplier applied to the BH adjustment. Use ``1.0`` for
-        plain BH-FDR; use the Storey ``pi_0`` estimate for Storey q-values.
-
-    Returns
-    -------
-    NDArray
-        Adjusted q-values aligned to the input ``p_finite`` order.
-    """
-    n = p_finite.size
-    order = np.argsort(p_finite)
-    ranked = p_finite[order]
-    ranks = np.arange(1, n + 1, dtype=np.float64)
-    raw_q = scale * n * ranked / ranks
-    # Cumulative-min-from-right: q[i] = min over j>=i of raw_q[j]. Result: q is
-    # non-decreasing in ascending-p-rank, matching Storey 2002.
-    q_sorted = np.minimum.accumulate(raw_q[::-1])[::-1]
-    q_sorted = np.minimum(q_sorted, 1.0)
-    q = np.empty(n, dtype=np.float64)
-    q[order] = q_sorted
-    return q
-
-
-def _storey_q_value(p: NDArray, lambda_: float = 0.5) -> NDArray:
-    """Storey 2002 q-values from a p-value vector.
-
-    pi_0 estimated at ``lambda_=0.5`` via the standard formula
-    ``pi_0_hat = (p > lambda_).sum() / (n * (1 - lambda_))``, then clamped
-    to ``[1/n, 1.0]``. The 1/n lower clamp prevents a degenerate q=0 when
-    all p-values fall below ``lambda_`` (so the raw estimate would be 0).
-    Storey q-values are the BH adjustment scaled by pi_0; unlike the
-    BH-adjusted-p convention, Storey q can fall below the underlying p
-    when pi_0 is small (this is a feature of Storey 2002, not a bug).
-
-    NaN inputs propagate as NaN in the output.
-    """
-    p_arr = np.asarray(p, dtype=np.float64)
-    n_total = p_arr.size
-    finite_mask = np.isfinite(p_arr)
-    n = int(finite_mask.sum())
-    out = np.full(n_total, np.nan, dtype=np.float64)
-    if n == 0:
-        return out
-
-    p_finite = p_arr[finite_mask]
-    pi_0_raw = float((p_finite > lambda_).sum()) / (n * (1.0 - lambda_))
-    pi_0 = float(np.clip(pi_0_raw, 1.0 / n, 1.0))
-
-    q_finite = _bh_style_adjust(p_finite, scale=pi_0)
-    out[finite_mask] = q_finite
-    return out
-
-
-def _bh_fdr(p: NDArray) -> NDArray:
-    """Benjamini-Hochberg FDR-adjusted p-values; NaN-safe."""
-    p_arr = np.asarray(p, dtype=np.float64)
-    n_total = p_arr.size
-    finite_mask = np.isfinite(p_arr)
-    n = int(finite_mask.sum())
-    out = np.full(n_total, np.nan, dtype=np.float64)
-    if n == 0:
-        return out
-    p_finite = p_arr[finite_mask]
-    adj = _bh_style_adjust(p_finite, scale=1.0)
-    out[finite_mask] = adj
-    return out
 
 
 def fit_interaction_term_de(
@@ -154,9 +93,11 @@ def fit_interaction_term_de(
 
         - ``cell_type`` (str)
         - ``gene`` (str)
-        - ``effect_size`` (float, ``abs(beta_interaction)``; Tier-D contract)
+        - ``effect_size`` (float, ``abs(beta_interaction)``; consensus-aggregator
+          contract: downstream multiplies by sign and treats 0 as missing)
         - ``effect_sign`` (float, ``np.sign(beta_interaction)`` with +1 for
-          exact 0; Tier-D contract)
+          exact 0; consensus-aggregator contract: downstream multiplies by sign
+          and treats 0 as missing)
         - ``beta_interaction`` (float, OLS estimate of b3)
         - ``se_interaction`` (float, HC3 standard error of b3)
         - ``t_stat`` (float, OLS t-statistic for b3 under HC3 robust SE,
@@ -251,21 +192,21 @@ def fit_interaction_term_de(
             row["p"] = p
             row["effect_size"] = abs(beta)
             # np.sign returns 0 for exact 0; coerce to +1 to keep the sign
-            # column non-zero for the Tier-D consensus contract (downstream
-            # multiplies by sign and treats 0 as missing).
+            # column non-zero for the consensus-aggregator contract: downstream
+            # multiplies by sign and treats 0 as missing.
             sign = float(np.sign(beta))
             row["effect_sign"] = sign if sign != 0.0 else 1.0
             rows.append(row)
 
     df = pd.DataFrame(rows)
     p_vec = df["p"].to_numpy(dtype=np.float64)
-    df["q_storey"] = _storey_q_value(p_vec, lambda_=0.5)
+    df["q_storey"] = storey_q_value(p_vec, lambda_=0.5)
 
     # Per-CT BH on the gene-level p column.
     q_per_ct = np.full(len(df), np.nan, dtype=np.float64)
     for ct_name in cell_type_names:
         mask = (df["cell_type"] == ct_name).to_numpy()
-        q_per_ct[mask] = _bh_fdr(p_vec[mask])
+        q_per_ct[mask] = bh_fdr(p_vec[mask])
     df["q_per_ct_bh"] = q_per_ct
 
     return df[

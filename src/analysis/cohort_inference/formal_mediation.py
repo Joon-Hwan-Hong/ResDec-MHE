@@ -1,36 +1,16 @@
-"""Imai-Tingley nonparametric mediation per (CT, gene).
+"""Imai-Tingley nonparametric mediation per (CT, gene) of pathology -> gene -> cogn.
 
-Tests whether the (pathology -> gene -> cogn) indirect path is significant
-above the direct (pathology -> cogn) path. Per (CT, gene), fits two OLS
-regressions (Imai et al. 2010 *Psychological Methods*):
+Per (CT, gene) the helper fits two OLS regressions with HC3 robust standard
+errors and reports the indirect (ACME), direct (ADE), total, and proportion-
+mediated effects with a subject-level bootstrap CI plus a parametric Sobel
+z-test cross-check (see :func:`fit_formal_mediation` for full details).
 
-    M = a_0 + a * pathology + epsilon_M    (gene on pathology)
-    Y = c_0 + c_prime * pathology + b * M + epsilon_Y   (cogn on pathology + gene)
+References:
 
-Coefficients of interest:
-    a        = pathology coefficient in the M-model
-    b        = mediator (M) coefficient in the Y-model
-    c_prime  = pathology coefficient in the Y-model
-
-Estimands per Imai-Tingley:
-    ACME            = a * b      (avg causal mediation / indirect effect)
-    ADE             = c_prime    (avg direct effect)
-    Total Effect    = ACME + ADE
-    Prop Mediated   = ACME / Total
-
-Bootstrap N=1000 over subjects (resample with replacement, refit both regressions
-per iter) gives 95% CI as the empirical 2.5/97.5 percentiles. Empirical p-value
-is the doubled minimum tail probability of the bootstrap ACME distribution
-crossing zero.
-
-Pingouin cross-check: `pingouin.mediation_analysis` is invoked per (CT, gene)
-and a parametric Sobel z-test is computed from its OLS coefficients and SEs
-(Sobel 1982): z = a*b / sqrt(a^2 * SE_b^2 + b^2 * SE_a^2). Reported as
-``acme_p_pingouin_sobel`` for sensitivity comparison.
-
-FDR adjustments: Storey 2002 q-values (across all (CT, gene) pairs) and
-per-CT BH-FDR (within each CT's gene-level p-values) reuse the helpers
-from ``interaction_term_de``.
+- Imai, Keele, Tingley (2010), *Psychological Methods* 15(4), 309-334
+  (PMID 20954780; DOI 10.1037/a0020761).
+- Sobel (1982), *Sociological Methodology* 13, 290-321
+  (DOI 10.2307/270723).
 """
 from __future__ import annotations
 
@@ -38,16 +18,12 @@ from typing import TypedDict
 
 import numpy as np
 import pandas as pd
-import pingouin as pg
 import statsmodels.api as sm
 from joblib import Parallel, delayed
 from numpy.typing import NDArray
 from scipy.stats import norm
 
-from src.analysis.cohort_inference.interaction_term_de import (
-    _bh_fdr,
-    _storey_q_value,
-)
+from src.analysis.cohort_inference.fdr import bh_fdr, storey_q_value
 
 
 class _RowDict(TypedDict):
@@ -57,7 +33,7 @@ class _RowDict(TypedDict):
     acme_ci_lo_95: float
     acme_ci_hi_95: float
     acme_p: float
-    acme_p_pingouin_sobel: float
+    acme_p_sobel: float
     ade: float
     total_effect: float
     prop_mediated: float
@@ -71,30 +47,47 @@ def _fit_one_pair(
     cogn: NDArray,
     path: NDArray,
     gene: NDArray,
-) -> tuple[float, float, float] | None:
-    """Fit the two OLS regressions and return (a, b, c_prime).
+) -> tuple[float, float, float, float, float] | None:
+    """Fit the two OLS regressions and return ``(a, b, c_prime, se_a, se_b)``.
 
-    Returns ``None`` if either fit fails (singular design, etc.).
+    Returns ``None`` if either fit fails (singular design, non-finite SEs, etc.).
 
     The M-model is ``M = a_0 + a * path``; the Y-model is
-    ``Y = c_0 + c_prime * path + b * M``. ``statsmodels`` with constant column
-    is used so OLS standard errors are available; the bootstrap loop calls
-    this same function on resampled rows.
+    ``Y = c_0 + c_prime * path + b * M``. Both fits use ``cov_type='HC3'``
+    so the standard errors are heteroskedasticity-consistent (MacKinnon-White)
+    in line with the rest of the cohort-inference helpers.
     """
-    n = cogn.size
-    X_m = np.column_stack([np.ones(n), path])
-    X_y = np.column_stack([np.ones(n), path, gene])
+    X_m = sm.add_constant(path, has_constant="add")
+    X_y = sm.add_constant(np.column_stack([path, gene]), has_constant="add")
+    # Rank check up-front: statsmodels does not raise on rank-deficient
+    # designs (it silently splits collinear coefficients and reports finite
+    # SEs), so we guard against it explicitly here.
+    if (
+        np.linalg.matrix_rank(X_m) < X_m.shape[1]
+        or np.linalg.matrix_rank(X_y) < X_y.shape[1]
+    ):
+        return None
     try:
-        m_fit = sm.OLS(gene, X_m).fit()
-        y_fit = sm.OLS(cogn, X_y).fit()
+        m_fit = sm.OLS(gene, X_m).fit(cov_type="HC3")
+        y_fit = sm.OLS(cogn, X_y).fit(cov_type="HC3")
     except (np.linalg.LinAlgError, ValueError):
         return None
+    if not (np.all(np.isfinite(m_fit.bse)) and np.all(np.isfinite(y_fit.bse))):
+        return None
     a = float(m_fit.params[1])
+    se_a = float(m_fit.bse[1])
     c_prime = float(y_fit.params[1])
     b = float(y_fit.params[2])
-    if not (np.isfinite(a) and np.isfinite(b) and np.isfinite(c_prime)):
+    se_b = float(y_fit.bse[2])
+    if not (
+        np.isfinite(a)
+        and np.isfinite(b)
+        and np.isfinite(c_prime)
+        and np.isfinite(se_a)
+        and np.isfinite(se_b)
+    ):
         return None
-    return a, b, c_prime
+    return a, b, c_prime, se_a, se_b
 
 
 def _bootstrap_acme(
@@ -114,38 +107,17 @@ def _bootstrap_acme(
         fit = _fit_one_pair(cogn[idx], path[idx], gene[idx])
         if fit is None:
             continue
-        a_b, b_b, _ = fit
+        a_b, b_b, _, _, _ = fit
         out[i] = a_b * b_b
     return out[np.isfinite(out)]
 
 
-def _pingouin_sobel_p(cogn: NDArray, path: NDArray, gene: NDArray) -> float:
-    """Two-sided Sobel z-test p computed from pingouin's OLS coef/SE outputs.
+def _sobel_p(a: float, b: float, se_a: float, se_b: float) -> float:
+    """Two-sided Sobel z-test p from OLS coefficient estimates and HC3 SEs.
 
-    Pingouin's ``mediation_analysis`` returns OLS-based coef and SE for the
-    ``M ~ X`` and ``Y ~ m`` rows (the latter from the multivariate Y-model
-    that adjusts for X). Sobel 1982: ``z = a*b / sqrt(a^2*SE_b^2 + b^2*SE_a^2)``,
-    two-sided p = ``2 * (1 - Phi(|z|))``. Returns NaN on any failure.
+    Sobel 1982 delta-method: ``z = a*b / sqrt(a^2 * SE_b^2 + b^2 * SE_a^2)``,
+    two-sided p = ``2 * (1 - Phi(|z|))``. Returns NaN on degenerate input.
     """
-    df_pg = pd.DataFrame(
-        {"pathology": path, "gene": gene, "cogn": cogn}
-    )
-    try:
-        # n_boot=500 per spec; only the OLS regression rows are used here.
-        out = pg.mediation_analysis(
-            data=df_pg, x="pathology", m="gene", y="cogn", n_boot=500
-        )
-    except Exception:
-        return float("nan")
-    try:
-        m_row = out.loc[out["path"] == "gene ~ X"].iloc[0]
-        y_row = out.loc[out["path"] == "Y ~ gene"].iloc[0]
-        a = float(m_row["coef"])
-        se_a = float(m_row["se"])
-        b = float(y_row["coef"])
-        se_b = float(y_row["se"])
-    except (KeyError, IndexError):
-        return float("nan")
     denom_sq = (a * a) * (se_b * se_b) + (b * b) * (se_a * se_a)
     if not np.isfinite(denom_sq) or denom_sq <= 0:
         return float("nan")
@@ -156,17 +128,23 @@ def _pingouin_sobel_p(cogn: NDArray, path: NDArray, gene: NDArray) -> float:
 
 
 def _empirical_p_two_sided(boot_acme: NDArray) -> float:
-    """Doubled minimum tail probability around zero.
+    """Doubled minimum tail probability around zero with add-one floor.
 
-    p = 2 * min(P(boot_acme < 0), P(boot_acme > 0)), bounded above by 1.0.
-    NaN if no finite bootstrap draws.
+    p = ``min(2 * (min(p_lo_count, p_hi_count) + 1) / (n + 1), 1.0)``, where
+    ``p_lo_count = sum(boot_acme < 0)`` and ``p_hi_count = sum(boot_acme > 0)``.
+    The add-one floor in numerator and denominator prevents an exact zero
+    p-value when no bootstrap draws fall on the smaller-tail side, matching
+    the standard permutation-test convention. NaN if no finite bootstrap
+    draws.
     """
     n = boot_acme.size
     if n == 0:
         return float("nan")
-    p_lo = float((boot_acme < 0).mean())
-    p_hi = float((boot_acme > 0).mean())
-    return min(2.0 * min(p_lo, p_hi), 1.0)
+    p_lo_count = int((boot_acme < 0).sum())
+    p_hi_count = int((boot_acme > 0).sum())
+    return float(
+        min(2.0 * (min(p_lo_count, p_hi_count) + 1) / (n + 1), 1.0)
+    )
 
 
 def _process_one_pair(
@@ -191,7 +169,7 @@ def _process_one_pair(
         "acme_ci_lo_95": nan,
         "acme_ci_hi_95": nan,
         "acme_p": nan,
-        "acme_p_pingouin_sobel": nan,
+        "acme_p_sobel": nan,
         "ade": nan,
         "total_effect": nan,
         "prop_mediated": nan,
@@ -212,7 +190,7 @@ def _process_one_pair(
     fit = _fit_one_pair(cogn_v, path_v, gene_v)
     if fit is None:
         return row
-    a, b, c_prime = fit
+    a, b, c_prime, se_a, se_b = fit
     acme = a * b
     ade = c_prime
     total = acme + ade
@@ -226,11 +204,12 @@ def _process_one_pair(
     else:
         ci_lo = ci_hi = acme_p = float("nan")
 
-    sobel_p = _pingouin_sobel_p(cogn_v, path_v, gene_v)
+    sobel_p = _sobel_p(a, b, se_a, se_b)
 
     sign = float(np.sign(acme))
     # np.sign returns 0 for exact 0; coerce to +1 to keep the sign column
-    # non-zero for the Tier-D consensus contract.
+    # non-zero for the consensus-aggregator contract: downstream multiplies by
+    # sign and treats 0 as missing.
     if sign == 0.0:
         sign = 1.0
 
@@ -239,7 +218,7 @@ def _process_one_pair(
         acme_ci_lo_95=ci_lo,
         acme_ci_hi_95=ci_hi,
         acme_p=acme_p,
-        acme_p_pingouin_sobel=sobel_p,
+        acme_p_sobel=sobel_p,
         ade=ade,
         total_effect=total,
         prop_mediated=prop,
@@ -265,12 +244,18 @@ def fit_formal_mediation(
     Tests whether ``pathology -> gene -> cogn`` is a significant indirect
     pathway above the direct ``pathology -> cogn`` effect. Per (CT, gene):
 
-    1. Fit ``M = a_0 + a * gpath + epsilon_M`` (mediator on pathology).
+    1. Fit ``M = a_0 + a * gpath + epsilon_M`` (mediator on pathology) by OLS
+       with HC3 robust SEs.
     2. Fit ``Y = c_0 + c_prime * gpath + b * M + epsilon_Y`` (cogn on
-       pathology + gene).
-    3. ACME = a * b (indirect effect); ADE = c_prime (direct effect).
-    4. Subject-level bootstrap of ACME for 95% CI and two-sided empirical p.
-    5. Pingouin-based parametric Sobel z-test cross-check.
+       pathology + gene) by OLS with HC3 robust SEs.
+    3. ACME = ``a * b`` (indirect effect); ADE = ``c_prime`` (direct effect);
+       Total = ACME + ADE; Prop. Mediated = ACME / Total.
+    4. Subject-level bootstrap of ACME (default ``n_bootstrap=1000``) for a
+       95% CI (2.5/97.5 percentiles) and an add-one-floored two-sided
+       empirical p-value.
+    5. Parametric Sobel z-test cross-check computed directly from the HC3
+       coefficients and SEs (Sobel 1982 delta method). Reported as
+       ``acme_p_sobel``.
 
     Parameters
     ----------
@@ -293,7 +278,8 @@ def fit_formal_mediation(
         for reproducibility across joblib workers.
     n_jobs
         ``joblib`` parallel workers across (CT, gene) pairs. The bootstrap
-        inner loop is fast NumPy, so the OUTER loop is parallelized.
+        inner loop is fast NumPy, so the OUTER loop is parallelized using a
+        threading backend (statsmodels/numpy release the GIL).
 
     Returns
     -------
@@ -305,14 +291,17 @@ def fit_formal_mediation(
         - ``acme`` (float, point estimate of a*b)
         - ``acme_ci_lo_95`` (float, 2.5-percentile of bootstrap)
         - ``acme_ci_hi_95`` (float, 97.5-percentile of bootstrap)
-        - ``acme_p`` (float, two-sided empirical p from bootstrap)
-        - ``acme_p_pingouin_sobel`` (float, parametric Sobel p from pingouin)
+        - ``acme_p`` (float, two-sided empirical p from bootstrap;
+          add-one-floored)
+        - ``acme_p_sobel`` (float, parametric Sobel p from HC3 SEs)
         - ``ade`` (float, c_prime point estimate)
         - ``total_effect`` (float, ``acme + ade``)
         - ``prop_mediated`` (float, ``acme / total_effect``)
-        - ``effect_size`` (float, ``abs(acme)``; Tier-D contract)
-        - ``effect_sign`` (float, ``np.sign(acme)``; Tier-D contract; +1 for 0)
-        - ``p`` (float, alias for ``acme_p``; Tier-D contract)
+        - ``effect_size`` (float, ``abs(acme)``; consensus-aggregator contract:
+          downstream multiplies by sign and treats 0 as missing)
+        - ``effect_sign`` (float, ``np.sign(acme)``; consensus-aggregator
+          contract: +1 for exact 0)
+        - ``p`` (float, alias for ``acme_p``; consensus-aggregator contract)
         - ``q_storey`` (float, Storey 2002 q from ``p``)
         - ``q_per_ct_bh`` (float, BH-FDR within each CT's gene-level p)
         - ``n_used`` (int, sample size after NaN drop per fit)
@@ -364,18 +353,18 @@ def fit_formal_mediation(
     if n_jobs == 1 or len(pair_args) == 1:
         rows = [_process_one_pair(**args) for args in pair_args]
     else:
-        rows = Parallel(n_jobs=n_jobs)(
+        rows = Parallel(n_jobs=n_jobs, backend="threading")(
             delayed(_process_one_pair)(**args) for args in pair_args
         )
 
     df = pd.DataFrame(rows)
     p_vec = df["p"].to_numpy(dtype=np.float64)
-    df["q_storey"] = _storey_q_value(p_vec, lambda_=0.5)
+    df["q_storey"] = storey_q_value(p_vec, lambda_=0.5)
 
     q_per_ct = np.full(len(df), np.nan, dtype=np.float64)
     for ct_name in cell_type_names:
         mask = (df["cell_type"] == ct_name).to_numpy()
-        q_per_ct[mask] = _bh_fdr(p_vec[mask])
+        q_per_ct[mask] = bh_fdr(p_vec[mask])
     df["q_per_ct_bh"] = q_per_ct
 
     return df[
@@ -386,7 +375,7 @@ def fit_formal_mediation(
             "acme_ci_lo_95",
             "acme_ci_hi_95",
             "acme_p",
-            "acme_p_pingouin_sobel",
+            "acme_p_sobel",
             "ade",
             "total_effect",
             "prop_mediated",
