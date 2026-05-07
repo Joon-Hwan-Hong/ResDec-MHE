@@ -67,55 +67,97 @@ def recontrast_one_npz(
     splitter_name: str = "unspecified",
     splitter_params: dict | None = None,
     multi_output: dict[str, np.ndarray] | None = None,
+    attribution_subject_ids: Sequence[str] | None = None,
+    method_label: str | None = None,
+    config: dict | None = None,
+    deps: dict[str, str] | None = None,
+    lit_citations: list[dict[str, str]] | None = None,
+    runtime_sec: float | None = None,
 ) -> dict:
     """Apply a pre-computed resilient/vulnerable split to a single attribution NPZ.
 
     Parameters
     ----------
-    npz_path : Path
-        Path to the per-subject attribution NPZ. Must contain a
-        ``subject_ids`` key and the array under ``attribution_key``.
-    attribution_key : str
+    npz_path
+        Path to the per-subject attribution NPZ. Must contain a ``subject_ids``
+        key and the array under ``attribution_key``.
+    attribution_key
         Name of the array key inside the NPZ (e.g., "attributions",
         "attribution", "attnlrp", "gmar").
-    resilient_ids, vulnerable_ids : Sequence[str]
+    resilient_ids, vulnerable_ids
         Pre-computed subject-id lists (any splitter: Bocancea, CEM, raw
         quartile, etc.). Subjects not in the NPZ's subject_ids are dropped
         with a count returned in ``split_subjects.json`` for audit.
-    ct_names : Sequence[str]
+    ct_names
         Cell-type names matching ``attribution.shape[1]``.
-    gene_names : Sequence[str] | None
-        Gene names matching ``attribution.shape[2]``; pass ``None`` for 2D
-        attributions (CT-only methods like AttnLRP / GMAR / GAF).
-    out_dir : Path
-        Output directory. Files written:
-        - ``ct_importance.csv``
-        - ``dge_wilcoxon.csv`` (only for 3D attribution + non-None gene_names)
-        - ``split_subjects.json`` (resilient + vulnerable id lists + provenance)
-    splitter_name : str
-        For provenance only — recorded in ``split_subjects.json``.
-    splitter_params : dict | None
-        For provenance only — recorded in ``split_subjects.json``.
+    gene_names
+        Default 3rd-axis label list when ``attribution.shape[2]`` is the gene
+        axis. For sub-arrays whose 3rd axis is NOT the gene axis (e.g., CCC
+        per-edge has tgt-CT on axis-2; SAE per_feature has SAE-feature on
+        axis-2) pass ``None`` for that sub-output via the
+        ``gene_names_per_sub`` semantics implicit in the multi_output dispatch:
+        for now, this function decides per-sub-array whether to call dge_wilcoxon
+        based on actual ``ndim``. (See note below.)
+    out_dir
+        Output directory.
+    splitter_name, splitter_params
+        Provenance metadata recorded in ``split_subjects.json``.
+    multi_output
+        If set, each (sub_name, sub_array) is recontrasted into ``out_dir/<sub_name>/``;
+        ``split_subjects.json`` is written once at ``out_dir/``.
+        ``provenance.json`` is written per sub-output dir.
+    attribution_subject_ids
+        Subject IDs aligned to the rows of the multi_output sub-arrays. Required
+        when ``multi_output`` is set AND the sub-array row count differs from the
+        NPZ's ``subject_ids`` length (e.g., SAE has 2556 raw rows, but the SAE
+        adapter pre-filters to 516 canonical-ordered rows). When ``None``, the
+        NPZ's ``subject_ids`` is used (correct for pathology + CCC).
+    method_label
+        Method name for the ``provenance.json`` record (e.g., "captum_ig",
+        "ccc_attention"). Falls back to ``attribution_key`` when ``None``.
+    config, deps, lit_citations, runtime_sec
+        Provenance metadata for ``provenance.json``. ``config`` is the per-method
+        configuration dict (used by ``manifest.config_hash_of`` for staleness).
 
     Returns
     -------
-    dict with: n_resilient, n_vulnerable, n_sig_ct, n_sig_pairs (if 3D),
-    out_paths.
+    dict with keys: ``n_resilient``, ``n_vulnerable``, ``split_subjects``,
+    ``sub_results``. The ``sub_results`` dict is keyed by sub-output name
+    (``"default"`` in single-output mode) and maps to per-sub-output stats:
+    ``n_sig_ct_padj_lt_005``, ``n_sig_pairs_padj_lt_005`` (None when the
+    sub-array ndim makes dge_wilcoxon inapplicable), ``out_paths``.
+
+    Files written
+    -------------
+    - ``out_dir/<sub_name>/ct_importance.csv`` per sub-array (or
+      ``out_dir/ct_importance.csv`` in single-output mode).
+    - ``out_dir/<sub_name>/dge_wilcoxon.csv`` per sub-array whose 3rd axis is
+      the gene axis (skipped for 2D sub-arrays AND for 3D sub-arrays whose
+      axis-3 is not gene-aligned: see the per-sub-array ndim check below).
+    - ``out_dir/<sub_name>/provenance.json`` per sub-output dir.
+    - ``out_dir/split_subjects.json`` written ONCE at the parent.
     """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     npz = np.load(npz_path, allow_pickle=True)
-    subject_ids = [str(s) for s in npz["subject_ids"]]
+    npz_subject_ids = [str(s) for s in npz["subject_ids"]]
 
-    # Restrict to subjects present in the NPZ (defensive)
-    subj_set = set(subject_ids)
-    resilient_in_npz = [s for s in resilient_ids if s in subj_set]
-    vulnerable_in_npz = [s for s in vulnerable_ids if s in subj_set]
+    # Choose which subject_ids the multi_output sub-arrays are aligned to.
+    # Most NPZs and adapters preserve NPZ row order (pathology, CCC). The SAE
+    # adapter pre-filters to canonical 516-subject order; the runner passes
+    # canonical_order via ``attribution_subject_ids`` for that case.
+    if multi_output is not None and attribution_subject_ids is not None:
+        attribution_ids = [str(s) for s in attribution_subject_ids]
+    else:
+        attribution_ids = npz_subject_ids
 
-    # Build the iteration: in multi_output mode, treat each named sub-array as
-    # its own recontrast under out_dir/<sub_name>/. In single-output mode, use
-    # attribution_key from the NPZ and write directly under out_dir/.
+    # Restrict requested split subjects to those actually present in the
+    # attribution row alignment (defensive).
+    attribution_set = set(attribution_ids)
+    resilient_in_attr = [s for s in resilient_ids if s in attribution_set]
+    vulnerable_in_attr = [s for s in vulnerable_ids if s in attribution_set]
+
     if multi_output is not None:
         sub_arrays = multi_output
     else:
@@ -126,13 +168,31 @@ def recontrast_one_npz(
         sub_dir = out_dir / sub_name if sub_name else out_dir
         sub_dir.mkdir(parents=True, exist_ok=True)
 
+        # Per-sub-array dispatch:
+        #   - 2D (n_subj, n_ct): pass straight through; ct_importance only.
+        #   - 3D with axis-2 == n_gene (Captum, GradientShap, SmoothGrad,
+        #     gene_gate): pass gene_names; ct_importance + dge_wilcoxon.
+        #   - 3D with axis-2 != n_gene (CCC per-edge tgt-CT axis; SAE
+        #     per_feature SAE-feature axis): collapse axis-2 via mean(|·|)
+        #     to (n_subj, n_ct), then run ct_importance only. The collapse
+        #     preserves CT ranking but loses per-axis-2 detail; that's the
+        #     correct trade-off because gene_names from the canonical pipeline
+        #     doesn't apply to these axes.
+        sub_gene_names: Sequence[str] | None = None
+        attribution_for_call = attribution
+        if attribution.ndim == 3:
+            if gene_names is not None and attribution.shape[2] == len(gene_names):
+                sub_gene_names = gene_names
+            else:
+                attribution_for_call = np.abs(attribution).mean(axis=2)
+
         result_tables = recontrast_attribution_with_subject_groups(
-            attribution=attribution,
-            subject_ids=subject_ids,
-            resilient_ids=resilient_in_npz,
-            vulnerable_ids=vulnerable_in_npz,
+            attribution=attribution_for_call,
+            subject_ids=attribution_ids,
+            resilient_ids=resilient_in_attr,
+            vulnerable_ids=vulnerable_in_attr,
             ct_names=ct_names,
-            gene_names=gene_names,
+            gene_names=sub_gene_names,
         )
 
         ct_path = sub_dir / "ct_importance.csv"
@@ -147,32 +207,46 @@ def recontrast_one_npz(
             out_paths["dge_wilcoxon"] = str(dge_path)
             n_sig_pairs = int((result_tables["dge_wilcoxon"]["padj_bh"] < 0.05).sum())
 
+        prov_path = _write_provenance_json(
+            sub_dir,
+            method=method_label or attribution_key,
+            splitter_name=splitter_name,
+            config=config or {
+                "attribution_key": attribution_key,
+                "sub_output": sub_name or "default",
+                "n_resilient_requested": len(resilient_ids),
+                "n_vulnerable_requested": len(vulnerable_ids),
+            },
+            deps=deps,
+            lit_citations=lit_citations,
+            runtime_sec=runtime_sec,
+        )
+        out_paths["provenance"] = str(prov_path)
+
         sub_results[sub_name or "default"] = {
             "n_sig_ct_padj_lt_005": n_sig_ct,
             "n_sig_pairs_padj_lt_005": n_sig_pairs,
             "out_paths": out_paths,
         }
 
-    # split_subjects.json is identical across sub-outputs (same subject IDs);
-    # write once at the parent out_dir to avoid N copies of the same data.
     split_path = out_dir / "split_subjects.json"
     split_path.write_text(json.dumps({
         "splitter": splitter_name,
         "splitter_params": splitter_params or {},
-        "resilient_ids": resilient_in_npz,
-        "vulnerable_ids": vulnerable_in_npz,
-        "n_resilient": len(resilient_in_npz),
-        "n_vulnerable": len(vulnerable_in_npz),
-        "n_resilient_dropped_for_npz_absence": len(resilient_ids) - len(resilient_in_npz),
-        "n_vulnerable_dropped_for_npz_absence": len(vulnerable_ids) - len(vulnerable_in_npz),
+        "resilient_ids": resilient_in_attr,
+        "vulnerable_ids": vulnerable_in_attr,
+        "n_resilient": len(resilient_in_attr),
+        "n_vulnerable": len(vulnerable_in_attr),
+        "n_resilient_dropped_for_npz_absence": len(resilient_ids) - len(resilient_in_attr),
+        "n_vulnerable_dropped_for_npz_absence": len(vulnerable_ids) - len(vulnerable_in_attr),
         "npz_path": str(npz_path),
         "attribution_key": attribution_key,
         "sub_outputs": sorted(k for k in sub_arrays if k),
     }, indent=2))
 
     return {
-        "n_resilient": len(resilient_in_npz),
-        "n_vulnerable": len(vulnerable_in_npz),
+        "n_resilient": len(resilient_in_attr),
+        "n_vulnerable": len(vulnerable_in_attr),
         "split_subjects": str(split_path),
         "sub_results": sub_results,
     }

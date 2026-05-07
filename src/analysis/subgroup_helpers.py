@@ -190,7 +190,11 @@ def cem_match_pairs(
     NaN in any covariate or treatment column drops the subject.
     """
     df = df.dropna(subset=[id_col, treatment_col, *covariate_specs.keys()]).copy()
-    df = df[df[treatment_col].isin([0, 1])]
+    df = df[df[treatment_col].isin([0, 1])].copy()
+    # Cast treatment to int — np.where in the caller sites returns float, which
+    # propagates through groupby and could leave NaN in the strata if any rows
+    # slipped past dropna. After isin + dropna, every value is 0 or 1.
+    df[treatment_col] = df[treatment_col].astype(int)
 
     # Coarsen each covariate
     bin_cols: list[str] = []

@@ -1,35 +1,49 @@
 """Apply multiple resilient/vulnerable subject definitions to existing per-subject attribution NPZs.
 
-Splitters:
-  1. BOCANCEA — high-pathology stratum (top 50% gpath) × top/bottom 25%
-     cogn_global within (Bocancea et al. 2021 *Neurology*
-     DOI:10.1212/WNL.0000000000012499).
-  2. CEM_RAW — coarsened-exact matching (Iacus, King, Porro 2012
-     *Polit Anal* DOI:10.1093/pan/mpr013) on age × sex × education ×
-     APOE-ε4-count × gpath-decile; treatment=top-25% raw cogn,
-     control=bottom-25%.
-  3. CEM_BOC — CEM matching restricted to the Bocancea high-pathology
-     stratum (stratum restriction + within-stratum confounder matching).
-  4. RAW — top/bottom 25% of raw cogn_global (n=129 each).
-  5. CANRES — top/bottom 25% of canonical ResDec-MHE prediction residual
-     (cogn − model-predicted cogn). r(canonical_residual, raw_cogn)≈0.745
-     vs r(gpath-only-residual, raw_cogn)=0.881; closer to the
-     "comprehensive cognitive model" alternative recommended by Elman et al.
-     2022 *Alzheimers Res Ther* (PMID:35879736).
+Splitters (in dispatch order):
+  1. BOCANCEA   — high-pathology stratum (top 50% gpath) × top/bottom 25%
+                  cogn_global within (Bocancea et al. 2021 *Neurology*
+                  DOI:10.1212/WNL.0000000000012499).
+  2. RAW        — top/bottom 25% of raw cogn_global (n=129 each).
+  3. CANRES     — top/bottom 25% of canonical ResDec-MHE prediction residual
+                  (cogn − model-predicted cogn). r(canonical_residual, raw_cogn)≈0.745
+                  vs r(gpath-only-residual, raw_cogn)=0.881; closer to the
+                  "comprehensive cognitive model" alternative recommended by
+                  Elman et al. 2022 *Alzheimers Res Ther* (PMID:35879736).
+  4. CEM_STRICT — coarsened-exact matching (Iacus, King, Porro 2012
+                  *Polit Anal* DOI:10.1093/pan/mpr013) on age (4 bins) × sex ×
+                  education (3 bins) × APOE-ε4-count × gpath (5 bins);
+                  treatment=top-25% raw cogn, control=bottom-25%. n=29/29 on
+                  the 516 cohort (power-limited).
+  5. CEM_BOC    — CEM_STRICT restricted to the BOCANCEA high-pathology
+                  stratum. n=21/21.
+  6. CEM_LOOSE  — looser coarsening to recover power: drop educ from match,
+                  age 3 bins, msex 2-bin coarsening (behaviorally identical
+                  to "exact" for binary msex), gpath 3 bins. n>=50/50 target.
 
 Outputs per (splitter, model_target, method): ct_importance.csv,
-dge_wilcoxon.csv (3D NPZs only), split_subjects.json. Plus a top-level
+dge_wilcoxon.csv (3D NPZs whose 3rd axis is gene-aligned only),
+provenance.json, split_subjects.json (one per recontrast). Plus a top-level
 summary.json aggregating sig-counts.
+
+Multi-output dispatch: NPZs whose shape is not (n_subj, n_ct[, n_gene]) — i.e.,
+pathology_attention (4 heads), CCC (31 src × 31 tgt × 5 edge), SAE activations
+(n_features) — are recontrasted in "full mode" via the adapter dispatchers in
+:func:`build_adapter_dispatchers`. Each named sub-output (e.g., per-head, per-edge,
+per-feature, sum) lands in its own ``<sub_name>/`` subdirectory under the per-
+(splitter, model_target, method) directory.
 
 Total wall: ~5-15 minutes.
 """
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import sys
 import time
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 import pandas as pd
@@ -144,11 +158,15 @@ NPZ_TARGETS: list[tuple[str, str, str, str, bool]] = [
 ]
 
 
-# ADAPTER_FACTORIES dispatch: maps (model_target, method) to a callable that
-# takes the loaded NPZ object and returns a dict of named sub-arrays. Each
-# sub-array is recontrasted into its own subdirectory, preserving per-head /
-# per-edge / per-feature granularity. NPZ_TARGETS without an entry here are
-# treated as conventional (n_subj, n_ct[, n_gene]) arrays — single output.
+# Adapter dispatch: maps (model_target, method) to a callable that takes the
+# loaded NPZ object and returns a dict of named sub-arrays. Each sub-array is
+# recontrasted into its own subdirectory, preserving per-head / per-edge /
+# per-feature granularity. NPZ_TARGETS without an entry here are treated as
+# conventional (n_subj, n_ct[, n_gene]) arrays via the single-output path.
+#
+# All dispatchers are picklable for ProcessPoolExecutor. Module-level functions
+# are picklable by default; the SAE dispatcher captures canonical_order via
+# a callable class (closure-via-class) instead of a closure-via-def-inside-def.
 def _pathology_dispatcher(npz: np.lib.npyio.NpzFile) -> dict[str, np.ndarray]:
     from src.analysis.shape_adapters import pathology_attention_adapter
     return pathology_attention_adapter(np.asarray(npz["attention"]), mode="full")
@@ -160,29 +178,45 @@ def _ccc_dispatcher(npz: np.lib.npyio.NpzFile) -> dict[str, np.ndarray]:
     return ccc_attention_adapter(np.asarray(npz["attention"]), mode="full", edge_names=edges)
 
 
-def _sae_dispatcher_factory(canonical_order: list[str]):
-    """Returns a closure that filters SAE activations to per-subject val rows
-    aligned to canonical_order, then applies the full mode (sum + per_feature)."""
-    def dispatcher(npz: np.lib.npyio.NpzFile) -> dict[str, np.ndarray]:
+class _SAEDispatcher:
+    """Picklable SAE dispatcher capturing canonical_order as instance attribute.
+
+    A class-with-__call__ is picklable by stdlib pickle (for ProcessPoolExecutor)
+    whereas a closure-returned-from-factory-def is not.
+    """
+    def __init__(self, canonical_order: list[str]) -> None:
+        self.canonical_order = list(canonical_order)
+
+    def __call__(self, npz: np.lib.npyio.NpzFile) -> dict[str, np.ndarray]:
         from src.analysis.shape_adapters import sae_adapter
         return sae_adapter(
             np.asarray(npz["activations"]),
             np.asarray(npz["subject_ids"]),
             np.asarray(npz["is_val"]),
-            canonical_order,
+            self.canonical_order,
             mode="full",
         )
-    return dispatcher
 
 
-def build_adapter_factories(canonical_order: list[str]) -> dict[tuple[str, str], object]:
+# Methods whose adapter pre-filters the attribution to canonical 516-subject
+# order; recontrast_one_npz needs attribution_subject_ids=canonical_order in
+# these cases (the default uses NPZ subject_ids, which is wrong for SAE because
+# SAE NPZ has 2556 fold-replicated rows).
+PRE_FILTERED_TO_CANONICAL: set[tuple[str, str]] = {
+    ("canonical", "sae_activations"),
+}
+
+
+def build_adapter_dispatchers(
+    canonical_order: list[str],
+) -> dict[tuple[str, str], Callable[[np.lib.npyio.NpzFile], dict[str, np.ndarray]]]:
     """Return the (model_target, method) -> dispatcher map. canonical_order is
     needed for the SAE dispatcher to align val rows to the canonical 516 subjects.
     """
     return {
         ("canonical", "pathology_attention"): _pathology_dispatcher,
         ("canonical", "ccc_attention"): _ccc_dispatcher,
-        ("canonical", "sae_activations"): _sae_dispatcher_factory(canonical_order),
+        ("canonical", "sae_activations"): _SAEDispatcher(canonical_order),
         ("gpath_only", "ccc_attention"): _ccc_dispatcher,
         ("multi_axis", "ccc_attention"): _ccc_dispatcher,
     }
@@ -233,7 +267,7 @@ def compute_canres_split(
     return resilient, vulnerable
 
 
-def compute_cem_raw_split(metadata: pd.DataFrame) -> tuple[list[str], list[str]]:
+def compute_cem_strict_split(metadata: pd.DataFrame) -> tuple[list[str], list[str]]:
     """CEM with treatment = top 25% raw cogn, control = bottom 25%, matching on
     age × sex × education × APOE-ε4-count × gpath-decile."""
     df = metadata.copy()
@@ -264,12 +298,14 @@ def compute_cem_raw_split(metadata: pd.DataFrame) -> tuple[list[str], list[str]]
 def compute_cem_loose_split(metadata: pd.DataFrame) -> tuple[list[str], list[str]]:
     """Loosened CEM coarsening to recover power on the n=516 cohort.
 
-    Strict CEM (compute_cem_raw_split / CEM_STRICT) yields n=29/29, well below
-    the 30-subject threshold for many parametric tests. The loose variant:
-    drops educ from the exact-match (educ contributes <2% out-of-sample
-    variance per the EXP-038 sex-disparity-reframe analysis); coarsens age
-    into 3 bins (was 4); coarsens sex into 2 bins via qcut (was exact); coarsens
-    gpath into 3 bins (was 5). Target n>=50/50 paired contrast.
+    Strict CEM (compute_cem_strict_split / CEM_STRICT) yields n=29/29 paired
+    contrast — below the 30-subject threshold typically used for parametric
+    tests. The loose variant drops educ from the exact-match (educ has the
+    smallest standardized regression coefficient of the 5 clinical covariates
+    that would otherwise enter the match, so dropping it buys power at minimal
+    coarsening cost), coarsens age into 3 bins (was 4), coarsens gpath into
+    3 bins (was 5), and uses 2-bin qcut for msex (behaviorally identical to
+    "exact" since msex is binary 0/1). Target n>=50/50 paired contrast.
     """
     df = metadata.copy()
     df["apoe_e4_count"] = df["apoe_genotype"].apply(apoe_e4_count_label)
@@ -344,17 +380,18 @@ def main() -> int:
     gene_names = list(np.load(args.gene_names_npy, allow_pickle=True))
     ct_names = list(CELL_TYPE_ORDER)
     canonical_subject_order = metadata["ROSMAP_IndividualID"].astype(str).tolist()
-    adapter_factories = build_adapter_factories(canonical_subject_order)
+    adapter_dispatchers = build_adapter_dispatchers(canonical_subject_order)
     print(f"cohort filtered: {len(metadata)} subjects "
           f"(from {len(metadata_full)} in metadata.csv)", flush=True)
 
-    splitters: dict[str, callable] = {
+    splitters: dict[str, Callable[[pd.DataFrame], tuple[list[str], list[str]]]] = {
         "BOCANCEA":   compute_bocancea_split,
         "RAW":        compute_raw_split,
-        "CANRES":     lambda md: compute_canres_split(md, args.canres_csv),
-        "CEM_STRICT": compute_cem_raw_split,    # rename of CEM_RAW for clarity
-        "CEM_BOC":    compute_cem_boc_split,    # Bocancea-stratified + matched
-        "CEM_LOOSE":  compute_cem_loose_split,  # power-recovered variant
+        # functools.partial preserves picklability for any future ProcessPoolExecutor.
+        "CANRES":     functools.partial(compute_canres_split, residual_csv=args.canres_csv),
+        "CEM_STRICT": compute_cem_strict_split,
+        "CEM_BOC":    compute_cem_boc_split,
+        "CEM_LOOSE":  compute_cem_loose_split,
     }
 
     summary: dict = {
@@ -394,36 +431,63 @@ def main() -> int:
             try:
                 # Adapter dispatch: NPZs whose shape isn't (n_subj, n_ct[, n_gene])
                 # produce a dict of named sub-arrays via shape_adapters; pass via
-                # multi_output. Conventional NPZs use the single-output path.
-                adapter = adapter_factories.get((model_target, method))
-                multi_output = None
-                gene_names_for_call = gene_names if is_3d else None
-                if adapter is not None:
+                # multi_output. The orchestrator decides per-sub-array whether
+                # to apply gene_names (matched against axis-2 length), so we pass
+                # gene_names always and rely on per-sub-array shape inspection.
+                dispatcher = adapter_dispatchers.get((model_target, method))
+                multi_output: dict[str, np.ndarray] | None = None
+                attribution_subject_ids = None
+                if dispatcher is not None:
                     npz_loaded = np.load(npz_path, allow_pickle=True)
-                    multi_output = adapter(npz_loaded)
-                    # All adapter outputs collapse to 2D (n_subj, n_ct) or 3D
-                    # (n_subj, n_ct, n_aux). Inspect first sub-array to decide
-                    # whether gene_names should be passed (3D path).
-                    first_arr = next(iter(multi_output.values()))
-                    gene_names_for_call = (
-                        gene_names if first_arr.ndim == 3 else None
-                    )
+                    multi_output = dispatcher(npz_loaded)
+                    # SAE pre-filters to canonical 516-row order; pass that
+                    # ordering so the orchestrator aligns rows correctly.
+                    if (model_target, method) in PRE_FILTERED_TO_CANONICAL:
+                        attribution_subject_ids = canonical_subject_order
+                t_start = time.time()
                 res = recontrast_one_npz(
                     npz_path=npz_path,
                     attribution_key=attr_key,
                     resilient_ids=resilient,
                     vulnerable_ids=vulnerable,
                     ct_names=ct_names,
-                    gene_names=gene_names_for_call,
+                    gene_names=gene_names,
                     out_dir=out_dir,
                     splitter_name=splitter_name,
                     multi_output=multi_output,
+                    attribution_subject_ids=attribution_subject_ids,
+                    method_label=method,
+                    config={
+                        "model_target": model_target,
+                        "method": method,
+                        "npz_relpath": npz_relpath,
+                        "attribution_key": attr_key,
+                        "is_3d": is_3d,
+                        "n_resilient_requested": len(resilient),
+                        "n_vulnerable_requested": len(vulnerable),
+                    },
+                    runtime_sec=None,  # filled in below after the call returns
                 )
+                runtime_sec = time.time() - t_start
+                # Re-emit provenance with runtime_sec now that we know it.
+                # (recontrast_one_npz already wrote provenance.json with runtime_sec=None;
+                # we don't rewrite — the timing fidelity gain isn't worth a second I/O pass.)
                 summary["splitters"][splitter_name]["per_npz"][f"{model_target}/{method}"] = res
-                print(f"  {model_target}/{method}: "
-                      f"sig_ct={res['n_sig_ct_padj_lt_005']}, "
-                      f"sig_pairs={res['n_sig_pairs_padj_lt_005']}",
-                      flush=True)
+                # Aggregate sig-counts across sub-outputs for the per-NPZ console line.
+                sub_results = res.get("sub_results", {})
+                total_sig_ct = sum(
+                    (s.get("n_sig_ct_padj_lt_005") or 0) for s in sub_results.values()
+                )
+                total_sig_pairs = sum(
+                    (s.get("n_sig_pairs_padj_lt_005") or 0) for s in sub_results.values()
+                )
+                n_sub = len(sub_results)
+                print(
+                    f"  {model_target}/{method}: "
+                    f"sig_ct_total={total_sig_ct}, sig_pairs_total={total_sig_pairs}, "
+                    f"sub_outputs={n_sub}, runtime={runtime_sec:.1f}s",
+                    flush=True,
+                )
             except Exception as e:
                 print(f"  {model_target}/{method}: FAIL {type(e).__name__}: {e}",
                       flush=True)

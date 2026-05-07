@@ -135,16 +135,31 @@ def test_sae_raises_on_missing_subject():
     arr = np.zeros((2, 31, 64), dtype=np.float32)
     subject_ids = np.array(["s0", "s1"])
     is_val = np.array([True, True])
-    with pytest.raises(KeyError, match="absent"):
+    with pytest.raises(KeyError, match="absent from val rows"):
         sae_adapter(arr, subject_ids, is_val, ["s0", "absent"], mode="sum")
 
 
-def test_sae_raises_on_zero_val_rows():
+@pytest.mark.parametrize("mode", ["per_feature", "sum", "full"])
+def test_sae_raises_on_zero_val_rows_under_every_mode(mode):
+    """All-False is_val raises KeyError regardless of mode (the raise happens
+    in the val-row alignment loop before mode-specific dispatch)."""
     arr = np.zeros((4, 31, 64), dtype=np.float32)
     subject_ids = np.array(["s0", "s1", "s2", "s3"])
     is_val = np.zeros(4, dtype=bool)
-    with pytest.raises(KeyError):
-        sae_adapter(arr, subject_ids, is_val, ["s0"], mode="sum")
+    with pytest.raises(KeyError, match="absent from val rows"):
+        sae_adapter(arr, subject_ids, is_val, ["s0"], mode=mode)
+
+
+def test_sae_full_mode_sum_matches_per_feature_sum():
+    """In full mode, out['sum'][i, j] must equal out['per_feature'][i, j, :].sum()
+    — defends against any future refactor that might inadvertently swap the
+    val-row alignment between sum and per_feature outputs."""
+    rng = np.random.RandomState(0)
+    arr = rng.randn(6, 5, 8).astype(np.float32)
+    subject_ids = np.array([f"s{i // 2}" for i in range(6)])
+    is_val = np.array([True, False, True, False, True, False])
+    out = sae_adapter(arr, subject_ids, is_val, ["s0", "s1", "s2"], mode="full")
+    np.testing.assert_allclose(out["sum"], out["per_feature"].sum(axis=2), rtol=1e-6)
 
 
 def test_pathology_real_npz_integration():

@@ -3,10 +3,10 @@
 Three NPZs in the resilience operationalization pipeline don't conform to the
 canonical (n_subj, n_ct[, n_gene]) shape used by recontrast_one_npz:
 
-  - pathology_attention: (n_subj, n_heads=4, n_ct=31) — collapse heads.
-  - CCC attention:       (n_subj, n_src=31, n_tgt=31, n_edge=5) — collapse target/edge.
-  - SAE activations:     (n_fold_subj_rows, n_ct=31, n_features=64) — filter to
-    val rows aligned to canonical subject order.
+  - pathology_attention: (n_subj, n_heads, n_ct) — collapse heads.
+  - CCC attention:       (n_subj, n_src_ct, n_tgt_ct, n_edge) — collapse target/edge.
+  - SAE activations:     (n_fold_subj_rows, n_ct, n_features) — filter to val
+    rows aligned to canonical subject order.
 
 Each adapter exposes a ``mode='full'`` that returns a dict of all biologically
 meaningful sub-views (per-head and mean for pathology; per-edge and aggregate

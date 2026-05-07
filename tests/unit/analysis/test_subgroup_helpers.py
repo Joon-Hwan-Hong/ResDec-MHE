@@ -209,6 +209,7 @@ def test_msex_label_codes():
     assert msex_label(1) == "1"
     assert msex_label(0.0) == "0"
     assert msex_label(1.0) == "1"
+    assert msex_label(float("nan")) is None
 
 
 # CEM_LOOSE coarsening tests.
@@ -245,7 +246,8 @@ def test_cem_loose_target_n_at_least_50_on_real_cohort():
 
 def test_cem_loose_pairs_within_same_age_stratum():
     """When age_death is the only covariate (3 bins) on a synthetic 12-subject
-    cohort, every matched pair must come from the same age bin."""
+    cohort, every matched pair must share the same coarsened age bin (verified
+    by recomputing the bin assignment via pd.qcut and asserting equality)."""
     df = pd.DataFrame({
         "subject_id": [f"S{i:02d}" for i in range(12)],
         "treatment": [1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0],
@@ -255,10 +257,13 @@ def test_cem_loose_pairs_within_same_age_stratum():
         df, id_col="subject_id", treatment_col="treatment",
         covariate_specs={"age_death": 3},
     )
+    df["age_bin"] = pd.qcut(df["age_death"], q=3, labels=False, duplicates="drop")
+    bin_by_id = dict(zip(df["subject_id"], df["age_bin"]))
     for treated, control in pairs:
-        a_t = df.loc[df["subject_id"] == treated, "age_death"].iloc[0]
-        a_c = df.loc[df["subject_id"] == control, "age_death"].iloc[0]
-        assert abs(a_t - a_c) <= 30, f"cross-stratum pair {(treated, control)}: ages {a_t} vs {a_c}"
+        assert bin_by_id[treated] == bin_by_id[control], (
+            f"cross-bin pair {(treated, control)}: bins "
+            f"{bin_by_id[treated]} vs {bin_by_id[control]}"
+        )
 
 
 def test_cem_loose_drops_subjects_with_nan_covariate():
@@ -294,4 +299,3 @@ def test_cem_loose_qcut_collapse_falls_back_to_linspace():
         x_c = df.loc[df["subject_id"] == control, "x"].iloc[0]
         assert (x_t < 70) == (x_c < 70), \
             f"cross-stratum pair {(treated, control)}: x={x_t} vs {x_c}"
-    assert msex_label(float("nan")) is None

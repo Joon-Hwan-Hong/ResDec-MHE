@@ -113,10 +113,16 @@ def test_recontrast_one_npz_multi_output_writes_per_subdir(tmp_path):
     )
     for sub in ("head_0", "head_1", "mean"):
         assert (out_dir / sub / "ct_importance.csv").is_file()
+        assert (out_dir / sub / "provenance.json").is_file()  # per-sub provenance
     # split_subjects only at parent
     assert (out_dir / "split_subjects.json").is_file()
     assert not (out_dir / "head_0" / "split_subjects.json").exists()
     assert set(result["sub_results"].keys()) == {"head_0", "head_1", "mean"}
+    # Verify provenance content for one sub-output.
+    import json as _json
+    prov = _json.loads((out_dir / "head_0" / "provenance.json").read_text())
+    for required in ("method", "splitter", "config", "deps", "lit_citations", "produced_at"):
+        assert required in prov
 
 
 def test_write_provenance_json_round_trip(tmp_path):
@@ -140,3 +146,99 @@ def test_write_provenance_json_round_trip(tmp_path):
     assert payload["deps"] == {"captum": "0.7.0"}
     assert payload["runtime_sec"] == 12.34
     assert "produced_at" in payload
+
+
+def test_recontrast_multi_output_with_pre_filtered_subject_ids(tmp_path):
+    """SAE-style: multi_output sub-arrays have N_canonical (516-equivalent) rows
+    even though the NPZ's subject_ids has more (fold-replicated) rows. The
+    orchestrator must use attribution_subject_ids for row alignment."""
+    rng = np.random.default_rng(2026)
+    # Synthetic NPZ has 12 fold-rows for 6 subjects (each appears twice)
+    npz_subject_ids = np.array([f"S{i // 2:02d}" for i in range(12)], dtype=object)
+
+    npz_path = tmp_path / "sae_like.npz"
+    np.savez(
+        npz_path, subject_ids=npz_subject_ids,
+        activations=np.zeros((12, 5, 8), dtype=np.float32),
+    )
+
+    # Sub-arrays are PRE-FILTERED to 6-canonical-subject order.
+    canonical_ids = [f"S{i:02d}" for i in range(6)]
+    n_canonical, n_ct, n_features = 6, 5, 8
+    sub_arrays = {
+        "sum": rng.normal(0, 1, (n_canonical, n_ct)).astype(np.float32),
+        "per_feature": rng.normal(0, 1, (n_canonical, n_ct, n_features)).astype(np.float32),
+    }
+
+    out_dir = tmp_path / "out"
+    result = recontrast_one_npz(
+        npz_path=npz_path,
+        attribution_key="activations",
+        resilient_ids=canonical_ids[:3],
+        vulnerable_ids=canonical_ids[3:],
+        ct_names=[f"CT{i}" for i in range(n_ct)],
+        gene_names=None,
+        out_dir=out_dir,
+        splitter_name="test",
+        multi_output=sub_arrays,
+        attribution_subject_ids=canonical_ids,
+    )
+    # Both sub-outputs produced ct_importance.csv. The 'sum' sub-array (2D) has no
+    # dge_wilcoxon; the 'per_feature' sub-array has 8 features ≠ gene_names length
+    # (gene_names is None here), so dge_wilcoxon is also skipped — that's correct.
+    assert (out_dir / "sum" / "ct_importance.csv").is_file()
+    assert (out_dir / "per_feature" / "ct_importance.csv").is_file()
+    # n_resilient is reported AGAINST the attribution_subject_ids alignment, NOT
+    # the NPZ's subject_ids.
+    assert result["n_resilient"] == 3
+    assert result["n_vulnerable"] == 3
+
+
+def test_recontrast_multi_output_mixed_ndim_sub_arrays(tmp_path):
+    """multi_output with 2D + 3D + 3D-non-gene-aligned sub-arrays in the same
+    dict: each gets its own per-sub-array dge_wilcoxon decision based on its
+    actual ndim and axis-2 length, not the first sub-array's shape."""
+    rng = np.random.default_rng(0)
+    n_subj, n_ct, n_gene = 20, 4, 3
+    subject_ids = np.array([f"S{i:02d}" for i in range(n_subj)], dtype=object)
+    npz_path = tmp_path / "mixed.npz"
+    np.savez(npz_path, subject_ids=subject_ids,
+             attribution=np.zeros((n_subj, n_ct), dtype=np.float32))
+
+    sub_arrays = {
+        "two_d":           rng.normal(0, 1, (n_subj, n_ct)).astype(np.float32),
+        "three_d_gene":    rng.normal(0, 1, (n_subj, n_ct, n_gene)).astype(np.float32),
+        "three_d_non_gene": rng.normal(0, 1, (n_subj, n_ct, 7)).astype(np.float32),
+    }
+    out_dir = tmp_path / "out"
+    recontrast_one_npz(
+        npz_path=npz_path, attribution_key="attribution",
+        resilient_ids=[f"S{i:02d}" for i in range(10)],
+        vulnerable_ids=[f"S{i:02d}" for i in range(10, 20)],
+        ct_names=[f"CT{i}" for i in range(n_ct)],
+        gene_names=[f"G{j}" for j in range(n_gene)],
+        out_dir=out_dir, splitter_name="test", multi_output=sub_arrays,
+    )
+    # 2D: ct_importance only
+    assert (out_dir / "two_d" / "ct_importance.csv").is_file()
+    assert not (out_dir / "two_d" / "dge_wilcoxon.csv").exists()
+    # 3D with axis-2 == n_gene: dge_wilcoxon present
+    assert (out_dir / "three_d_gene" / "ct_importance.csv").is_file()
+    assert (out_dir / "three_d_gene" / "dge_wilcoxon.csv").is_file()
+    # 3D but axis-2 length != n_gene: dge_wilcoxon SKIPPED (not gene axis)
+    assert (out_dir / "three_d_non_gene" / "ct_importance.csv").is_file()
+    assert not (out_dir / "three_d_non_gene" / "dge_wilcoxon.csv").exists()
+
+
+def test_sae_dispatcher_is_picklable_for_process_pool():
+    """C4 fix: _SAEDispatcher (callable class capturing canonical_order) must
+    survive a pickle round-trip so it can be sent to ProcessPoolExecutor."""
+    import pickle
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    from scripts.resdec_mhe.resilience_ops.run_multi_splitter_recontrast import (
+        _SAEDispatcher,
+    )
+    dispatcher = _SAEDispatcher(["s0", "s1", "s2"])
+    rehydrated = pickle.loads(pickle.dumps(dispatcher))
+    assert rehydrated.canonical_order == ["s0", "s1", "s2"]
