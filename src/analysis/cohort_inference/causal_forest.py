@@ -1,0 +1,353 @@
+"""Per-CT heterogeneous treatment-effect estimation via Causal Forest DML.
+
+Per CT, fits a non-parametric estimator of the causal effect of standardized
+pathology (``gpath``) on cognition (``cogn_global``), using the per-(subject, CT)
+pseudobulk gene matrix as the heterogeneity covariate set ``X``:
+
+- Treatment ``T``: standardized gpath (``(gpath - mean) / std``).
+- Outcome ``Y``: cogn_global.
+- Heterogeneity covariates ``X``: per-CT pseudobulk matrix
+  ``(n_subj, n_genes)``.
+
+Fits ``econml.dml.CausalForestDML(n_estimators, min_samples_leaf,
+random_state).fit(Y, T, X=X)`` per CT and reports:
+
+- ``ate`` — average treatment effect from ``est.ate(X)``.
+- ``ate_se`` — population-level SE from ``est.ate_inference(X).stderr_mean``.
+- ``z_stat = ate / ate_se``.
+- ``p = 2 * (1 - Phi(|z|))`` two-sided p-value.
+- ``cate_mean``, ``cate_std`` — summary stats of per-subject CATE estimates
+  ``est.effect(X)``.
+- ``top_k_effect_modifier_genes`` — top-K gene names ranked by
+  ``est.feature_importances_`` (heterogeneity importance).
+
+This is non-parametric (random forest with honest splitting + DML residualization)
+and produces DIFFERENT inference from a parametric interaction-term DE
+(``fit_interaction_term_de``). The two methods are complementary, not
+substitutes.
+
+Multiple-testing adjustments: Storey 2002 q-values across the n_ct CT-level
+p-values; per-CT BH is identical at this granularity (one row per CT) but
+kept for schema consistency with sibling helpers in this package.
+
+Per-CT only — no per-(CT, gene) breakdown. The per-gene heterogeneity signal is
+summarized via ``top_k_effect_modifier_genes`` (forest feature importance).
+
+Reference: Athey, Tibshirani, Wager (2019) Generalized Random Forests, Annals
+of Statistics 47(2): 1148-1178; econml.dml.CausalForestDML implementation.
+"""
+from __future__ import annotations
+
+from typing import TypedDict
+
+import numpy as np
+import pandas as pd
+from joblib import Parallel, delayed
+from numpy.typing import NDArray
+from scipy.stats import norm
+
+from src.analysis.cohort_inference.fdr import bh_fdr, storey_q_value
+
+__all__ = ["fit_causal_forest"]
+
+
+class _RowDict(TypedDict):
+    cell_type: str
+    ate: float
+    ate_se: float
+    z_stat: float
+    p: float
+    effect_size: float
+    effect_sign: float
+    top_k_effect_modifier_genes: str
+    cate_mean: float
+    cate_std: float
+    n_used: int
+
+
+def _process_one_ct(
+    *,
+    ct_name: str,
+    pb_ct: NDArray,
+    cogn: NDArray,
+    gpath: NDArray,
+    gene_names: list[str],
+    n_estimators: int,
+    min_samples_leaf: int,
+    seed: int,
+    top_k_genes: int,
+) -> _RowDict:
+    """Fit one CausalForestDML on (Y=cogn, T=standardized gpath, X=pseudobulk).
+
+    NaN rows (in cogn, gpath, or any gene) are dropped before fitting.
+    Returns a row dict with all schema fields.
+    """
+    nan = float("nan")
+    row: _RowDict = {
+        "cell_type": ct_name,
+        "ate": nan,
+        "ate_se": nan,
+        "z_stat": nan,
+        "p": nan,
+        "effect_size": nan,
+        "effect_sign": nan,
+        "top_k_effect_modifier_genes": "",
+        "cate_mean": nan,
+        "cate_std": nan,
+        "n_used": 0,
+    }
+
+    valid = (
+        np.isfinite(cogn)
+        & np.isfinite(gpath)
+        & np.all(np.isfinite(pb_ct), axis=1)
+    )
+    n_used = int(valid.sum())
+    row["n_used"] = n_used
+    # CausalForestDML requires enough samples for honest splitting + DML cv (default cv=2).
+    # min_samples_leaf bounds the per-leaf size; require at least 4 * min_samples_leaf
+    # subjects to give the forest something to work with.
+    if n_used < max(20, 4 * min_samples_leaf):
+        return row
+
+    cogn_v = cogn[valid]
+    gpath_v = gpath[valid]
+    X = pb_ct[valid]
+
+    # Standardize the treatment vector. Guard against zero variance which would
+    # make the standardization degenerate.
+    t_mean = float(gpath_v.mean())
+    t_std = float(gpath_v.std())
+    if t_std == 0.0 or not np.isfinite(t_std):
+        return row
+    T = (gpath_v - t_mean) / t_std
+
+    # Local import: econml is a heavy optional dependency, keep import lazy
+    # so test collection of unrelated modules doesn't pay the import cost.
+    from econml.dml import CausalForestDML
+
+    try:
+        est = CausalForestDML(
+            n_estimators=n_estimators,
+            min_samples_leaf=min_samples_leaf,
+            random_state=seed,
+            n_jobs=1,
+            discrete_treatment=False,
+        )
+        est.fit(cogn_v, T, X=X)
+    except (ValueError, np.linalg.LinAlgError):
+        return row
+
+    try:
+        ate = float(est.ate(X))
+        ate_inf = est.ate_inference(X)
+        ate_se = float(ate_inf.stderr_mean)
+        cate_vec = np.asarray(est.effect(X), dtype=np.float64)
+        importances = np.asarray(est.feature_importances_, dtype=np.float64)
+    except (ValueError, AttributeError):
+        return row
+
+    if not (np.isfinite(ate) and np.isfinite(ate_se)) or ate_se <= 0.0:
+        return row
+
+    z = ate / ate_se
+    p = float(2.0 * (1.0 - norm.cdf(abs(z))))
+    sign = float(np.sign(ate))
+    # np.sign returns 0 for exact 0; coerce to +1 to keep the sign column
+    # non-zero for the consensus-aggregator contract: downstream multiplies by
+    # sign and treats 0 as missing.
+    if sign == 0.0:
+        sign = 1.0
+
+    # Rank effect-modifier genes by feature importance, descending.
+    if importances.ndim != 1 or importances.size != len(gene_names):
+        # Defensive: feature_importances_ shape mismatch ⇒ skip top-K but keep ATE row.
+        top_genes_str = ""
+    else:
+        k = max(0, min(int(top_k_genes), importances.size))
+        if k == 0:
+            top_genes_str = ""
+        else:
+            order = np.argsort(-importances, kind="stable")
+            top_idx = order[:k]
+            top_genes_str = ",".join(gene_names[i] for i in top_idx)
+
+    cate_mean = float(np.nanmean(cate_vec)) if cate_vec.size else nan
+    cate_std = float(np.nanstd(cate_vec, ddof=0)) if cate_vec.size else nan
+
+    row.update(
+        ate=ate,
+        ate_se=ate_se,
+        z_stat=float(z),
+        p=p,
+        effect_size=abs(ate),
+        effect_sign=sign,
+        top_k_effect_modifier_genes=top_genes_str,
+        cate_mean=cate_mean,
+        cate_std=cate_std,
+    )
+    return row
+
+
+def fit_causal_forest(
+    pseudobulk: NDArray,
+    cohort_df: pd.DataFrame,
+    *,
+    cell_type_names: list[str] | None = None,
+    gene_names: list[str] | None = None,
+    n_estimators: int = 200,
+    min_samples_leaf: int = 10,
+    seed: int = 42,
+    n_jobs: int = -1,
+    top_k_genes: int = 5,
+) -> pd.DataFrame:
+    """Per-CT Causal Forest DML for treatment effect of pathology on cognition.
+
+    For each CT, fits ``econml.dml.CausalForestDML`` with treatment
+    = standardized ``gpath``, outcome = ``cogn_global``, and effect-modifier
+    covariates ``X`` = per-CT pseudobulk (``n_subj`` x ``n_genes``). Reports the
+    population ATE with its SE, the implied two-sided z-test p-value, summary
+    statistics of the per-subject CATE estimates, and the top-K
+    heterogeneity-driving genes from the forest's feature importances.
+
+    Parameters
+    ----------
+    pseudobulk
+        Per-(subject, CT, gene) pseudobulk array. Shape ``(n_subj, n_ct, n_gene)``.
+    cohort_df
+        Per-subject covariate table with required columns ``cogn_global`` and
+        ``gpath``. Length must equal ``n_subj`` (row order aligns to
+        ``pseudobulk`` axis 0).
+    cell_type_names
+        Length-``n_ct`` list of CT names. Defaults to
+        ``[f"CT{i}" for i in range(n_ct)]`` if ``None``.
+    gene_names
+        Length-``n_gene`` list of gene names. Defaults to
+        ``[f"G{i}" for i in range(n_gene)]`` if ``None``.
+    n_estimators
+        Number of trees in each CausalForestDML. Default 200.
+    min_samples_leaf
+        Minimum leaf size in the forest. Default 10.
+    seed
+        Master RNG seed; per-CT seed = ``seed + ct_idx * 7919`` (prime stride
+        avoids collisions when ``n_ct`` is small) — mirrors sibling helpers
+        ``mmd_permutation`` / ``quantile_regression``.
+    n_jobs
+        ``joblib`` parallel workers across CTs (threading backend). The inner
+        CausalForestDML is forced to ``n_jobs=1`` to avoid nested-pool
+        oversubscription; outer parallelism happens at the CT granularity.
+    top_k_genes
+        Number of top effect-modifier genes (by feature importance) reported
+        per CT. Default 5.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per CT. Columns:
+
+        - ``cell_type`` (str)
+        - ``ate`` (float, average treatment effect)
+        - ``ate_se`` (float, population-mean SE from
+          ``ate_inference(X).stderr_mean``)
+        - ``z_stat`` (float, ``ate / ate_se``)
+        - ``p`` (float, two-sided p-value
+          ``2 * (1 - Phi(|z_stat|))``)
+        - ``effect_size`` (float, ``abs(ate)``; consensus-aggregator contract)
+        - ``effect_sign`` (float, ``np.sign(ate)`` with +1 for exact 0;
+          consensus-aggregator contract)
+        - ``top_k_effect_modifier_genes`` (str, comma-separated top-K gene
+          names ranked by ``est.feature_importances_`` descending)
+        - ``cate_mean`` (float, mean of per-subject CATE estimates from
+          ``est.effect(X)``)
+        - ``cate_std`` (float, std of per-subject CATE estimates,
+          ``ddof=0``)
+        - ``q_storey`` (float, Storey 2002 q across CT-level p-values)
+        - ``q_per_ct_bh`` (float, BH-FDR within each CT's single p — equals
+          the row's own p capped at 1; kept for schema consistency with
+          sibling helpers)
+        - ``n_used`` (int, sample size after dropping rows with NaN in
+          ``cogn_global``, ``gpath``, or any gene column)
+    """
+    pseudobulk_arr = np.asarray(pseudobulk, dtype=np.float64)
+    if pseudobulk_arr.ndim != 3:
+        raise ValueError(
+            f"pseudobulk must be (n_subj, n_ct, n_gene); got shape {pseudobulk_arr.shape}"
+        )
+    n_subj, n_ct, n_gene = pseudobulk_arr.shape
+
+    if "cogn_global" not in cohort_df.columns:
+        raise ValueError("cohort_df missing required column 'cogn_global'")
+    if "gpath" not in cohort_df.columns:
+        raise ValueError("cohort_df missing required column 'gpath'")
+    if len(cohort_df) != n_subj:
+        raise ValueError(
+            f"len(cohort_df)={len(cohort_df)} != n_subj={n_subj}"
+        )
+
+    if cell_type_names is None:
+        cell_type_names = [f"CT{i}" for i in range(n_ct)]
+    if gene_names is None:
+        gene_names = [f"G{i}" for i in range(n_gene)]
+    if len(cell_type_names) != n_ct:
+        raise ValueError(
+            f"len(cell_type_names)={len(cell_type_names)} != n_ct={n_ct}"
+        )
+    if len(gene_names) != n_gene:
+        raise ValueError(
+            f"len(gene_names)={len(gene_names)} != n_gene={n_gene}"
+        )
+    if top_k_genes < 0:
+        raise ValueError(f"top_k_genes must be non-negative; got {top_k_genes}")
+
+    cogn_arr = cohort_df["cogn_global"].to_numpy(dtype=np.float64)
+    path_arr = cohort_df["gpath"].to_numpy(dtype=np.float64)
+
+    ct_args = [
+        {
+            "ct_name": ct_name,
+            "pb_ct": pseudobulk_arr[:, ct_idx, :],
+            "cogn": cogn_arr,
+            "gpath": path_arr,
+            "gene_names": gene_names,
+            "n_estimators": n_estimators,
+            "min_samples_leaf": min_samples_leaf,
+            "seed": seed + ct_idx * 7919,
+            "top_k_genes": top_k_genes,
+        }
+        for ct_idx, ct_name in enumerate(cell_type_names)
+    ]
+
+    if n_jobs == 1 or len(ct_args) == 1:
+        rows = [_process_one_ct(**args) for args in ct_args]
+    else:
+        rows = Parallel(n_jobs=n_jobs, backend="threading")(
+            delayed(_process_one_ct)(**args) for args in ct_args
+        )
+
+    df = pd.DataFrame(rows)
+    p_vec = df["p"].to_numpy(dtype=np.float64)
+    df["q_storey"] = storey_q_value(p_vec, lambda_=0.5)
+
+    q_per_ct = np.full(len(df), np.nan, dtype=np.float64)
+    for ct_name in cell_type_names:
+        mask = (df["cell_type"] == ct_name).to_numpy()
+        q_per_ct[mask] = bh_fdr(p_vec[mask])
+    df["q_per_ct_bh"] = q_per_ct
+
+    return df[
+        [
+            "cell_type",
+            "ate",
+            "ate_se",
+            "z_stat",
+            "p",
+            "effect_size",
+            "effect_sign",
+            "top_k_effect_modifier_genes",
+            "cate_mean",
+            "cate_std",
+            "q_storey",
+            "q_per_ct_bh",
+            "n_used",
+        ]
+    ]
