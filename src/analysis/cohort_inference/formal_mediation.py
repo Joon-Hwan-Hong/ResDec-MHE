@@ -274,8 +274,9 @@ def fit_formal_mediation(
     n_bootstrap
         Number of subject-level bootstrap iterations for CI / empirical p.
     seed
-        Master RNG seed; per-pair seed = ``seed + (ct_idx * n_gene + g_idx)``
-        for reproducibility across joblib workers.
+        Master RNG seed; per-pair seed = ``seed + ct_idx * 7919 + g_idx``
+        for reproducibility across joblib workers. The 7919 prime stride
+        avoids seed collisions when ``n_gene`` is small.
     n_jobs
         ``joblib`` parallel workers across (CT, gene) pairs. The bootstrap
         inner loop is fast NumPy, so the OUTER loop is parallelized using a
@@ -346,7 +347,7 @@ def fit_formal_mediation(
                     "path": path_arr,
                     "gene_vec": pseudobulk_arr[:, ct_idx, g_idx],
                     "n_bootstrap": n_bootstrap,
-                    "seed": seed + ct_idx * n_gene + g_idx,
+                    "seed": seed + ct_idx * 7919 + g_idx,
                 }
             )
 

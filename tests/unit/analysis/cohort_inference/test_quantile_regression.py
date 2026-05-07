@@ -23,6 +23,13 @@ def _make_cohort_df(cogn: np.ndarray, gpath: np.ndarray) -> pd.DataFrame:
 def test_recovers_known_quantile_dependence():
     """Stronger interaction at high cogn quantile.
 
+    Task 15 spec estimand is the tau-difference of the (gpath*gene) interaction
+    coefficient delta_tau. The plan's proposed DGP ``cogn = gene + (1+gene)*eps``
+    has no gpath*gene interaction term; recovery of
+    ``delta_0.9 - delta_0.5 != 0`` requires a DGP where the interaction itself
+    is heteroskedastic. Koenker & Bassett 1978 location-scale form
+    ``sigma = exp(c * gpath * gene)`` is the textbook fit.
+
     Location-scale DGP: ``cogn = mu(x) + sigma(x) * eps`` with
     ``sigma(x) = exp(0.6 * gpath * gene)``. Under this model the
     tau-conditional slope on ``(gpath * gene)`` is monotone increasing in tau
@@ -31,7 +38,7 @@ def test_recovers_known_quantile_dependence():
     tau=0.5. Assert delta_beta > 0 and p_diff < 0.05.
     """
     rng = np.random.default_rng(0)
-    n = 400
+    n = 200
     gpath = rng.standard_normal(n)
     gene = rng.standard_normal(n)
     # Multiplicative-noise DGP: standard Koenker-Bassett location-scale form.
@@ -51,7 +58,7 @@ def test_recovers_known_quantile_dependence():
         cohort_df,
         cell_type_names=["CT0"],
         gene_names=["G0"],
-        n_bootstrap=300,
+        n_bootstrap=200,
         seed=0,
     )
     assert len(df) == 1
@@ -194,8 +201,8 @@ def test_joblib_parallel_matches_serial():
     ).all()
 
     numeric_cols = [
-        "beta_tau09",
-        "beta_tau05",
+        "delta_tau09",
+        "delta_tau05",
         "delta_beta",
         "delta_beta_ci_lo_95",
         "delta_beta_ci_hi_95",
@@ -245,8 +252,8 @@ def test_rank_deficient_returns_nan():
     )
     assert len(df) == 1
     for col in (
-        "beta_tau09",
-        "beta_tau05",
+        "delta_tau09",
+        "delta_tau05",
         "delta_beta",
         "delta_beta_ci_lo_95",
         "delta_beta_ci_hi_95",

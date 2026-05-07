@@ -4,22 +4,30 @@ resilient frontier.
 Per (CT, gene), fits two quantile regressions via
 ``statsmodels.regression.quantile_regression.QuantReg``:
 
-    cogn = alpha_tau + beta_tau * gpath + gamma_tau * gene
-           + delta_tau * (gpath * gene)
+    cogn = alpha + beta * gpath + gamma * gene + delta_tau * (gpath * gene)
 
-at tau = 0.9 (resilient frontier) and tau = 0.5 (median). Reports
-``Delta_delta = delta_0.9 - delta_0.5``, the "interaction-strengthening at the
-resilient frontier" estimand. ``p_diff`` is computed by subject-level bootstrap
-resampling: for each iteration, resample subjects with replacement, refit
-BOTH QuantReg models, and recompute Delta_delta. The two-sided empirical p is
+at tau = 0.9 (resilient frontier) and tau = 0.5 (median). Note: QuantReg fits
+all four coefficients per tau; we test only the interaction coefficient
+``delta_tau`` (hence the ``_tau`` subscript on delta only -- the constant,
+gpath, and gene main-effect coefficients also vary with tau but are
+nuisance terms here). Reports ``Delta_delta = delta_0.9 - delta_0.5``, the
+"interaction-strengthening at the resilient frontier" estimand (column
+``delta_beta`` in the output for backward-compat). ``p_diff`` is computed by
+subject-level bootstrap resampling: for each iteration, resample subjects
+with replacement, refit BOTH QuantReg models, and recompute Delta_delta. The
+two-sided empirical p is
 ``2 * min(P(Delta_boot < 0), P(Delta_boot > 0))`` with the standard add-one
 floor used in permutation/bootstrap testing.
 
 Multiple-testing adjustments: Storey 2002 q-values across all (CT, gene) p,
 and per-CT BH-FDR within each CT's gene-level p.
+
+Reference: Koenker & Bassett (1978), Econometrica 46(1): 33-50,
+DOI 10.2307/1913643.
 """
 from __future__ import annotations
 
+import warnings
 from typing import TypedDict
 
 import numpy as np
@@ -27,6 +35,7 @@ import pandas as pd
 from joblib import Parallel, delayed
 from numpy.typing import NDArray
 from statsmodels.regression.quantile_regression import QuantReg
+from statsmodels.tools.sm_exceptions import IterationLimitWarning
 
 from src.analysis.cohort_inference.fdr import bh_fdr, storey_q_value
 
@@ -36,8 +45,8 @@ __all__ = ["fit_quantile_regression"]
 class _RowDict(TypedDict):
     cell_type: str
     gene: str
-    beta_tau09: float
-    beta_tau05: float
+    delta_tau09: float
+    delta_tau05: float
     delta_beta: float
     delta_beta_ci_lo_95: float
     delta_beta_ci_hi_95: float
@@ -45,6 +54,7 @@ class _RowDict(TypedDict):
     effect_size: float
     effect_sign: float
     p: float
+    n_boot_used: int
     n_used: int
 
 
@@ -64,12 +74,19 @@ def _fit_delta(
 
     QuantReg can silently produce junk on rank-deficient designs, so the caller
     is responsible for an explicit ``matrix_rank`` check before calling this.
+
+    Non-convergence is treated as failure: an ``IterationLimitWarning`` from
+    ``QuantReg.fit`` is escalated to an exception via ``warnings.catch_warnings``,
+    which falls into the existing except-clause and returns ``None`` (NaN row).
+    Otherwise, statsmodels would silently return un-converged params.
     """
     try:
-        m = QuantReg(cogn, X)
-        res_09 = m.fit(q=0.9)
-        res_05 = m.fit(q=0.5)
-    except (np.linalg.LinAlgError, ValueError):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", IterationLimitWarning)
+            m = QuantReg(cogn, X)
+            res_09 = m.fit(q=0.9, max_iter=5000)
+            res_05 = m.fit(q=0.5, max_iter=5000)
+    except (np.linalg.LinAlgError, ValueError, IterationLimitWarning):
         return None
     delta_09 = float(res_09.params[3])
     delta_05 = float(res_05.params[3])
@@ -148,8 +165,8 @@ def _process_one_pair(
     row: _RowDict = {
         "cell_type": ct_name,
         "gene": gene_name,
-        "beta_tau09": nan,
-        "beta_tau05": nan,
+        "delta_tau09": nan,
+        "delta_tau05": nan,
         "delta_beta": nan,
         "delta_beta_ci_lo_95": nan,
         "delta_beta_ci_hi_95": nan,
@@ -157,6 +174,7 @@ def _process_one_pair(
         "effect_size": nan,
         "effect_sign": nan,
         "p": nan,
+        "n_boot_used": 0,
         "n_used": n_used,
     }
     # Design has 4 parameters; need n_used >= 5 for df_residual >= 1.
@@ -177,9 +195,10 @@ def _process_one_pair(
     fit = _fit_delta(cogn_v, X)
     if fit is None:
         return row
-    beta_09, beta_05, delta = fit
+    delta_09, delta_05, delta = fit
 
     boot = _bootstrap_delta_diff(cogn_v, path_v, gene_v, n_bootstrap, seed)
+    n_boot_used = int(boot.size)
     if boot.size > 0:
         ci_lo = float(np.percentile(boot, 2.5))
         ci_hi = float(np.percentile(boot, 97.5))
@@ -191,12 +210,14 @@ def _process_one_pair(
     # np.sign returns 0 for exact 0; coerce to +1 to keep the sign column
     # non-zero for the consensus-aggregator contract: downstream multiplies by
     # sign and treats 0 as missing.
+    # +1 default ensures consensus-aggregator z = sign * Phi^-1(p/2) is
+    # unbiased under H0 (where p ~= 1, z ~= 0).
     if sign == 0.0:
         sign = 1.0
 
     row.update(
-        beta_tau09=beta_09,
-        beta_tau05=beta_05,
+        delta_tau09=delta_09,
+        delta_tau05=delta_05,
         delta_beta=delta,
         delta_beta_ci_lo_95=ci_lo,
         delta_beta_ci_hi_95=ci_hi,
@@ -204,6 +225,7 @@ def _process_one_pair(
         effect_size=abs(delta),
         effect_sign=sign,
         p=p_diff,
+        n_boot_used=n_boot_used,
     )
     return row
 
@@ -225,7 +247,8 @@ def fit_quantile_regression(
 
     1. Fit ``cogn = alpha + beta * gpath + gamma * gene + delta_tau * (gpath*gene)``
        at tau=0.9 and tau=0.5 via ``statsmodels.regression.quantile_regression.QuantReg``.
-    2. Compute ``Delta_delta = delta_0.9 - delta_0.5``.
+    2. Compute ``Delta_delta = delta_0.9 - delta_0.5`` (column ``delta_beta`` in
+       the output, kept for backward-compat with consensus aggregator).
     3. Subject-level bootstrap of ``Delta_delta`` (default ``n_bootstrap=300``):
        resample subjects with replacement, refit BOTH QuantReg models, recompute
        ``Delta_delta`` per iteration. Return 95% percentile CI and a two-sided
@@ -247,9 +270,13 @@ def fit_quantile_regression(
         ``[f"G{i}" for i in range(n_gene)]`` if ``None``.
     n_bootstrap
         Number of subject-level bootstrap iterations for CI / empirical p.
+        The unified driver
+        ``scripts/resdec_mhe/resilience_ops/run_cohort_inference.py`` overrides
+        this via ``--n-bootstrap`` (default 100).
     seed
-        Master RNG seed; per-pair seed = ``seed + (ct_idx * n_gene + g_idx)``
-        for reproducibility across joblib workers.
+        Master RNG seed; per-pair seed = ``seed + ct_idx * 7919 + g_idx``
+        for reproducibility across joblib workers. The 7919 prime stride avoids
+        seed collisions when ``n_gene`` is small.
     n_jobs
         ``joblib`` parallel workers across (CT, gene) pairs. The QuantReg
         inner loop releases the GIL via the C extension, so the OUTER loop
@@ -262,9 +289,9 @@ def fit_quantile_regression(
 
         - ``cell_type`` (str)
         - ``gene`` (str)
-        - ``beta_tau09`` (float, interaction coefficient at tau=0.9)
-        - ``beta_tau05`` (float, interaction coefficient at tau=0.5)
-        - ``delta_beta`` (float, ``beta_tau09 - beta_tau05``)
+        - ``delta_tau09`` (float, interaction coefficient delta at tau=0.9)
+        - ``delta_tau05`` (float, interaction coefficient delta at tau=0.5)
+        - ``delta_beta`` (float, ``delta_tau09 - delta_tau05``)
         - ``delta_beta_ci_lo_95`` (float, 2.5-percentile of bootstrap)
         - ``delta_beta_ci_hi_95`` (float, 97.5-percentile of bootstrap)
         - ``p_diff`` (float, two-sided empirical p; add-one-floored)
@@ -275,6 +302,7 @@ def fit_quantile_regression(
         - ``p`` (float, alias for ``p_diff``; consensus-aggregator contract)
         - ``q_storey`` (float, Storey 2002 q from ``p``)
         - ``q_per_ct_bh`` (float, BH-FDR within each CT's gene-level p)
+        - ``n_boot_used`` (int, count of finite bootstrap draws used for CI / p)
         - ``n_used`` (int, sample size after NaN drop per fit)
     """
     pseudobulk_arr = np.asarray(pseudobulk, dtype=np.float64)
@@ -317,7 +345,7 @@ def fit_quantile_regression(
                     "path": path_arr,
                     "gene_vec": pseudobulk_arr[:, ct_idx, g_idx],
                     "n_bootstrap": n_bootstrap,
-                    "seed": seed + ct_idx * n_gene + g_idx,
+                    "seed": seed + ct_idx * 7919 + g_idx,
                 }
             )
 
@@ -342,8 +370,8 @@ def fit_quantile_regression(
         [
             "cell_type",
             "gene",
-            "beta_tau09",
-            "beta_tau05",
+            "delta_tau09",
+            "delta_tau05",
             "delta_beta",
             "delta_beta_ci_lo_95",
             "delta_beta_ci_hi_95",
@@ -353,6 +381,7 @@ def fit_quantile_regression(
             "p",
             "q_storey",
             "q_per_ct_bh",
+            "n_boot_used",
             "n_used",
         ]
     ]
