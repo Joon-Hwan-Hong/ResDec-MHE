@@ -216,7 +216,7 @@ def main() -> int:
     p.add_argument("--canres-csv", type=Path,
                    default=_ROOT / "outputs/canonical/interpretability/residual_per_subject.csv")
     p.add_argument("--out-base", type=Path,
-                   default=_ROOT / "outputs/canonical/cogn_residual/recontrast_multi_splitter")
+                   default=_ROOT / "outputs/canonical/cogn_residual/resilience_operationalization/subject_definition_recontrast")
     args = p.parse_args()
 
     args.out_base.mkdir(parents=True, exist_ok=True)
