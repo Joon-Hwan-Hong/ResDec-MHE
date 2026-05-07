@@ -13,10 +13,59 @@ gene-level p-values).
 """
 from __future__ import annotations
 
+from typing import TypedDict
+
 import numpy as np
 import pandas as pd
 import statsmodels.api as sm
 from numpy.typing import NDArray
+
+
+class _RowDict(TypedDict):
+    cell_type: str
+    gene: str
+    beta_interaction: float
+    se_interaction: float
+    t_stat: float
+    p: float
+    n_used: int
+    effect_size: float
+    effect_sign: float
+
+
+def _bh_style_adjust(p_finite: NDArray, scale: float) -> NDArray:
+    """Shared BH-style adjustment: cumulative-min-from-right with optional scaling.
+
+    Implements ``scale * n * p_(i) / i`` on ascending-sorted p-values, then
+    enforces monotone non-decreasing q in ascending-p-rank by taking
+    ``cumulative-min-from-right`` over the raw_q array, then clamps to 1.
+
+    Parameters
+    ----------
+    p_finite
+        1-D array of finite p-values (no NaN). Order is arbitrary; output is
+        re-aligned to match input order.
+    scale
+        Scalar multiplier applied to the BH adjustment. Use ``1.0`` for
+        plain BH-FDR; use the Storey ``pi_0`` estimate for Storey q-values.
+
+    Returns
+    -------
+    NDArray
+        Adjusted q-values aligned to the input ``p_finite`` order.
+    """
+    n = p_finite.size
+    order = np.argsort(p_finite)
+    ranked = p_finite[order]
+    ranks = np.arange(1, n + 1, dtype=np.float64)
+    raw_q = scale * n * ranked / ranks
+    # Cumulative-min-from-right: q[i] = min over j>=i of raw_q[j]. Result: q is
+    # non-decreasing in ascending-p-rank, matching Storey 2002.
+    q_sorted = np.minimum.accumulate(raw_q[::-1])[::-1]
+    q_sorted = np.minimum(q_sorted, 1.0)
+    q = np.empty(n, dtype=np.float64)
+    q[order] = q_sorted
+    return q
 
 
 def _storey_q_value(p: NDArray, lambda_: float = 0.5) -> NDArray:
@@ -44,17 +93,7 @@ def _storey_q_value(p: NDArray, lambda_: float = 0.5) -> NDArray:
     pi_0_raw = float((p_finite > lambda_).sum()) / (n * (1.0 - lambda_))
     pi_0 = float(np.clip(pi_0_raw, 1.0 / n, 1.0))
 
-    # Standard BH adjustment, then scale by pi_0.
-    order = np.argsort(p_finite)
-    ranked = p_finite[order]
-    ranks = np.arange(1, n + 1, dtype=np.float64)
-    raw_q = pi_0 * n * ranked / ranks
-    # Monotonic non-increasing q from largest p to smallest.
-    q_sorted = np.minimum.accumulate(raw_q[::-1])[::-1]
-    q_sorted = np.minimum(q_sorted, 1.0)
-
-    q_finite = np.empty(n, dtype=np.float64)
-    q_finite[order] = q_sorted
+    q_finite = _bh_style_adjust(p_finite, scale=pi_0)
     out[finite_mask] = q_finite
     return out
 
@@ -69,25 +108,17 @@ def _bh_fdr(p: NDArray) -> NDArray:
     if n == 0:
         return out
     p_finite = p_arr[finite_mask]
-    order = np.argsort(p_finite)
-    ranked = p_finite[order]
-    factors = n / (np.arange(n) + 1.0)
-    adj_sorted = np.minimum.accumulate((ranked * factors)[::-1])[::-1]
-    adj_sorted = np.minimum(adj_sorted, 1.0)
-    adj = np.empty(n, dtype=np.float64)
-    adj[order] = adj_sorted
+    adj = _bh_style_adjust(p_finite, scale=1.0)
     out[finite_mask] = adj
     return out
 
 
 def fit_interaction_term_de(
     pseudobulk: NDArray,
+    cohort_df: pd.DataFrame,
     *,
-    cogn: NDArray,
-    pathology: NDArray,
-    cell_type_names: list[str],
-    gene_names: list[str],
-    cov_type: str = "HC3",
+    cell_type_names: list[str] | None = None,
+    gene_names: list[str] | None = None,
 ) -> pd.DataFrame:
     """Per-(CT, gene) OLS interaction-term test with HC3 robust SEs.
 
@@ -96,26 +127,25 @@ def fit_interaction_term_de(
     ``fit(cov_type='HC3')``. Returns a long-format DataFrame.
 
     HC3 (MacKinnon-White) is a heteroskedasticity-robust SE estimator. It
-    is used here in place of default OLS SEs because the canonical-task
-    pseudobulk has known variance heterogeneity across subjects (varying
-    cell counts per (subject, CT) cell drive sampling-noise variance in
-    the pseudobulk values), violating the homoskedasticity assumption of
-    default OLS SEs.
+    is used here in place of default OLS SEs because pseudobulk values
+    have known variance heterogeneity across subjects (varying
+    per-(subject, CT) cell counts drive sampling-noise variance), violating
+    the homoskedasticity assumption of default OLS SEs.
 
     Parameters
     ----------
     pseudobulk
         Per-(subject, CT, gene) pseudobulk array. Shape ``(n_subj, n_ct, n_gene)``.
-    cogn
-        Cognition outcome per subject. Shape ``(n_subj,)``.
-    pathology
-        Pathology covariate (e.g., gpath) per subject. Shape ``(n_subj,)``.
+    cohort_df
+        Per-subject covariate table with required columns ``cogn_global``
+        (cognition outcome) and ``gpath`` (pathology covariate). Length
+        must equal ``n_subj`` (row order aligns to ``pseudobulk`` axis 0).
     cell_type_names
-        Length-``n_ct`` list of CT names.
+        Length-``n_ct`` list of CT names. Defaults to
+        ``[f"CT{i}" for i in range(n_ct)]`` if ``None``.
     gene_names
-        Length-``n_gene`` list of gene names.
-    cov_type
-        statsmodels ``cov_type`` for OLS fit. Default ``"HC3"``.
+        Length-``n_gene`` list of gene names. Defaults to
+        ``[f"G{i}" for i in range(n_gene)]`` if ``None``.
 
     Returns
     -------
@@ -124,26 +154,38 @@ def fit_interaction_term_de(
 
         - ``cell_type`` (str)
         - ``gene`` (str)
+        - ``effect_size`` (float, ``abs(beta_interaction)``; Tier-D contract)
+        - ``effect_sign`` (float, ``np.sign(beta_interaction)`` with +1 for
+          exact 0; Tier-D contract)
         - ``beta_interaction`` (float, OLS estimate of b3)
         - ``se_interaction`` (float, HC3 standard error of b3)
-        - ``t_stat`` (float, b3 / se)
+        - ``t_stat`` (float, OLS t-statistic for b3 under HC3 robust SE,
+          equal to ``b3 / HC3-bse[3]``)
         - ``p`` (float, two-sided p-value for b3 != 0)
         - ``q_storey`` (float, Storey 2002 q-value across all (CT, gene) p)
         - ``q_per_ct_bh`` (float, BH-FDR within each CT's gene-level p)
         - ``n_used`` (int, sample size after NaN drop per fit)
     """
     pseudobulk_arr = np.asarray(pseudobulk, dtype=np.float64)
-    cogn_arr = np.asarray(cogn, dtype=np.float64)
-    path_arr = np.asarray(pathology, dtype=np.float64)
     n_subj, n_ct, n_gene = pseudobulk_arr.shape
-    if cogn_arr.shape != (n_subj,):
+
+    if "cogn_global" not in cohort_df.columns:
+        raise ValueError("cohort_df missing required column 'cogn_global'")
+    if "gpath" not in cohort_df.columns:
+        raise ValueError("cohort_df missing required column 'gpath'")
+    if len(cohort_df) != n_subj:
         raise ValueError(
-            f"cogn shape {cogn_arr.shape} != ({n_subj},)"
+            f"len(cohort_df)={len(cohort_df)} != n_subj={n_subj}"
         )
-    if path_arr.shape != (n_subj,):
-        raise ValueError(
-            f"pathology shape {path_arr.shape} != ({n_subj},)"
-        )
+
+    cogn_arr = cohort_df["cogn_global"].to_numpy(dtype=np.float64)
+    path_arr = cohort_df["gpath"].to_numpy(dtype=np.float64)
+
+    if cell_type_names is None:
+        cell_type_names = [f"CT{i}" for i in range(n_ct)]
+    if gene_names is None:
+        gene_names = [f"G{i}" for i in range(n_gene)]
+
     if len(cell_type_names) != n_ct:
         raise ValueError(
             f"len(cell_type_names)={len(cell_type_names)} != n_ct={n_ct}"
@@ -153,7 +195,7 @@ def fit_interaction_term_de(
             f"len(gene_names)={len(gene_names)} != n_gene={n_gene}"
         )
 
-    rows: list[dict[str, object]] = []
+    rows: list[_RowDict] = []
     for ct_idx, ct_name in enumerate(cell_type_names):
         for g_idx, gene_name in enumerate(gene_names):
             gene_vec = pseudobulk_arr[:, ct_idx, g_idx]
@@ -163,7 +205,7 @@ def fit_interaction_term_de(
                 & np.isfinite(gene_vec)
             )
             n_used = int(valid.sum())
-            row: dict[str, object] = {
+            row: _RowDict = {
                 "cell_type": ct_name,
                 "gene": gene_name,
                 "beta_interaction": float("nan"),
@@ -171,9 +213,13 @@ def fit_interaction_term_de(
                 "t_stat": float("nan"),
                 "p": float("nan"),
                 "n_used": n_used,
+                "effect_size": float("nan"),
+                "effect_sign": float("nan"),
             }
-            if n_used < 4:
-                # OLS with 4 parameters needs >= 4 observations to fit.
+            # OLS has 4 parameters; df_residual = n - 4. Need n >= 5 so that
+            # df_residual >= 1, otherwise the t-distribution and HC3 SE are
+            # undefined.
+            if n_used < 5:
                 rows.append(row)
                 continue
             cogn_i = cogn_arr[valid]
@@ -183,7 +229,7 @@ def fit_interaction_term_de(
             X = np.column_stack([np.ones(n_used), path_i, gene_i, interaction])
             try:
                 model = sm.OLS(cogn_i, X)
-                res = model.fit(cov_type=cov_type)
+                res = model.fit(cov_type="HC3")
                 beta = float(res.params[3])
                 se = float(res.bse[3])
                 t = float(res.tvalues[3])
@@ -192,10 +238,23 @@ def fit_interaction_term_de(
                 # Singular design (e.g., gene_i constant) — leave as NaN.
                 rows.append(row)
                 continue
+            # statsmodels can silently return 0.0 for params/bse on
+            # rank-deficient designs without raising. Detect via NaN p or t
+            # and overwrite all four fit columns with NaN to avoid shipping
+            # misleading 0.0 estimates.
+            if not np.isfinite(p) or not np.isfinite(t):
+                rows.append(row)
+                continue
             row["beta_interaction"] = beta
             row["se_interaction"] = se
             row["t_stat"] = t
             row["p"] = p
+            row["effect_size"] = abs(beta)
+            # np.sign returns 0 for exact 0; coerce to +1 to keep the sign
+            # column non-zero for the Tier-D consensus contract (downstream
+            # multiplies by sign and treats 0 as missing).
+            sign = float(np.sign(beta))
+            row["effect_sign"] = sign if sign != 0.0 else 1.0
             rows.append(row)
 
     df = pd.DataFrame(rows)
@@ -213,6 +272,8 @@ def fit_interaction_term_de(
         [
             "cell_type",
             "gene",
+            "effect_size",
+            "effect_sign",
             "beta_interaction",
             "se_interaction",
             "t_stat",
