@@ -1,14 +1,15 @@
-"""Bocancea-recontrast orchestrator.
+"""Recontrast existing per-subject attribution NPZs against new subject groups.
 
-Reads an existing per-subject attribution NPZ (e.g., canonical Captum IG,
-GradientSHAP, SmoothGrad, or one of the 5 attention methods), applies a
-Bocancea-stratified split (high-pathology stratum × top/bottom raw-cogn
-quartile within), and writes per-CT and per-(CT, gene) effect tables to an
-output directory.
+Reads a per-subject attribution NPZ (Captum IG, GradientSHAP, SmoothGrad,
+or one of the 5 attention methods), applies a pre-computed resilient /
+vulnerable subject split, and writes per-CT and per-(CT, gene) effect
+tables to an output directory.
 
-This is the Tier-B work from the resilience-rework gap analysis: re-aggregate
-EXISTING per-subject attribution artifacts under a clean Elman-defensible
-subject definition, with no model rerun. Hours of compute → minutes.
+The function takes pre-computed subject-id lists rather than splitter
+parameters so the same orchestrator works for any splitter (Bocancea
+stratification, coarsened-exact matching, raw quantile, etc.). The runner
+script computes ``(resilient, vulnerable)`` once per splitter and loops
+over NPZs.
 """
 from __future__ import annotations
 
@@ -17,27 +18,23 @@ from pathlib import Path
 from typing import Sequence
 
 import numpy as np
-import pandas as pd
 
 from src.analysis.differential import recontrast_attribution_with_subject_groups
-from src.analysis.subgroup_helpers import bocancea_stratified_split
 
 
 def recontrast_one_npz(
     *,
     npz_path: Path,
     attribution_key: str,
-    metadata_df: pd.DataFrame,
-    id_col: str,
-    gpath_col: str,
-    cogn_col: str,
+    resilient_ids: Sequence[str],
+    vulnerable_ids: Sequence[str],
     ct_names: Sequence[str],
     gene_names: Sequence[str] | None,
     out_dir: Path,
-    gpath_top_frac: float = 0.5,
-    cogn_quartile_frac: float = 0.25,
+    splitter_name: str = "unspecified",
+    splitter_params: dict | None = None,
 ) -> dict:
-    """Apply a Bocancea-stratified recontrast to a single attribution NPZ.
+    """Apply a pre-computed resilient/vulnerable split to a single attribution NPZ.
 
     Parameters
     ----------
@@ -46,22 +43,25 @@ def recontrast_one_npz(
         ``subject_ids`` key and the array under ``attribution_key``.
     attribution_key : str
         Name of the array key inside the NPZ (e.g., "attributions",
-        "attribution", "attnlrp").
-    metadata_df : pd.DataFrame
-        Cohort metadata with at least ``id_col``, ``gpath_col``, ``cogn_col``.
-    id_col, gpath_col, cogn_col : str
-        Metadata column names.
+        "attribution", "attnlrp", "gmar").
+    resilient_ids, vulnerable_ids : Sequence[str]
+        Pre-computed subject-id lists (any splitter: Bocancea, CEM, raw
+        quartile, etc.). Subjects not in the NPZ's subject_ids are dropped
+        with a count returned in ``split_subjects.json`` for audit.
     ct_names : Sequence[str]
         Cell-type names matching ``attribution.shape[1]``.
     gene_names : Sequence[str] | None
-        Gene names matching ``attribution.shape[2]``; pass ``None`` for 2D.
+        Gene names matching ``attribution.shape[2]``; pass ``None`` for 2D
+        attributions (CT-only methods like AttnLRP / GMAR / GAF).
     out_dir : Path
-        Output directory. Will be created. Files written:
+        Output directory. Files written:
         - ``ct_importance.csv``
         - ``dge_wilcoxon.csv`` (only for 3D attribution + non-None gene_names)
-        - ``split_subjects.json`` (resilient + vulnerable id lists)
-    gpath_top_frac, cogn_quartile_frac : float
-        Bocancea splitter parameters (see ``bocancea_stratified_split``).
+        - ``split_subjects.json`` (resilient + vulnerable id lists + provenance)
+    splitter_name : str
+        For provenance only — recorded in ``split_subjects.json``.
+    splitter_params : dict | None
+        For provenance only — recorded in ``split_subjects.json``.
 
     Returns
     -------
@@ -75,15 +75,7 @@ def recontrast_one_npz(
     subject_ids = [str(s) for s in npz["subject_ids"]]
     attribution = np.asarray(npz[attribution_key])
 
-    resilient_ids, vulnerable_ids = bocancea_stratified_split(
-        metadata_df,
-        id_col=id_col, gpath_col=gpath_col, cogn_col=cogn_col,
-        gpath_top_frac=gpath_top_frac,
-        cogn_quartile_frac=cogn_quartile_frac,
-    )
-    # Restrict to subjects present in the NPZ (the NPZ may only carry
-    # val-fold subjects across the 5-fold pool — usually all 516, but
-    # defensive)
+    # Restrict to subjects present in the NPZ (defensive)
     subj_set = set(subject_ids)
     resilient_in_npz = [s for s in resilient_ids if s in subj_set]
     vulnerable_in_npz = [s for s in vulnerable_ids if s in subj_set]
@@ -113,9 +105,8 @@ def recontrast_one_npz(
 
     split_path = out_dir / "split_subjects.json"
     split_path.write_text(json.dumps({
-        "splitter": "bocancea_stratified",
-        "gpath_top_frac": gpath_top_frac,
-        "cogn_quartile_frac": cogn_quartile_frac,
+        "splitter": splitter_name,
+        "splitter_params": splitter_params or {},
         "resilient_ids": resilient_in_npz,
         "vulnerable_ids": vulnerable_in_npz,
         "n_resilient": len(resilient_in_npz),

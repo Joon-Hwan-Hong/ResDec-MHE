@@ -180,9 +180,9 @@ def recontrast_attribution_with_subject_groups(
     resilient_idx = np.asarray([sid_to_idx[s] for s in resilient_ids], dtype=int)
     vulnerable_idx = np.asarray([sid_to_idx[s] for s in vulnerable_ids], dtype=int)
 
-    # binned_subgroup_ct_importance expects 2D (n_subj, n_ct). For gene-rankable
-    # 3D input, collapse the gene axis via mean-abs (matches the canonical CT
-    # importance convention used by EXP-016 / binned_subgroup orchestrator).
+    # binned_subgroup_ct_importance expects 2D (n_subj, n_ct). For 3D
+    # gene-rankable input, collapse the gene axis via mean-abs (the same
+    # collapse used by binned_subgroup_orchestrator).
     if attribution.ndim == 3:
         attribution_ct_only = np.abs(attribution).mean(axis=2)
     else:

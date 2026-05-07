@@ -105,13 +105,13 @@ def bocancea_stratified_split(
     ``cogn_quartile_frac`` by ``cogn_col`` as resilient and the bottom
     ``cogn_quartile_frac`` as vulnerable.
 
-    This avoids the residual-method critique of Elman et al. 2022 (PMID:
-    35879736) which showed that ``cogn − OLS(cogn ~ pathology)`` residuals
-    remain ~0.83 correlated with raw cognition (in our cohort r=0.881 for
-    gpath_only). Bocancea-style stratification does NOT pre-regress; it
-    restricts the contrast population so a subject's "vulnerability" is
-    interpretable as "low cognition relative to other subjects with the
-    same pathology load."
+    Avoids the residual-method critique of Elman et al. 2022
+    (*Alzheimers Res Ther* PMID:35879736), which showed that
+    ``cogn − OLS(cogn ~ pathology)`` residuals remain highly correlated
+    (r ≈ 0.83) with raw cognition. Stratification does not pre-regress;
+    it restricts the contrast population so a subject's "vulnerability"
+    is interpretable as "low cognition relative to subjects with the
+    same pathology burden."
 
     Parameters
     ----------
@@ -157,13 +157,13 @@ def cem_match_pairs(
     """Coarsened exact matching: pair treatment=1 subjects with treatment=0
     controls within identical coarsened-covariate strata.
 
-    Operationalization per Iacus, King, Porro 2012 *Polit Anal*. Coarsens
-    each covariate (via quantile binning for continuous, exact for
-    categorical), groups subjects into strata defined by joint coarsened
-    bins, and within each stratum returns one-to-one pairs (treated, control)
-    up to ``min(n_treated_in_stratum, n_controls_in_stratum)``. Treated
-    subjects in strata with no controls are DROPPED (no cross-stratum
-    pairing).
+    Coarsens each covariate (via quantile binning for continuous, exact for
+    categorical; per Iacus, King, Porro 2012 *Polit Anal*
+    DOI:10.1093/pan/mpr013), groups subjects into strata defined by joint
+    coarsened bins, and within each stratum returns one-to-one pairs
+    ``(treated, control)`` up to
+    ``min(n_treated_in_stratum, n_controls_in_stratum)``. Treated subjects
+    in strata with no controls are dropped (no cross-stratum pairing).
 
     Parameters
     ----------
@@ -199,10 +199,9 @@ def cem_match_pairs(
         if isinstance(spec, int):
             n_bins = spec
             # Prefer equal-frequency (quantile) bins; fall back to equal-width
-            # (linspace) if qcut collapses due to ties. Both deliver `n_bins`
-            # distinct strata for non-degenerate data; the linspace fallback
-            # ensures bimodal/tie-heavy data still partitions correctly
-            # (the canonical CEM expectation per Iacus et al. 2012).
+            # (linspace) when qcut would collapse bins because of ties.
+            # Both deliver n_bins distinct strata for non-degenerate data;
+            # the linspace fallback handles bimodal / tie-heavy distributions.
             try:
                 df[bin_col] = pd.qcut(
                     df[col], q=n_bins, labels=False, duplicates="raise",

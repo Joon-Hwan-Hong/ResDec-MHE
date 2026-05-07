@@ -20,9 +20,9 @@ from src.analysis.recontrast_orchestrator import recontrast_one_npz
 
 
 def test_recontrast_one_npz_writes_expected_files(tmp_path):
-    """Smoke: orchestrator reads a 3D NPZ, applies Bocancea split from a
-    metadata DataFrame, writes ct_importance.csv + dge_wilcoxon.csv to
-    out_dir.
+    """Smoke: orchestrator reads a 3D NPZ, applies a pre-computed
+    resilient/vulnerable split, writes ct_importance.csv + dge_wilcoxon.csv +
+    split_subjects.json to out_dir.
     """
     rng = np.random.default_rng(2026)
     n_subj, n_ct, n_gene = 30, 5, 4
@@ -33,23 +33,17 @@ def test_recontrast_one_npz_writes_expected_files(tmp_path):
     np.savez(npz_path, subject_ids=subject_ids,
              attributions=attribution, fold=np.zeros(n_subj, dtype=int))
 
-    metadata = pd.DataFrame({
-        "ROSMAP_IndividualID": subject_ids,
-        "gpath": rng.uniform(0, 1, n_subj),
-        "cogn_global": rng.uniform(-1, 1, n_subj),
-    })
-
     out_dir = tmp_path / "out"
     result = recontrast_one_npz(
         npz_path=npz_path,
         attribution_key="attributions",
-        metadata_df=metadata,
-        id_col="ROSMAP_IndividualID",
-        gpath_col="gpath",
-        cogn_col="cogn_global",
+        resilient_ids=[f"S{i:03d}" for i in range(15)],
+        vulnerable_ids=[f"S{i:03d}" for i in range(15, 30)],
         ct_names=[f"CT{i}" for i in range(n_ct)],
         gene_names=[f"G{j}" for j in range(n_gene)],
         out_dir=out_dir,
+        splitter_name="test_split",
+        splitter_params={"foo": "bar"},
     )
 
     assert (out_dir / "ct_importance.csv").is_file()
@@ -57,8 +51,8 @@ def test_recontrast_one_npz_writes_expected_files(tmp_path):
     assert (out_dir / "split_subjects.json").is_file()
     assert "n_resilient" in result
     assert "n_vulnerable" in result
-    assert result["n_resilient"] > 0
-    assert result["n_vulnerable"] > 0
+    assert result["n_resilient"] == 15
+    assert result["n_vulnerable"] == 15
 
 
 def test_recontrast_one_npz_2d_npz_skips_dge_wilcoxon(tmp_path):
@@ -73,23 +67,16 @@ def test_recontrast_one_npz_2d_npz_skips_dge_wilcoxon(tmp_path):
     np.savez(npz_path, subject_ids=subject_ids, attribution=attr,
              fold=np.zeros(n_subj, dtype=int))
 
-    metadata = pd.DataFrame({
-        "ROSMAP_IndividualID": subject_ids,
-        "gpath": rng.uniform(0, 1, n_subj),
-        "cogn_global": rng.uniform(-1, 1, n_subj),
-    })
-
     out_dir = tmp_path / "out"
     recontrast_one_npz(
         npz_path=npz_path,
         attribution_key="attribution",
-        metadata_df=metadata,
-        id_col="ROSMAP_IndividualID",
-        gpath_col="gpath",
-        cogn_col="cogn_global",
+        resilient_ids=[f"S{i:03d}" for i in range(15)],
+        vulnerable_ids=[f"S{i:03d}" for i in range(15, 30)],
         ct_names=[f"CT{i}" for i in range(n_ct)],
         gene_names=None,
         out_dir=out_dir,
+        splitter_name="test_split",
     )
     assert (out_dir / "ct_importance.csv").is_file()
     assert not (out_dir / "dge_wilcoxon.csv").exists()
