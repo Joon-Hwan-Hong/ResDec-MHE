@@ -86,4 +86,70 @@ def msex_label(x: object) -> str | None:
     return str(int(x))
 
 
-__all__ = ["quantile_labels", "apoe_e4_count_label", "msex_label"]
+def bocancea_stratified_split(
+    df: pd.DataFrame,
+    *,
+    id_col: str,
+    gpath_col: str,
+    cogn_col: str,
+    gpath_top_frac: float = 0.5,
+    cogn_quartile_frac: float = 0.25,
+) -> tuple[list[str], list[str]]:
+    """Bocancea-stratified resilient/vulnerable splitter.
+
+    Operationalization per Bocancea et al. 2021 *Neurology*
+    (DOI:10.1212/WNL.0000000000012499): resilience is meaningful only within
+    the subset of subjects who carry substantial AD pathology. The function
+    (1) restricts to the top ``gpath_top_frac`` by ``gpath_col`` (the
+    high-pathology stratum), then (2) within that stratum returns the top
+    ``cogn_quartile_frac`` by ``cogn_col`` as resilient and the bottom
+    ``cogn_quartile_frac`` as vulnerable.
+
+    This avoids the residual-method critique of Elman et al. 2022 (PMID:
+    35879736) which showed that ``cogn − OLS(cogn ~ pathology)`` residuals
+    remain ~0.83 correlated with raw cognition (in our cohort r=0.881 for
+    gpath_only). Bocancea-style stratification does NOT pre-regress; it
+    restricts the contrast population so a subject's "vulnerability" is
+    interpretable as "low cognition relative to other subjects with the
+    same pathology load."
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        Metadata frame with at least ``id_col``, ``gpath_col``, ``cogn_col``.
+    id_col : str
+        Column with the subject identifier (output values come from this).
+    gpath_col, cogn_col : str
+        Pathology and cognition column names.
+    gpath_top_frac : float, default 0.5
+        Top fraction by ``gpath_col`` defining the high-pathology stratum.
+    cogn_quartile_frac : float, default 0.25
+        Top/bottom fraction of ``cogn_col`` within the stratum.
+
+    Returns
+    -------
+    (resilient_ids, vulnerable_ids) : tuple[list[str], list[str]]
+        Subject IDs in each group, ordered by their appearance in ``df``
+        (lists, not sets, for reproducible downstream usage).
+
+    Notes
+    -----
+    Subjects with NaN in ``gpath_col`` or ``cogn_col`` are excluded from
+    BOTH groups (no implicit imputation).
+    """
+    finite = df.dropna(subset=[gpath_col, cogn_col])
+    gpath_thresh = finite[gpath_col].quantile(1.0 - gpath_top_frac)
+    high_path = finite[finite[gpath_col] >= gpath_thresh]
+    cogn_hi = high_path[cogn_col].quantile(1.0 - cogn_quartile_frac)
+    cogn_lo = high_path[cogn_col].quantile(cogn_quartile_frac)
+    resilient = high_path.loc[high_path[cogn_col] >= cogn_hi, id_col].tolist()
+    vulnerable = high_path.loc[high_path[cogn_col] <= cogn_lo, id_col].tolist()
+    return resilient, vulnerable
+
+
+__all__ = [
+    "quantile_labels",
+    "apoe_e4_count_label",
+    "msex_label",
+    "bocancea_stratified_split",
+]

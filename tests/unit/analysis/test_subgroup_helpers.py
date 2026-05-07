@@ -14,9 +14,80 @@ import pandas as pd
 
 from src.analysis.subgroup_helpers import (
     apoe_e4_count_label,
+    bocancea_stratified_split,
     msex_label,
     quantile_labels,
 )
+
+
+def test_bocancea_stratified_split_excludes_low_pathology_stratum():
+    """Bocancea-style resilience operationalization (per Bocancea et al. 2021
+    *Neurology*) restricts the resilient/vulnerable contrast to the subset of
+    subjects who actually have meaningful AD pathology — high-pathology
+    stratum (top fraction by gpath). Subjects in the low-pathology stratum
+    should be excluded entirely from BOTH resilient and vulnerable groups.
+
+    Construction: 100 subjects with gpath uniformly increasing from 0 to 1.
+    With gpath_top_frac=0.5, only subjects with gpath ≥ median should be
+    eligible for either group.
+    """
+    rng = np.random.default_rng(42)
+    df = pd.DataFrame({
+        "subject_id": [f"S{i:03d}" for i in range(100)],
+        "gpath": np.linspace(0, 1, 100),
+        "cogn": rng.uniform(-1, 1, 100),
+    })
+    resilient, vulnerable = bocancea_stratified_split(
+        df, id_col="subject_id", gpath_col="gpath", cogn_col="cogn",
+        gpath_top_frac=0.5, cogn_quartile_frac=0.25,
+    )
+    chosen = set(resilient) | set(vulnerable)
+    chosen_gpath = df[df["subject_id"].isin(chosen)]["gpath"]
+    median_gpath = float(df["gpath"].median())
+    assert chosen_gpath.min() >= median_gpath, (
+        f"Bocancea splitter selected subjects below the gpath median "
+        f"(min selected gpath {chosen_gpath.min()} < median {median_gpath})"
+    )
+
+
+def test_bocancea_stratified_split_resilient_have_higher_cogn_than_vulnerable():
+    """Within the high-pathology stratum, the 'resilient' group is the top
+    cogn quartile and 'vulnerable' is the bottom. Mean cogn of resilient
+    must exceed mean cogn of vulnerable.
+    """
+    rng = np.random.default_rng(7)
+    df = pd.DataFrame({
+        "subject_id": [f"S{i:03d}" for i in range(200)],
+        "gpath": rng.uniform(0, 1, 200),
+        "cogn": rng.uniform(-2, 2, 200),
+    })
+    resilient, vulnerable = bocancea_stratified_split(
+        df, id_col="subject_id", gpath_col="gpath", cogn_col="cogn",
+        gpath_top_frac=0.5, cogn_quartile_frac=0.25,
+    )
+    res_mean = df[df["subject_id"].isin(resilient)]["cogn"].mean()
+    vul_mean = df[df["subject_id"].isin(vulnerable)]["cogn"].mean()
+    assert res_mean > vul_mean, (
+        f"Resilient cogn mean ({res_mean:.3f}) should exceed "
+        f"vulnerable cogn mean ({vul_mean:.3f})"
+    )
+
+
+def test_bocancea_stratified_split_drops_nan_rows():
+    """NaN gpath or cogn must drop the subject from BOTH groups (no implicit
+    zero-fill or median-impute)."""
+    df = pd.DataFrame({
+        "subject_id": [f"S{i:03d}" for i in range(20)],
+        "gpath": [0.9, 0.8, 0.7, np.nan] + [0.5] * 16,
+        "cogn": [1.0, 0.5, np.nan, 0.0] + [-0.5] * 16,
+    })
+    resilient, vulnerable = bocancea_stratified_split(
+        df, id_col="subject_id", gpath_col="gpath", cogn_col="cogn",
+        gpath_top_frac=0.5, cogn_quartile_frac=0.25,
+    )
+    chosen = set(resilient) | set(vulnerable)
+    assert "S002" not in chosen, "subject with NaN cogn should be excluded"
+    assert "S003" not in chosen, "subject with NaN gpath should be excluded"
 
 def test_quantile_labels_basic():
     """8 equally-spaced points should map to Q1 Q1 Q2 Q2 Q3 Q3 Q4 Q4."""
