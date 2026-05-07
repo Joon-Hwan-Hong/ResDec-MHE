@@ -77,8 +77,18 @@ def test_fit_interaction_drops_nan_subjects():
 
 
 def test_storey_q_clamped_to_1_over_n():
-    """When all p < lambda (no nulls), pi_0 should clamp to 1/n, not 0."""
+    """When all p < lambda (pi_0 = 1/n floor active), q values are positive
+    and monotone non-decreasing in rank — but may fall below p (Storey 2002,
+    unlike BH-adjusted p)."""
     p = np.linspace(0.001, 0.4, 100)  # all below lambda=0.5
     q = _storey_q_value(p, lambda_=0.5)
+    # All q values strictly positive (1/n clamp prevents zero).
     assert q.min() > 0
-    assert (q >= p).all()  # q >= p in standard FDR
+    # Bounded above by 1.
+    assert (q <= 1.0).all()
+    # Storey monotonicity: q is non-decreasing when sorted by p ascending.
+    sort_idx = np.argsort(p)
+    q_sorted = q[sort_idx]
+    assert np.all(np.diff(q_sorted) >= -1e-12), (
+        "Storey q must be monotone non-decreasing in p-rank"
+    )

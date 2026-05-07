@@ -26,7 +26,9 @@ def _storey_q_value(p: NDArray, lambda_: float = 0.5) -> NDArray:
     ``pi_0_hat = (p > lambda_).sum() / (n * (1 - lambda_))``, then clamped
     to ``[1/n, 1.0]``. The 1/n lower clamp prevents a degenerate q=0 when
     all p-values fall below ``lambda_`` (so the raw estimate would be 0).
-    Storey q-values are then the BH adjustment scaled by pi_0.
+    Storey q-values are the BH adjustment scaled by pi_0; unlike the
+    BH-adjusted-p convention, Storey q can fall below the underlying p
+    when pi_0 is small (this is a feature of Storey 2002, not a bug).
 
     NaN inputs propagate as NaN in the output.
     """
@@ -50,10 +52,6 @@ def _storey_q_value(p: NDArray, lambda_: float = 0.5) -> NDArray:
     # Monotonic non-increasing q from largest p to smallest.
     q_sorted = np.minimum.accumulate(raw_q[::-1])[::-1]
     q_sorted = np.minimum(q_sorted, 1.0)
-    # Adjusted-p convention: q_(i) >= p_(i). When pi_0 is clamped near
-    # 1/n the raw Storey scale can drive q below the underlying p; the
-    # max enforces the standard FDR-adjusted-p invariant.
-    q_sorted = np.maximum(q_sorted, ranked)
 
     q_finite = np.empty(n, dtype=np.float64)
     q_finite[order] = q_sorted
