@@ -1,14 +1,12 @@
-"""Verify all NPZs needed by the resilience operationalization rework exist
+"""Verify all NPZs needed by the resilience operationalization analysis exist
 with correct shape, required keys, and (for CCC) matching edge_type_order
 across canonical / variant model targets.
 
-Replaces a brittle bash for-loop with a Python verifier that uses mmap_mode='r'
-for header-only checks (no full data load). Exits 1 on any failure with a
-specific error message; exits 0 when all NPZs pass.
+Uses np.load with mmap_mode='r' for header-only checks (no full data load).
+Exits 1 on any failure with a specific error message; exits 0 when all NPZs pass.
 """
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
 import numpy as np
@@ -16,9 +14,13 @@ import numpy as np
 _ROOT = Path(__file__).resolve().parents[3]
 
 
+# 9 unique NPZ files. The multi_axis attention_attribution NPZ packs 5 method
+# arrays (attnlrp, gmar, gaf_af, gaf_gf, gaf_agf) into a single physical file,
+# so the count of ``EXPECTED_NPZS`` entries (9) is smaller than the count of
+# downstream NPZ_TARGETS (13) declared by run_multi_splitter_recontrast.py.
 # (path_relative_to_root, expected_shape_or_None, required_keys, primary_key, description)
 EXPECTED_NPZS: list[tuple[str, tuple[int, ...] | None, list[str], str, str]] = [
-    # Canonical NPZs new to the rework
+    # Canonical model
     ("outputs/canonical/interpretability/pathology_attention_per_subject.npz",
      (516, 4, 31), ["attention", "subject_ids", "fold"], "attention",
      "canonical pathology attention"),
@@ -115,7 +117,7 @@ def main() -> int:
     if failures:
         for f in failures:
             print(f)
-        print(f"\n{len(failures)} failures — resolve before running Task 1+")
+        print(f"\n{len(failures)} failures — resolve before running downstream analyses")
         return 1
     print(f"Preflight OK: all {len(EXPECTED_NPZS)} NPZs verified + CCC edge_type_order consistent")
     return 0

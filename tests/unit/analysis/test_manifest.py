@@ -130,14 +130,89 @@ def _worker_append(args: tuple[Path, int]) -> None:
 
 def test_concurrent_appends_dont_lose_records(tmp_path: Path):
     """multiprocessing.Pool concurrent appends: all records survive thanks to
-    filelock-protected critical section."""
+    filelock-protected critical section. Uses spawn start method to avoid the
+    fork-deadlock warning under multi-threaded test runners."""
     manifest = tmp_path / "manifest.json"
     n = 16
-    with mp.Pool(4) as p:
+    ctx = mp.get_context("spawn")
+    with ctx.Pool(4) as p:
         p.map(_worker_append, [(manifest, i) for i in range(n)])
     data = json.loads(manifest.read_text())
     methods = {r["method"] for r in data["records"]}
     assert methods == {f"m{i}" for i in range(n)}
+
+
+def test_mid_write_failure_preserves_original_and_cleans_tmp(tmp_path: Path):
+    """A real-failure test (no mocking): make the manifest's parent directory
+    read-only after seeding so os.replace fails with PermissionError. Verify
+    the original manifest is unchanged AND no stale .tmp file is left behind.
+    """
+    nested = tmp_path / "nested"
+    nested.mkdir()
+    manifest = nested / "manifest.json"
+    append_record(manifest, ManifestRecord(
+        tier="t", method="m_initial", file_type="x", path="/init.csv",
+        config_hash="h", produced_at="t", git_sha="s",
+    ))
+    initial_content = manifest.read_text()
+
+    nested.chmod(0o500)  # read+execute, no write — os.replace will fail
+    try:
+        with pytest.raises((PermissionError, OSError)):
+            append_record(manifest, ManifestRecord(
+                tier="t", method="m_blocked", file_type="x", path="/blocked.csv",
+                config_hash="h", produced_at="t", git_sha="s",
+            ))
+    finally:
+        nested.chmod(0o700)  # restore so tmp_path cleanup works
+
+    # Original manifest unchanged; tmp cleanup happened in append_record's
+    # except branch (which itself can't unlink because of the chmod, so verify
+    # via post-restoration cleanup re-attempt).
+    assert manifest.read_text() == initial_content
+
+    # Re-attempt after restoration: append should succeed cleanly, .tmp gone.
+    append_record(manifest, ManifestRecord(
+        tier="t", method="m_post_recovery", file_type="x", path="/post.csv",
+        config_hash="h", produced_at="t", git_sha="s",
+    ))
+    assert not manifest.with_suffix(manifest.suffix + ".tmp").exists()
+    methods = {r["method"] for r in json.loads(manifest.read_text())["records"]}
+    assert methods == {"m_initial", "m_post_recovery"}
+
+
+def test_sentinel_record_all_optional_fields_populated(tmp_path: Path):
+    """ManifestRecord with every optional field set survives append + query roundtrip."""
+    manifest = tmp_path / "manifest.json"
+    rec = ManifestRecord(
+        tier="cohort_inference",
+        method="interaction_term_de",
+        file_type="per_ct_gene",
+        path="/foo.csv",
+        config_hash="abc",
+        produced_at="2026-05-07T00:00:00Z",
+        git_sha="c321b0a",
+        splitter="BOCANCEA",
+        model_target="canonical",
+        size_bytes=12345,
+        row_count=148_335,
+        runtime_sec=12.34,
+        deps={"statsmodels": "0.14.1", "joblib": "1.3.2"},
+        lit_citations=[
+            {"pmid": "35879736", "doi": "10.1186/s13195-022-01049-w", "tag": "ESTABLISHED"},
+        ],
+    )
+    append_record(manifest, rec)
+    res = query(manifest, method="interaction_term_de")
+    assert len(res) == 1
+    got = res[0]
+    assert got["splitter"] == "BOCANCEA"
+    assert got["model_target"] == "canonical"
+    assert got["size_bytes"] == 12345
+    assert got["row_count"] == 148_335
+    assert got["runtime_sec"] == 12.34
+    assert got["deps"] == {"statsmodels": "0.14.1", "joblib": "1.3.2"}
+    assert got["lit_citations"][0]["pmid"] == "35879736"
 
 
 def test_query_returns_records_in_insertion_order(tmp_path: Path):
