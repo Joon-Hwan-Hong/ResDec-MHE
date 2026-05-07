@@ -111,6 +111,102 @@ def quartile_subgroup_indices(
     }
 
 
+def recontrast_attribution_with_subject_groups(
+    attribution: np.ndarray,
+    *,
+    subject_ids: Sequence[str],
+    resilient_ids: Sequence[str],
+    vulnerable_ids: Sequence[str],
+    ct_names: Sequence[str],
+    gene_names: Sequence[str] | None,
+) -> dict:
+    """Re-contrast a per-subject attribution array against a NEW resilient /
+    vulnerable subject grouping (e.g., Bocancea-stratified, CEM-matched, or
+    any other splitter that returns subject-id lists).
+
+    Glue layer over the existing :func:`binned_subgroup_ct_importance` and
+    :func:`binned_subgroup_dge_wilcoxon` helpers. Maps subject IDs to
+    array-axis indices, validates that every passed ID exists in
+    ``subject_ids``, and returns the resulting CT-level (and optionally
+    per-(CT, gene)) effect tables.
+
+    Parameters
+    ----------
+    attribution : np.ndarray
+        Either 2D ``(n_subj, n_ct)`` for CT-only attribution methods (the 5
+        attention methods AttnLRP/GMAR/GAF AF/GF/AGF) or 3D
+        ``(n_subj, n_ct, n_gene)`` for gene-rankable methods (Captum IG,
+        GradientSHAP, SmoothGrad).
+    subject_ids : Sequence[str]
+        Subject IDs in the order they appear along ``attribution``'s first
+        axis. Length must equal ``attribution.shape[0]``.
+    resilient_ids, vulnerable_ids : Sequence[str]
+        Subject IDs in the resilient and vulnerable groups (as produced by
+        e.g. :func:`subgroup_helpers.bocancea_stratified_split`).
+    ct_names : Sequence[str]
+        Cell-type names matching ``attribution.shape[1]``.
+    gene_names : Sequence[str] | None
+        Gene names matching ``attribution.shape[2]``. Pass ``None`` for 2D
+        attribution arrays; the per-(CT, gene) DGE table is then skipped.
+
+    Returns
+    -------
+    dict with keys:
+        - ``"ct_importance"``: DataFrame from
+          :func:`binned_subgroup_ct_importance`
+        - ``"dge_wilcoxon"``: DataFrame from
+          :func:`binned_subgroup_dge_wilcoxon` (only present when
+          ``attribution.ndim == 3`` and ``gene_names`` is not None)
+
+    Raises
+    ------
+    KeyError
+        If any id in ``resilient_ids`` or ``vulnerable_ids`` is missing
+        from ``subject_ids`` (caller bug; surfaces silently-mismatched IDs
+        instead of dropping them quietly).
+    ValueError
+        For shape mismatches (n_ct vs ct_names, etc.).
+    """
+    sid_to_idx = {sid: i for i, sid in enumerate(subject_ids)}
+    missing_res = [s for s in resilient_ids if s not in sid_to_idx]
+    missing_vul = [s for s in vulnerable_ids if s not in sid_to_idx]
+    missing = missing_res + missing_vul
+    if missing:
+        raise KeyError(
+            f"{len(missing)} subject id(s) not in attribution NPZ subject_ids: "
+            f"{missing[:5]}{'...' if len(missing) > 5 else ''}"
+        )
+
+    resilient_idx = np.asarray([sid_to_idx[s] for s in resilient_ids], dtype=int)
+    vulnerable_idx = np.asarray([sid_to_idx[s] for s in vulnerable_ids], dtype=int)
+
+    # binned_subgroup_ct_importance expects 2D (n_subj, n_ct). For gene-rankable
+    # 3D input, collapse the gene axis via mean-abs (matches the canonical CT
+    # importance convention used by EXP-016 / binned_subgroup orchestrator).
+    if attribution.ndim == 3:
+        attribution_ct_only = np.abs(attribution).mean(axis=2)
+    else:
+        attribution_ct_only = attribution
+
+    out: dict = {
+        "ct_importance": binned_subgroup_ct_importance(
+            attribution_ct_only, resilient_idx=resilient_idx,
+            vulnerable_idx=vulnerable_idx, ct_names=ct_names,
+        ),
+    }
+    if attribution.ndim == 3:
+        if gene_names is None:
+            raise ValueError(
+                "3D attribution requires gene_names; got None"
+            )
+        out["dge_wilcoxon"] = binned_subgroup_dge_wilcoxon(
+            attribution, resilient_idx=resilient_idx,
+            vulnerable_idx=vulnerable_idx, ct_names=ct_names,
+            gene_names=gene_names,
+        )
+    return out
+
+
 def binned_subgroup_ct_importance(
     attribution: np.ndarray,
     *,
