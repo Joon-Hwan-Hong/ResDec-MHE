@@ -259,6 +259,32 @@ def test_recontrast_writes_dge_deseq2_when_requested(tmp_path):
     assert len(df) == n_ct * n_gene  # one row per (CT, gene)
 
 
+def test_recontrast_writes_wasserstein_when_requested(tmp_path):
+    """include_methods=('wasserstein',) writes a per-(CT, gene) W-1 distance CSV
+    with columns: cell_type, gene, wasserstein_1, n_resilient, n_vulnerable."""
+    rng = np.random.default_rng(0)
+    n_subj, n_ct, n_gene = 20, 3, 8
+    subject_ids = np.array([f"S{i:02d}" for i in range(n_subj)], dtype=object)
+    npz_path = tmp_path / "test.npz"
+    np.savez(npz_path, subject_ids=subject_ids,
+             attributions=rng.standard_normal((n_subj, n_ct, n_gene)).astype(np.float32))
+    out_dir = tmp_path / "out"
+    recontrast_one_npz(
+        npz_path=npz_path, attribution_key="attributions",
+        resilient_ids=[f"S{i:02d}" for i in range(10)],
+        vulnerable_ids=[f"S{i:02d}" for i in range(10, 20)],
+        ct_names=[f"CT{i}" for i in range(n_ct)],
+        gene_names=[f"G{j}" for j in range(n_gene)],
+        out_dir=out_dir, splitter_name="test",
+        include_methods=("wasserstein",),
+    )
+    assert (out_dir / "wasserstein.csv").is_file()
+    df = pd.read_csv(out_dir / "wasserstein.csv")
+    for col in ("cell_type", "gene", "wasserstein_1", "n_resilient", "n_vulnerable"):
+        assert col in df.columns
+    assert (df["wasserstein_1"] >= 0).all()
+
+
 def test_sae_dispatcher_is_picklable_for_process_pool():
     """C4 fix: _SAEDispatcher (callable class capturing canonical_order) must
     survive a pickle round-trip so it can be sent to ProcessPoolExecutor."""

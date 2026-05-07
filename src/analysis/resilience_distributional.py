@@ -36,7 +36,8 @@ def wasserstein_per_celltype(
     is_resilient: np.ndarray,
     cell_type_names: Sequence[str] | None = None,
     gene_names: Sequence[str] | None = None,
-) -> dict:
+    return_full: bool = False,
+) -> dict | "pd.DataFrame":
     """Per-cell-type per-gene Wasserstein-1 distance, resilient vs vulnerable.
 
     Parameters
@@ -50,12 +51,15 @@ def wasserstein_per_celltype(
         Optional names; default ``CT_<i>``.
     gene_names
         Optional names; default ``gene_<j>``.
-
-    Returns
-    -------
-    dict
-        Per cell type: mean per-gene W-1 + top 10 by W-1.
+    return_full
+        When True, returns a flat ``pd.DataFrame`` of all per-(CT, gene) W-1
+        distances (columns: cell_type, gene, wasserstein_1, n_resilient,
+        n_vulnerable). When False (default), returns the legacy nested dict
+        with per-CT mean + top-10 — preserved for callers that depend on the
+        existing schema.
     """
+    import pandas as pd
+
     n_subj, n_ct, n_gene = expression_per_subject.shape
     is_res = np.asarray(is_resilient, dtype=bool)
     if cell_type_names is None:
@@ -64,6 +68,7 @@ def wasserstein_per_celltype(
         gene_names = [f"gene_{j}" for j in range(n_gene)]
 
     per_ct = []
+    full_rows: list[dict] = [] if return_full else None
     for ct in range(n_ct):
         ct_data = expression_per_subject[:, ct, :]
         per_gene_w = np.full(n_gene, np.nan, dtype=np.float64)
@@ -75,6 +80,14 @@ def wasserstein_per_celltype(
             if res.size < 2 or vul.size < 2:
                 continue
             per_gene_w[g] = wasserstein_distance(res, vul)
+            if return_full:
+                full_rows.append({
+                    "cell_type": str(cell_type_names[ct]),
+                    "gene": str(gene_names[g]),
+                    "wasserstein_1": float(per_gene_w[g]),
+                    "n_resilient": int(res.size),
+                    "n_vulnerable": int(vul.size),
+                })
         finite = per_gene_w[np.isfinite(per_gene_w)]
         mean_w = float(finite.mean()) if finite.size else float("nan")
         order = np.argsort(per_gene_w)[::-1]
@@ -88,6 +101,10 @@ def wasserstein_per_celltype(
             "wasserstein_per_gene_top10": top10,
         })
 
+    if return_full:
+        return pd.DataFrame(full_rows).sort_values(
+            ["cell_type", "wasserstein_1"], ascending=[True, False],
+        ).reset_index(drop=True)
     return {
         "n_resilient": int(is_res.sum()),
         "n_vulnerable": int((~is_res).sum()),

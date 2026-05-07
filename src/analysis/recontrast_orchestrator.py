@@ -31,6 +31,7 @@ from src.analysis.differential import (
     binned_subgroup_dge_deseq2,
     recontrast_attribution_with_subject_groups,
 )
+from src.analysis.resilience_distributional import wasserstein_per_celltype
 
 
 def _attribution_to_deseq2_counts(attribution: np.ndarray) -> np.ndarray:
@@ -247,6 +248,26 @@ def recontrast_one_npz(
             result_tables["dge_wilcoxon"].to_csv(dge_path, index=False)
             out_paths["dge_wilcoxon"] = str(dge_path)
             n_sig_pairs = int((result_tables["dge_wilcoxon"]["padj_bh"] < 0.05).sum())
+        if "wasserstein" in include_methods and attribution_for_call.ndim == 3 and sub_gene_names is not None:
+            # W-1 on signed attribution interprets as "attribution distribution shift"
+            # rather than "expression distribution shift" — the helper is designed
+            # for pseudobulk expression but the math (per-(CT, gene) distance between
+            # resilient and vulnerable subject samples) is well-defined for any
+            # continuous-valued (n_subj, n_ct, n_gene) tensor.
+            is_res_bool = np.array(
+                [s in set(resilient_in_attr) for s in attribution_ids],
+                dtype=bool,
+            )
+            wass_df = wasserstein_per_celltype(
+                attribution_for_call,
+                is_resilient=is_res_bool,
+                cell_type_names=ct_names,
+                gene_names=sub_gene_names,
+                return_full=True,
+            )
+            wass_path = sub_dir / "wasserstein.csv"
+            wass_df.to_csv(wass_path, index=False)
+            out_paths["wasserstein"] = str(wass_path)
         if "dge_deseq2" in include_methods and attribution_for_call.ndim == 3 and sub_gene_names is not None:
             # Rescale attribution to integer counts for DESeq2 (per plan default).
             counts = _attribution_to_deseq2_counts(attribution_for_call)
