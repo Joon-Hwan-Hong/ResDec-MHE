@@ -230,6 +230,35 @@ def test_recontrast_multi_output_mixed_ndim_sub_arrays(tmp_path):
     assert not (out_dir / "three_d_non_gene" / "dge_wilcoxon.csv").exists()
 
 
+def test_recontrast_writes_dge_deseq2_when_requested(tmp_path):
+    """include_methods=('ct_importance', 'dge_deseq2') triggers DESeq2 path on
+    rescaled |attribution| → unit-max → x10000 → round-to-int counts."""
+    rng = np.random.default_rng(0)
+    n_subj, n_ct, n_gene = 24, 3, 30
+    subject_ids = np.array([f"S{i:02d}" for i in range(n_subj)], dtype=object)
+    npz_path = tmp_path / "test.npz"
+    np.savez(npz_path, subject_ids=subject_ids,
+             attributions=rng.standard_normal((n_subj, n_ct, n_gene)).astype(np.float32))
+    out_dir = tmp_path / "out"
+    recontrast_one_npz(
+        npz_path=npz_path, attribution_key="attributions",
+        resilient_ids=[f"S{i:02d}" for i in range(12)],
+        vulnerable_ids=[f"S{i:02d}" for i in range(12, 24)],
+        ct_names=[f"CT{i}" for i in range(n_ct)],
+        gene_names=[f"G{j}" for j in range(n_gene)],
+        out_dir=out_dir, splitter_name="test",
+        include_methods=("ct_importance", "dge_deseq2"),
+    )
+    assert (out_dir / "ct_importance.csv").is_file()
+    assert (out_dir / "dge_deseq2.csv").is_file()
+    df = pd.read_csv(out_dir / "dge_deseq2.csv")
+    # pydeseq2 output schema (via src.analysis.de_resilience.deseq2_de):
+    # gene, log2_fold_change, lfc_ci_lo, lfc_ci_hi, p_value, padj_fdr, ...
+    for col in ("gene", "cell_type", "log2_fold_change", "p_value", "padj_fdr"):
+        assert col in df.columns, f"missing expected column {col!r}"
+    assert len(df) == n_ct * n_gene  # one row per (CT, gene)
+
+
 def test_sae_dispatcher_is_picklable_for_process_pool():
     """C4 fix: _SAEDispatcher (callable class capturing canonical_order) must
     survive a pickle round-trip so it can be sent to ProcessPoolExecutor."""

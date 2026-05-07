@@ -27,7 +27,44 @@ from typing import Any, Sequence
 
 import numpy as np
 
-from src.analysis.differential import recontrast_attribution_with_subject_groups
+from src.analysis.differential import (
+    binned_subgroup_dge_deseq2,
+    recontrast_attribution_with_subject_groups,
+)
+
+
+def _attribution_to_deseq2_counts(attribution: np.ndarray) -> np.ndarray:
+    """Rescale signed-float attribution to non-negative integer counts for DESeq2.
+
+    Spec (per the rework plan default): |attribution| → per-subject unit-max
+    normalize → multiply by 10_000 → round to int. Treats attribution magnitude
+    as proxy for "expression intensity"; preserves CT-and-gene rank-order within
+    subject. The unit-max normalization is per-subject to remove subject-level
+    scale differences (analogous to size-factor normalization in DE pipelines)
+    before the integer rescale.
+
+    The 10_000 multiplier is large enough that the integer round-off error is
+    negligible; small enough that DESeq2's mean-variance estimation isn't
+    swamped by extreme counts.
+
+    Alternative methods (NOT used by default): limma+voom on log(|x|+1),
+    rank-transform, or skipping DESeq2 entirely for attribution data.
+    """
+    if attribution.ndim != 3:
+        raise ValueError(
+            f"expected 3D attribution (n_subj, n_ct, n_gene); got ndim={attribution.ndim}"
+        )
+    abs_attr = np.abs(attribution).astype(np.float64)
+    # Per-subject unit-max: divide each subject's slice by its global max.
+    # If a subject's slice is all-zero, leave as zero (no rescale; row of zeros).
+    n_subj = abs_attr.shape[0]
+    rescaled = np.zeros_like(abs_attr)
+    for i in range(n_subj):
+        slice_max = abs_attr[i].max()
+        if slice_max > 0:
+            rescaled[i] = abs_attr[i] / slice_max
+    counts = np.rint(rescaled * 10_000).astype(np.int64)
+    return counts
 
 
 def _write_provenance_json(
@@ -73,6 +110,7 @@ def recontrast_one_npz(
     deps: dict[str, str] | None = None,
     lit_citations: list[dict[str, str]] | None = None,
     runtime_sec: float | None = None,
+    include_methods: tuple[str, ...] = ("ct_importance", "dge_wilcoxon"),
 ) -> dict:
     """Apply a pre-computed resilient/vulnerable split to a single attribution NPZ.
 
@@ -195,17 +233,42 @@ def recontrast_one_npz(
             gene_names=sub_gene_names,
         )
 
-        ct_path = sub_dir / "ct_importance.csv"
-        result_tables["ct_importance"].to_csv(ct_path, index=False)
-        n_sig_ct = int((result_tables["ct_importance"]["padj_bh"] < 0.05).sum())
-
-        out_paths: dict[str, str] = {"ct_importance": str(ct_path)}
+        out_paths: dict[str, str] = {}
+        n_sig_ct: int | None = None
         n_sig_pairs: int | None = None
-        if "dge_wilcoxon" in result_tables:
+
+        if "ct_importance" in include_methods:
+            ct_path = sub_dir / "ct_importance.csv"
+            result_tables["ct_importance"].to_csv(ct_path, index=False)
+            n_sig_ct = int((result_tables["ct_importance"]["padj_bh"] < 0.05).sum())
+            out_paths["ct_importance"] = str(ct_path)
+        if "dge_wilcoxon" in include_methods and "dge_wilcoxon" in result_tables:
             dge_path = sub_dir / "dge_wilcoxon.csv"
             result_tables["dge_wilcoxon"].to_csv(dge_path, index=False)
             out_paths["dge_wilcoxon"] = str(dge_path)
             n_sig_pairs = int((result_tables["dge_wilcoxon"]["padj_bh"] < 0.05).sum())
+        if "dge_deseq2" in include_methods and attribution_for_call.ndim == 3 and sub_gene_names is not None:
+            # Rescale attribution to integer counts for DESeq2 (per plan default).
+            counts = _attribution_to_deseq2_counts(attribution_for_call)
+            n_subj_total = len(attribution_ids)
+            res_idx = np.array(
+                [i for i, s in enumerate(attribution_ids) if s in set(resilient_in_attr)],
+                dtype=int,
+            )
+            vul_idx = np.array(
+                [i for i, s in enumerate(attribution_ids) if s in set(vulnerable_in_attr)],
+                dtype=int,
+            )
+            deseq2_df = binned_subgroup_dge_deseq2(
+                counts,
+                resilient_idx=res_idx,
+                vulnerable_idx=vul_idx,
+                ct_names=ct_names,
+                gene_names=sub_gene_names,
+            )
+            deseq2_path = sub_dir / "dge_deseq2.csv"
+            deseq2_df.to_csv(deseq2_path, index=False)
+            out_paths["dge_deseq2"] = str(deseq2_path)
 
         prov_path = _write_provenance_json(
             sub_dir,
