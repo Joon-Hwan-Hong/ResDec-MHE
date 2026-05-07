@@ -1,0 +1,358 @@
+"""Per-(CT, gene) quantile-regression test of interaction strengthening at the
+resilient frontier.
+
+Per (CT, gene), fits two quantile regressions via
+``statsmodels.regression.quantile_regression.QuantReg``:
+
+    cogn = alpha_tau + beta_tau * gpath + gamma_tau * gene
+           + delta_tau * (gpath * gene)
+
+at tau = 0.9 (resilient frontier) and tau = 0.5 (median). Reports
+``Delta_delta = delta_0.9 - delta_0.5``, the "interaction-strengthening at the
+resilient frontier" estimand. ``p_diff`` is computed by subject-level bootstrap
+resampling: for each iteration, resample subjects with replacement, refit
+BOTH QuantReg models, and recompute Delta_delta. The two-sided empirical p is
+``2 * min(P(Delta_boot < 0), P(Delta_boot > 0))`` with the standard add-one
+floor used in permutation/bootstrap testing.
+
+Multiple-testing adjustments: Storey 2002 q-values across all (CT, gene) p,
+and per-CT BH-FDR within each CT's gene-level p.
+"""
+from __future__ import annotations
+
+from typing import TypedDict
+
+import numpy as np
+import pandas as pd
+from joblib import Parallel, delayed
+from numpy.typing import NDArray
+from statsmodels.regression.quantile_regression import QuantReg
+
+from src.analysis.cohort_inference.fdr import bh_fdr, storey_q_value
+
+__all__ = ["fit_quantile_regression"]
+
+
+class _RowDict(TypedDict):
+    cell_type: str
+    gene: str
+    beta_tau09: float
+    beta_tau05: float
+    delta_beta: float
+    delta_beta_ci_lo_95: float
+    delta_beta_ci_hi_95: float
+    p_diff: float
+    effect_size: float
+    effect_sign: float
+    p: float
+    n_used: int
+
+
+def _design_matrix(path: NDArray, gene: NDArray) -> NDArray:
+    """Build the (n, 4) design [1, gpath, gene, gpath*gene]."""
+    n = path.size
+    return np.column_stack(
+        [np.ones(n, dtype=np.float64), path, gene, path * gene]
+    )
+
+
+def _fit_delta(
+    cogn: NDArray, X: NDArray
+) -> tuple[float, float, float] | None:
+    """Fit two QuantReg models at tau in {0.9, 0.5} and return
+    ``(delta_09, delta_05, delta_diff)`` or ``None`` on failure.
+
+    QuantReg can silently produce junk on rank-deficient designs, so the caller
+    is responsible for an explicit ``matrix_rank`` check before calling this.
+    """
+    try:
+        m = QuantReg(cogn, X)
+        res_09 = m.fit(q=0.9)
+        res_05 = m.fit(q=0.5)
+    except (np.linalg.LinAlgError, ValueError):
+        return None
+    delta_09 = float(res_09.params[3])
+    delta_05 = float(res_05.params[3])
+    if not (np.isfinite(delta_09) and np.isfinite(delta_05)):
+        return None
+    return delta_09, delta_05, delta_09 - delta_05
+
+
+def _bootstrap_delta_diff(
+    cogn: NDArray,
+    path: NDArray,
+    gene: NDArray,
+    n_bootstrap: int,
+    seed: int,
+) -> NDArray:
+    """Subject-level bootstrap of ``Delta_delta = delta_0.9 - delta_0.5``.
+
+    Refits BOTH QuantReg models at each iteration on a with-replacement subject
+    resample. Returns finite Delta_delta draws.
+    """
+    rng = np.random.default_rng(seed)
+    n = cogn.size
+    out = np.empty(n_bootstrap, dtype=np.float64)
+    out.fill(np.nan)
+    for i in range(n_bootstrap):
+        idx = rng.integers(0, n, size=n)
+        path_b = path[idx]
+        gene_b = gene[idx]
+        X_b = _design_matrix(path_b, gene_b)
+        # Per-bootstrap rank check: with-replacement resampling can occasionally
+        # produce a rank-deficient design even when the original was full-rank.
+        if np.linalg.matrix_rank(X_b) < X_b.shape[1]:
+            continue
+        fit = _fit_delta(cogn[idx], X_b)
+        if fit is None:
+            continue
+        out[i] = fit[2]
+    return out[np.isfinite(out)]
+
+
+def _empirical_p_two_sided(boot_delta: NDArray) -> float:
+    """Doubled minimum tail probability around zero with add-one floor.
+
+    p = ``min(2 * (min(p_lo_count, p_hi_count) + 1) / (n + 1), 1.0)``, where
+    ``p_lo_count = sum(boot_delta < 0)`` and ``p_hi_count = sum(boot_delta > 0)``.
+    The add-one floor in numerator and denominator prevents an exact zero
+    p-value when no bootstrap draws fall on the smaller-tail side, matching
+    the standard permutation-test convention. NaN if no finite bootstrap
+    draws.
+    """
+    n = boot_delta.size
+    if n == 0:
+        return float("nan")
+    p_lo_count = int((boot_delta < 0).sum())
+    p_hi_count = int((boot_delta > 0).sum())
+    return float(
+        min(2.0 * (min(p_lo_count, p_hi_count) + 1) / (n + 1), 1.0)
+    )
+
+
+def _process_one_pair(
+    *,
+    ct_name: str,
+    gene_name: str,
+    cogn: NDArray,
+    path: NDArray,
+    gene_vec: NDArray,
+    n_bootstrap: int,
+    seed: int,
+) -> _RowDict:
+    """Compute QuantReg(tau=0.9) - QuantReg(tau=0.5) interaction-coefficient
+    contrast for one (CT, gene) pair after NaN drop."""
+    valid = np.isfinite(cogn) & np.isfinite(path) & np.isfinite(gene_vec)
+    n_used = int(valid.sum())
+    nan = float("nan")
+    row: _RowDict = {
+        "cell_type": ct_name,
+        "gene": gene_name,
+        "beta_tau09": nan,
+        "beta_tau05": nan,
+        "delta_beta": nan,
+        "delta_beta_ci_lo_95": nan,
+        "delta_beta_ci_hi_95": nan,
+        "p_diff": nan,
+        "effect_size": nan,
+        "effect_sign": nan,
+        "p": nan,
+        "n_used": n_used,
+    }
+    # Design has 4 parameters; need n_used >= 5 for df_residual >= 1.
+    if n_used < 5:
+        return row
+
+    cogn_v = cogn[valid]
+    path_v = path[valid]
+    gene_v = gene_vec[valid]
+
+    X = _design_matrix(path_v, gene_v)
+    # QuantReg may silently return junk on rank-deficient designs (e.g.,
+    # gene == gpath ⇒ collinearity between cols 1,2 and 3 = (col1*col2)).
+    # Explicit rank guard mirrors formal_mediation._fit_one_pair.
+    if np.linalg.matrix_rank(X) < X.shape[1]:
+        return row
+
+    fit = _fit_delta(cogn_v, X)
+    if fit is None:
+        return row
+    beta_09, beta_05, delta = fit
+
+    boot = _bootstrap_delta_diff(cogn_v, path_v, gene_v, n_bootstrap, seed)
+    if boot.size > 0:
+        ci_lo = float(np.percentile(boot, 2.5))
+        ci_hi = float(np.percentile(boot, 97.5))
+        p_diff = _empirical_p_two_sided(boot)
+    else:
+        ci_lo = ci_hi = p_diff = nan
+
+    sign = float(np.sign(delta))
+    # np.sign returns 0 for exact 0; coerce to +1 to keep the sign column
+    # non-zero for the consensus-aggregator contract: downstream multiplies by
+    # sign and treats 0 as missing.
+    if sign == 0.0:
+        sign = 1.0
+
+    row.update(
+        beta_tau09=beta_09,
+        beta_tau05=beta_05,
+        delta_beta=delta,
+        delta_beta_ci_lo_95=ci_lo,
+        delta_beta_ci_hi_95=ci_hi,
+        p_diff=p_diff,
+        effect_size=abs(delta),
+        effect_sign=sign,
+        p=p_diff,
+    )
+    return row
+
+
+def fit_quantile_regression(
+    pseudobulk: NDArray,
+    cohort_df: pd.DataFrame,
+    *,
+    cell_type_names: list[str] | None = None,
+    gene_names: list[str] | None = None,
+    n_bootstrap: int = 300,
+    seed: int = 42,
+    n_jobs: int = -1,
+) -> pd.DataFrame:
+    """Per-(CT, gene) quantile-regression interaction-coefficient contrast.
+
+    Tests whether the gene-by-pathology interaction strengthens at the
+    resilient frontier (tau=0.9) relative to the median (tau=0.5). Per (CT, gene):
+
+    1. Fit ``cogn = alpha + beta * gpath + gamma * gene + delta_tau * (gpath*gene)``
+       at tau=0.9 and tau=0.5 via ``statsmodels.regression.quantile_regression.QuantReg``.
+    2. Compute ``Delta_delta = delta_0.9 - delta_0.5``.
+    3. Subject-level bootstrap of ``Delta_delta`` (default ``n_bootstrap=300``):
+       resample subjects with replacement, refit BOTH QuantReg models, recompute
+       ``Delta_delta`` per iteration. Return 95% percentile CI and a two-sided
+       empirical p with the add-one floor convention.
+
+    Parameters
+    ----------
+    pseudobulk
+        Per-(subject, CT, gene) pseudobulk array. Shape ``(n_subj, n_ct, n_gene)``.
+    cohort_df
+        Per-subject covariate table with required columns ``cogn_global`` and
+        ``gpath``. Length must equal ``n_subj`` (row order aligns to
+        ``pseudobulk`` axis 0).
+    cell_type_names
+        Length-``n_ct`` list of CT names. Defaults to
+        ``[f"CT{i}" for i in range(n_ct)]`` if ``None``.
+    gene_names
+        Length-``n_gene`` list of gene names. Defaults to
+        ``[f"G{i}" for i in range(n_gene)]`` if ``None``.
+    n_bootstrap
+        Number of subject-level bootstrap iterations for CI / empirical p.
+    seed
+        Master RNG seed; per-pair seed = ``seed + (ct_idx * n_gene + g_idx)``
+        for reproducibility across joblib workers.
+    n_jobs
+        ``joblib`` parallel workers across (CT, gene) pairs. The QuantReg
+        inner loop releases the GIL via the C extension, so the OUTER loop
+        is parallelized using a threading backend.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per (CT, gene). Columns:
+
+        - ``cell_type`` (str)
+        - ``gene`` (str)
+        - ``beta_tau09`` (float, interaction coefficient at tau=0.9)
+        - ``beta_tau05`` (float, interaction coefficient at tau=0.5)
+        - ``delta_beta`` (float, ``beta_tau09 - beta_tau05``)
+        - ``delta_beta_ci_lo_95`` (float, 2.5-percentile of bootstrap)
+        - ``delta_beta_ci_hi_95`` (float, 97.5-percentile of bootstrap)
+        - ``p_diff`` (float, two-sided empirical p; add-one-floored)
+        - ``effect_size`` (float, ``abs(delta_beta)``; consensus-aggregator
+          contract: downstream multiplies by sign and treats 0 as missing)
+        - ``effect_sign`` (float, ``np.sign(delta_beta)``; consensus-aggregator
+          contract: +1 for exact 0)
+        - ``p`` (float, alias for ``p_diff``; consensus-aggregator contract)
+        - ``q_storey`` (float, Storey 2002 q from ``p``)
+        - ``q_per_ct_bh`` (float, BH-FDR within each CT's gene-level p)
+        - ``n_used`` (int, sample size after NaN drop per fit)
+    """
+    pseudobulk_arr = np.asarray(pseudobulk, dtype=np.float64)
+    n_subj, n_ct, n_gene = pseudobulk_arr.shape
+
+    if "cogn_global" not in cohort_df.columns:
+        raise ValueError("cohort_df missing required column 'cogn_global'")
+    if "gpath" not in cohort_df.columns:
+        raise ValueError("cohort_df missing required column 'gpath'")
+    if len(cohort_df) != n_subj:
+        raise ValueError(
+            f"len(cohort_df)={len(cohort_df)} != n_subj={n_subj}"
+        )
+
+    cogn_arr = cohort_df["cogn_global"].to_numpy(dtype=np.float64)
+    path_arr = cohort_df["gpath"].to_numpy(dtype=np.float64)
+
+    if cell_type_names is None:
+        cell_type_names = [f"CT{i}" for i in range(n_ct)]
+    if gene_names is None:
+        gene_names = [f"G{i}" for i in range(n_gene)]
+
+    if len(cell_type_names) != n_ct:
+        raise ValueError(
+            f"len(cell_type_names)={len(cell_type_names)} != n_ct={n_ct}"
+        )
+    if len(gene_names) != n_gene:
+        raise ValueError(
+            f"len(gene_names)={len(gene_names)} != n_gene={n_gene}"
+        )
+
+    pair_args = []
+    for ct_idx, ct_name in enumerate(cell_type_names):
+        for g_idx, gene_name in enumerate(gene_names):
+            pair_args.append(
+                {
+                    "ct_name": ct_name,
+                    "gene_name": gene_name,
+                    "cogn": cogn_arr,
+                    "path": path_arr,
+                    "gene_vec": pseudobulk_arr[:, ct_idx, g_idx],
+                    "n_bootstrap": n_bootstrap,
+                    "seed": seed + ct_idx * n_gene + g_idx,
+                }
+            )
+
+    if n_jobs == 1 or len(pair_args) == 1:
+        rows = [_process_one_pair(**args) for args in pair_args]
+    else:
+        rows = Parallel(n_jobs=n_jobs, backend="threading")(
+            delayed(_process_one_pair)(**args) for args in pair_args
+        )
+
+    df = pd.DataFrame(rows)
+    p_vec = df["p"].to_numpy(dtype=np.float64)
+    df["q_storey"] = storey_q_value(p_vec, lambda_=0.5)
+
+    q_per_ct = np.full(len(df), np.nan, dtype=np.float64)
+    for ct_name in cell_type_names:
+        mask = (df["cell_type"] == ct_name).to_numpy()
+        q_per_ct[mask] = bh_fdr(p_vec[mask])
+    df["q_per_ct_bh"] = q_per_ct
+
+    return df[
+        [
+            "cell_type",
+            "gene",
+            "beta_tau09",
+            "beta_tau05",
+            "delta_beta",
+            "delta_beta_ci_lo_95",
+            "delta_beta_ci_hi_95",
+            "p_diff",
+            "effect_size",
+            "effect_sign",
+            "p",
+            "q_storey",
+            "q_per_ct_bh",
+            "n_used",
+        ]
+    ]
