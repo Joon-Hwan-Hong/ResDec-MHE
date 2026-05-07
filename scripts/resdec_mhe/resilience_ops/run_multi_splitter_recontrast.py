@@ -261,6 +261,39 @@ def compute_cem_raw_split(metadata: pd.DataFrame) -> tuple[list[str], list[str]]
     return resilient, vulnerable
 
 
+def compute_cem_loose_split(metadata: pd.DataFrame) -> tuple[list[str], list[str]]:
+    """Loosened CEM coarsening to recover power on the n=516 cohort.
+
+    Strict CEM (compute_cem_raw_split / CEM_STRICT) yields n=29/29, well below
+    the 30-subject threshold for many parametric tests. The loose variant:
+    drops educ from the exact-match (educ contributes <2% out-of-sample
+    variance per the EXP-038 sex-disparity-reframe analysis); coarsens age
+    into 3 bins (was 4); coarsens sex into 2 bins via qcut (was exact); coarsens
+    gpath into 3 bins (was 5). Target n>=50/50 paired contrast.
+    """
+    df = metadata.copy()
+    df["apoe_e4_count"] = df["apoe_genotype"].apply(apoe_e4_count_label)
+    cogn_hi = df["cogn_global"].quantile(0.75)
+    cogn_lo = df["cogn_global"].quantile(0.25)
+    df["__treatment"] = np.where(
+        df["cogn_global"] >= cogn_hi, 1,
+        np.where(df["cogn_global"] <= cogn_lo, 0, np.nan),
+    )
+    df = df.dropna(subset=["__treatment", "age_death", "msex", "apoe_e4_count", "gpath"])
+    pairs = cem_match_pairs(
+        df, id_col="ROSMAP_IndividualID", treatment_col="__treatment",
+        covariate_specs={
+            "age_death": 3,
+            "msex": 2,
+            "apoe_e4_count": "exact",
+            "gpath": 3,
+        },
+    )
+    resilient = [t for (t, _c) in pairs]
+    vulnerable = [c for (_t, c) in pairs]
+    return resilient, vulnerable
+
+
 def compute_cem_boc_split(metadata: pd.DataFrame) -> tuple[list[str], list[str]]:
     """CEM matching restricted to the Bocancea high-pathology stratum."""
     df = metadata.copy()
@@ -316,11 +349,12 @@ def main() -> int:
           f"(from {len(metadata_full)} in metadata.csv)", flush=True)
 
     splitters: dict[str, callable] = {
-        "BOCANCEA": compute_bocancea_split,
-        "CEM_RAW": compute_cem_raw_split,
-        "CEM_BOC": compute_cem_boc_split,
-        "RAW": compute_raw_split,
-        "CANRES": lambda md: compute_canres_split(md, args.canres_csv),
+        "BOCANCEA":   compute_bocancea_split,
+        "RAW":        compute_raw_split,
+        "CANRES":     lambda md: compute_canres_split(md, args.canres_csv),
+        "CEM_STRICT": compute_cem_raw_split,    # rename of CEM_RAW for clarity
+        "CEM_BOC":    compute_cem_boc_split,    # Bocancea-stratified + matched
+        "CEM_LOOSE":  compute_cem_loose_split,  # power-recovered variant
     }
 
     summary: dict = {

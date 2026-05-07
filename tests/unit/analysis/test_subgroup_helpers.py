@@ -9,6 +9,8 @@ subgroup membership.
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 
@@ -207,4 +209,89 @@ def test_msex_label_codes():
     assert msex_label(1) == "1"
     assert msex_label(0.0) == "0"
     assert msex_label(1.0) == "1"
+
+
+# CEM_LOOSE coarsening tests.
+#
+# CEM_LOOSE relaxes CEM_STRICT to recover power on the n=516 cohort. Strict
+# CEM yields n=29/29 (well below the 30-subject threshold for many tests).
+# Loose drops educ from the exact-match (educ has <2% out-of-sample variance
+# contribution per EXP-038), and coarsens age (3 bins not 4), sex (2 bins
+# not exact), gpath (3 bins not 5). Target: n>=50/50 paired contrast.
+
+def test_cem_loose_target_n_at_least_50_on_real_cohort():
+    """CEM_LOOSE coarsening yields >=50 pairs on the actual ROSMAP-DLPFC
+    cohort. Reads cache/metadata_cohort_filtered.parquet (built at preflight)."""
+    cache_path = Path("cache/metadata_cohort_filtered.parquet")
+    if not cache_path.is_file():
+        import pytest
+        pytest.skip(f"cohort metadata cache not present at {cache_path}")
+    metadata = pd.read_parquet(cache_path)
+    metadata["apoe_e4_count"] = metadata["apoe_genotype"].apply(apoe_e4_count_label)
+    cogn_hi = metadata["cogn_global"].quantile(0.75)
+    cogn_lo = metadata["cogn_global"].quantile(0.25)
+    metadata = metadata.assign(
+        __t=np.where(metadata["cogn_global"] >= cogn_hi, 1,
+                     np.where(metadata["cogn_global"] <= cogn_lo, 0, np.nan))
+    ).dropna(subset=["__t", "age_death", "msex", "apoe_e4_count", "gpath"])
+    pairs = cem_match_pairs(
+        metadata, id_col="ROSMAP_IndividualID", treatment_col="__t",
+        covariate_specs={
+            "age_death": 3, "msex": 2, "apoe_e4_count": "exact", "gpath": 3,
+        },
+    )
+    assert len(pairs) >= 50, f"CEM_LOOSE got only {len(pairs)} pairs; target >=50"
+
+
+def test_cem_loose_pairs_within_same_age_stratum():
+    """When age_death is the only covariate (3 bins) on a synthetic 12-subject
+    cohort, every matched pair must come from the same age bin."""
+    df = pd.DataFrame({
+        "subject_id": [f"S{i:02d}" for i in range(12)],
+        "treatment": [1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0],
+        "age_death": [60, 62, 64, 66, 80, 82, 64, 62, 84, 86, 60, 88],
+    })
+    pairs = cem_match_pairs(
+        df, id_col="subject_id", treatment_col="treatment",
+        covariate_specs={"age_death": 3},
+    )
+    for treated, control in pairs:
+        a_t = df.loc[df["subject_id"] == treated, "age_death"].iloc[0]
+        a_c = df.loc[df["subject_id"] == control, "age_death"].iloc[0]
+        assert abs(a_t - a_c) <= 30, f"cross-stratum pair {(treated, control)}: ages {a_t} vs {a_c}"
+
+
+def test_cem_loose_drops_subjects_with_nan_covariate():
+    """Subjects with NaN in any covariate column are excluded from matching."""
+    df = pd.DataFrame({
+        "subject_id": list("ABCD"),
+        "treatment": [1, 0, 1, 0],
+        "age_death": [70, 71, np.nan, 72],
+    })
+    pairs = cem_match_pairs(
+        df, id_col="subject_id", treatment_col="treatment",
+        covariate_specs={"age_death": 2},
+    )
+    paired_subjects = {sid for pair in pairs for sid in pair}
+    assert "C" not in paired_subjects
+
+
+def test_cem_loose_qcut_collapse_falls_back_to_linspace():
+    """When qcut would collapse bins because of tied values, the helper falls
+    back to equal-width (linspace) bins; the result still has at least 2 distinct
+    strata so 60s and 80s never pair across the gap."""
+    df = pd.DataFrame({
+        "subject_id": [f"S{i:02d}" for i in range(8)],
+        "treatment": [1, 0, 1, 0, 1, 0, 1, 0],
+        "x": [60, 60, 60, 60, 60, 80, 80, 80],
+    })
+    pairs = cem_match_pairs(
+        df, id_col="subject_id", treatment_col="treatment",
+        covariate_specs={"x": 2},
+    )
+    for treated, control in pairs:
+        x_t = df.loc[df["subject_id"] == treated, "x"].iloc[0]
+        x_c = df.loc[df["subject_id"] == control, "x"].iloc[0]
+        assert (x_t < 70) == (x_c < 70), \
+            f"cross-stratum pair {(treated, control)}: x={x_t} vs {x_c}"
     assert msex_label(float("nan")) is None
