@@ -80,3 +80,63 @@ def test_recontrast_one_npz_2d_npz_skips_dge_wilcoxon(tmp_path):
     )
     assert (out_dir / "ct_importance.csv").is_file()
     assert not (out_dir / "dge_wilcoxon.csv").exists()
+
+
+def test_recontrast_one_npz_multi_output_writes_per_subdir(tmp_path):
+    """multi_output dispatch: each named sub-array gets its own subdirectory
+    with ct_importance.csv (and dge_wilcoxon.csv where 3D); split_subjects.json
+    is written ONCE at the parent out_dir (not duplicated per sub-output)."""
+    rng = np.random.default_rng(0)
+    n_subj, n_ct = 30, 5
+    subject_ids = np.array([f"S{i:03d}" for i in range(n_subj)], dtype=object)
+
+    npz_path = tmp_path / "multi.npz"
+    np.savez(npz_path, subject_ids=subject_ids,
+             attribution=np.zeros((n_subj, n_ct), dtype=np.float32))
+
+    sub_arrays = {
+        "head_0": rng.normal(0, 1, (n_subj, n_ct)).astype(np.float32),
+        "head_1": rng.normal(0, 1, (n_subj, n_ct)).astype(np.float32),
+        "mean":   rng.normal(0, 1, (n_subj, n_ct)).astype(np.float32),
+    }
+    out_dir = tmp_path / "out"
+    result = recontrast_one_npz(
+        npz_path=npz_path,
+        attribution_key="attribution",
+        resilient_ids=[f"S{i:03d}" for i in range(15)],
+        vulnerable_ids=[f"S{i:03d}" for i in range(15, 30)],
+        ct_names=[f"CT{i}" for i in range(n_ct)],
+        gene_names=None,
+        out_dir=out_dir,
+        splitter_name="test",
+        multi_output=sub_arrays,
+    )
+    for sub in ("head_0", "head_1", "mean"):
+        assert (out_dir / sub / "ct_importance.csv").is_file()
+    # split_subjects only at parent
+    assert (out_dir / "split_subjects.json").is_file()
+    assert not (out_dir / "head_0" / "split_subjects.json").exists()
+    assert set(result["sub_results"].keys()) == {"head_0", "head_1", "mean"}
+
+
+def test_write_provenance_json_round_trip(tmp_path):
+    from src.analysis.recontrast_orchestrator import _write_provenance_json
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    path = _write_provenance_json(
+        out_dir,
+        method="captum_ig",
+        splitter_name="BOCANCEA",
+        config={"n_perm": 1000, "alpha": 0.05},
+        deps={"captum": "0.7.0"},
+        lit_citations=[{"pmid": "35879736", "tag": "ESTABLISHED"}],
+        runtime_sec=12.34,
+    )
+    import json as _json
+    payload = _json.loads(path.read_text())
+    assert payload["method"] == "captum_ig"
+    assert payload["splitter"] == "BOCANCEA"
+    assert payload["config"] == {"n_perm": 1000, "alpha": 0.05}
+    assert payload["deps"] == {"captum": "0.7.0"}
+    assert payload["runtime_sec"] == 12.34
+    assert "produced_at" in payload

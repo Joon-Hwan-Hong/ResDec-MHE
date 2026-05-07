@@ -99,7 +99,93 @@ NPZ_TARGETS: list[tuple[str, str, str, str, bool]] = [
     ("gpath_only", "gaf_agf",
      "outputs/canonical/cogn_residual/gpath_only/interpretability/attention_attribution/per_subject_attribution.npz",
      "gaf_agf", False),
+    # Canonical NPZs whose shape needs an adapter dispatch (see ADAPTER_FACTORIES below)
+    ("canonical", "pathology_attention",
+     "outputs/canonical/interpretability/pathology_attention_per_subject.npz",
+     "attention", False),
+    ("canonical", "ccc_attention",
+     "outputs/canonical/interpretability/ccc/per_subject_ccc_attention.npz",
+     "attention", False),
+    ("canonical", "sae_activations",
+     "outputs/canonical/sae/activations_fused_all_folds.npz",
+     "activations", True),
+    # gpath_only additional NPZ
+    ("gpath_only", "ccc_attention",
+     "outputs/canonical/cogn_residual/gpath_only/interpretability/ccc/per_subject_ccc_attention.npz",
+     "attention", False),
+    # Multi-axis variant — full attribution suite
+    ("multi_axis", "captum_ig",
+     "outputs/canonical/cogn_residual/multi_axis/interpretability/captum_ig/composite_attributions.npz",
+     "attributions", True),
+    ("multi_axis", "gradient_shap",
+     "outputs/canonical/cogn_residual/multi_axis/interpretability/captum_robustness/gradientshap_attributions.npz",
+     "attributions", True),
+    ("multi_axis", "smoothgrad",
+     "outputs/canonical/cogn_residual/multi_axis/interpretability/captum_robustness/smoothgrad_attributions.npz",
+     "attributions", True),
+    ("multi_axis", "attnlrp",
+     "outputs/canonical/cogn_residual/multi_axis/interpretability/attention_attribution/per_subject_attribution.npz",
+     "attnlrp", False),
+    ("multi_axis", "gmar",
+     "outputs/canonical/cogn_residual/multi_axis/interpretability/attention_attribution/per_subject_attribution.npz",
+     "gmar", False),
+    ("multi_axis", "gaf_af",
+     "outputs/canonical/cogn_residual/multi_axis/interpretability/attention_attribution/per_subject_attribution.npz",
+     "gaf_af", False),
+    ("multi_axis", "gaf_gf",
+     "outputs/canonical/cogn_residual/multi_axis/interpretability/attention_attribution/per_subject_attribution.npz",
+     "gaf_gf", False),
+    ("multi_axis", "gaf_agf",
+     "outputs/canonical/cogn_residual/multi_axis/interpretability/attention_attribution/per_subject_attribution.npz",
+     "gaf_agf", False),
+    ("multi_axis", "ccc_attention",
+     "outputs/canonical/cogn_residual/multi_axis/interpretability/ccc/per_subject_ccc_attention.npz",
+     "attention", False),
 ]
+
+
+# ADAPTER_FACTORIES dispatch: maps (model_target, method) to a callable that
+# takes the loaded NPZ object and returns a dict of named sub-arrays. Each
+# sub-array is recontrasted into its own subdirectory, preserving per-head /
+# per-edge / per-feature granularity. NPZ_TARGETS without an entry here are
+# treated as conventional (n_subj, n_ct[, n_gene]) arrays — single output.
+def _pathology_dispatcher(npz: np.lib.npyio.NpzFile) -> dict[str, np.ndarray]:
+    from src.analysis.shape_adapters import pathology_attention_adapter
+    return pathology_attention_adapter(np.asarray(npz["attention"]), mode="full")
+
+
+def _ccc_dispatcher(npz: np.lib.npyio.NpzFile) -> dict[str, np.ndarray]:
+    from src.analysis.shape_adapters import ccc_attention_adapter
+    edges = [str(e) for e in npz["edge_type_order"]]
+    return ccc_attention_adapter(np.asarray(npz["attention"]), mode="full", edge_names=edges)
+
+
+def _sae_dispatcher_factory(canonical_order: list[str]):
+    """Returns a closure that filters SAE activations to per-subject val rows
+    aligned to canonical_order, then applies the full mode (sum + per_feature)."""
+    def dispatcher(npz: np.lib.npyio.NpzFile) -> dict[str, np.ndarray]:
+        from src.analysis.shape_adapters import sae_adapter
+        return sae_adapter(
+            np.asarray(npz["activations"]),
+            np.asarray(npz["subject_ids"]),
+            np.asarray(npz["is_val"]),
+            canonical_order,
+            mode="full",
+        )
+    return dispatcher
+
+
+def build_adapter_factories(canonical_order: list[str]) -> dict[tuple[str, str], object]:
+    """Return the (model_target, method) -> dispatcher map. canonical_order is
+    needed for the SAE dispatcher to align val rows to the canonical 516 subjects.
+    """
+    return {
+        ("canonical", "pathology_attention"): _pathology_dispatcher,
+        ("canonical", "ccc_attention"): _ccc_dispatcher,
+        ("canonical", "sae_activations"): _sae_dispatcher_factory(canonical_order),
+        ("gpath_only", "ccc_attention"): _ccc_dispatcher,
+        ("multi_axis", "ccc_attention"): _ccc_dispatcher,
+    }
 
 
 def _filter_to_cohort(metadata: pd.DataFrame, splits_path: Path) -> pd.DataFrame:
@@ -224,6 +310,8 @@ def main() -> int:
     metadata = _filter_to_cohort(metadata_full, args.splits_path)
     gene_names = list(np.load(args.gene_names_npy, allow_pickle=True))
     ct_names = list(CELL_TYPE_ORDER)
+    canonical_subject_order = metadata["ROSMAP_IndividualID"].astype(str).tolist()
+    adapter_factories = build_adapter_factories(canonical_subject_order)
     print(f"cohort filtered: {len(metadata)} subjects "
           f"(from {len(metadata_full)} in metadata.csv)", flush=True)
 
@@ -270,15 +358,32 @@ def main() -> int:
                 })
                 continue
             try:
+                # Adapter dispatch: NPZs whose shape isn't (n_subj, n_ct[, n_gene])
+                # produce a dict of named sub-arrays via shape_adapters; pass via
+                # multi_output. Conventional NPZs use the single-output path.
+                adapter = adapter_factories.get((model_target, method))
+                multi_output = None
+                gene_names_for_call = gene_names if is_3d else None
+                if adapter is not None:
+                    npz_loaded = np.load(npz_path, allow_pickle=True)
+                    multi_output = adapter(npz_loaded)
+                    # All adapter outputs collapse to 2D (n_subj, n_ct) or 3D
+                    # (n_subj, n_ct, n_aux). Inspect first sub-array to decide
+                    # whether gene_names should be passed (3D path).
+                    first_arr = next(iter(multi_output.values()))
+                    gene_names_for_call = (
+                        gene_names if first_arr.ndim == 3 else None
+                    )
                 res = recontrast_one_npz(
                     npz_path=npz_path,
                     attribution_key=attr_key,
                     resilient_ids=resilient,
                     vulnerable_ids=vulnerable,
                     ct_names=ct_names,
-                    gene_names=gene_names if is_3d else None,
+                    gene_names=gene_names_for_call,
                     out_dir=out_dir,
                     splitter_name=splitter_name,
+                    multi_output=multi_output,
                 )
                 summary["splitters"][splitter_name]["per_npz"][f"{model_target}/{method}"] = res
                 print(f"  {model_target}/{method}: "
