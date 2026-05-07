@@ -90,7 +90,7 @@ def _ols_residuals(y: NDArray, path: NDArray) -> NDArray | None:
     if np.linalg.matrix_rank(X) < X.shape[1]:
         return None
     try:
-        res = sm.OLS(y, X).fit(cov_type="HC3")
+        res = sm.OLS(y, X).fit()
     except (np.linalg.LinAlgError, ValueError):
         return None
     resid = np.asarray(res.resid, dtype=np.float64)

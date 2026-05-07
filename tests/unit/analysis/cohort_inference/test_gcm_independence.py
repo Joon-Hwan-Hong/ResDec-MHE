@@ -149,7 +149,7 @@ def test_gcm_rank_deficient_returns_nan():
         gene_names=["G0"],
     )
     assert len(df) == 1
-    for col in ("T_stat", "p", "effect_size", "effect_sign"):
+    for col in ("T_stat", "p", "effect_size", "effect_sign", "q_storey", "q_per_ct_bh"):
         assert np.isnan(df[col].iloc[0]), f"expected NaN for column {col}"
 
 
@@ -219,5 +219,5 @@ def test_gcm_n_used_below_threshold_returns_nan_row():
     )
     assert len(df) == 1
     assert df["n_used"].iloc[0] == 3
-    for col in ("T_stat", "p", "effect_size", "effect_sign"):
+    for col in ("T_stat", "p", "effect_size", "effect_sign", "q_storey", "q_per_ct_bh"):
         assert np.isnan(df[col].iloc[0]), f"expected NaN for column {col}"
