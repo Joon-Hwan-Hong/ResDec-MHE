@@ -372,7 +372,14 @@ def main() -> int:
                    default=_ROOT / "outputs/canonical/interpretability/residual_per_subject.csv")
     p.add_argument("--out-base", type=Path,
                    default=_ROOT / "outputs/canonical/cogn_residual/resilience_operationalization/subject_definition_recontrast")
+    p.add_argument("--include-methods", type=str,
+                   default="ct_importance,dge_wilcoxon",
+                   help="Comma-separated file types to write per recontrast. "
+                        "Valid: ct_importance, dge_wilcoxon, wasserstein, "
+                        "dge_deseq2, ccc_binned. Default matches original "
+                        "pre-extension behavior.")
     args = p.parse_args()
+    include_methods = tuple(s.strip() for s in args.include_methods.split(",") if s.strip())
 
     args.out_base.mkdir(parents=True, exist_ok=True)
     metadata_full = pd.read_csv(args.metadata_csv)
@@ -465,8 +472,10 @@ def main() -> int:
                         "is_3d": is_3d,
                         "n_resilient_requested": len(resilient),
                         "n_vulnerable_requested": len(vulnerable),
+                        "include_methods": list(include_methods),
                     },
                     runtime_sec=None,  # filled in below after the call returns
+                    include_methods=include_methods,
                 )
                 runtime_sec = time.time() - t_start
                 # Re-emit provenance with runtime_sec now that we know it.
