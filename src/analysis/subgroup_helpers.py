@@ -147,9 +147,93 @@ def bocancea_stratified_split(
     return resilient, vulnerable
 
 
+def cem_match_pairs(
+    df: pd.DataFrame,
+    *,
+    id_col: str,
+    treatment_col: str,
+    covariate_specs: dict[str, object],
+) -> list[tuple[str, str]]:
+    """Coarsened exact matching: pair treatment=1 subjects with treatment=0
+    controls within identical coarsened-covariate strata.
+
+    Operationalization per Iacus, King, Porro 2012 *Polit Anal*. Coarsens
+    each covariate (via quantile binning for continuous, exact for
+    categorical), groups subjects into strata defined by joint coarsened
+    bins, and within each stratum returns one-to-one pairs (treated, control)
+    up to ``min(n_treated_in_stratum, n_controls_in_stratum)``. Treated
+    subjects in strata with no controls are DROPPED (no cross-stratum
+    pairing).
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        Cohort frame with ``id_col``, ``treatment_col`` (binary 0/1), and
+        the covariate columns named in ``covariate_specs``.
+    id_col : str
+        Subject identifier column.
+    treatment_col : str
+        Column with binary treatment indicator. Subjects with
+        ``treatment_col == 1`` are "treated"; with ``== 0`` are "controls".
+        Other values (NaN, 2+) are excluded.
+    covariate_specs : dict[str, int | "exact"]
+        Mapping covariate column → coarsening rule. ``int n`` means quantile
+        bin into ``n`` bins via ``pd.qcut`` (drop duplicates); ``"exact"``
+        means use the raw value as the bin.
+
+    Returns
+    -------
+    list of (treated_id, control_id) tuples.
+
+    Notes
+    -----
+    NaN in any covariate or treatment column drops the subject.
+    """
+    df = df.dropna(subset=[id_col, treatment_col, *covariate_specs.keys()]).copy()
+    df = df[df[treatment_col].isin([0, 1])]
+
+    # Coarsen each covariate
+    bin_cols: list[str] = []
+    for col, spec in covariate_specs.items():
+        bin_col = f"__bin_{col}__"
+        if isinstance(spec, int):
+            n_bins = spec
+            # Prefer equal-frequency (quantile) bins; fall back to equal-width
+            # (linspace) if qcut collapses due to ties. Both deliver `n_bins`
+            # distinct strata for non-degenerate data; the linspace fallback
+            # ensures bimodal/tie-heavy data still partitions correctly
+            # (the canonical CEM expectation per Iacus et al. 2012).
+            try:
+                df[bin_col] = pd.qcut(
+                    df[col], q=n_bins, labels=False, duplicates="raise",
+                )
+            except ValueError:
+                edges = np.linspace(df[col].min(), df[col].max(), n_bins + 1)
+                df[bin_col] = pd.cut(
+                    df[col], bins=edges, labels=False, include_lowest=True,
+                )
+        elif spec == "exact":
+            df[bin_col] = df[col]
+        else:
+            raise ValueError(
+                f"covariate_specs[{col!r}] must be int or 'exact'; got {spec!r}"
+            )
+        bin_cols.append(bin_col)
+
+    pairs: list[tuple[str, str]] = []
+    for _, stratum in df.groupby(bin_cols, dropna=True, sort=False):
+        treated = stratum.loc[stratum[treatment_col] == 1, id_col].tolist()
+        controls = stratum.loc[stratum[treatment_col] == 0, id_col].tolist()
+        n_pairs = min(len(treated), len(controls))
+        for i in range(n_pairs):
+            pairs.append((treated[i], controls[i]))
+    return pairs
+
+
 __all__ = [
     "quantile_labels",
     "apoe_e4_count_label",
     "msex_label",
     "bocancea_stratified_split",
+    "cem_match_pairs",
 ]

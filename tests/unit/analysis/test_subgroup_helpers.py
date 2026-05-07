@@ -15,9 +15,83 @@ import pandas as pd
 from src.analysis.subgroup_helpers import (
     apoe_e4_count_label,
     bocancea_stratified_split,
+    cem_match_pairs,
     msex_label,
     quantile_labels,
 )
+
+
+def test_cem_match_pairs_within_stratum_share_coarsened_bins():
+    """CEM core invariant: every matched pair shares identical coarsened
+    covariate bins. Construct subjects with known stratum membership and
+    verify that pairs come from the same stratum."""
+    df = pd.DataFrame({
+        "subject_id": [f"S{i:02d}" for i in range(16)],
+        "treatment": [1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0],
+        # Two age strata: <70 (first 8) vs ≥70 (last 8)
+        "age": [60, 62, 64, 66, 68, 60, 62, 64, 80, 82, 84, 86, 88, 80, 82, 84],
+        "sex": [0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1],
+    })
+    pairs = cem_match_pairs(
+        df,
+        id_col="subject_id",
+        treatment_col="treatment",
+        covariate_specs={"age": 2, "sex": "exact"},
+    )
+    # Each pair: treated and control share age-bin and sex
+    df_idx = df.set_index("subject_id")
+    for treated_id, control_id in pairs:
+        t_age = df_idx.loc[treated_id, "age"]
+        c_age = df_idx.loc[control_id, "age"]
+        # With 2 age bins (split at median ~73), both must be on same side
+        assert (t_age < 73) == (c_age < 73), (
+            f"pair {treated_id}/{control_id}: ages {t_age}/{c_age} cross stratum"
+        )
+        assert df_idx.loc[treated_id, "sex"] == df_idx.loc[control_id, "sex"], (
+            f"pair {treated_id}/{control_id}: sex mismatch"
+        )
+
+
+def test_cem_match_pairs_unmatched_treated_dropped():
+    """Treated subjects in strata with no controls must be dropped (not
+    paired with a far-away control). 5 treated all in stratum A; 0 controls
+    in A; 3 controls in stratum B → 0 pairs returned (no fake cross-stratum
+    pairing)."""
+    df = pd.DataFrame({
+        "subject_id": [f"S{i:02d}" for i in range(8)],
+        "treatment": [1, 1, 1, 1, 1, 0, 0, 0],
+        # 5 treated in age=60, 3 controls in age=80
+        "age": [60, 60, 60, 60, 60, 80, 80, 80],
+        "sex": [0, 0, 0, 0, 0, 0, 0, 0],
+    })
+    pairs = cem_match_pairs(
+        df,
+        id_col="subject_id",
+        treatment_col="treatment",
+        covariate_specs={"age": 2, "sex": "exact"},
+    )
+    assert len(pairs) == 0, f"expected 0 pairs (no within-stratum controls); got {len(pairs)}"
+
+
+def test_cem_match_pairs_one_to_one_within_stratum():
+    """Within a stratum with N treated and M controls, return min(N, M)
+    pairs (each treated paired with a unique control)."""
+    df = pd.DataFrame({
+        "subject_id": [f"S{i:02d}" for i in range(10)],
+        "treatment": [1, 1, 1, 0, 0, 0, 0, 0, 0, 0],  # 3 treated, 7 controls
+        "age": [60] * 10,
+        "sex": [0] * 10,
+    })
+    pairs = cem_match_pairs(
+        df,
+        id_col="subject_id",
+        treatment_col="treatment",
+        covariate_specs={"age": 1, "sex": "exact"},
+    )
+    assert len(pairs) == 3, f"expected 3 pairs; got {len(pairs)}"
+    # No control reused
+    control_ids = [c for _, c in pairs]
+    assert len(control_ids) == len(set(control_ids)), "control reused"
 
 
 def test_bocancea_stratified_split_excludes_low_pathology_stratum():
