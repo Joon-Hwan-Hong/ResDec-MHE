@@ -259,6 +259,71 @@ def test_recontrast_writes_dge_deseq2_when_requested(tmp_path):
     assert len(df) == n_ct * n_gene  # one row per (CT, gene)
 
 
+def test_dge_deseq2_uniform_padj_schema_across_sparse_and_dense_cts(tmp_path):
+    """When some CTs have <5 res or <5 vul subjects (sparse, fall back to NaN
+    rows) and others have >=5 (DESeq2 fast path), the concatenated output must
+    have CONSISTENT column names — `padj_fdr` everywhere, no `padj_bh` mix."""
+    from src.analysis.differential import binned_subgroup_dge_deseq2
+    rng = np.random.default_rng(0)
+    n_subj, n_ct, n_gene = 24, 3, 5
+    counts = rng.integers(0, 100, size=(n_subj, n_ct, n_gene))
+    # Force CT 1 to be sparse (zero counts for most subjects → triggers <5
+    # nonzero-subject filter, hits the slow-path).
+    counts[5:, 1, :] = 0
+    df = binned_subgroup_dge_deseq2(
+        counts,
+        resilient_idx=np.arange(12, dtype=int),
+        vulnerable_idx=np.arange(12, 24, dtype=int),
+        ct_names=[f"CT{i}" for i in range(n_ct)],
+        gene_names=[f"G{j}" for j in range(n_gene)],
+    )
+    assert "padj_fdr" in df.columns
+    assert "padj_bh" not in df.columns  # legacy name should NOT appear
+    # Sparse CT rows should be NaN-filled but still present (one row per gene).
+    sparse_rows = df[df["cell_type"] == "CT1"]
+    assert len(sparse_rows) == n_gene
+    assert sparse_rows["padj_fdr"].isna().all()
+    # Dense CT rows should have non-NaN p-values (or at most a few NaN from
+    # DESeq2's own filtering; majority finite).
+    dense_rows = df[df["cell_type"] == "CT0"]
+    assert dense_rows["padj_fdr"].notna().sum() >= 1
+
+
+def test_wasserstein_empty_full_returns_empty_dataframe_with_schema():
+    """When return_full=True but no (CT, gene) has >=2 finite samples per group,
+    the returned DataFrame is empty BUT has the expected column schema (so
+    downstream concatenation/serialization doesn't break)."""
+    from src.analysis.resilience_distributional import wasserstein_per_celltype
+    arr = np.full((4, 2, 3), np.nan, dtype=np.float32)
+    is_resilient = np.array([True, True, False, False])
+    df = wasserstein_per_celltype(
+        arr, is_resilient=is_resilient,
+        cell_type_names=["CT0", "CT1"], gene_names=["G0", "G1", "G2"],
+        return_full=True,
+    )
+    assert len(df) == 0
+    for col in ("cell_type", "gene", "wasserstein_1", "n_resilient", "n_vulnerable"):
+        assert col in df.columns
+
+
+def test_recontrast_multi_output_empty_dict_raises():
+    """multi_output={} (empty) is treated as caller error — not silently
+    no-op."""
+    npz_path = tmp_path = Path("/tmp/test_empty_multi.npz")
+    rng = np.random.default_rng(0)
+    np.savez(npz_path, subject_ids=np.array(["s0", "s1"], dtype=object),
+             attribution=rng.standard_normal((2, 3)).astype(np.float32))
+    import pytest as _pytest
+    with _pytest.raises(ValueError, match="multi_output is empty"):
+        recontrast_one_npz(
+            npz_path=npz_path, attribution_key="attribution",
+            resilient_ids=["s0"], vulnerable_ids=["s1"],
+            ct_names=["CT0", "CT1", "CT2"], gene_names=None,
+            out_dir=Path("/tmp/test_empty_multi_out"), splitter_name="t",
+            multi_output={},
+        )
+
+
 def test_recontrast_writes_wasserstein_when_requested(tmp_path):
     """include_methods=('wasserstein',) writes a per-(CT, gene) W-1 distance CSV
     with columns: cell_type, gene, wasserstein_1, n_resilient, n_vulnerable."""

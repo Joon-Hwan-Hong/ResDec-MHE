@@ -27,6 +27,7 @@ from typing import Sequence
 logger = logging.getLogger(__name__)
 
 import numpy as np
+import pandas as pd
 from scipy.stats import wasserstein_distance, rankdata
 from sklearn.mixture import GaussianMixture
 
@@ -37,7 +38,7 @@ def wasserstein_per_celltype(
     cell_type_names: Sequence[str] | None = None,
     gene_names: Sequence[str] | None = None,
     return_full: bool = False,
-) -> dict | "pd.DataFrame":
+) -> dict | pd.DataFrame:
     """Per-cell-type per-gene Wasserstein-1 distance, resilient vs vulnerable.
 
     Parameters
@@ -58,8 +59,6 @@ def wasserstein_per_celltype(
         with per-CT mean + top-10 — preserved for callers that depend on the
         existing schema.
     """
-    import pandas as pd
-
     n_subj, n_ct, n_gene = expression_per_subject.shape
     is_res = np.asarray(is_resilient, dtype=bool)
     if cell_type_names is None:
@@ -102,6 +101,11 @@ def wasserstein_per_celltype(
         })
 
     if return_full:
+        if not full_rows:
+            return pd.DataFrame(columns=[
+                "cell_type", "gene", "wasserstein_1",
+                "n_resilient", "n_vulnerable",
+            ])
         return pd.DataFrame(full_rows).sort_values(
             ["cell_type", "wasserstein_1"], ascending=[True, False],
         ).reset_index(drop=True)

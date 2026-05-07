@@ -429,11 +429,14 @@ def binned_subgroup_dge_deseq2(
         res_keep = np.array([i for i in resilient_idx if nonzero[i]], dtype=int)
         vul_keep = np.array([i for i in vulnerable_idx if nonzero[i]], dtype=int)
         if len(res_keep) < 5 or len(vul_keep) < 5:
+            # Schema must match deseq2_de's output (gene, log2_fold_change,
+            # p_value, padj_fdr) so the concatenated DataFrame has consistent
+            # columns across all CTs — fast and slow paths.
             filtered_df = pd.DataFrame({
                 "gene": list(gene_names),
                 "log2_fold_change": [float("nan")] * n_gene,
-                "p_wald": [float("nan")] * n_gene,
-                "padj_bh": [float("nan")] * n_gene,
+                "p_value": [float("nan")] * n_gene,
+                "padj_fdr": [float("nan")] * n_gene,
             })
             filtered_df["cell_type"] = ct_names[ct_idx]
             filtered_df["n_resilient"] = len(res_keep)
@@ -459,9 +462,7 @@ def binned_subgroup_dge_deseq2(
     if not all_rows:
         return pd.DataFrame()
     df = pd.concat(all_rows, ignore_index=True)
-    if "padj_bh" not in df.columns and "padj" in df.columns:
-        df = df.rename(columns={"padj": "padj_bh"})
-    sort_col = "padj_bh" if "padj_bh" in df.columns else df.columns[0]
+    sort_col = "padj_fdr" if "padj_fdr" in df.columns else df.columns[0]
     return df.sort_values(sort_col).reset_index(drop=True)
 
 

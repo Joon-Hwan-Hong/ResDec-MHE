@@ -37,16 +37,25 @@ from src.analysis.resilience_distributional import wasserstein_per_celltype
 def _attribution_to_deseq2_counts(attribution: np.ndarray) -> np.ndarray:
     """Rescale signed-float attribution to non-negative integer counts for DESeq2.
 
-    Spec (per the rework plan default): |attribution| → per-subject unit-max
-    normalize → multiply by 10_000 → round to int. Treats attribution magnitude
-    as proxy for "expression intensity"; preserves CT-and-gene rank-order within
-    subject. The unit-max normalization is per-subject to remove subject-level
+    Pipeline: |attribution| → per-subject unit-max normalize → multiply by
+    10_000 → round to int. Treats attribution magnitude as proxy for
+    "expression intensity"; the per-subject unit-max removes subject-level
     scale differences (analogous to size-factor normalization in DE pipelines)
-    before the integer rescale.
+    before the integer rescale. The 10_000 multiplier is large enough that
+    integer round-off error is negligible AND small enough that DESeq2's
+    mean-variance estimation isn't swamped by extreme counts.
 
-    The 10_000 multiplier is large enough that the integer round-off error is
-    negligible; small enough that DESeq2's mean-variance estimation isn't
-    swamped by extreme counts.
+    Approximate rank-order preservation within a subject: the rounding step
+    can map distinct nearby values to the same integer (e.g., 0.000005 and
+    0.000015 both round to 0), so identical-rank ties at the integer boundary
+    are possible but rare with the 10_000 multiplier.
+
+    SIGN INFORMATION IS DISCARDED via the np.abs() step. Downstream
+    log2_fold_change reports differences in attribution MAGNITUDE between
+    resilient and vulnerable, not differences in attribution DIRECTION. Methods
+    that need signed-direction analysis should bypass this rescaling and use
+    signed-attribution-aware tests instead (e.g., per-method permutation null
+    with a signed effect_statistic, see Task 7b in the plan).
 
     Alternative methods (NOT used by default): limma+voom on log(|x|+1),
     rank-transform, or skipping DESeq2 entirely for attribution data.
@@ -157,6 +166,13 @@ def recontrast_one_npz(
     config, deps, lit_citations, runtime_sec
         Provenance metadata for ``provenance.json``. ``config`` is the per-method
         configuration dict (used by ``manifest.config_hash_of`` for staleness).
+    include_methods
+        Tuple of file types to write per recontrast. Valid values:
+        ``"ct_importance"``, ``"dge_wilcoxon"``, ``"wasserstein"``,
+        ``"dge_deseq2"``. Default is ``("ct_importance", "dge_wilcoxon")`` —
+        the original pre-extension behavior. ``"wasserstein"`` and
+        ``"dge_deseq2"`` are only emitted when the sub-array is 3D AND its
+        axis-2 length matches ``gene_names`` (the gene-axis check).
 
     Returns
     -------
@@ -198,9 +214,15 @@ def recontrast_one_npz(
     vulnerable_in_attr = [s for s in vulnerable_ids if s in attribution_set]
 
     if multi_output is not None:
+        if not multi_output:
+            raise ValueError("multi_output is empty; no sub-arrays to recontrast")
         sub_arrays = multi_output
     else:
         sub_arrays = {"": np.asarray(npz[attribution_key])}
+
+    # Hoist set constructions out of per-iteration loops (O(n) once vs O(n^2)).
+    resilient_set = set(resilient_in_attr)
+    vulnerable_set = set(vulnerable_in_attr)
 
     sub_results: dict[str, dict[str, Any]] = {}
     for sub_name, attribution in sub_arrays.items():
@@ -237,6 +259,8 @@ def recontrast_one_npz(
         out_paths: dict[str, str] = {}
         n_sig_ct: int | None = None
         n_sig_pairs: int | None = None
+        n_sig_pairs_dge_deseq2: int | None = None
+        mean_wasserstein_per_ct: float | None = None
 
         if "ct_importance" in include_methods:
             ct_path = sub_dir / "ct_importance.csv"
@@ -255,7 +279,7 @@ def recontrast_one_npz(
             # resilient and vulnerable subject samples) is well-defined for any
             # continuous-valued (n_subj, n_ct, n_gene) tensor.
             is_res_bool = np.array(
-                [s in set(resilient_in_attr) for s in attribution_ids],
+                [s in resilient_set for s in attribution_ids],
                 dtype=bool,
             )
             wass_df = wasserstein_per_celltype(
@@ -268,16 +292,17 @@ def recontrast_one_npz(
             wass_path = sub_dir / "wasserstein.csv"
             wass_df.to_csv(wass_path, index=False)
             out_paths["wasserstein"] = str(wass_path)
+            if not wass_df.empty:
+                mean_wasserstein_per_ct = float(wass_df["wasserstein_1"].mean())
         if "dge_deseq2" in include_methods and attribution_for_call.ndim == 3 and sub_gene_names is not None:
             # Rescale attribution to integer counts for DESeq2 (per plan default).
             counts = _attribution_to_deseq2_counts(attribution_for_call)
-            n_subj_total = len(attribution_ids)
             res_idx = np.array(
-                [i for i, s in enumerate(attribution_ids) if s in set(resilient_in_attr)],
+                [i for i, s in enumerate(attribution_ids) if s in resilient_set],
                 dtype=int,
             )
             vul_idx = np.array(
-                [i for i, s in enumerate(attribution_ids) if s in set(vulnerable_in_attr)],
+                [i for i, s in enumerate(attribution_ids) if s in vulnerable_set],
                 dtype=int,
             )
             deseq2_df = binned_subgroup_dge_deseq2(
@@ -290,6 +315,9 @@ def recontrast_one_npz(
             deseq2_path = sub_dir / "dge_deseq2.csv"
             deseq2_df.to_csv(deseq2_path, index=False)
             out_paths["dge_deseq2"] = str(deseq2_path)
+            # Schema is consistent (padj_fdr only) after the I3 fix in differential.py.
+            if "padj_fdr" in deseq2_df.columns and len(deseq2_df) > 0:
+                n_sig_pairs_dge_deseq2 = int((deseq2_df["padj_fdr"] < 0.05).sum())
 
         prov_path = _write_provenance_json(
             sub_dir,
@@ -310,6 +338,8 @@ def recontrast_one_npz(
         sub_results[sub_name or "default"] = {
             "n_sig_ct_padj_lt_005": n_sig_ct,
             "n_sig_pairs_padj_lt_005": n_sig_pairs,
+            "n_sig_pairs_dge_deseq2_padj_lt_005": n_sig_pairs_dge_deseq2,
+            "mean_wasserstein_per_ct": mean_wasserstein_per_ct,
             "out_paths": out_paths,
         }
 
