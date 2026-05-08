@@ -9,9 +9,14 @@ cached per-directory to avoid repeated reads when many outputs share a parent.
 row_count is computed via a subprocess wc -l call rather than reading the
 file into memory, so large CSVs (e.g., the per-(CT, gene) tables that can
 reach ~150K rows) don't OOM the populate step.
+
+Default behavior is REPLACE-MODE: the manifest is truncated to ``{"records": []}``
+before the disk scan, so the resulting manifest reflects exactly the on-disk
+state. Use ``--no-truncate`` to preserve the legacy append-only behavior.
 """
 from __future__ import annotations
 
+import argparse
 import datetime
 import json
 import subprocess
@@ -50,8 +55,10 @@ def _row_count(path: Path) -> int | None:
         return None
 
 
-def _record_for(path: Path, git_sha: str, prov_cache: dict[Path, dict]) -> ManifestRecord:
-    rel = path.relative_to(ROOT_OUT)
+def _record_for(
+    path: Path, root_out: Path, git_sha: str, prov_cache: dict[Path, dict],
+) -> ManifestRecord:
+    rel = path.relative_to(root_out)
     parts = rel.parts
     tier = parts[0]
 
@@ -100,24 +107,72 @@ def _record_for(path: Path, git_sha: str, prov_cache: dict[Path, dict]) -> Manif
     )
 
 
-def populate() -> int:
+def populate(
+    *,
+    root_out: Path = ROOT_OUT,
+    manifest: Path = MANIFEST,
+    truncate: bool = True,
+) -> int:
+    """Scan ``root_out`` and write/append records to ``manifest``.
+
+    Parameters
+    ----------
+    root_out
+        Directory tree to scan for ``.csv`` / ``.png`` outputs.
+    manifest
+        Manifest JSON path. If ``truncate`` is True the file is reset to
+        ``{"records": []}`` before the scan, so the final state mirrors the
+        on-disk tree exactly.
+    truncate
+        ``True`` (default) → REPLACE-MODE: clear records before scan.
+        ``False`` → legacy APPEND-MODE: existing records are preserved.
+
+    Returns
+    -------
+    int
+        Number of records written by this call (i.e., on-disk file count).
+    """
     git_sha = _git_sha()
     prov_cache: dict[Path, dict] = {}
     records: list[ManifestRecord] = []
 
-    for path in sorted(ROOT_OUT.rglob("*")):
+    if truncate:
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text(json.dumps({"records": []}))
+
+    for path in sorted(root_out.rglob("*")):
         if not path.is_file():
             continue
-        if path == MANIFEST or path.name.endswith(".lock"):
+        if path == manifest or path.name.endswith(".lock"):
             continue
         if path.suffix not in (".csv", ".png"):
             continue
-        records.append(_record_for(path, git_sha, prov_cache))
+        records.append(_record_for(path, root_out, git_sha, prov_cache))
 
-    extend_records(MANIFEST, records)
+    extend_records(manifest, records)
     return len(records)
 
 
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--no-truncate",
+        action="store_true",
+        help=(
+            "Preserve existing manifest records and append-only (legacy "
+            "behavior). Default is replace-mode: clear records before scan."
+        ),
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(argv)
+    n = populate(truncate=not args.no_truncate)
+    mode = "appended" if args.no_truncate else "wrote"
+    print(f"{mode} {n} records (CSV + PNG) into {MANIFEST}")
+    return 0
+
+
 if __name__ == "__main__":
-    n = populate()
-    print(f"populated {n} records (CSV + PNG) into {MANIFEST}")
+    raise SystemExit(main())
