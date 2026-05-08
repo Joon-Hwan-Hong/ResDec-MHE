@@ -15,9 +15,53 @@ import pytest
 
 from src.analysis.shape_adapters import (
     ccc_attention_adapter,
+    collapse_k_axis_diagonal,
+    collapse_k_axis_max,
+    collapse_layers_mean_4d,
     pathology_attention_adapter,
     sae_adapter,
 )
+
+
+# collapse_k_axis_diagonal / collapse_k_axis_max / collapse_layers_mean_4d
+# (Tier-C 3D / 4D readouts)
+
+def test_collapse_k_axis_diagonal_returns_self_attention_per_ct():
+    arr = np.arange(2 * 3 * 3, dtype=np.float32).reshape(2, 3, 3)
+    out = collapse_k_axis_diagonal(arr)
+    assert out.shape == (2, 3)
+    # diagonal: arr[s, i, i] for each s, i
+    np.testing.assert_array_equal(out[0], np.array([0, 4, 8], dtype=np.float32))
+    np.testing.assert_array_equal(out[1], np.array([9, 13, 17], dtype=np.float32))
+
+
+def test_collapse_k_axis_diagonal_rejects_non_square():
+    arr = np.zeros((2, 3, 4), dtype=np.float32)
+    with pytest.raises(ValueError, match="square"):
+        collapse_k_axis_diagonal(arr)
+
+
+def test_collapse_k_axis_max_returns_max_over_k():
+    arr = np.array([
+        [[1, 5, 2], [3, 1, 7]],
+        [[4, 9, 6], [2, 8, 0]],
+    ], dtype=np.float32)
+    out = collapse_k_axis_max(arr)
+    assert out.shape == (2, 2)
+    np.testing.assert_array_equal(out, arr.max(axis=-1))
+
+
+def test_collapse_layers_mean_4d_collapses_axis_2():
+    arr = np.arange(2 * 3 * 4 * 5, dtype=np.float32).reshape(2, 3, 4, 5)
+    out = collapse_layers_mean_4d(arr)
+    assert out.shape == (2, 3, 5)
+    np.testing.assert_allclose(out, arr.mean(axis=2))
+
+
+def test_collapse_layers_mean_4d_rejects_3d():
+    arr = np.zeros((2, 3, 4), dtype=np.float32)
+    with pytest.raises(ValueError, match="4D"):
+        collapse_layers_mean_4d(arr)
 
 
 # pathology_attention_adapter

@@ -41,9 +41,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
-import json
 import logging
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -62,11 +60,12 @@ sys.path.insert(0, str(_WORKTREE_ROOT))
 
 from omegaconf import OmegaConf  # noqa: E402
 
-from src.analysis.manifest import (  # noqa: E402
-    ManifestRecord,
-    append_record,
-    config_hash_of,
+from src.analysis.extract_helpers import (  # noqa: E402
+    append_extraction_manifest_record,
+    git_sha,
+    write_provenance,
 )
+from src.analysis.manifest import config_hash_of, is_stale  # noqa: E402
 from src.data.datamodule import CognitiveResilienceDataModule  # noqa: E402
 from src.data.splits import load_splits  # noqa: E402
 from src.training.resdec_lightning_module import ResDecLightningModule  # noqa: E402
@@ -223,58 +222,17 @@ def extract_one_fold(args: argparse.Namespace, fold: int,
 
 
 # --------------------------------------------------------------------------- #
-# Provenance + manifest                                                        #
+# Method-specific constants                                                    #
 # --------------------------------------------------------------------------- #
-def _git_sha(root: Path) -> str:
-    return subprocess.check_output(
-        ["git", "rev-parse", "HEAD"], cwd=root,
-    ).decode().strip()
-
-
-def _write_provenance(
-    out_dir: Path,
-    *,
-    config: dict[str, Any],
-    runtime_sec: float | None,
-) -> Path:
-    payload = {
-        "method": "gene_attention_gate",
-        "splitter": None,
-        "config": config,
-        "deps": {},
-        "lit_citations": [],
-        "produced_at": datetime.datetime.now(
-            datetime.timezone.utc
-        ).isoformat(),
-        "runtime_sec": runtime_sec,
-    }
-    path = out_dir / "provenance.json"
-    path.write_text(json.dumps(payload, indent=2, default=str))
-    return path
-
-
-def _append_manifest_record(
-    manifest_path: Path,
-    *,
-    out_npz: Path,
-    config: dict[str, Any],
-    git_sha: str,
-    produced_at: str,
-    runtime_sec: float | None,
-) -> None:
-    record = ManifestRecord(
-        tier="model_attention_readouts",
-        method="gene_attention_gate",
-        file_type=out_npz.stem,
-        path=str(out_npz),
-        config_hash=config_hash_of(config),
-        produced_at=produced_at,
-        git_sha=git_sha,
-        size_bytes=out_npz.stat().st_size if out_npz.is_file() else None,
-        runtime_sec=runtime_sec,
-    )
-    manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    append_record(manifest_path, record)
+METHOD = "gene_attention_gate"
+LIT_CITATIONS: list[dict[str, str]] = [
+    {
+        "author": "Project design",
+        "venue": "internal",
+        "title": "GeneAttentionGate sigmoid-multiplicative gating over (CT, gene)",
+        "id": "src/models/components/gene_attention_gate.py",
+    },
+]
 
 
 # --------------------------------------------------------------------------- #
@@ -288,6 +246,33 @@ def main(args: argparse.Namespace) -> int:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     logger.info("Using device: %s", device)
 
+    out_npz = out_dir / "gene_gate_per_subject.npz"
+    config_dict_for_hash = {
+        "method": METHOD,
+        "config": str(args.config),
+        "pred_root": str(args.pred_root),
+        "splits_path": str(args.splits_path),
+        "n_folds": 5,
+        "gates_averaged_over_folds": True,
+    }
+    manifest_path = (
+        Path(args.manifest_path) if args.manifest_path is not None else None
+    )
+    if (
+        manifest_path is not None
+        and manifest_path.is_file()
+        and not args.force
+        and not is_stale(
+            manifest_path, out_npz, config_hash_of(config_dict_for_hash),
+        )
+    ):
+        logger.info(
+            "Output is fresh per manifest (path + config_hash match); skipping. "
+            "Pass --force to rerun."
+        )
+        return 0
+
+    produced_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
     t0 = datetime.datetime.now(datetime.timezone.utc)
 
     sids_per: list[np.ndarray] = []
@@ -331,7 +316,6 @@ def main(args: argparse.Namespace) -> int:
         applied_hgt.shape, applied_ct.shape,
     )
 
-    out_npz = out_dir / "gene_gate_per_subject.npz"
     save_npz_outputs(
         out_npz,
         gate_hgt=gate_hgt,
@@ -345,30 +329,36 @@ def main(args: argparse.Namespace) -> int:
 
     runtime_sec = (datetime.datetime.now(datetime.timezone.utc) - t0).total_seconds()
     config_dict = {
-        "method": "gene_attention_gate",
-        "config": str(args.config),
-        "pred_root": str(args.pred_root),
-        "splits_path": str(args.splits_path),
-        "n_folds": 5,
+        **config_dict_for_hash,
         "n_subjects": int(len(sids)),
         "n_cell_types": int(gate_hgt.shape[0]),
         "n_genes": int(gate_hgt.shape[1]),
-        "gates_averaged_over_folds": True,
     }
-    _write_provenance(out_dir, config=config_dict, runtime_sec=runtime_sec)
+    deps: dict[str, str] = {"torch": torch.__version__}
+    write_provenance(
+        out_dir,
+        method=METHOD,
+        config=config_dict,
+        deps=deps,
+        lit_citations=LIT_CITATIONS,
+        runtime_sec=runtime_sec,
+        produced_at=produced_at,
+    )
 
-    if args.manifest_path is not None:
-        _append_manifest_record(
-            Path(args.manifest_path),
+    if manifest_path is not None:
+        append_extraction_manifest_record(
+            manifest_path,
+            tier="model_attention_readouts",
+            method=METHOD,
             out_npz=out_npz,
             config=config_dict,
-            git_sha=_git_sha(_WORKTREE_ROOT),
-            produced_at=datetime.datetime.now(
-                datetime.timezone.utc,
-            ).isoformat(),
+            git_sha=git_sha(_WORKTREE_ROOT),
+            produced_at=produced_at,
             runtime_sec=runtime_sec,
+            deps=deps,
+            lit_citations=LIT_CITATIONS,
         )
-        logger.info("Appended manifest record to %s", args.manifest_path)
+        logger.info("Appended manifest record to %s", manifest_path)
 
     print(
         f"\n=== gate stats (5-fold averaged) ===\n"
@@ -410,6 +400,11 @@ def _build_argparser() -> argparse.ArgumentParser:
             "manifest.json"
         ),
         help="Manifest path to append a record to (set empty string to skip).",
+    )
+    p.add_argument(
+        "--force", action="store_true",
+        help="Re-run even if the manifest reports a fresh output for this "
+             "(path, config_hash) — overrides the is_stale skip.",
     )
     return p
 

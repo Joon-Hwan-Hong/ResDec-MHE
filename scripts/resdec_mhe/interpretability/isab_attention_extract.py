@@ -71,9 +71,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
-import json
 import logging
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -93,11 +91,12 @@ sys.path.insert(0, str(_WORKTREE_ROOT))
 
 from omegaconf import OmegaConf  # noqa: E402
 
-from src.analysis.manifest import (  # noqa: E402
-    ManifestRecord,
-    append_record,
-    config_hash_of,
+from src.analysis.extract_helpers import (  # noqa: E402
+    append_extraction_manifest_record,
+    git_sha,
+    write_provenance,
 )
+from src.analysis.manifest import config_hash_of, is_stale  # noqa: E402
 from src.data.datamodule import CognitiveResilienceDataModule  # noqa: E402
 from src.data.splits import load_splits  # noqa: E402
 from src.training.resdec_lightning_module import ResDecLightningModule  # noqa: E402
@@ -391,6 +390,10 @@ def extract_one_fold(args: argparse.Namespace, fold: int,
     captured_inputs, pre_hook_handle = _capture_set_encoder_inputs(set_encoder)
     captured_attn: dict[int, torch.Tensor] = {}
     originals = [layer.mab1 for layer in isab_layers]
+    # Read n_heads from each layer's underlying nn.MultiheadAttention BEFORE
+    # the wrapper swap. Using the wrapper's nested attribute later relies on
+    # hasattr fallbacks; reading once up-front avoids that magic-number path.
+    n_heads_per_layer = [int(orig.attention.num_heads) for orig in originals]
 
     try:
         # Install instance-level capture wrappers on each ISAB.mab1.
@@ -433,8 +436,7 @@ def extract_one_fold(args: argparse.Namespace, fold: int,
                     else:
                         # All-empty branch in encoder skipped ISAB; emit zeros.
                         attn_i = torch.zeros(
-                            0, isab_layers[i].mab1.wrapped.attention.num_heads
-                            if hasattr(isab_layers[i].mab1, "wrapped") else 1,
+                            0, n_heads_per_layer[i],
                             n_inducing, mask_in.shape[-1],
                             device=mask_in.device,
                         )
@@ -465,58 +467,29 @@ def extract_one_fold(args: argparse.Namespace, fold: int,
 
 
 # --------------------------------------------------------------------------- #
-# Provenance + manifest                                                        #
+# Method-specific constants                                                    #
 # --------------------------------------------------------------------------- #
-def _git_sha(root: Path) -> str:
-    return subprocess.check_output(
-        ["git", "rev-parse", "HEAD"], cwd=root,
-    ).decode().strip()
-
-
-def _write_provenance(
-    out_dir: Path,
-    *,
-    config: dict[str, Any],
-    runtime_sec: float | None,
-) -> Path:
-    payload = {
-        "method": "isab_attention",
-        "splitter": None,
-        "config": config,
-        "deps": {},
-        "lit_citations": [],
-        "produced_at": datetime.datetime.now(
-            datetime.timezone.utc
-        ).isoformat(),
-        "runtime_sec": runtime_sec,
-    }
-    path = out_dir / "provenance.json"
-    path.write_text(json.dumps(payload, indent=2, default=str))
-    return path
-
-
-def _append_manifest_record(
-    manifest_path: Path,
-    *,
-    out_npz: Path,
-    config: dict[str, Any],
-    git_sha: str,
-    produced_at: str,
-    runtime_sec: float | None,
-) -> None:
-    record = ManifestRecord(
-        tier="model_attention_readouts",
-        method="isab_attention",
-        file_type=out_npz.stem,
-        path=str(out_npz),
-        config_hash=config_hash_of(config),
-        produced_at=produced_at,
-        git_sha=git_sha,
-        size_bytes=out_npz.stat().st_size if out_npz.is_file() else None,
-        runtime_sec=runtime_sec,
-    )
-    manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    append_record(manifest_path, record)
+METHOD = "isab_attention"
+LIT_CITATIONS: list[dict[str, str]] = [
+    {
+        "author": "Vig & Belinkov",
+        "venue": "ACL 2019 BlackboxNLP Workshop",
+        "title": (
+            "Analyzing the Structure of Attention in a Transformer Language "
+            "Model — layer/head attention-entropy analysis."
+        ),
+        "id": "ACL W19-4808",
+    },
+    {
+        "author": "HIES authors",
+        "venue": "arXiv 2025",
+        "title": (
+            "Head Importance × attention Entropy Score for transformer "
+            "interpretability."
+        ),
+        "id": "arXiv:2510.13832",
+    },
+]
 
 
 # --------------------------------------------------------------------------- #
@@ -530,6 +503,32 @@ def main(args: argparse.Namespace) -> int:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     logger.info("Using device: %s", device)
 
+    out_npz = out_dir / "isab_attention_per_subject.npz"
+    config_dict_for_hash = {
+        "method": METHOD,
+        "config": str(args.config),
+        "pred_root": str(args.pred_root),
+        "splits_path": str(args.splits_path),
+        "n_folds": 5,
+    }
+    manifest_path = (
+        Path(args.manifest_path) if args.manifest_path is not None else None
+    )
+    if (
+        manifest_path is not None
+        and manifest_path.is_file()
+        and not args.force
+        and not is_stale(
+            manifest_path, out_npz, config_hash_of(config_dict_for_hash),
+        )
+    ):
+        logger.info(
+            "Output is fresh per manifest (path + config_hash match); skipping. "
+            "Pass --force to rerun."
+        )
+        return 0
+
+    produced_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
     t0 = datetime.datetime.now(datetime.timezone.utc)
 
     sids_per: list[np.ndarray] = []
@@ -555,39 +554,63 @@ def main(args: argparse.Namespace) -> int:
         len(sids), isab_attention.shape,
     )
 
-    out_npz = out_dir / "isab_attention_per_subject.npz"
     save_npz_outputs(
         out_npz, isab_attention=isab_attention,
         subject_ids=sids, fold=folds,
     )
     logger.info("Wrote %s", out_npz)
 
+    # Degeneracy check: low std along the (layer, ip) within-(subj, CT) axis
+    # means the value collapses to an across-subject indicator and downstream
+    # per-(axis_2) tests will see near-identical columns. Flag clearly.
+    within_axis_std = float(isab_attention.std(axis=(2, 3)).mean())
+    if within_axis_std < 1e-3:
+        logger.warning(
+            "DEGENERATE: within-(subj, CT) std-over-collapsed-axis = %.2e < 1e-3. "
+            "Most variance is across-subject only (binary indicator-like). "
+            "Downstream Tier-B per-(axis_2) tests will see near-identical "
+            "values per axis_2 column.",
+            within_axis_std,
+        )
+
     runtime_sec = (datetime.datetime.now(datetime.timezone.utc) - t0).total_seconds()
     config_dict = {
-        "method": "isab_attention",
-        "config": str(args.config),
-        "pred_root": str(args.pred_root),
-        "splits_path": str(args.splits_path),
-        "n_folds": 5,
+        **config_dict_for_hash,
         "n_subjects": int(len(sids)),
         "n_cell_types": int(n_ct),
         "n_layers": int(n_layers),
         "n_inducing": int(n_inducing),
+        "reduction": (
+            "normalized Shannon entropy H/log(n_valid_cells) per "
+            "(subj, CT, layer, inducing_point); head-mean over n_heads."
+        ),
+        "within_axis_std": within_axis_std,
     }
-    _write_provenance(out_dir, config=config_dict, runtime_sec=runtime_sec)
+    deps: dict[str, str] = {"torch": torch.__version__}
+    write_provenance(
+        out_dir,
+        method=METHOD,
+        config=config_dict,
+        deps=deps,
+        lit_citations=LIT_CITATIONS,
+        runtime_sec=runtime_sec,
+        produced_at=produced_at,
+    )
 
-    if args.manifest_path is not None:
-        _append_manifest_record(
-            Path(args.manifest_path),
+    if manifest_path is not None:
+        append_extraction_manifest_record(
+            manifest_path,
+            tier="model_attention_readouts",
+            method=METHOD,
             out_npz=out_npz,
             config=config_dict,
-            git_sha=_git_sha(_WORKTREE_ROOT),
-            produced_at=datetime.datetime.now(
-                datetime.timezone.utc,
-            ).isoformat(),
+            git_sha=git_sha(_WORKTREE_ROOT),
+            produced_at=produced_at,
             runtime_sec=runtime_sec,
+            deps=deps,
+            lit_citations=LIT_CITATIONS,
         )
-        logger.info("Appended manifest record to %s", args.manifest_path)
+        logger.info("Appended manifest record to %s", manifest_path)
 
     # Per-layer summary stats.
     print(
@@ -639,6 +662,11 @@ def _build_argparser() -> argparse.ArgumentParser:
             "manifest.json"
         ),
         help="Manifest path to append a record to (set empty string to skip).",
+    )
+    p.add_argument(
+        "--force", action="store_true",
+        help="Re-run even if the manifest reports a fresh output for this "
+             "(path, config_hash) — overrides the is_stale skip.",
     )
     return p
 

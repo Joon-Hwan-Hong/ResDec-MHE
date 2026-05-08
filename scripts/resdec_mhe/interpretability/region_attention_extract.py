@@ -39,6 +39,27 @@ this as a "stand-alone region-resolved analysis" (separate region-by-region
 resilient-vs-vulnerable test, not part of the per-(CT, axis-2) consensus
 framework).
 
+Region mask state on the canonical 516-subject ROSMAP cohort
+-------------------------------------------------------------
+Audited at the time of this script's first canonical run (2026-05-08):
+  - 450 of 516 subjects have ``region_mask = [True, F, F, F, F, F]`` —
+    the PFC-only path, where the masked softmax forces PFC weight = 1.0.
+  - 66 of 516 subjects have ``region_mask`` with multiple True entries
+    (PFC + at least one of AG/MTC/EC/HC/TH), where the softmax distributes
+    weight across the unmasked regions and PFC weight ≠ 1.0.
+
+The cohort-mean PFC weight observed in this canonical run (~0.89) therefore
+reflects:
+  * The model attending to PFC for the 450 PFC-only subjects (PFC weight = 1.0).
+  * A learned, mostly-uniform softmax (~0.16-0.21 per region) across the
+    available regions for the 66 multi-region subjects.
+
+In particular, the 0.89 mean does NOT reflect a "softmax over zero-vector
+inputs" artefact: the masked-softmax in
+:meth:`src.models.components.region_handler.RegionHandler.forward` sets
+non-available logits to ``-inf`` BEFORE softmax (region_handler.py:95),
+so masked-out regions get weight 0 exactly, regardless of input content.
+
 Usage
 -----
 ::
@@ -54,9 +75,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
-import json
 import logging
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -75,11 +94,12 @@ sys.path.insert(0, str(_WORKTREE_ROOT))
 
 from omegaconf import OmegaConf  # noqa: E402
 
-from src.analysis.manifest import (  # noqa: E402
-    ManifestRecord,
-    append_record,
-    config_hash_of,
+from src.analysis.extract_helpers import (  # noqa: E402
+    append_extraction_manifest_record,
+    git_sha,
+    write_provenance,
 )
+from src.analysis.manifest import config_hash_of, is_stale  # noqa: E402
 from src.data.constants import PFC_REGION_IDX, REGION_ORDER  # noqa: E402
 from src.data.datamodule import CognitiveResilienceDataModule  # noqa: E402
 from src.data.splits import load_splits  # noqa: E402
@@ -263,64 +283,22 @@ def extract_one_fold(args: argparse.Namespace, fold: int,
 
 
 # --------------------------------------------------------------------------- #
-# Provenance + manifest                                                        #
+# Method-specific constants                                                    #
 # --------------------------------------------------------------------------- #
-def _git_sha(root: Path) -> str:
-    return subprocess.check_output(
-        ["git", "rev-parse", "HEAD"], cwd=root,
-    ).decode().strip()
-
-
-def _write_provenance(
-    out_dir: Path,
-    *,
-    config: dict[str, Any],
-    runtime_sec: float | None,
-) -> Path:
-    payload = {
-        "method": "region_attention",
-        "splitter": None,
-        "config": config,
-        "deps": {},
-        "lit_citations": [],
-        "produced_at": datetime.datetime.now(
-            datetime.timezone.utc
-        ).isoformat(),
-        "runtime_sec": runtime_sec,
-        "note": (
-            "Stand-alone region-resolved attention readout. The axis here is "
-            "per-region (R=6), NOT per-CT, so this NPZ does not feed the "
-            "per-(CT, axis-2) Tier-B consensus framework. Use it for a "
-            "separate region-by-region resilient-vs-vulnerable analysis."
-        ),
-    }
-    path = out_dir / "provenance.json"
-    path.write_text(json.dumps(payload, indent=2, default=str))
-    return path
-
-
-def _append_manifest_record(
-    manifest_path: Path,
-    *,
-    out_npz: Path,
-    config: dict[str, Any],
-    git_sha: str,
-    produced_at: str,
-    runtime_sec: float | None,
-) -> None:
-    record = ManifestRecord(
-        tier="model_attention_readouts",
-        method="region_attention",
-        file_type=out_npz.stem,
-        path=str(out_npz),
-        config_hash=config_hash_of(config),
-        produced_at=produced_at,
-        git_sha=git_sha,
-        size_bytes=out_npz.stat().st_size if out_npz.is_file() else None,
-        runtime_sec=runtime_sec,
-    )
-    manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    append_record(manifest_path, record)
+METHOD = "region_attention"
+LIT_CITATIONS: list[dict[str, str]] = []  # per-region softmax; no extra cite
+PROVENANCE_NOTE = (
+    "Stand-alone region-resolved attention readout. The axis here is "
+    "per-region (R=6), NOT per-CT, so this NPZ does not feed the "
+    "per-(CT, axis-2) Tier-B consensus framework. Use it for a "
+    "separate region-by-region resilient-vs-vulnerable analysis. "
+    "On the canonical 516-subject ROSMAP cohort, region_mask is mostly "
+    "PFC-only (~450/516 subjects: [True, F, F, F, F, F]) with the "
+    "remaining ~66 subjects having multiple True regions; the "
+    "cohort-mean PFC weight (~0.89) is the average over both groups, "
+    "and the masked softmax in RegionHandler.forward zeros out "
+    "unavailable regions exactly (no zero-vector-input artefact)."
+)
 
 
 # --------------------------------------------------------------------------- #
@@ -334,6 +312,32 @@ def main(args: argparse.Namespace) -> int:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     logger.info("Using device: %s", device)
 
+    out_npz = out_dir / "region_attention_per_subject.npz"
+    config_dict_for_hash = {
+        "method": METHOD,
+        "config": str(args.config),
+        "pred_root": str(args.pred_root),
+        "splits_path": str(args.splits_path),
+        "n_folds": 5,
+    }
+    manifest_path = (
+        Path(args.manifest_path) if args.manifest_path is not None else None
+    )
+    if (
+        manifest_path is not None
+        and manifest_path.is_file()
+        and not args.force
+        and not is_stale(
+            manifest_path, out_npz, config_hash_of(config_dict_for_hash),
+        )
+    ):
+        logger.info(
+            "Output is fresh per manifest (path + config_hash match); skipping. "
+            "Pass --force to rerun."
+        )
+        return 0
+
+    produced_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
     t0 = datetime.datetime.now(datetime.timezone.utc)
 
     sids_per: list[np.ndarray] = []
@@ -361,7 +365,6 @@ def main(args: argparse.Namespace) -> int:
         len(sids), region_attention.shape,
     )
 
-    out_npz = out_dir / "region_attention_per_subject.npz"
     save_npz_outputs(
         out_npz,
         region_attention=region_attention,
@@ -374,29 +377,37 @@ def main(args: argparse.Namespace) -> int:
         datetime.timezone.utc,
     ) - t0).total_seconds()
     config_dict = {
-        "method": "region_attention",
-        "config": str(args.config),
-        "pred_root": str(args.pred_root),
-        "splits_path": str(args.splits_path),
-        "n_folds": 5,
+        **config_dict_for_hash,
         "n_subjects": int(len(sids)),
         "n_regions": int(R),
         "region_order": list(REGION_ORDER),
     }
-    _write_provenance(out_dir, config=config_dict, runtime_sec=runtime_sec)
+    deps: dict[str, str] = {"torch": torch.__version__}
+    write_provenance(
+        out_dir,
+        method=METHOD,
+        config=config_dict,
+        deps=deps,
+        lit_citations=LIT_CITATIONS,
+        runtime_sec=runtime_sec,
+        produced_at=produced_at,
+        extra={"note": PROVENANCE_NOTE},
+    )
 
-    if args.manifest_path is not None:
-        _append_manifest_record(
-            Path(args.manifest_path),
+    if manifest_path is not None:
+        append_extraction_manifest_record(
+            manifest_path,
+            tier="model_attention_readouts",
+            method=METHOD,
             out_npz=out_npz,
             config=config_dict,
-            git_sha=_git_sha(_WORKTREE_ROOT),
-            produced_at=datetime.datetime.now(
-                datetime.timezone.utc,
-            ).isoformat(),
+            git_sha=git_sha(_WORKTREE_ROOT),
+            produced_at=produced_at,
             runtime_sec=runtime_sec,
+            deps=deps,
+            lit_citations=LIT_CITATIONS,
         )
-        logger.info("Appended manifest record to %s", args.manifest_path)
+        logger.info("Appended manifest record to %s", manifest_path)
 
     # Summary stats.
     row_sums = region_attention.sum(axis=-1)
@@ -486,6 +497,11 @@ def _build_argparser() -> argparse.ArgumentParser:
             "manifest.json"
         ),
         help="Manifest path to append a record to (set empty string to skip).",
+    )
+    p.add_argument(
+        "--force", action="store_true",
+        help="Re-run even if the manifest reports a fresh output for this "
+             "(path, config_hash) — overrides the is_stale skip.",
     )
     return p
 

@@ -155,6 +155,23 @@ NPZ_TARGETS: list[tuple[str, str, str, str, bool]] = [
     ("multi_axis", "ccc_attention",
      "outputs/canonical/cogn_residual/multi_axis/interpretability/ccc/per_subject_ccc_attention.npz",
      "attention", False),
+    # Tier-C model-attention readouts (4 of 5 feed Tier-B; region_attention is
+    # per-region not per-CT so it stays out of this per-(CT, axis_2) framework).
+    ("canonical", "gene_attention_gate_hgt",
+     "outputs/canonical/cogn_residual/resilience_operationalization/model_attention_readouts/gene_attention_gate/gene_gate_per_subject.npz",
+     "applied_hgt", True),
+    ("canonical", "gene_attention_gate_ct",
+     "outputs/canonical/cogn_residual/resilience_operationalization/model_attention_readouts/gene_attention_gate/gene_gate_per_subject.npz",
+     "applied_ct", True),
+    ("canonical", "isab_attention",
+     "outputs/canonical/cogn_residual/resilience_operationalization/model_attention_readouts/isab_attention/isab_attention_per_subject.npz",
+     "isab_attention", True),
+    ("canonical", "granular_cross_attention",
+     "outputs/canonical/cogn_residual/resilience_operationalization/model_attention_readouts/granular_cross_attention/granular_cross_attention_per_subject.npz",
+     "q_to_k_attention", True),
+    ("canonical", "pma_attention",
+     "outputs/canonical/cogn_residual/resilience_operationalization/model_attention_readouts/pma_attention/pma_attention_per_subject.npz",
+     "pma_attention", True),
 ]
 
 
@@ -176,6 +193,32 @@ def _ccc_dispatcher(npz: np.lib.npyio.NpzFile) -> dict[str, np.ndarray]:
     from src.analysis.shape_adapters import ccc_attention_adapter
     edges = [str(e) for e in npz["edge_type_order"]]
     return ccc_attention_adapter(np.asarray(npz["attention"]), mode="full", edge_names=edges)
+
+
+def _isab_dispatcher(npz: np.lib.npyio.NpzFile) -> dict[str, np.ndarray]:
+    """ISAB 4D readout: collapse n_layers via mean → (n_subj, n_ct, n_inducing)."""
+    from src.analysis.shape_adapters import collapse_layers_mean_4d
+    return {"layers_mean": collapse_layers_mean_4d(np.asarray(npz["isab_attention"]))}
+
+
+def _granular_cross_dispatcher(npz: np.lib.npyio.NpzFile) -> dict[str, np.ndarray]:
+    """Granular cross-attention: emit the (q, k) diagonal as the per-CT scalar.
+
+    The mean-over-k path yields ``1/n_k`` for every (subj, q) since each row
+    of the captured attention is a probability distribution. Diagonal carries
+    the most-interpretable per-CT signal ("how much does each CT attend to
+    itself across the cross-branch"). ``max-over-k`` is also exposed under
+    a separate sub-name so downstream consumers can compare the two.
+    """
+    from src.analysis.shape_adapters import (
+        collapse_k_axis_diagonal,
+        collapse_k_axis_max,
+    )
+    arr = np.asarray(npz["q_to_k_attention"])
+    return {
+        "diagonal": collapse_k_axis_diagonal(arr),
+        "max_over_k": collapse_k_axis_max(arr),
+    }
 
 
 class _SAEDispatcher:
@@ -219,6 +262,12 @@ def build_adapter_dispatchers(
         ("canonical", "sae_activations"): _SAEDispatcher(canonical_order),
         ("gpath_only", "ccc_attention"): _ccc_dispatcher,
         ("multi_axis", "ccc_attention"): _ccc_dispatcher,
+        # Tier-C readouts that need a shape adapter to fit the per-(CT, axis_2)
+        # framework. gene_attention_gate_{hgt,ct} and pma_attention come in
+        # the canonical (n_subj, n_ct, axis_2) shape and use the default
+        # single-output path.
+        ("canonical", "isab_attention"): _isab_dispatcher,
+        ("canonical", "granular_cross_attention"): _granular_cross_dispatcher,
     }
 
 

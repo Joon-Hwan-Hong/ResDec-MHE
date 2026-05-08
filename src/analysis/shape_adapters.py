@@ -92,6 +92,68 @@ def ccc_attention_adapter(
     )
 
 
+def collapse_k_axis_diagonal(arr: NDArray) -> NDArray:
+    """Tier-B adapter: take the (q, k) diagonal of a 3D cross-attention NPZ.
+
+    The granular cross-attention readout produces a 3D
+    ``(n_subj, n_q=31, n_k=31)`` array whose rows over ``k`` sum to ~1
+    (mean of two softmax distributions). Mean-over-k therefore yields
+    ``1/n_k`` for every ``(subj, q)`` and carries no per-CT signal. The
+    diagonal ``arr[:, i, i]`` is the most interpretable per-CT projection:
+    "how much does CT i attend to itself across the cross-branch".
+
+    Returns the diagonal as a single sub-output dict so it slots into the
+    standard ``multi_output`` dispatch path of ``recontrast_one_npz``.
+    """
+    if arr.ndim != 3:
+        raise ValueError(
+            f"expected 3D (n_subj, n_q, n_k); got shape {arr.shape}",
+        )
+    if arr.shape[1] != arr.shape[2]:
+        raise ValueError(
+            f"expected square (n_q == n_k); got n_q={arr.shape[1]}, "
+            f"n_k={arr.shape[2]}.",
+        )
+    n = arr.shape[1]
+    return arr[:, np.arange(n), np.arange(n)]  # (n_subj, n_ct)
+
+
+def collapse_k_axis_max(arr: NDArray) -> NDArray:
+    """Tier-B adapter: max-pool over the ``k`` axis of a 3D cross-attention NPZ.
+
+    Alternative to :func:`collapse_k_axis_diagonal`. Returns
+    ``arr.max(axis=-1)`` of shape ``(n_subj, n_q)``. Useful when the
+    consumer wants the strongest per-q attention across keys regardless
+    of which key was attended to.
+    """
+    if arr.ndim != 3:
+        raise ValueError(
+            f"expected 3D (n_subj, n_q, n_k); got shape {arr.shape}",
+        )
+    return arr.max(axis=-1)
+
+
+def collapse_layers_mean_4d(arr: NDArray) -> NDArray:
+    """Tier-B adapter: collapse the ``n_layers`` axis of a 4D ISAB NPZ via mean.
+
+    Mirrors :func:`collapse_layers_mean` exposed in the ISAB extract
+    script, but lives here so the recontrast runner can register it as
+    an ADAPTER_FACTORIES entry without importing the script.
+
+    Args:
+        arr: ``(n_subj, n_ct, n_layers, n_inducing)`` 4D numpy array.
+
+    Returns:
+        ``(n_subj, n_ct, n_inducing)`` numpy array, ``arr.mean(axis=2)``.
+    """
+    if arr.ndim != 4:
+        raise ValueError(
+            f"expected 4D (n_subj, n_ct, n_layers, n_inducing); "
+            f"got shape {arr.shape}.",
+        )
+    return arr.mean(axis=2)
+
+
 def sae_adapter(
     arr: NDArray,
     subject_ids: NDArray,

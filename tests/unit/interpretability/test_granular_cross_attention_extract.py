@@ -19,8 +19,6 @@ on the real fold-0 ckpt, separate from this unit suite.
 """
 from __future__ import annotations
 
-import math
-
 import numpy as np
 import pytest
 import torch

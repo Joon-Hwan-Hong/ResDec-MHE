@@ -7,8 +7,9 @@ shape ``(B*n_types, n_heads=4, n_seeds=1, n_cells_max)`` when the
 encoder is called with ``return_attention=True``.
 
 Capture mechanism — encoder ``return_attention=True`` flag:
-  Unlike Task 11 (ISAB) which requires an instance-level ``mab1`` swap
-  because ``ISAB.forward`` discards attention internally,
+  Unlike the ISAB attention readout (isab_attention_extract.py) which
+  requires an instance-level ``mab1`` swap because ``ISAB.forward``
+  discards attention internally,
   :meth:`SetTransformerEncoder.forward` already exposes PMA attention
   through its ``return_attention`` kwarg. We invoke
   ``model.encoder.cell_transformer(cell_data, cell_offsets,
@@ -79,9 +80,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
-import json
 import logging
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -100,11 +99,12 @@ sys.path.insert(0, str(_WORKTREE_ROOT))
 
 from omegaconf import OmegaConf  # noqa: E402
 
-from src.analysis.manifest import (  # noqa: E402
-    ManifestRecord,
-    append_record,
-    config_hash_of,
+from src.analysis.extract_helpers import (  # noqa: E402
+    append_extraction_manifest_record,
+    git_sha,
+    write_provenance,
 )
+from src.analysis.manifest import config_hash_of, is_stale  # noqa: E402
 from src.data.datamodule import CognitiveResilienceDataModule  # noqa: E402
 from src.data.splits import load_splits  # noqa: E402
 from src.training.resdec_lightning_module import ResDecLightningModule  # noqa: E402
@@ -406,64 +406,29 @@ def extract_one_fold(args: argparse.Namespace, fold: int,
 
 
 # --------------------------------------------------------------------------- #
-# Provenance + manifest                                                        #
+# Method-specific constants                                                    #
 # --------------------------------------------------------------------------- #
-def _git_sha(root: Path) -> str:
-    return subprocess.check_output(
-        ["git", "rev-parse", "HEAD"], cwd=root,
-    ).decode().strip()
-
-
-def _write_provenance(
-    out_dir: Path,
-    *,
-    config: dict[str, Any],
-    runtime_sec: float | None,
-) -> Path:
-    payload = {
-        "method": "pma_attention",
-        "splitter": None,
-        "config": config,
-        "deps": {},
-        "lit_citations": [
-            "Vig & Belinkov 2019 (ACL W19-4808): Analyzing the Structure of "
-            "Attention in a Transformer Language Model — layer/head "
-            "attention-entropy analysis.",
-            "HIES 2025 (arXiv:2510.13832): Head Importance × attention "
-            "Entropy Score for transformer interpretability.",
-        ],
-        "produced_at": datetime.datetime.now(
-            datetime.timezone.utc
-        ).isoformat(),
-        "runtime_sec": runtime_sec,
-    }
-    path = out_dir / "provenance.json"
-    path.write_text(json.dumps(payload, indent=2, default=str))
-    return path
-
-
-def _append_manifest_record(
-    manifest_path: Path,
-    *,
-    out_npz: Path,
-    config: dict[str, Any],
-    git_sha: str,
-    produced_at: str,
-    runtime_sec: float | None,
-) -> None:
-    record = ManifestRecord(
-        tier="model_attention_readouts",
-        method="pma_attention",
-        file_type=out_npz.stem,
-        path=str(out_npz),
-        config_hash=config_hash_of(config),
-        produced_at=produced_at,
-        git_sha=git_sha,
-        size_bytes=out_npz.stat().st_size if out_npz.is_file() else None,
-        runtime_sec=runtime_sec,
-    )
-    manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    append_record(manifest_path, record)
+METHOD = "pma_attention"
+LIT_CITATIONS: list[dict[str, str]] = [
+    {
+        "author": "Vig & Belinkov",
+        "venue": "ACL 2019 BlackboxNLP Workshop",
+        "title": (
+            "Analyzing the Structure of Attention in a Transformer Language "
+            "Model — layer/head attention-entropy analysis."
+        ),
+        "id": "ACL W19-4808",
+    },
+    {
+        "author": "HIES authors",
+        "venue": "arXiv 2025",
+        "title": (
+            "Head Importance × attention Entropy Score for transformer "
+            "interpretability."
+        ),
+        "id": "arXiv:2510.13832",
+    },
+]
 
 
 # --------------------------------------------------------------------------- #
@@ -477,6 +442,32 @@ def main(args: argparse.Namespace) -> int:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     logger.info("Using device: %s", device)
 
+    out_npz = out_dir / "pma_attention_per_subject.npz"
+    config_dict_for_hash = {
+        "method": METHOD,
+        "config": str(args.config),
+        "pred_root": str(args.pred_root),
+        "splits_path": str(args.splits_path),
+        "n_folds": 5,
+    }
+    manifest_path = (
+        Path(args.manifest_path) if args.manifest_path is not None else None
+    )
+    if (
+        manifest_path is not None
+        and manifest_path.is_file()
+        and not args.force
+        and not is_stale(
+            manifest_path, out_npz, config_hash_of(config_dict_for_hash),
+        )
+    ):
+        logger.info(
+            "Output is fresh per manifest (path + config_hash match); skipping. "
+            "Pass --force to rerun."
+        )
+        return 0
+
+    produced_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
     t0 = datetime.datetime.now(datetime.timezone.utc)
 
     sids_per: list[np.ndarray] = []
@@ -502,38 +493,62 @@ def main(args: argparse.Namespace) -> int:
         len(sids), pma_attention.shape,
     )
 
-    out_npz = out_dir / "pma_attention_per_subject.npz"
     save_npz_outputs(
         out_npz, pma_attention=pma_attention,
         subject_ids=sids, fold=folds,
     )
     logger.info("Wrote %s", out_npz)
 
+    # Degeneracy check: low std along the head axis within-(subj, CT) means
+    # values collapse to an across-subject indicator. Flag clearly so the
+    # downstream Tier-B per-(axis_2) test is aware.
+    within_axis_std = float(pma_attention.std(axis=(2,)).mean())
+    if within_axis_std < 1e-3:
+        logger.warning(
+            "DEGENERATE: within-(subj, CT) std-over-collapsed-axis = %.2e < 1e-3. "
+            "Most variance is across-subject only (binary indicator-like). "
+            "Downstream Tier-B per-(axis_2) tests will see near-identical "
+            "values per axis_2 column.",
+            within_axis_std,
+        )
+
     runtime_sec = (datetime.datetime.now(datetime.timezone.utc) - t0).total_seconds()
     config_dict = {
-        "method": "pma_attention",
-        "config": str(args.config),
-        "pred_root": str(args.pred_root),
-        "splits_path": str(args.splits_path),
-        "n_folds": 5,
+        **config_dict_for_hash,
         "n_subjects": int(len(sids)),
         "n_cell_types": int(n_ct),
         "n_heads": int(n_heads),
+        "reduction": (
+            "normalized Shannon entropy H/log(n_valid_cells) per "
+            "(subj, CT, head) over PMA pooling-attention rows."
+        ),
+        "within_axis_std": within_axis_std,
     }
-    _write_provenance(out_dir, config=config_dict, runtime_sec=runtime_sec)
+    deps: dict[str, str] = {"torch": torch.__version__}
+    write_provenance(
+        out_dir,
+        method=METHOD,
+        config=config_dict,
+        deps=deps,
+        lit_citations=LIT_CITATIONS,
+        runtime_sec=runtime_sec,
+        produced_at=produced_at,
+    )
 
-    if args.manifest_path is not None:
-        _append_manifest_record(
-            Path(args.manifest_path),
+    if manifest_path is not None:
+        append_extraction_manifest_record(
+            manifest_path,
+            tier="model_attention_readouts",
+            method=METHOD,
             out_npz=out_npz,
             config=config_dict,
-            git_sha=_git_sha(_WORKTREE_ROOT),
-            produced_at=datetime.datetime.now(
-                datetime.timezone.utc,
-            ).isoformat(),
+            git_sha=git_sha(_WORKTREE_ROOT),
+            produced_at=produced_at,
             runtime_sec=runtime_sec,
+            deps=deps,
+            lit_citations=LIT_CITATIONS,
         )
-        logger.info("Appended manifest record to %s", args.manifest_path)
+        logger.info("Appended manifest record to %s", manifest_path)
 
     # Stats — overall + per-head + frac-zero (empty/singleton CT) +
     # across-subject and within-(subj, CT) across-head std summaries.
@@ -557,7 +572,8 @@ def main(args: argparse.Namespace) -> int:
     # Across-subject std (mean over CT/head): Tier-B downstream usability.
     across_subj_std = pma_attention.std(axis=0).mean()
     print(f"  across-subject std (mean over CT/head): {across_subj_std:.6f}")
-    # Within-(subj, CT) across-head std — mirrors Task 11 uniformity check.
+    # Within-(subj, CT) across-head std — mirrors the uniformity check in
+    # isab_attention_extract.py.
     within_head_std = pma_attention.std(axis=2).mean()
     print(f"  within-(subj, CT) across-head std (mean): {within_head_std:.6f}")
     for h in range(n_heads):
@@ -598,6 +614,11 @@ def _build_argparser() -> argparse.ArgumentParser:
             "manifest.json"
         ),
         help="Manifest path to append a record to (set empty string to skip).",
+    )
+    p.add_argument(
+        "--force", action="store_true",
+        help="Re-run even if the manifest reports a fresh output for this "
+             "(path, config_hash) — overrides the is_stale skip.",
     )
     return p
 

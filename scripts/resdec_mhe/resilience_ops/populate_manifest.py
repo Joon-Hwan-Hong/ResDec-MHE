@@ -12,6 +12,7 @@ reach ~150K rows) don't OOM the populate step.
 """
 from __future__ import annotations
 
+import datetime
 import json
 import subprocess
 import sys
@@ -88,7 +89,9 @@ def _record_for(path: Path, git_sha: str, prov_cache: dict[Path, dict]) -> Manif
         path=str(path),
         size_bytes=path.stat().st_size,
         row_count=_row_count(path),
-        produced_at=str(path.stat().st_mtime),
+        produced_at=datetime.datetime.fromtimestamp(
+            path.stat().st_mtime, tz=datetime.timezone.utc,
+        ).isoformat(),
         runtime_sec=prov.get("runtime_sec"),
         git_sha=git_sha,
         config_hash=config_hash,
