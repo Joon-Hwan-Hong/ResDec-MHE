@@ -1,4 +1,4 @@
-"""Manuscript-quality figures for the cross-method consensus audit (Task 25).
+"""Manuscript-quality figures for the cross-method consensus audit.
 
 Produces four PNG figures (always at DPI=600) under
 ``cross_method_consensus_audit/visualization/``:
@@ -47,8 +47,10 @@ The ``--input-dir`` must contain ``visualization/family_consensus_heatmap.csv``
 from __future__ import annotations
 
 import argparse
+import subprocess
 import sys
 import traceback
+from datetime import datetime, timezone
 from pathlib import Path
 
 import matplotlib
@@ -64,6 +66,14 @@ _ROOT = Path(__file__).resolve().parents[3]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+from src.analysis.cohort_inference.consensus_dispatch import (  # noqa: E402
+    AGGREGATOR_NAMES,
+)
+from src.analysis.manifest import (  # noqa: E402
+    ManifestRecord,
+    config_hash_of,
+    extend_records,
+)
 from src.visualization.config import CELL_TYPE_COLORS  # noqa: E402
 
 _DEFAULT_INPUT_DIR = (
@@ -71,13 +81,70 @@ _DEFAULT_INPUT_DIR = (
     / "cross_method_consensus_audit"
 )
 
-_AGGREGATORS = ("cct", "rra", "ebm", "minp", "mcm", "hmp")
+# Re-exported for in-script readability; canonical source is
+# :data:`src.analysis.cohort_inference.consensus_dispatch.AGGREGATOR_NAMES`.
+_AGGREGATORS = AGGREGATOR_NAMES
 _THRESHOLDS = ("lenient", "moderate", "strict")
 _THRESHOLD_LABELS = {
     "lenient": "lenient (p < 0.05)",
     "moderate": "moderate (q < 0.10)",
     "strict": "strict (q < 0.05)",
 }
+
+
+def _git_sha() -> str:
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=_ROOT,
+        ).decode().strip()
+    except Exception:
+        return "unknown"
+
+
+def _register_figures_in_manifest(
+    *,
+    out_dir: Path,
+    manifest_path: Path,
+    config: dict,
+) -> int:
+    """Append a manifest record for every PNG produced by the figs script.
+
+    Returns the number of records appended. The four figs are
+    ``family_consensus_heatmap.png``, ``volcano_grid.png``,
+    ``top_n_consensus_table.png``, and ``rework_dag.png``.
+    """
+    config_hash = config_hash_of(config)
+    git_sha = _git_sha()
+    produced_at = datetime.now(tz=timezone.utc).isoformat()
+    records: list[ManifestRecord] = []
+    for fname in (
+        "family_consensus_heatmap.png",
+        "volcano_grid.png",
+        "top_n_consensus_table.png",
+        "rework_dag.png",
+    ):
+        path = out_dir / fname
+        if not path.is_file():
+            continue
+        records.append(
+            ManifestRecord(
+                tier="cross_method_figures",
+                method="figs_consensus_audit",
+                file_type=fname.removesuffix(".png"),
+                path=str(path),
+                config_hash=config_hash,
+                produced_at=produced_at,
+                git_sha=git_sha,
+                size_bytes=path.stat().st_size,
+                deps={
+                    "consensus_dispatch": "src/analysis/cohort_inference/consensus_dispatch.py",
+                },
+                lit_citations=[],
+            )
+        )
+    if records:
+        extend_records(manifest_path, records)
+    return len(records)
 
 
 # ---------------------------------------------------------------------------
@@ -211,10 +278,13 @@ def render_volcano_grid(audit_dir: Path, out_path: Path, dpi: int) -> None:
     Off-diagonal cells use 2D hexbin density (mincnt=1) instead of scatter;
     with 2.67M (CT, gene) cells per (splitter, model_target) x 18 combos a
     per-point scatter exceeds matplotlib memory at DPI=600 and silently
-    fails or hangs without raising. Per-CT coloring is intentionally dropped
-    in favour of density (a single shared colorbar reports cell counts);
-    visual CT identity remains traceable via the family heatmap and the
-    top-N consensus table, which retain the per-CT stable palette.
+    fails or hangs without raising.
+
+    Trade-off: per-CT coloring is intentionally dropped in favour of density
+    (a single shared colorbar reports cell counts) because a per-point CT
+    color overlay at this scale OOMs DPI=600 PNG export. Visual CT identity
+    remains traceable via the family heatmap and the top-N consensus table,
+    which retain the per-CT stable palette and per-CT identity.
     """
     p_matrix, names, key_df = _load_aggregator_p_matrix(audit_dir)
     del key_df  # Hexbin doesn't preserve per-point CT identity.
@@ -299,6 +369,11 @@ def render_top_n_consensus(
     ``-log10(q_storey)`` (higher = more significant). Annotate every cell
     with its numeric value and tick-color the row labels by the CT-stable
     palette so the (CT, gene) origin is visually traceable.
+
+    The number of rows actually rendered is ``min(top_n, len(top_n_csv))`` --
+    bounded by the audit's saved CSV length. The audit produces top-N up to
+    a configured size (default 50); requesting a larger ``top_n`` here
+    silently caps to the CSV length instead of erroring.
     """
     top = pd.read_csv(top_n_csv).head(top_n).copy()
 
@@ -357,9 +432,17 @@ def render_top_n_consensus(
     ax.set_xticks(np.arange(n_cols))
     ax.set_xticklabels([c.upper() for c in agg_cols], fontsize=8)
     ax.set_yticks(np.arange(n_rows))
-    row_labels = [
-        f"{r['cell_type']} | {r['gene']}" for _, r in merged.iterrows()
-    ]
+    row_labels = []
+    has_splitter = "splitter" in merged.columns
+    has_model_target = "model_target" in merged.columns
+    for _, r in merged.iterrows():
+        if has_splitter and has_model_target:
+            row_labels.append(
+                f"{r['splitter']}/{r['model_target']} | "
+                f"{r['cell_type']} | {r['gene']}"
+            )
+        else:
+            row_labels.append(f"{r['cell_type']} | {r['gene']}")
     ax.set_yticklabels(row_labels, fontsize=6)
     # Color CT label by stable palette.
     for tick, (_, row) in zip(ax.get_yticklabels(), merged.iterrows()):
@@ -497,10 +580,18 @@ def main_with_args(argv: list[str] | None = None) -> int:
         "--top-n", type=int, default=50,
         help="Number of (CT, gene) rows in top-N consensus heatmap.",
     )
+    parser.add_argument(
+        "--manifest-path", type=Path, default=None,
+        help=(
+            "Manifest path; defaults to <input-dir>.parent/manifest.json. "
+            "All emitted PNGs are appended as ManifestRecord rows."
+        ),
+    )
     args = parser.parse_args(argv)
 
+    # DPI guard runs BEFORE any directory creation so an invalid DPI does
+    # not leave behind an empty out_dir.
     if args.dpi < 600:
-        # Hard guard: manuscript figures must be produced at >=600 DPI.
         raise ValueError(f"--dpi must be >= 600, got {args.dpi}")
 
     out_dir = args.out_dir if args.out_dir is not None else (
@@ -585,6 +676,32 @@ def main_with_args(argv: list[str] | None = None) -> int:
         print(f"FAILED rework_dag render:",
               file=sys.stderr, flush=True)
         traceback.print_exc(file=sys.stderr)
+
+    # Register every PNG in the manifest so the process gate sees them.
+    manifest_path = (
+        args.manifest_path
+        if args.manifest_path is not None
+        else args.input_dir.parent / "manifest.json"
+    )
+    if manifest_path.is_file() or manifest_path.parent.is_dir():
+        try:
+            n_added = _register_figures_in_manifest(
+                out_dir=out_dir,
+                manifest_path=manifest_path,
+                config={
+                    "dpi": int(args.dpi),
+                    "top_n": int(args.top_n),
+                    "input_dir": str(args.input_dir),
+                },
+            )
+            print(f"registered {n_added} figures in {manifest_path}",
+                  flush=True)
+        except Exception as reg_exc:  # noqa: BLE001
+            print(
+                f"WARNING: manifest registration failed: "
+                f"{type(reg_exc).__name__}: {reg_exc}",
+                file=sys.stderr, flush=True,
+            )
     return 0
 
 

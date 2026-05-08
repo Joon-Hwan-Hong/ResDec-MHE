@@ -2,29 +2,30 @@
 
 Single composite script with four sequential stages:
 
-  23a) ``load_method_p_z_matrix`` - manifest-driven loader. Reads every
-       ``cohort_inference / per_ct_gene`` record (Tier-A; not splitter-
+  loader: ``load_method_p_z_matrix`` is the manifest-driven loader. It reads
+       every ``cohort_inference / per_ct_gene`` record (Tier-A; not splitter-
        conditioned, the methods operate on the continuous all-516 cohort)
        plus every ``subject_definition_recontrast / dge_wilcoxon`` record
        matching the requested ``(splitter, model_target)`` (Tier-B).
        Aligns rows on ``(cell_type, gene)``, NaN-fills missing-method cells
        with ``p=0.5, sign=+1`` (uninformative), returns the ``(key_df,
        p_matrix, sign_matrix, method_names)`` tuple.
-  23b) ``run_aggregator_dispatch`` - calls
+  aggregator dispatch: ``run_aggregator_dispatch`` calls
        :func:`src.analysis.cohort_inference.consensus_dispatch.aggregate_consensus_batch`
        with ``z_matrix = signed_normal_quantile(p_matrix, sign_matrix).T``.
        Writes one CSV + Parquet per aggregator under ``aggregator/``.
-  23c) Storey q + 3-threshold sig columns appended to each aggregator CSV.
-  23d) Pairwise Spearman correlation, RRHO method-pair overlap, per-method-
-       family consensus heatmap, top-N consensus table; viz PNGs for
-       ``gate_d_audit`` (family heatmap + top-N table).
+  per-aggregator post-processing: Storey q + 3-threshold sig columns
+       (lenient / moderate / strict) appended to each aggregator CSV.
+  consensus stage: pairwise Spearman correlation, RRHO method-pair overlap,
+       per-method-family consensus heatmap, top-N consensus table; viz PNGs
+       for ``gate_d_audit`` (family heatmap + top-N table).
 
 CLI entry-points:
 
   ``python cross_method_consensus_audit.py --splitter BOCANCEA --model-target canonical``
   ``python cross_method_consensus_audit.py``  # iterate every (splitter, model)
 
-NOTE on ``p`` vs ``p_wilcoxon``: the plan-spec loader expected a literal ``p``
+NOTE on ``p`` vs ``p_wilcoxon``: the design-doc loader expected a literal ``p``
 column. Tier-A helpers in :mod:`src.analysis.cohort_inference` already write
 ``p`` directly, but :mod:`src.analysis.differential` (Tier-B ``dge_wilcoxon``)
 writes ``p_wilcoxon``. The loader therefore prefers ``p`` and falls back to
@@ -32,10 +33,10 @@ writes ``p_wilcoxon``. The loader therefore prefers ``p`` and falls back to
 neither column is present.
 
 DEVIATION FROM PLAN: ``verify_acceptance.gate_d_audit`` requires PNG files
-``family_consensus_heatmap.png`` and ``top_n_consensus_table.png``; the plan
-spec for Task 23d only mentions CSVs. Since this script is the producer for
-those viz outputs (Task 25 figures script consumes them as inputs), it now
-also writes the two PNGs alongside the CSVs so the acceptance gate passes.
+``family_consensus_heatmap.png`` and ``top_n_consensus_table.png``; the
+design spec only mentions CSVs. Since this script is the producer for those
+viz outputs (the figs script consumes them as inputs), it now also writes
+the two PNGs alongside the CSVs so the acceptance gate passes.
 """
 from __future__ import annotations
 
@@ -44,6 +45,7 @@ import json
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from functools import reduce
 from pathlib import Path
 
@@ -60,13 +62,19 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from src.analysis.cohort_inference.consensus_dispatch import (  # noqa: E402
+    AGGREGATOR_NAMES,
     aggregate_consensus_batch,
 )
 from src.analysis.cohort_inference.fdr import storey_q_value  # noqa: E402
 from src.analysis.cohort_inference.p_to_z import (  # noqa: E402
     signed_normal_quantile,
 )
-from src.analysis.manifest import query  # noqa: E402
+from src.analysis.manifest import (  # noqa: E402
+    ManifestRecord,
+    config_hash_of,
+    extend_records,
+    query,
+)
 
 _DEFAULT_OUT_DIR = (
     _ROOT / "outputs/canonical/cogn_residual/resilience_operationalization"
@@ -77,7 +85,7 @@ _DEFAULT_MANIFEST = (
     / "manifest.json"
 )
 
-# Method-family taxonomy (per Task 23 spec).
+# Method-family taxonomy.
 _METHOD_FAMILIES: dict[str, str] = {
     # F1: interaction / causal
     "interaction_term_de": "F1_interaction_causal",
@@ -95,21 +103,28 @@ _METHOD_FAMILIES: dict[str, str] = {
 }
 _TIER_B_FAMILY = "F6_tier_b_recontrast"
 
-_AGGREGATORS = ("cct", "rra", "ebm", "minp", "mcm", "hmp")
+# Number of distinct Tier-A methods expected when the cohort_inference suite
+# is fully populated. Used to flag partial-Tier-A audit runs (warning, not
+# error). Mirrors ``EXPECTED_TIER_A_METHODS`` in ``verify_acceptance.py``.
+_FULL_TIER_A_COUNT = 8
+
+# Re-export for in-script readability; the canonical source is
+# :data:`src.analysis.cohort_inference.consensus_dispatch.AGGREGATOR_NAMES`.
+_AGGREGATORS = AGGREGATOR_NAMES
 _THRESHOLD_LENIENT = 0.05  # uncorrected p
 _THRESHOLD_MODERATE_Q = 0.10  # Storey q
 _THRESHOLD_STRICT_Q = 0.05  # Storey q
 
 
 # ---------------------------------------------------------------------------
-# 23a: manifest-driven loader
+# Manifest-driven loader
 # ---------------------------------------------------------------------------
 
 
 def _resolve_p_column(df: pd.DataFrame, path: str) -> str:
     """Return the column name that holds the per-(CT, gene) p-value.
 
-    Prefers ``p`` (Tier-A helpers + plan spec), falls back to ``p_wilcoxon``
+    Prefers ``p`` (Tier-A helpers + design spec), falls back to ``p_wilcoxon``
     (Tier-B :mod:`src.analysis.differential` outputs). Raises ``ValueError``
     when neither column exists -- the loader cannot proceed without a
     p-column.
@@ -121,6 +136,35 @@ def _resolve_p_column(df: pd.DataFrame, path: str) -> str:
         f"{path} missing required columns: cell_type, gene, p (or p_wilcoxon); "
         f"got {list(df.columns)}"
     )
+
+
+def _resolve_effect_sign(df: pd.DataFrame) -> np.ndarray:
+    """Return per-row effect signs as a float array (+1/-1 with +1 default).
+
+    Resolution order:
+
+    1. ``effect_sign`` column (Tier-A helpers populate this directly).
+    2. ``mean_resilient`` and ``mean_vulnerable`` columns
+       (Tier-B ``dge_wilcoxon`` schema): sign = sign(mean_resilient -
+       mean_vulnerable); rows whose mean diff is exactly 0 get +1.
+    3. Default ``+1`` when neither pair of columns is present (methods
+       that emit only |effect|).
+
+    Returns a length-``len(df)`` float array.
+    """
+    if "effect_sign" in df.columns:
+        return df["effect_sign"].astype(float).to_numpy()
+    if {"mean_resilient", "mean_vulnerable"}.issubset(df.columns):
+        diff = (
+            df["mean_resilient"].astype(float).to_numpy()
+            - df["mean_vulnerable"].astype(float).to_numpy()
+        )
+        sign = np.sign(diff)
+        # np.sign returns 0 for exact ties; map those to +1 (uninformative
+        # default matches the all-NaN fallback below).
+        sign = np.where(sign == 0, 1.0, sign)
+        return sign.astype(float)
+    return np.ones(len(df), dtype=float)
 
 
 def load_method_p_z_matrix(
@@ -184,10 +228,7 @@ def load_method_p_z_matrix(
         p_col = _resolve_p_column(df, path)
         method = r["method"]
         sign_col = f"{method}_sign"
-        if "effect_sign" in df.columns:
-            df[sign_col] = df["effect_sign"].astype(float)
-        else:
-            df[sign_col] = 1.0
+        df[sign_col] = _resolve_effect_sign(df)
         df = df[["cell_type", "gene", p_col, sign_col]].rename(
             columns={p_col: method}
         )
@@ -200,15 +241,19 @@ def load_method_p_z_matrix(
     p_matrix = merged[method_names].to_numpy(dtype=np.float64)
     sign_cols = [f"{m}_sign" for m in method_names]
     sign_matrix = merged[sign_cols].fillna(1.0).to_numpy(dtype=np.float64)
+    # Track per-(CT, gene) coverage: how many methods reported a non-NaN p.
+    # MUST be computed BEFORE the NaN -> 0.5 fill below.
+    n_methods_used = (~np.isnan(p_matrix)).sum(axis=1).astype(np.int32)
     # NaN handling: missing-method cells -> p=0.5 (uninformative), sign=+1.
     p_matrix = np.where(np.isnan(p_matrix), 0.5, p_matrix)
 
     key_df = merged[["cell_type", "gene"]].reset_index(drop=True)
+    key_df["n_methods_used"] = n_methods_used
     return key_df, p_matrix, sign_matrix, method_names
 
 
 # ---------------------------------------------------------------------------
-# 23b + 23c: aggregator dispatch + Storey q + 3-threshold sig columns
+# Aggregator dispatch + Storey q + 3-threshold sig columns
 # ---------------------------------------------------------------------------
 
 
@@ -264,6 +309,12 @@ def run_aggregator_dispatch(
     # Attach key columns + provenance fields.
     consensus = consensus.reset_index(drop=True)
 
+    n_methods_used = (
+        key_df["n_methods_used"].to_numpy(dtype=np.int32)
+        if "n_methods_used" in key_df.columns
+        else np.full(len(key_df), len(method_names), dtype=np.int32)
+    )
+
     out_frames: dict[str, pd.DataFrame] = {}
     for agg in _AGGREGATORS:
         df = pd.DataFrame({
@@ -271,6 +322,7 @@ def run_aggregator_dispatch(
             "model_target": model_target,
             "cell_type": key_df["cell_type"].to_numpy(),
             "gene": key_df["gene"].to_numpy(),
+            "n_methods_used": n_methods_used,
             f"{agg}_p": consensus[f"{agg}_p"].to_numpy(),
         })
         df = _add_q_and_sig_columns(df, agg)
@@ -303,6 +355,7 @@ def write_concatenated_aggregators(
         else:
             df = pd.DataFrame(columns=[
                 "splitter", "model_target", "cell_type", "gene",
+                "n_methods_used",
                 f"{agg}_p", f"{agg}_q_storey",
                 f"{agg}_lenient_sig", f"{agg}_moderate_sig",
                 f"{agg}_strict_sig",
@@ -314,7 +367,7 @@ def write_concatenated_aggregators(
 
 
 # ---------------------------------------------------------------------------
-# 23d.1: pairwise Spearman correlation
+# Pairwise Spearman correlation
 # ---------------------------------------------------------------------------
 
 
@@ -348,7 +401,7 @@ def run_pairwise_spearman(
 
 
 # ---------------------------------------------------------------------------
-# 23d.2: RRHO method-pair overlap (Plaisier 2010)
+# RRHO method-pair overlap (Plaisier 2010)
 # ---------------------------------------------------------------------------
 
 
@@ -422,7 +475,7 @@ def run_pairwise_rrho(
 
 
 # ---------------------------------------------------------------------------
-# 23d.3: per-method-family consensus heatmap (CT × family at 3 thresholds)
+# Per-method-family consensus heatmap (CT × family at 3 thresholds)
 # ---------------------------------------------------------------------------
 
 
@@ -509,8 +562,50 @@ def run_family_consensus_heatmap(
 
 
 # ---------------------------------------------------------------------------
-# 23d.4: top-N consensus table
+# Top-N consensus table
 # ---------------------------------------------------------------------------
+
+
+def _load_mean_stability(manifest_path: Path) -> pd.DataFrame:
+    """Per-(CT, gene) mean of ``selection_freq`` across method stability files.
+
+    Queries the manifest for ``tier="cohort_inference", file_type="stability"``
+    records (Tier-A stability wrapper output schema:
+    ``cell_type,gene,selection_freq``), reads each stability.csv, and returns a
+    long-form ``DataFrame`` with columns ``cell_type``, ``gene``, and
+    ``mean_stability`` (cell-wise mean across methods).
+
+    Returns an empty ``DataFrame`` (with the three columns) when no stability
+    records exist; the top-N caller then defaults the stability term to 0,
+    which is the documented degraded mode.
+    """
+    records = query(
+        manifest_path, tier="cohort_inference", file_type="stability",
+    )
+    if not records:
+        return pd.DataFrame(
+            columns=["cell_type", "gene", "mean_stability"]
+        )
+    frames: list[pd.DataFrame] = []
+    for r in records:
+        path = Path(r["path"])
+        if not path.is_file():
+            continue
+        df = pd.read_csv(path)
+        if not {"cell_type", "gene", "selection_freq"}.issubset(df.columns):
+            continue
+        frames.append(df[["cell_type", "gene", "selection_freq"]])
+    if not frames:
+        return pd.DataFrame(
+            columns=["cell_type", "gene", "mean_stability"]
+        )
+    stacked = pd.concat(frames, ignore_index=True)
+    mean_stab = (
+        stacked.groupby(["cell_type", "gene"], as_index=False)["selection_freq"]
+        .mean()
+        .rename(columns={"selection_freq": "mean_stability"})
+    )
+    return mean_stab
 
 
 def run_top_n_consensus_table(
@@ -518,19 +613,23 @@ def run_top_n_consensus_table(
     out_dir: Path,
     *,
     top_n: int,
+    manifest_path: Path | None = None,
 ) -> pd.DataFrame:
-    """Top-N rows sorted by composite of CCT q-storey + RRA q-storey.
+    """Top-N rows sorted by composite of CCT q-storey + RRA p + bootstrap stability.
 
-    Composite ``consensus_score = cct_q_storey + rra_q_storey`` (lower
-    means stronger consensus -- both q-values are small). Sort ascending,
-    take the top ``top_n`` rows, and write to ``visualization/
-    top_n_consensus_table.csv`` + companion PNG render.
+    Composite ``consensus_score = cct_q_storey + rra_p + (1 - mean_stability)``
+    (lower means stronger consensus: small q + small p + high stability all
+    pull the score down). The stability term defaults to 0 (i.e. ``+1``
+    contribution) when no stability files exist in the manifest -- a
+    degraded mode used until the Tier-A stability wrapper has run for every
+    method. Sort ascending, take the top ``top_n`` rows, and write to
+    ``visualization/top_n_consensus_table.csv`` + companion PNG render.
 
     When the input frames span multiple ``(splitter, model_target)`` pairs
     (post-bug-fix concat-then-write), the merge keys include ``splitter``
     + ``model_target`` so identical ``(CT, gene)`` rows across different
     pairs stay separated (no quadratic merge blow-up). Top-N is therefore
-    audit-wide, choice (b) per the bug-fix spec.
+    audit-wide.
     """
     viz_dir = out_dir / "visualization"
     viz_dir.mkdir(parents=True, exist_ok=True)
@@ -547,9 +646,28 @@ def run_top_n_consensus_table(
         rra[merge_keys + ["rra_p", "rra_q_storey"]],
         on=merge_keys, how="inner",
     )
+
+    # bootstrap_stability term: join per-(CT, gene) mean selection_freq across
+    # method stability.csv files. Higher stability lowers the composite score;
+    # missing stability files map to 0 (degraded mode flagged in the docstring).
+    if manifest_path is not None:
+        mean_stab = _load_mean_stability(manifest_path)
+    else:
+        mean_stab = pd.DataFrame(
+            columns=["cell_type", "gene", "mean_stability"]
+        )
+    if not mean_stab.empty and {"cell_type", "gene"}.issubset(merged.columns):
+        merged = merged.merge(
+            mean_stab, on=["cell_type", "gene"], how="left",
+        )
+        merged["mean_stability"] = merged["mean_stability"].fillna(0.0)
+    else:
+        merged["mean_stability"] = 0.0
+
     merged["consensus_score"] = (
         merged["cct_q_storey"].fillna(1.0)
-        + merged["rra_q_storey"].fillna(1.0)
+        + merged["rra_p"].fillna(1.0)
+        + (1.0 - merged["mean_stability"])
     )
     merged = merged.sort_values("consensus_score", ascending=True).reset_index(
         drop=True,
@@ -614,7 +732,16 @@ def _git_sha() -> str:
 
 
 def _enumerate_pairs(manifest_path: Path) -> list[tuple[str, str]]:
-    """Enumerate every distinct ``(splitter, model_target)`` in the manifest."""
+    """Enumerate every distinct ``(splitter, model_target)`` in the manifest.
+
+    ASSUMPTION: only ``subject_definition_recontrast / dge_wilcoxon``
+    records carry the ``(splitter, model_target)`` key, so the enumeration
+    is sourced exclusively from that file_type. If a future Tier-B method
+    emits a different file_type that ALSO needs to be audited, this
+    function (and ``load_method_p_z_matrix``'s Tier-B query) must be
+    extended -- silently filtering those records out is an audit-coverage
+    bug, not a feature.
+    """
     records = query(
         manifest_path, tier="subject_definition_recontrast",
         file_type="dge_wilcoxon",
@@ -670,12 +797,30 @@ def _process_one_pair(
         p_matrix=p_matrix, method_names=method_names, out_dir=out_dir,
         splitter=splitter, model_target=model_target,
     )
+    # Partition method names by tier for the summary so a partial-Tier-A
+    # audit can be detected downstream (warning only; not a hard error).
+    tier_a_methods = sorted(
+        m for m in method_names if m in _METHOD_FAMILIES
+    )
+    tier_b_methods = sorted(
+        m for m in method_names if m not in _METHOD_FAMILIES
+    )
+    n_methods_used_arr = (
+        key_df["n_methods_used"].to_numpy(dtype=np.int32)
+        if "n_methods_used" in key_df.columns
+        else np.full(len(key_df), len(method_names), dtype=np.int32)
+    )
     summary = {
         "splitter": splitter,
         "model_target": model_target,
         "n_methods": len(method_names),
         "n_cells": int(p_matrix.shape[0]),
         "method_names": list(method_names),
+        "tier_a_methods": tier_a_methods,
+        "tier_b_methods": tier_b_methods,
+        "n_methods_used_min": int(n_methods_used_arr.min()),
+        "n_methods_used_median": int(np.median(n_methods_used_arr)),
+        "n_methods_used_max": int(n_methods_used_arr.max()),
         "elapsed_sec": round(time.time() - t0, 2),
     }
     return summary, per_pair_frames
@@ -690,6 +835,12 @@ def _write_provenance_and_summary(
 ) -> None:
     """Write ``summary.json`` (gate_manuscript) + ``provenance.json``.
 
+    ``summary.json`` is written to BOTH the audit dir AND the
+    ``ROOT_OUT`` (resilience_operationalization) parent so the manuscript
+    gate (``verify_acceptance.gate_manuscript``) finds it at its expected
+    location while the per-audit copy stays alongside the rest of the
+    audit artefacts for traceability.
+
     Always invoked at the end of ``main_with_args`` regardless of whether
     individual pair iterations succeeded — per-pair exceptions are captured
     in ``errors`` and surfaced under ``summary["errors"]`` so a partial
@@ -699,22 +850,53 @@ def _write_provenance_and_summary(
     n_methods = max((s["n_methods"] for s in pair_summaries), default=0)
 
     # Headline: top-N (CT, gene) consensus pulled from the SINGLE concatenated
-    # top_n_consensus_table.csv (computed across all combos, choice (b) of the
-    # bug-fix spec).
+    # top_n_consensus_table.csv (computed across all combos).
     headline_top_n = []
     topfile = out_dir / "visualization" / "top_n_consensus_table.csv"
     if topfile.is_file():
         top = pd.read_csv(topfile)
         for _, row in top.head(min(top_n, len(top))).iterrows():
             headline_top_n.append({
+                "splitter": row["splitter"]
+                if "splitter" in top.columns and pd.notna(row.get("splitter"))
+                else None,
+                "model_target": row["model_target"]
+                if "model_target" in top.columns
+                and pd.notna(row.get("model_target"))
+                else None,
                 "cell_type": row["cell_type"],
                 "gene": row["gene"],
                 "cct_q_storey": float(row["cct_q_storey"])
                 if pd.notna(row["cct_q_storey"]) else None,
                 "rra_q_storey": float(row["rra_q_storey"])
                 if pd.notna(row["rra_q_storey"]) else None,
+                "mean_stability": float(row["mean_stability"])
+                if "mean_stability" in top.columns
+                and pd.notna(row.get("mean_stability"))
+                else None,
                 "consensus_score": float(row["consensus_score"]),
             })
+
+    # Audit-completeness warning: when the union of Tier-A methods seen
+    # across all pairs is < the full count, surface a flag so a partial-
+    # Tier-A run is not silently rolled up.
+    tier_a_seen: set[str] = set()
+    for s in pair_summaries:
+        tier_a_seen.update(s.get("tier_a_methods", []))
+    audit_completeness: dict[str, list[str] | str] = {
+        "tier_a_methods_seen": sorted(tier_a_seen),
+        "tier_a_methods_missing": sorted(
+            set(_METHOD_FAMILIES.keys()) - tier_a_seen
+        ),
+    }
+    if len(tier_a_seen) < _FULL_TIER_A_COUNT:
+        warning = (
+            f"WARNING: only {len(tier_a_seen)}/{_FULL_TIER_A_COUNT} "
+            f"Tier-A methods present in audit "
+            f"(missing: {audit_completeness['tier_a_methods_missing']})"
+        )
+        audit_completeness["warning"] = warning
+        print(warning, file=sys.stderr, flush=True)
 
     summary = {
         "headline_consensus_top_n": headline_top_n,
@@ -724,13 +906,25 @@ def _write_provenance_and_summary(
         "pairs": pair_summaries,
         "errors": errors,
         "top_n": top_n,
+        "audit_completeness": audit_completeness,
     }
-    (out_dir / "summary.json").write_text(json.dumps(summary, indent=2,
-                                                    default=str))
+    summary_payload = json.dumps(summary, indent=2, default=str)
+    audit_summary_path = out_dir / "summary.json"
+    audit_summary_path.write_text(summary_payload)
+    # ALSO write to <out_dir>.parent/summary.json so
+    # verify_acceptance.gate_manuscript finds the headline numbers at the
+    # ``ROOT_OUT`` (resilience_operationalization) level it expects. Under
+    # the default invocation that resolves to
+    # ``outputs/canonical/cogn_residual/resilience_operationalization/summary.json``;
+    # under tests it resolves to a sibling of the per-test audit dir.
+    root_summary_path = out_dir.parent / "summary.json"
+    root_summary_path.parent.mkdir(parents=True, exist_ok=True)
+    root_summary_path.write_text(summary_payload)
 
     provenance = {
         "script": "scripts/resdec_mhe/resilience_ops/cross_method_consensus_audit.py",
         "git_sha": _git_sha(),
+        "produced_at": datetime.now(tz=timezone.utc).isoformat(),
         "manifest_path": str(manifest_path),
         "config": {
             "top_n": top_n,
@@ -770,8 +964,9 @@ def _check_or_clear_existing_outputs(out_dir: Path, *, force: bool) -> None:
     """Pre-flight check for stale aggregator CSVs.
 
     When ``force`` is True, delete any pre-existing per-aggregator CSV /
-    Parquet so the concat-then-write at end of main() starts from a clean
-    slate (mirrors the Tier-C ``--force`` flag pattern from commit 384deb3).
+    Parquet AND any prior visualization PNG/CSV + pairwise-correlation CSV
+    so the concat-then-write at end of main() starts from a clean slate
+    (mirrors the Tier-C ``--force`` flag pattern).
 
     When ``force`` is False, raise ``FileExistsError`` if any aggregator
     CSV already exists — the caller must explicitly opt in to overwriting
@@ -799,6 +994,99 @@ def _check_or_clear_existing_outputs(out_dir: Path, *, force: bool) -> None:
             p = agg_dir / f"{agg}_consensus.{ext}"
             if p.is_file():
                 p.unlink()
+    # Also wipe stale viz + pairwise-correlation CSVs / PNGs so a
+    # partial-coverage prior run doesn't leak into the new run.
+    for sub in ("visualization", "pairwise_correlation"):
+        sub_dir = out_dir / sub
+        if not sub_dir.is_dir():
+            continue
+        for pattern in ("*.csv", "*.png"):
+            for p in sub_dir.glob(pattern):
+                p.unlink()
+
+
+def _register_audit_outputs_in_manifest(
+    *,
+    out_dir: Path,
+    manifest_path: Path,
+    config: dict,
+    git_sha: str,
+    produced_at: str,
+) -> int:
+    """Append a manifest record for every CSV / PNG / JSON produced by the audit.
+
+    Registers the per-aggregator concatenated CSVs + Parquet, the pairwise
+    Spearman + RRHO CSVs, the visualization CSVs + PNGs, the audit-dir
+    summary.json + provenance.json, and the ROOT_OUT/summary.json copy.
+    Returns the number of records appended.
+    """
+    config_hash = config_hash_of(config)
+    records: list[ManifestRecord] = []
+
+    def _add(path: Path, *, file_type: str, tier: str = "cross_method_consensus_audit") -> None:
+        if not path.is_file():
+            return
+        records.append(
+            ManifestRecord(
+                tier=tier,
+                method="cross_method_consensus_audit",
+                file_type=file_type,
+                path=str(path),
+                config_hash=config_hash,
+                produced_at=produced_at,
+                git_sha=git_sha,
+                size_bytes=path.stat().st_size,
+                deps={
+                    "consensus_dispatch": "src/analysis/cohort_inference/consensus_dispatch.py",
+                    "p_to_z": "src/analysis/cohort_inference/p_to_z.py",
+                    "fdr": "src/analysis/cohort_inference/fdr.py",
+                },
+                lit_citations=[
+                    {"name": "Liu & Xie 2020 CCT", "pmid": "33012899"},
+                    {"name": "Kolde 2012 RRA", "pmid": "22247279"},
+                    {"name": "Poole 2016 EBM", "pmcid": "PMC5013915"},
+                    {"name": "Wilson 2019 HMP", "pmid": "30610179"},
+                    {"name": "Nikolitsa & Bagos 2025 MCM", "pmid": "40253343"},
+                    {"name": "Plaisier 2010 RRHO", "pmid": "20660011"},
+                ],
+            )
+        )
+
+    agg_dir = out_dir / "aggregator"
+    if agg_dir.is_dir():
+        for agg in _AGGREGATORS:
+            _add(agg_dir / f"{agg}_consensus.csv", file_type=f"{agg}_consensus_csv")
+            _add(agg_dir / f"{agg}_consensus.parquet", file_type=f"{agg}_consensus_parquet")
+
+    pairs_dir = out_dir / "pairwise_correlation"
+    if pairs_dir.is_dir():
+        for p in sorted(pairs_dir.glob("spearman_*.csv")):
+            _add(p, file_type="pairwise_spearman")
+        for p in sorted(pairs_dir.glob("rrho_*.csv")):
+            _add(p, file_type="pairwise_rrho")
+
+    viz_dir = out_dir / "visualization"
+    if viz_dir.is_dir():
+        for fname in (
+            "family_consensus_heatmap.csv",
+            "top_n_consensus_table.csv",
+        ):
+            _add(viz_dir / fname, file_type=fname.removesuffix(".csv"))
+        for fname in (
+            "family_consensus_heatmap.png",
+            "top_n_consensus_table.png",
+        ):
+            _add(viz_dir / fname, file_type=fname.removesuffix(".png") + "_png")
+
+    _add(out_dir / "summary.json", file_type="summary")
+    _add(out_dir / "provenance.json", file_type="provenance")
+    # ROOT_OUT/summary.json (gate_manuscript) -- register too so the
+    # process-gate (manifest-vs-disk consistency) finds it on-disk.
+    _add(out_dir.parent / "summary.json", file_type="root_summary")
+
+    if records:
+        extend_records(manifest_path, records)
+    return len(records)
 
 
 def main_with_args(argv: list[str] | None = None) -> int:
@@ -911,7 +1199,7 @@ def main_with_args(argv: list[str] | None = None) -> int:
             )
             run_top_n_consensus_table(
                 consensus_frames=concatenated, out_dir=out_dir,
-                top_n=args.top_n,
+                top_n=args.top_n, manifest_path=args.manifest_path,
             )
     finally:
         # ALWAYS write provenance + summary so a partial run is inspectable.
@@ -919,6 +1207,32 @@ def main_with_args(argv: list[str] | None = None) -> int:
             out_dir=out_dir, pair_summaries=pair_summaries, errors=errors,
             top_n=args.top_n, manifest_path=args.manifest_path,
         )
+        # Register every CSV/PNG/JSON we wrote in the manifest so the
+        # process gate (manifest-vs-disk) sees them.
+        try:
+            _register_audit_outputs_in_manifest(
+                out_dir=out_dir,
+                manifest_path=args.manifest_path,
+                config={
+                    "top_n": args.top_n,
+                    "thresholds": {
+                        "lenient_p": _THRESHOLD_LENIENT,
+                        "moderate_q_storey": _THRESHOLD_MODERATE_Q,
+                        "strict_q_storey": _THRESHOLD_STRICT_Q,
+                    },
+                    "aggregators": list(_AGGREGATORS),
+                },
+                git_sha=_git_sha(),
+                produced_at=datetime.now(tz=timezone.utc).isoformat(),
+            )
+        except Exception as reg_exc:  # noqa: BLE001
+            # Manifest registration must not break the audit's own success;
+            # surface the failure to stderr but keep the exit code clean.
+            print(
+                f"WARNING: manifest registration failed: "
+                f"{type(reg_exc).__name__}: {reg_exc}",
+                file=sys.stderr, flush=True,
+            )
     return 0
 
 

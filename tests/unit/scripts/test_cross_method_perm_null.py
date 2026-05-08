@@ -24,9 +24,13 @@ SCRIPT = (
 )
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def mod():
-    """Import ``cross_method_perm_null.py`` under a stable module name."""
+    """Import ``cross_method_perm_null.py`` under a stable module name.
+
+    Function scope (default) avoids module-level state leakage between
+    tests (manifest queries, argparse defaults).
+    """
     spec = importlib.util.spec_from_file_location(
         "cross_method_perm_null", SCRIPT,
     )

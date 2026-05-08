@@ -26,7 +26,7 @@ Two variants exist for "shuffle the labels and recompute":
      enabling it requires standing up a multi-day runner.
 
 DEVIATION FROM PLAN:
-  - Plan task 24 (``docs/plans/2026-05-07-resilience-operationalization-
+  - The plan (``docs/plans/2026-05-07-resilience-operationalization-
     plan.md`` lines 1100-1110) prescribes "Per shuffle: permute (resilient,
     vulnerable) IDs per Tier-B (or pathology axis per Tier-A), recompute
     the entire audit pipeline, store consensus statistics."
@@ -39,6 +39,13 @@ DEVIATION FROM PLAN:
     therefore preserves the headline empirical-null number (per-aggregator
     p_emp) without committing to a 50-hr run, while keeping the stronger
     null test reachable behind an explicit flag.
+
+Per-iteration aggregator CSVs are written under
+``permutation_null/iter_{kk}/`` for traceability but are NOT registered
+in the manifest -- only the final ``permutation_null/summary.json`` is
+registered. Registering 50 x 6 = 300 per-iter CSVs would flood the
+manifest without adding referential value (the summary.json already
+carries the empirical-null distribution).
 
 Outputs::
 
@@ -66,6 +73,7 @@ import json
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -77,11 +85,17 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from src.analysis.cohort_inference.consensus_dispatch import (  # noqa: E402
+    AGGREGATOR_NAMES,
     aggregate_consensus_batch,
 )
 from src.analysis.cohort_inference.fdr import storey_q_value  # noqa: E402
 from src.analysis.cohort_inference.p_to_z import (  # noqa: E402
     signed_normal_quantile,
+)
+from src.analysis.manifest import (  # noqa: E402
+    ManifestRecord,
+    config_hash_of,
+    extend_records,
 )
 from scripts.resdec_mhe.resilience_ops.cross_method_consensus_audit import (  # noqa: E402
     load_method_p_z_matrix,
@@ -96,7 +110,9 @@ _DEFAULT_MANIFEST = (
     / "manifest.json"
 )
 
-_AGGREGATORS = ("cct", "rra", "ebm", "minp", "mcm", "hmp")
+# Re-exported for in-script readability; canonical source is
+# :data:`src.analysis.cohort_inference.consensus_dispatch.AGGREGATOR_NAMES`.
+_AGGREGATORS = AGGREGATOR_NAMES
 _THRESHOLD_LENIENT = 0.05  # uncorrected p
 _THRESHOLD_MODERATE_Q = 0.10  # Storey q
 _THRESHOLD_STRICT_Q = 0.05  # Storey q
@@ -156,11 +172,18 @@ def empirical_p_value(
     real_p_min: float,
     null_p_mins: np.ndarray,
 ) -> float:
-    """Add-one empirical p-value: ``(1 + #(null<=real)) / (N + 1)``.
+    """Add-one empirical p-value: ``(1 + #(null <= real)) / (N + 1)``.
 
-    ``real_p_min`` is the smallest aggregator p across all (CT, gene) cells
-    in the REAL audit; ``null_p_mins`` is the array of N analogues from
-    the permutation iterations. Smaller is more significant.
+    Uses Phipson & Smyth 2010 (PMID:21044043) "permutation P-values should
+    never be zero" — the +1 in numerator and denominator floors the
+    empirical p at ``1/(N+1)`` so a perfectly significant statistic still
+    receives a finite (rather than zero) p-value. The ``<=`` (rather than
+    ``<``) comparison is the standard convention in that paper to handle
+    ties between the observed statistic and the null.
+
+    ``real_p_min`` is the smallest aggregator p across all (CT, gene)
+    cells in the REAL audit; ``null_p_mins`` is the array of N analogues
+    from the permutation iterations. Smaller is more significant.
     """
     n = int(null_p_mins.size)
     n_at_or_below = int((null_p_mins <= real_p_min).sum())
@@ -279,6 +302,92 @@ def _git_sha() -> str:
         ).decode().strip()
     except Exception:
         return "unknown"
+
+
+def _write_provenance(
+    perm_dir: Path,
+    *,
+    manifest_path: Path,
+    config: dict,
+) -> None:
+    """Write ``permutation_null/provenance.json`` mirroring the audit script.
+
+    Citations include Wilson 2019 (HMP) for the upstream aggregator
+    reference and Phipson & Smyth 2010 (PMID:21044043) for the add-one
+    floor used in the empirical p-value.
+    """
+    provenance = {
+        "script": "scripts/resdec_mhe/resilience_ops/cross_method_perm_null.py",
+        "git_sha": _git_sha(),
+        "produced_at": datetime.now(tz=timezone.utc).isoformat(),
+        "manifest_path": str(manifest_path),
+        "config": config,
+        "deps": {
+            "consensus_dispatch": "src/analysis/cohort_inference/consensus_dispatch.py",
+            "p_to_z": "src/analysis/cohort_inference/p_to_z.py",
+            "fdr": "src/analysis/cohort_inference/fdr.py",
+        },
+        "lit_citations": [
+            {"name": "Wilson 2019 HMP", "pmid": "30610179"},
+            {
+                "name": "Phipson & Smyth 2010 add-one permutation p-value",
+                "pmid": "21044043",
+            },
+        ],
+    }
+    (perm_dir / "provenance.json").write_text(
+        json.dumps(provenance, indent=2, default=str),
+    )
+
+
+def _register_perm_summary_in_manifest(
+    *,
+    perm_dir: Path,
+    manifest_path: Path,
+    config: dict,
+    git_sha: str,
+    produced_at: str,
+) -> int:
+    """Register only ``permutation_null/summary.json`` + ``provenance.json``.
+
+    Per-iter aggregator CSVs are intentionally NOT registered (300 records
+    per N=50 run would flood the manifest without referential value).
+    """
+    config_hash = config_hash_of(config)
+    records: list[ManifestRecord] = []
+    for fname, file_type in (
+        ("summary.json", "perm_null_summary"),
+        ("provenance.json", "perm_null_provenance"),
+    ):
+        path = perm_dir / fname
+        if not path.is_file():
+            continue
+        records.append(
+            ManifestRecord(
+                tier="cross_method_perm_null",
+                method="cross_method_perm_null",
+                file_type=file_type,
+                path=str(path),
+                config_hash=config_hash,
+                produced_at=produced_at,
+                git_sha=git_sha,
+                size_bytes=path.stat().st_size,
+                deps={
+                    "consensus_dispatch": "src/analysis/cohort_inference/consensus_dispatch.py",
+                    "p_to_z": "src/analysis/cohort_inference/p_to_z.py",
+                },
+                lit_citations=[
+                    {"name": "Wilson 2019 HMP", "pmid": "30610179"},
+                    {
+                        "name": "Phipson & Smyth 2010 add-one permutation p-value",
+                        "pmid": "21044043",
+                    },
+                ],
+            )
+        )
+    if records:
+        extend_records(manifest_path, records)
+    return len(records)
 
 
 # ---------------------------------------------------------------------------
@@ -436,6 +545,32 @@ def main_with_args(argv: list[str] | None = None) -> int:
     (perm_dir / "summary.json").write_text(
         json.dumps(summary, indent=2, default=str),
     )
+    config_for_provenance = {
+        "n_perm": int(args.n_perm),
+        "splitter": args.splitter,
+        "model_target": args.model_target,
+        "seed": int(args.seed),
+        "n_jobs": int(args.n_jobs),
+        "variant": "scoped_per_method_shuffle",
+    }
+    _write_provenance(
+        perm_dir, manifest_path=args.manifest_path,
+        config=config_for_provenance,
+    )
+    try:
+        _register_perm_summary_in_manifest(
+            perm_dir=perm_dir,
+            manifest_path=args.manifest_path,
+            config=config_for_provenance,
+            git_sha=_git_sha(),
+            produced_at=datetime.now(tz=timezone.utc).isoformat(),
+        )
+    except Exception as reg_exc:  # noqa: BLE001
+        print(
+            f"WARNING: manifest registration failed: "
+            f"{type(reg_exc).__name__}: {reg_exc}",
+            file=sys.stderr, flush=True,
+        )
     for agg in _AGGREGATORS:
         print(
             f"  {agg}: real_p_min={real_p_min[agg]:.6g} "

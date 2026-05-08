@@ -14,6 +14,7 @@ import argparse
 import json
 import os
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -26,12 +27,26 @@ ROOT_OUT = _ROOT / "outputs/canonical/cogn_residual/resilience_operationalizatio
 MANIFEST = ROOT_OUT / "manifest.json"
 
 
+def _is_iso8601(timestamp: str) -> bool:
+    """Return True iff ``timestamp`` parses as an ISO 8601 datetime."""
+    if not timestamp:
+        return False
+    try:
+        datetime.fromisoformat(timestamp)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
 def dedup_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Return one record per ``path``, keeping the latest ``produced_at``.
 
     Iteration order tracks the *earliest* occurrence of each path so the
     resulting list has stable ordering when the input is itself stable. Records
-    missing a ``produced_at`` key compare as the empty string (i.e., earliest).
+    whose ``produced_at`` does not parse as ISO 8601 are SKIPPED with a
+    warning to stderr — keeping them risks corrupting the latest-wins
+    comparison since string sort is only monotonic on correctly-formatted
+    ISO strings.
     """
     first_index: dict[str, int] = {}
     chosen: dict[str, dict[str, Any]] = {}
@@ -40,6 +55,13 @@ def dedup_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if path is None:
             continue
         produced_at = rec.get("produced_at") or ""
+        if not _is_iso8601(produced_at):
+            print(
+                f"dedup: skipping record idx={idx} path={path!r} due to "
+                f"non-ISO 8601 produced_at={produced_at!r}",
+                file=sys.stderr,
+            )
+            continue
         if path not in chosen:
             chosen[path] = rec
             first_index[path] = idx

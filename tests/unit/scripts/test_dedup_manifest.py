@@ -14,8 +14,9 @@ SCRIPT = (
 )
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def mod():
+    """Function-scope fixture; reload per test to avoid state leakage."""
     spec = importlib.util.spec_from_file_location("dedup_manifest", SCRIPT)
     module = importlib.util.module_from_spec(spec)
     sys.modules["dedup_manifest"] = module
@@ -63,3 +64,25 @@ def test_dedup_idempotent(mod, tmp_path):
     # Second pass should be a no-op count-wise.
     before2, after2 = mod.dedup_manifest(manifest)
     assert before2 == after2 == 2
+
+
+def test_dedup_skips_non_iso_timestamps(mod, tmp_path, capsys):
+    """Records with non-ISO 8601 ``produced_at`` are dropped with a warning."""
+    manifest = tmp_path / "manifest.json"
+    records = [
+        {"path": "/a.csv", "produced_at": "2026-01-01T00:00:00+00:00",
+         "marker": "iso_a"},
+        {"path": "/b.csv", "produced_at": "not-a-date",
+         "marker": "bad_b"},
+        {"path": "/c.csv", "produced_at": "",
+         "marker": "empty_c"},
+    ]
+    _write_manifest(manifest, records)
+    before, after = mod.dedup_manifest(manifest)
+    # Bad and empty timestamps are skipped; only the ISO record survives.
+    assert before == 3
+    assert after == 1
+    data = json.loads(manifest.read_text())
+    assert {r["path"] for r in data["records"]} == {"/a.csv"}
+    err = capsys.readouterr().err
+    assert "non-ISO 8601" in err

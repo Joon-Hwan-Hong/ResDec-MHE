@@ -61,6 +61,43 @@ def test_cct_small_p_safeguard():
     assert 0.0 <= out[0] <= 1.0
 
 
+def test_cct_batch_with_uniform_weights_matches_unweighted():
+    """``weights = ones`` must produce the same result as the default branch.
+
+    The default branch builds a uniform weight vector internally; passing it
+    explicitly must round-trip to the same combined p-values.
+    """
+    rng = np.random.default_rng(0)
+    p_matrix = rng.uniform(0.001, 0.999, size=(20, 4))
+    out_default = cct_batch(p_matrix)
+    out_uniform = cct_batch(p_matrix, weights=np.ones(p_matrix.shape[1]))
+    np.testing.assert_allclose(out_default, out_uniform, atol=1e-12)
+
+
+def test_cct_batch_with_extreme_weight_dominates_p():
+    """A method with overwhelmingly large weight should drive the combined p.
+
+    Set up: 1 cell, 3 methods. Method 0 has p=0.001 with weight 1000;
+    methods 1 and 2 have p=0.99 with weight 1. The combined p should be
+    dominated by method 0 (very small) -- the unweighted CCT would be much
+    larger because the two large-p methods would average in.
+    """
+    p = np.array([[0.001, 0.99, 0.99]])
+    weights_extreme = np.array([1000.0, 1.0, 1.0])
+    weights_uniform = np.ones(3)
+    p_extreme = float(cct_batch(p, weights=weights_extreme)[0])
+    p_uniform = float(cct_batch(p, weights=weights_uniform)[0])
+    # Extreme-weight result is much smaller than uniform-weight result.
+    assert p_extreme < p_uniform, (
+        f"extreme weight on small-p method should produce smaller combined p; "
+        f"got {p_extreme=} vs {p_uniform=}"
+    )
+    assert p_extreme < 0.05, (
+        f"with weight 1000 on p=0.001 method, combined p should be small; "
+        f"got {p_extreme}"
+    )
+
+
 # ---------------------------------------------------------------------------
 # RRA (Robust Rank Aggregation, Kolde 2012)
 # ---------------------------------------------------------------------------

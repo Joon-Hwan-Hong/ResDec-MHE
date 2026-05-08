@@ -25,9 +25,13 @@ SCRIPT = (
 )
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def mod():
-    """Import the script under a stable module name."""
+    """Import the script under a stable module name (function scope).
+
+    Function scope (default) avoids leaking module-level state (matplotlib
+    font caches, argparse defaults) between tests.
+    """
     spec = importlib.util.spec_from_file_location(
         "figs_consensus_audit", SCRIPT,
     )

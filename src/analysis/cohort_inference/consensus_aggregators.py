@@ -24,7 +24,7 @@ z-statistic matrix in the case of EBM). Empty inputs raise ``ValueError``.
 
 ``metacp`` import status: NOT available in this environment. All six
 aggregators use the manual fallback implementations documented in the
-plan spec (Task 22a).
+plan spec.
 
 HMP cross-validation note (2026-05-08): the implementation matches R
 ``harmonicmeanp::p.hmp`` (R harmonicmeanp 3.0.1 + FMStable) to
@@ -85,6 +85,11 @@ def cct_batch(
 
     Implementation safeguards:
 
+    - Subnormal lower clip at ``1e-300``: protects ``np.tan(pi*(0.5 - p))``
+      from arbitrary-precision underflow. The Laurent-series safeguard
+      below is the primary fix for tiny ``p``; the clip is a defence-in-
+      depth for inputs that pass through the safeguard branch (e.g.,
+      identically-zero p), which can occur with subnormal float64.
     - Small-p safeguard: when ``p_i < 1e-15``, ``tan(pi*(0.5 - p_i))``
       saturates / overflows. Substitute the Laurent-series limit
       ``tan(pi*(0.5 - p)) ~ 1/(pi*p)`` so the term becomes
@@ -99,7 +104,9 @@ def cct_batch(
         ``(n_cells, n_methods)`` matrix of method-wise p-values.
     weights
         Length-``n_methods`` non-negative weights. Defaults to uniform
-        ``1/n_methods``. Internally normalized to sum to 1.
+        ``1/n_methods``. Internally normalized to sum to 1. Pass to
+        emphasize a subset of methods or down-weight a known-noisy
+        method; keep ``None`` for the unweighted Liu & Xie 2020 default.
 
     Returns
     -------
@@ -113,6 +120,11 @@ def cct_batch(
     """
     if p_matrix.size == 0:
         raise ValueError("empty p_matrix")
+    # Lower clip 1e-300 (subnormal-safe) + upper clip (1 - 1e-15);
+    # asymmetric bounds match the symmetric tan() safeguard branch in the
+    # next block. EBM uses a tighter 1e-15 clip on the chi-squared term;
+    # the looser clip here exists because the small-p safeguard already
+    # handles p << 1e-15 analytically, while EBM does not.
     p = np.clip(p_matrix, 1e-300, 1 - 1e-15)
     n_methods = p.shape[1]
     if weights is None:
@@ -260,8 +272,12 @@ def ebm_per_cell(z_matrix: NDArray, cov_matrix: NDArray) -> NDArray:
         )
     df = 8 * M ** 2 / var_chi2
     c = var_chi2 / (4 * M)
+    # clip z to avoid 1-Phi(|z|) = 0 in subnormal range (>=38 sigma; p < 1e-300)
     z_clipped = np.clip(z_matrix, -38, 38)
     p_from_z = 2 * (1 - scipy.stats.norm.cdf(np.abs(z_clipped)))
+    # Tighter symmetric clip 1e-15 here (vs CCT's 1e-300 lower bound):
+    # log(1e-15) = -34.5 keeps chi2_obs finite, while CCT's analytical
+    # safeguard for p < 1e-15 means it can tolerate the looser clip.
     p_clipped = np.clip(p_from_z, 1e-15, 1 - 1e-15)
     chi2_obs = -2 * np.log(p_clipped).sum(axis=1)
     return 1 - scipy.stats.chi2.cdf(chi2_obs / c, df)
@@ -334,7 +350,10 @@ def mcm_batch(
     p_matrix
         ``(n_cells, n_methods)`` p-value matrix.
     n_repeats
-        Number of independent random splittings. Default 10.
+        Number of independent random method-set splittings. Default 10
+        per Nikolitsa & Bagos 2025 (PMID:40253343); the paper reports
+        results stabilise around 10 splittings. Larger values trade
+        runtime for tighter cell-wise variance.
     seed
         RNG seed for split reproducibility. Default 42.
 

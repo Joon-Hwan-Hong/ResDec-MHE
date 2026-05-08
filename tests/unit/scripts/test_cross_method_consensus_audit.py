@@ -24,9 +24,13 @@ SCRIPT = (
 )
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def mod():
-    """Import the script under a stable module name."""
+    """Import the script under a stable module name (function scope).
+
+    Function scope (default) keeps each test from leaking module-level state
+    such as cached manifest queries or argparse defaults.
+    """
     spec = importlib.util.spec_from_file_location(
         "cross_method_consensus_audit", SCRIPT,
     )
@@ -170,13 +174,16 @@ def test_load_method_p_z_matrix_synthetic(mod, tmp_path):
     assert p_matrix.shape == (n_cells, n_methods)
     assert sign_matrix.shape == (n_cells, n_methods)
     assert names == method_names
-    assert list(key_df.columns) == ["cell_type", "gene"]
+    # key_df also carries n_methods_used now (per-(CT, gene) coverage tracker).
+    assert {"cell_type", "gene", "n_methods_used"}.issubset(key_df.columns)
     assert len(key_df) == n_cells
     # No NaNs because all (CT, gene) pairs are emitted by every method.
     assert not np.isnan(p_matrix).any()
     # Sign defaults to +1 for methods without an effect_sign column.
     # Tier-B methods (i >= n_tier_a_methods) use default +1.
     assert np.all(sign_matrix[:, 2:] == 1.0)
+    # n_methods_used == n_methods because every method emits every cell.
+    assert (key_df["n_methods_used"].to_numpy() == n_methods).all()
 
 
 # ---------------------------------------------------------------------------
@@ -521,9 +528,14 @@ def _make_multi_pair_manifest(
 def test_aggregator_csvs_concatenate_across_iterations(mod, tmp_path):
     """When the audit iterates 2 (splitter, model_target) pairs, every
     aggregator CSV must contain rows from BOTH pairs (i.e. ``2 * n_cells``
-    rows total) — not just the LAST pair."""
-    cell_types = ["CT_A", "CT_B"]
-    genes = [f"G{i}" for i in range(4)]
+    rows total) — not just the LAST pair.
+
+    Uses a 100-cell fixture so the ECDF-cov estimator inside EBM is stable
+    (small N <= 10 produces degenerate cov matrices that violate
+    ``var(chi^2) > 0`` and abort the whole pair).
+    """
+    cell_types = [f"CT_{c}" for c in "ABCDE"]
+    genes = [f"G{i}" for i in range(20)]  # 5 * 20 = 100 cells per pair
     n_cells = len(cell_types) * len(genes)
     pairs = [("BOCANCEA", "canonical"), ("CANRES", "gpath_only")]
     manifest_path, _ = _make_multi_pair_manifest(
@@ -666,9 +678,12 @@ def test_no_force_raises_on_existing_csv(mod, tmp_path):
 
 def test_pairwise_csvs_per_iteration(mod, tmp_path):
     """Each (splitter, model_target) iteration must still write its own
-    pairwise spearman + RRHO CSVs (per-iteration filenames)."""
-    cell_types = ["CT_A", "CT_B"]
-    genes = [f"G{i}" for i in range(4)]
+    pairwise spearman + RRHO CSVs (per-iteration filenames).
+
+    Uses 100 cells to keep the EBM cov estimator non-degenerate.
+    """
+    cell_types = [f"CT_{c}" for c in "ABCDE"]
+    genes = [f"G{i}" for i in range(20)]  # 5 * 20 = 100 cells per pair
     pairs = [("BOCANCEA", "canonical"), ("CANRES", "gpath_only")]
     manifest_path, _ = _make_multi_pair_manifest(
         tmp_path, pairs=pairs,

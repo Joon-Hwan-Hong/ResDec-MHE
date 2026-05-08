@@ -108,10 +108,11 @@ def gate_d_audit() -> tuple[bool, str]:
         if not (viz_dir / fig).is_file():
             return False, f"viz missing: {fig}"
     perm_dir = audit_dir / "permutation_null"
-    if perm_dir.is_dir():
-        n_iters = sum(1 for p in perm_dir.iterdir() if p.is_dir())
-        if n_iters < 50:
-            return False, f"perm null iters: {n_iters} < 50"
+    if not perm_dir.is_dir():
+        return False, f"permutation_null missing under {audit_dir}"
+    n_iters = sum(1 for p in perm_dir.iterdir() if p.is_dir())
+    if n_iters < 50:
+        return False, f"perm null iters: {n_iters} < 50"
     return True, "all 6 aggregators + Spearman + RRHO + 2 viz + perm null present"
 
 

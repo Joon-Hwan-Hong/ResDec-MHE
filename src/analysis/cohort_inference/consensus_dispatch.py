@@ -6,9 +6,10 @@ matrix, using a (n_methods, n_cells) z-statistic matrix to estimate the
 cross-method covariance for EBM. Returns a single ``pd.DataFrame`` with
 the 6 combined p-value columns aligned to the cell axis.
 
-Downstream use: Task 23 audit script reads each Tier-A/Tier-B per-(CT,
-gene) effect table via the manifest, builds the matched p_matrix +
-z_matrix + method_names triple, and calls :func:`aggregate_consensus_batch`.
+Downstream use: the cross-method consensus audit script reads each
+Tier-A / Tier-B per-(CT, gene) effect table via the manifest, builds the
+matched p_matrix + z_matrix + method_names triple, and calls
+:func:`aggregate_consensus_batch`.
 """
 from __future__ import annotations
 
@@ -26,15 +27,17 @@ from src.analysis.cohort_inference.consensus_aggregators import (
 )
 from src.analysis.cohort_inference.cov_estimator import estimate_method_covariance
 
-__all__ = ["aggregate_consensus_batch"]
+__all__ = ["AGGREGATOR_NAMES", "aggregate_consensus_batch"]
+
+# Single source of truth for the aggregator stem names. Importers should
+# use this rather than redefining the tuple to avoid drift between scripts.
+AGGREGATOR_NAMES: tuple[str, ...] = ("cct", "rra", "ebm", "minp", "mcm", "hmp")
 
 
 def aggregate_consensus_batch(
     p_matrix: NDArray,
     z_matrix: NDArray,
     method_names: list[str],
-    *,
-    n_jobs: int = -1,
 ) -> pd.DataFrame:
     """Apply all 6 calibrated p-value aggregators per cell.
 
@@ -50,10 +53,6 @@ def aggregate_consensus_batch(
         Length-``n_methods`` list of method labels (used only for
         contract validation; column labels of the returned DataFrame are
         the aggregator names, not method names).
-    n_jobs
-        Reserved for future parallelization; currently unused. The
-        per-aggregator implementations are vectorized over cells, so
-        joblib parallelism is not needed at this layer.
 
     Returns
     -------
@@ -70,7 +69,6 @@ def aggregate_consensus_batch(
         p_matrix.shape`` is required), or if ``len(method_names) !=
         n_methods``.
     """
-    del n_jobs  # reserved; not used at this layer
     if p_matrix.size == 0:
         raise ValueError("empty p_matrix")
     if z_matrix.size == 0:
