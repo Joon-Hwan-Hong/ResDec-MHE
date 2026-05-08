@@ -25,6 +25,7 @@ Notes:
 
 import argparse
 import gc
+import json
 import logging
 import time
 from pathlib import Path
@@ -630,7 +631,6 @@ def main():
             logger.info("Removed intermediate raw merged file")
 
     elif args.command == "preprocess-only":
-        import json
         training_subject_ids = None
         if args.splits_path:
             with open(args.splits_path) as f:

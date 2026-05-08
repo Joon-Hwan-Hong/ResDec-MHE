@@ -439,9 +439,21 @@ def run_liana_per_subject(
             if cache_dir:
                 liana_result.to_parquet(cache_file)
 
-        except Exception as e:
-            if verbose:
-                logger.warning(f"  Error processing subject {subject_id}: {e}")
+        except Exception as e:  # noqa: BLE001
+            # LIANA's ``rank_aggregate`` can raise a wide range of
+            # subject-specific failures (KeyError on an empty CT
+            # subset, ValueError on degenerate gene matrices,
+            # AssertionError from the resource-matching layer). Catching
+            # ``Exception`` is intentional: one bad subject must not
+            # abort processing of the remaining cohort. Logged
+            # unconditionally (not gated on ``verbose``) so per-subject
+            # failures surface in production logs; the caller decides
+            # whether the empty placeholder DataFrame is acceptable.
+            logger.warning(
+                "LIANA failed for subject %s (%s); "
+                "writing empty placeholder result.",
+                subject_id, e,
+            )
             results[subject_id] = pd.DataFrame()
 
     return results

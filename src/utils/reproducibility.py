@@ -12,6 +12,7 @@ Reproducibility guarantee levels:
   for limitations (DataLoader position, CellSampler per-worker RNG).
 """
 
+import os
 import random
 from typing import Any
 
@@ -70,8 +71,7 @@ def set_seed(
     # strict-determinism runs that error on the first non-deterministic op.
     if deterministic:
         torch.use_deterministic_algorithms(True, warn_only=allow_nondet)
-        # Required for some operations
-        import os
+        # Required for cuBLAS deterministic GEMM kernels.
         os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"
 
     # cuDNN settings
