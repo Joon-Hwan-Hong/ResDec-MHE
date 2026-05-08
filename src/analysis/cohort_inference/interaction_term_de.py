@@ -18,6 +18,7 @@ from typing import TypedDict
 import numpy as np
 import pandas as pd
 import statsmodels.api as sm
+from joblib import Parallel, delayed
 from numpy.typing import NDArray
 
 from src.analysis.cohort_inference.fdr import (
@@ -52,12 +53,84 @@ class _RowDict(TypedDict):
     effect_sign: float
 
 
+def _fit_one_pair(
+    *,
+    ct_name: str,
+    gene_name: str,
+    cogn: NDArray,
+    path: NDArray,
+    gene_vec: NDArray,
+) -> _RowDict:
+    """Fit OLS-HC3 interaction model for a single (CT, gene) pair.
+
+    Per (CT, gene), fits ``cogn = b0 + b1*gpath + b2*gene + b3*(gpath*gene)``
+    via ``statsmodels.api.OLS`` with ``fit(cov_type='HC3')`` and returns a
+    row dict matching the helper's output schema. Hoisted out of
+    ``fit_interaction_term_de`` so the per-pair work can be dispatched via
+    ``joblib.Parallel``.
+    """
+    valid = (
+        np.isfinite(cogn) & np.isfinite(path) & np.isfinite(gene_vec)
+    )
+    n_used = int(valid.sum())
+    row: _RowDict = {
+        "cell_type": ct_name,
+        "gene": gene_name,
+        "beta_interaction": float("nan"),
+        "se_interaction": float("nan"),
+        "t_stat": float("nan"),
+        "p": float("nan"),
+        "n_used": n_used,
+        "effect_size": float("nan"),
+        "effect_sign": float("nan"),
+    }
+    # OLS has 4 parameters; df_residual = n - 4. Need n >= 5 so that
+    # df_residual >= 1, otherwise the t-distribution and HC3 SE are
+    # undefined.
+    if n_used < 5:
+        return row
+    cogn_i = cogn[valid]
+    path_i = path[valid]
+    gene_i = gene_vec[valid]
+    interaction = path_i * gene_i
+    X = np.column_stack([np.ones(n_used), path_i, gene_i, interaction])
+    try:
+        model = sm.OLS(cogn_i, X)
+        res = model.fit(cov_type="HC3")
+        beta = float(res.params[3])
+        se = float(res.bse[3])
+        t = float(res.tvalues[3])
+        p = float(res.pvalues[3])
+    except (np.linalg.LinAlgError, ValueError):
+        # Singular design (e.g., gene_i constant) — leave as NaN.
+        return row
+    # statsmodels can silently return 0.0 for params/bse on rank-deficient
+    # designs without raising. Detect via NaN p or t and overwrite all four
+    # fit columns with NaN to avoid shipping misleading 0.0 estimates.
+    if not np.isfinite(p) or not np.isfinite(t):
+        return row
+    row["beta_interaction"] = beta
+    row["se_interaction"] = se
+    row["t_stat"] = t
+    row["p"] = p
+    row["effect_size"] = abs(beta)
+    # np.sign returns 0 for exact 0; coerce to +1 to keep the sign column
+    # non-zero for the consensus-aggregator contract: downstream multiplies
+    # by sign and treats 0 as missing.
+    sign = float(np.sign(beta))
+    row["effect_sign"] = sign if sign != 0.0 else 1.0
+    return row
+
+
 def fit_interaction_term_de(
     pseudobulk: NDArray,
     cohort_df: pd.DataFrame,
     *,
     cell_type_names: list[str] | None = None,
     gene_names: list[str] | None = None,
+    n_jobs: int = -1,
+    seed: int = 42,  # noqa: ARG001 -- accepted for wrapper-passed kwarg parity (helper is deterministic)
+    **_unused_kwargs,
 ) -> pd.DataFrame:
     """Per-(CT, gene) OLS interaction-term test with HC3 robust SEs.
 
@@ -85,6 +158,22 @@ def fit_interaction_term_de(
     gene_names
         Length-``n_gene`` list of gene names. Defaults to
         ``[f"G{i}" for i in range(n_gene)]`` if ``None``.
+    n_jobs
+        ``joblib.Parallel`` worker count across (CT, gene) pairs. The
+        statsmodels HC3 OLS fit releases the GIL via the underlying LAPACK /
+        BLAS extensions, so the OUTER loop is parallelized using a threading
+        backend (matches the convention in
+        ``fit_quantile_regression``). Default ``-1`` (all cores). At
+        n_ct=31, n_gene=4785 this is ~148 K HC3 fits per call, so
+        parallelism is essential at production scale.
+    seed
+        Master RNG seed; accepted for parity with the wrapper-passed kwarg
+        set (``with_stability`` forwards ``seed`` along with ``n_jobs``).
+        The OLS-HC3 fit is deterministic given inputs, so ``seed`` is
+        unused here.
+    **_unused_kwargs
+        Absorbs any additional keyword arguments forwarded by
+        ``with_stability`` or future driver wrappers without crashing.
 
     Returns
     -------
@@ -136,67 +225,28 @@ def fit_interaction_term_de(
             f"len(gene_names)={len(gene_names)} != n_gene={n_gene}"
         )
 
-    rows: list[_RowDict] = []
+    pair_args: list[dict] = []
     for ct_idx, ct_name in enumerate(cell_type_names):
         for g_idx, gene_name in enumerate(gene_names):
-            gene_vec = pseudobulk_arr[:, ct_idx, g_idx]
-            valid = (
-                np.isfinite(cogn_arr)
-                & np.isfinite(path_arr)
-                & np.isfinite(gene_vec)
+            pair_args.append(
+                {
+                    "ct_name": ct_name,
+                    "gene_name": gene_name,
+                    "cogn": cogn_arr,
+                    "path": path_arr,
+                    "gene_vec": pseudobulk_arr[:, ct_idx, g_idx],
+                }
             )
-            n_used = int(valid.sum())
-            row: _RowDict = {
-                "cell_type": ct_name,
-                "gene": gene_name,
-                "beta_interaction": float("nan"),
-                "se_interaction": float("nan"),
-                "t_stat": float("nan"),
-                "p": float("nan"),
-                "n_used": n_used,
-                "effect_size": float("nan"),
-                "effect_sign": float("nan"),
-            }
-            # OLS has 4 parameters; df_residual = n - 4. Need n >= 5 so that
-            # df_residual >= 1, otherwise the t-distribution and HC3 SE are
-            # undefined.
-            if n_used < 5:
-                rows.append(row)
-                continue
-            cogn_i = cogn_arr[valid]
-            path_i = path_arr[valid]
-            gene_i = gene_vec[valid]
-            interaction = path_i * gene_i
-            X = np.column_stack([np.ones(n_used), path_i, gene_i, interaction])
-            try:
-                model = sm.OLS(cogn_i, X)
-                res = model.fit(cov_type="HC3")
-                beta = float(res.params[3])
-                se = float(res.bse[3])
-                t = float(res.tvalues[3])
-                p = float(res.pvalues[3])
-            except (np.linalg.LinAlgError, ValueError):
-                # Singular design (e.g., gene_i constant) — leave as NaN.
-                rows.append(row)
-                continue
-            # statsmodels can silently return 0.0 for params/bse on
-            # rank-deficient designs without raising. Detect via NaN p or t
-            # and overwrite all four fit columns with NaN to avoid shipping
-            # misleading 0.0 estimates.
-            if not np.isfinite(p) or not np.isfinite(t):
-                rows.append(row)
-                continue
-            row["beta_interaction"] = beta
-            row["se_interaction"] = se
-            row["t_stat"] = t
-            row["p"] = p
-            row["effect_size"] = abs(beta)
-            # np.sign returns 0 for exact 0; coerce to +1 to keep the sign
-            # column non-zero for the consensus-aggregator contract: downstream
-            # multiplies by sign and treats 0 as missing.
-            sign = float(np.sign(beta))
-            row["effect_sign"] = sign if sign != 0.0 else 1.0
-            rows.append(row)
+
+    if n_jobs == 1 or len(pair_args) == 1:
+        rows: list[_RowDict] = [_fit_one_pair(**args) for args in pair_args]
+    else:
+        # Threading backend: statsmodels OLS HC3 releases the GIL via the
+        # underlying LAPACK / BLAS extensions; matches the convention in
+        # fit_quantile_regression.
+        rows = Parallel(n_jobs=n_jobs, backend="threading")(
+            delayed(_fit_one_pair)(**args) for args in pair_args
+        )
 
     df = pd.DataFrame(rows)
     p_vec = df["p"].to_numpy(dtype=np.float64)

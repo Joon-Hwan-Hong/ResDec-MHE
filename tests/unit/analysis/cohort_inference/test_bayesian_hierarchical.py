@@ -304,3 +304,65 @@ def test_validation_errors():
         fit_bayesian_hierarchical(
             pseudobulk, bad_df, n_chains=1, n_samples=10, n_warmup=10, seed=0
         )
+
+
+def test_n_jobs_is_silently_ignored():
+    """``n_jobs`` is wrapper-passed by ``with_stability`` but the Bayesian
+    helper has no per-(CT, gene) ``n_jobs`` opportunity (one global NUTS).
+    The kwarg must be absorbed by ``**_unused_kwargs`` without raising.
+    """
+    n_subj, n_ct, n_gene = 20, 1, 2
+    pseudobulk, gpath, cogn, _ = _generate_synthetic_hierarchical(
+        n_subj=n_subj,
+        n_ct=n_ct,
+        n_gene=n_gene,
+        mu_ct_true=np.array([0.3]),
+        sigma_ct_true=np.array([0.15]),
+        obs_sigma=0.4,
+        seed=10,
+    )
+    cohort_df = _make_cohort_df(cogn, gpath)
+    # Should NOT raise TypeError.
+    df = fit_bayesian_hierarchical(
+        pseudobulk,
+        cohort_df,
+        cell_type_names=["CT0"],
+        gene_names=["G0", "G1"],
+        n_chains=1,
+        n_samples=50,
+        n_warmup=50,
+        seed=11,
+        n_jobs=4,
+    )
+    assert len(df) == n_ct * n_gene
+
+
+def test_unknown_kwarg_silently_ignored():
+    """Forward-compat: unknown kwargs (e.g. wrapper-passed future args) must
+    be absorbed without raising ``TypeError``.
+    """
+    n_subj, n_ct, n_gene = 20, 1, 2
+    pseudobulk, gpath, cogn, _ = _generate_synthetic_hierarchical(
+        n_subj=n_subj,
+        n_ct=n_ct,
+        n_gene=n_gene,
+        mu_ct_true=np.array([0.3]),
+        sigma_ct_true=np.array([0.15]),
+        obs_sigma=0.4,
+        seed=12,
+    )
+    cohort_df = _make_cohort_df(cogn, gpath)
+    # Should NOT raise TypeError.
+    df = fit_bayesian_hierarchical(
+        pseudobulk,
+        cohort_df,
+        cell_type_names=["CT0"],
+        gene_names=["G0", "G1"],
+        n_chains=1,
+        n_samples=50,
+        n_warmup=50,
+        seed=13,
+        foo_bar=42,
+        another_unknown="ignored",
+    )
+    assert len(df) == n_ct * n_gene

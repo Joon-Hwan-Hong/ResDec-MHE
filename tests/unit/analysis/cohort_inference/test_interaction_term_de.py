@@ -182,3 +182,78 @@ def test_storey_q_uniform_null_pi_zero_near_one():
     # (ii) max q ≈ max p (BH at largest-p rank gives raw_q = p_max; Storey
     # scales by pi_0 ≤ 1, so max q ≤ max p; under uniform null pi_0 ≈ 1).
     assert abs(q_storey.max() - p.max()) < 0.05
+
+
+def test_n_jobs_is_accepted_and_respected():
+    """``n_jobs`` is wrapper-passed by ``with_stability`` and must not crash;
+    pass ``n_jobs=2`` and assert the helper returns the same beta as the
+    serial path (``n_jobs=1``) for byte-for-byte deterministic dispatch.
+    """
+    rng = np.random.default_rng(0)
+    n_subj, n_ct, n_gene = 60, 2, 3
+    gpath = rng.standard_normal(n_subj)
+    pseudobulk = rng.standard_normal((n_subj, n_ct, n_gene))
+    cogn = (
+        0.3 * gpath
+        + 0.4 * gpath * pseudobulk[:, 0, 0]
+        + rng.standard_normal(n_subj) * 0.5
+    )
+    cohort_df = _make_cohort_df(cogn, gpath)
+
+    df_serial = fit_interaction_term_de(
+        pseudobulk,
+        cohort_df,
+        cell_type_names=["CT0", "CT1"],
+        gene_names=["G0", "G1", "G2"],
+        n_jobs=1,
+    )
+    df_parallel = fit_interaction_term_de(
+        pseudobulk,
+        cohort_df,
+        cell_type_names=["CT0", "CT1"],
+        gene_names=["G0", "G1", "G2"],
+        n_jobs=2,
+    )
+    assert len(df_parallel) == n_ct * n_gene
+    # Joblib threading dispatches the same callable on the same args; the
+    # result must be exactly equal to the serial path.
+    np.testing.assert_array_equal(
+        df_parallel["cell_type"].to_numpy(),
+        df_serial["cell_type"].to_numpy(),
+    )
+    np.testing.assert_array_equal(
+        df_parallel["gene"].to_numpy(),
+        df_serial["gene"].to_numpy(),
+    )
+    np.testing.assert_allclose(
+        df_parallel["beta_interaction"].to_numpy(),
+        df_serial["beta_interaction"].to_numpy(),
+        equal_nan=True,
+    )
+    np.testing.assert_allclose(
+        df_parallel["p"].to_numpy(),
+        df_serial["p"].to_numpy(),
+        equal_nan=True,
+    )
+
+
+def test_unknown_kwarg_silently_ignored():
+    """Forward-compat: unknown kwargs (e.g. wrapper-passed future args) must
+    be absorbed without raising ``TypeError``.
+    """
+    rng = np.random.default_rng(1)
+    n = 30
+    gpath = rng.standard_normal(n)
+    cogn = rng.standard_normal(n)
+    pseudobulk = rng.standard_normal((n, 1, 1))
+    cohort_df = _make_cohort_df(cogn, gpath)
+    # Should not raise.
+    df = fit_interaction_term_de(
+        pseudobulk,
+        cohort_df,
+        cell_type_names=["CT0"],
+        gene_names=["G0"],
+        foo_bar=42,
+        another_unknown="ignored",
+    )
+    assert len(df) == 1
