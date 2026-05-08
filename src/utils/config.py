@@ -2,6 +2,7 @@
 Configuration loading and management utilities.
 """
 
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,8 @@ from omegaconf.errors import (
     InterpolationKeyError,
     InterpolationResolutionError,
 )
+
+logger = logging.getLogger(__name__)
 
 
 # Exception types raised when navigating an OmegaConf node with missing or
@@ -237,15 +240,12 @@ def validate_config(config: DictConfig, required_keys: list[str]) -> None:
     try:
         head_type = config.model.head.type
         if head_type == "bayesian":
-            import logging as _logging
-            _cfg_logger = _logging.getLogger(__name__)
-
             # Bayesian SVI uses its own optimizer/scheduler (Adam + ExponentialLR).
             # These diagnostics are DEBUG-level because the config intentionally
             # carries settings for both head types in a single file.
             opt_type = config.training.optimizer.type
             if opt_type != "adamw":
-                _cfg_logger.debug(
+                logger.debug(
                     "Bayesian SVI ignores training.optimizer.type='%s'. "
                     "SVI uses Adam (Pyro convention).",
                     opt_type,
@@ -254,7 +254,7 @@ def validate_config(config: DictConfig, required_keys: list[str]) -> None:
             sched_type = config.training.scheduler.type
             warmup = config.training.scheduler.get("warmup_epochs", 0)
             if sched_type != "cosine" or warmup > 0:
-                _cfg_logger.debug(
+                logger.debug(
                     "Bayesian SVI ignores training.scheduler (type='%s', warmup_epochs=%d). "
                     "SVI uses per-step ExponentialLR via training.optimizer.lrd.",
                     sched_type, warmup,
@@ -262,7 +262,7 @@ def validate_config(config: DictConfig, required_keys: list[str]) -> None:
 
             wd = config.training.optimizer.get("weight_decay", 0)
             if wd > 0:
-                _cfg_logger.debug(
+                logger.debug(
                     "Bayesian SVI ignores training.optimizer.weight_decay=%.4f. "
                     "Pyro's Adam does not support decoupled weight decay (AdamW).",
                     wd,

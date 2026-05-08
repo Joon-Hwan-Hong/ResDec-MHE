@@ -96,9 +96,8 @@ class CounterfactualResult:
         }
         if compact:
             # Top-K by absolute magnitude.
-            import numpy as _np
-            abs_mag = _np.abs(perturbation)
-            order = _np.argsort(-abs_mag)[: int(top_k)]
+            abs_mag = np.abs(perturbation)
+            order = np.argsort(-abs_mag)[: int(top_k)]
             out["perturbation_top_k"] = [
                 {"index": int(i), "delta": float(perturbation[i])}
                 for i in order
