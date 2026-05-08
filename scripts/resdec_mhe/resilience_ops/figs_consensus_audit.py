@@ -166,15 +166,24 @@ def _load_aggregator_p_matrix(
     Volcano grid uses the 6 aggregator p-columns as the "methods" axis (the
     audit's user-facing per-method outputs). Returns ``(p_matrix, agg_names,
     key_df)``.
+
+    Each aggregator CSV has rows for every (splitter, model_target,
+    cell_type, gene) combination - 18 (splitter x model_target) x 148335
+    (CT, gene) = 2.67M rows under the canonical run. Merging on
+    ``(cell_type, gene)`` only would produce a Cartesian-product blowup
+    (18^N rows after N merges); the merge MUST use the 4-tuple
+    ``(splitter, model_target, cell_type, gene)`` key so each cell aligns
+    one-to-one across aggregators.
     """
     agg_dir = audit_dir / "aggregator"
     frames: list[pd.DataFrame] = []
     names: list[str] = []
+    key_cols = ["splitter", "model_target", "cell_type", "gene"]
     for agg in _AGGREGATORS:
         csv = agg_dir / f"{agg}_consensus.csv"
         if not csv.is_file():
             continue
-        df = pd.read_csv(csv)[["cell_type", "gene", f"{agg}_p"]]
+        df = pd.read_csv(csv)[[*key_cols, f"{agg}_p"]]
         df = df.rename(columns={f"{agg}_p": agg})
         frames.append(df)
         names.append(agg)
@@ -185,8 +194,8 @@ def _load_aggregator_p_matrix(
         )
     merged = frames[0]
     for df in frames[1:]:
-        merged = merged.merge(df, on=["cell_type", "gene"], how="inner")
-    key_df = merged[["cell_type", "gene"]].reset_index(drop=True)
+        merged = merged.merge(df, on=key_cols, how="inner")
+    key_df = merged[key_cols].reset_index(drop=True)
     p_matrix = merged[names].to_numpy(dtype=np.float64)
     return p_matrix, names, key_df
 
@@ -293,14 +302,21 @@ def render_top_n_consensus(
     """
     top = pd.read_csv(top_n_csv).head(top_n).copy()
 
-    # Pull each aggregator's q_storey into a wide table.
+    # Pull each aggregator's q_storey into a wide table. Each aggregator CSV
+    # has rows for every (splitter, model_target, cell_type, gene) combo -
+    # the merge key MUST be the 4-tuple to avoid a Cartesian blowup (18^N
+    # rows after N (CT, gene)-only merges across 18 splitter x model_target
+    # combos). The top-N CSV also carries (splitter, model_target), so the
+    # join into ``top`` is one-row-per-top-N cell when the same 4-tuple key
+    # is used.
     agg_dir = audit_dir / "aggregator"
     frames: list[pd.DataFrame] = []
+    key_cols = ["splitter", "model_target", "cell_type", "gene"]
     for agg in _AGGREGATORS:
         csv = agg_dir / f"{agg}_consensus.csv"
         if not csv.is_file():
             continue
-        df = pd.read_csv(csv)[["cell_type", "gene", f"{agg}_q_storey"]]
+        df = pd.read_csv(csv)[[*key_cols, f"{agg}_q_storey"]]
         df = df.rename(columns={f"{agg}_q_storey": agg})
         frames.append(df)
     if not frames:
@@ -310,9 +326,20 @@ def render_top_n_consensus(
         )
     wide = frames[0]
     for df in frames[1:]:
-        wide = wide.merge(df, on=["cell_type", "gene"], how="outer")
+        wide = wide.merge(df, on=key_cols, how="outer")
 
-    merged = top.merge(wide, on=["cell_type", "gene"], how="left")
+    # Some legacy top-N CSVs may not carry (splitter, model_target); fall
+    # back to a (CT, gene) join in that case (one-row-per-top-N still holds
+    # because ``top`` has unique (CT, gene) per row, but the resulting
+    # q-values will be the first-matched aggregator row, which is only
+    # correct when the audit was run on a single (splitter, model_target)).
+    join_cols = [c for c in key_cols if c in top.columns]
+    if not {"cell_type", "gene"}.issubset(join_cols):
+        raise ValueError(
+            f"top_n CSV must contain at least cell_type+gene columns; "
+            f"got {list(top.columns)}"
+        )
+    merged = top.merge(wide, on=join_cols, how="left")
     agg_cols = [c for c in _AGGREGATORS if c in merged.columns]
     q_matrix = merged[agg_cols].to_numpy(dtype=np.float64)
     nl = _safe_neg_log10(q_matrix)

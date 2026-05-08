@@ -241,15 +241,18 @@ def run_aggregator_dispatch(
     splitter: str,
     model_target: str,
 ) -> dict[str, pd.DataFrame]:
-    """Compute the 6 aggregators + Storey q + sig columns; write CSV + Parquet.
+    """Compute the 6 aggregators + Storey q + sig columns for ONE pair.
 
     Returns the per-aggregator ``DataFrame`` map keyed by aggregator stem
-    (``cct``, ``rra``, ``ebm``, ``minp``, ``mcm``, ``hmp``) so downstream
-    stages can reuse the in-memory tables without re-reading from disk.
-    """
-    agg_dir = out_dir / "aggregator"
-    agg_dir.mkdir(parents=True, exist_ok=True)
+    (``cct``, ``rra``, ``ebm``, ``minp``, ``mcm``, ``hmp``).
 
+    NOTE: this function NO LONGER writes CSV / Parquet on disk. The caller
+    (``main_with_args``) is responsible for accumulating per-pair frames
+    across iterations and writing ONE concatenated CSV per aggregator at
+    the end. This avoids the original bug where each pair iteration
+    overwrote the prior iteration's CSV, leaving only the LAST pair on
+    disk.
+    """
     # signed_normal_quantile expects (n_cells, n_methods) for both p and sign,
     # then we transpose to (n_methods, n_cells) for the EBM cov estimator.
     z_cells_methods = signed_normal_quantile(p_matrix, sign_matrix)
@@ -271,10 +274,43 @@ def run_aggregator_dispatch(
             f"{agg}_p": consensus[f"{agg}_p"].to_numpy(),
         })
         df = _add_q_and_sig_columns(df, agg)
-        df.to_csv(agg_dir / f"{agg}_consensus.csv", index=False)
-        df.to_parquet(agg_dir / f"{agg}_consensus.parquet", index=False)
         out_frames[agg] = df
     return out_frames
+
+
+def write_concatenated_aggregators(
+    accumulated: dict[str, list[pd.DataFrame]],
+    out_dir: Path,
+) -> dict[str, pd.DataFrame]:
+    """Concat the accumulated per-pair frames and write ONE CSV+Parquet per
+    aggregator under ``out_dir/aggregator/``.
+
+    Args:
+        accumulated: ``{agg_name: [df_pair1, df_pair2, ...]}`` mapping built
+            up across the (splitter, model_target) loop.
+        out_dir: Audit root output dir; ``aggregator/`` subdir is created.
+
+    Returns the concatenated frames keyed by aggregator stem so downstream
+    stages (top-N, family heatmap) can reuse them without re-reading.
+    """
+    agg_dir = out_dir / "aggregator"
+    agg_dir.mkdir(parents=True, exist_ok=True)
+    concatenated: dict[str, pd.DataFrame] = {}
+    for agg in _AGGREGATORS:
+        frames = accumulated.get(agg, [])
+        if frames:
+            df = pd.concat(frames, ignore_index=True)
+        else:
+            df = pd.DataFrame(columns=[
+                "splitter", "model_target", "cell_type", "gene",
+                f"{agg}_p", f"{agg}_q_storey",
+                f"{agg}_lenient_sig", f"{agg}_moderate_sig",
+                f"{agg}_strict_sig",
+            ])
+        df.to_csv(agg_dir / f"{agg}_consensus.csv", index=False)
+        df.to_parquet(agg_dir / f"{agg}_consensus.parquet", index=False)
+        concatenated[agg] = df
+    return concatenated
 
 
 # ---------------------------------------------------------------------------
@@ -401,6 +437,11 @@ def run_family_consensus_heatmap(
     significant at each of the 3 thresholds (lenient / moderate / strict),
     using the CCT aggregator's significance flags as the family-level
     summary statistic.
+
+    When the input frames span multiple ``(splitter, model_target)`` pairs
+    (post-bug-fix concat-then-write), the per-CT mean across all combos
+    yields an audit-wide fraction-significant statistic (choice (b) per
+    the bug-fix spec — single audit-wide family heatmap, not per-pair).
     """
     viz_dir = out_dir / "visualization"
     viz_dir.mkdir(parents=True, exist_ok=True)
@@ -478,23 +519,33 @@ def run_top_n_consensus_table(
     *,
     top_n: int,
 ) -> pd.DataFrame:
-    """Top-N (CT, gene) sorted by composite of CCT q-storey + RRA q-storey.
+    """Top-N rows sorted by composite of CCT q-storey + RRA q-storey.
 
     Composite ``consensus_score = cct_q_storey + rra_q_storey`` (lower
     means stronger consensus -- both q-values are small). Sort ascending,
     take the top ``top_n`` rows, and write to ``visualization/
     top_n_consensus_table.csv`` + companion PNG render.
+
+    When the input frames span multiple ``(splitter, model_target)`` pairs
+    (post-bug-fix concat-then-write), the merge keys include ``splitter``
+    + ``model_target`` so identical ``(CT, gene)`` rows across different
+    pairs stay separated (no quadratic merge blow-up). Top-N is therefore
+    audit-wide, choice (b) per the bug-fix spec.
     """
     viz_dir = out_dir / "visualization"
     viz_dir.mkdir(parents=True, exist_ok=True)
 
     cct = consensus_frames["cct"]
     rra = consensus_frames["rra"]
-    merged = cct[["cell_type", "gene", "cct_p", "cct_q_storey",
-                  "cct_lenient_sig", "cct_moderate_sig", "cct_strict_sig"]]
+    merge_keys = [c for c in ("splitter", "model_target", "cell_type", "gene")
+                  if c in cct.columns and c in rra.columns]
+    merged = cct[merge_keys + [
+        "cct_p", "cct_q_storey", "cct_lenient_sig", "cct_moderate_sig",
+        "cct_strict_sig",
+    ]]
     merged = merged.merge(
-        rra[["cell_type", "gene", "rra_p", "rra_q_storey"]],
-        on=["cell_type", "gene"], how="inner",
+        rra[merge_keys + ["rra_p", "rra_q_storey"]],
+        on=merge_keys, how="inner",
     )
     merged["consensus_score"] = (
         merged["cct_q_storey"].fillna(1.0)
@@ -509,15 +560,24 @@ def run_top_n_consensus_table(
     # PNG render (gate_d_audit requires the .png).
     if not top.empty:
         fig, ax = plt.subplots(
-            figsize=(8, max(3, 0.18 * len(top) + 1.5)), dpi=600,
+            figsize=(10, max(3, 0.18 * len(top) + 1.5)), dpi=600,
         )
         ax.axis("off")
-        cell_text = top[[
+        text_cols: list[str] = []
+        col_labels: list[str] = []
+        if "splitter" in top.columns:
+            text_cols.append("splitter")
+            col_labels.append("split")
+        if "model_target" in top.columns:
+            text_cols.append("model_target")
+            col_labels.append("target")
+        text_cols += [
             "cell_type", "gene", "cct_p", "cct_q_storey", "rra_p",
             "rra_q_storey", "consensus_score",
-        ]].round(6).astype(str).to_numpy()
-        col_labels = ["cell_type", "gene", "cct_p", "cct_q",
-                      "rra_p", "rra_q", "score"]
+        ]
+        col_labels += ["cell_type", "gene", "cct_p", "cct_q",
+                       "rra_p", "rra_q", "score"]
+        cell_text = top[text_cols].round(6).astype(str).to_numpy()
         tbl = ax.table(
             cellText=cell_text, colLabels=col_labels, loc="center",
             cellLoc="left",
@@ -525,7 +585,7 @@ def run_top_n_consensus_table(
         tbl.auto_set_font_size(False)
         tbl.set_fontsize(5)
         tbl.scale(1, 1)
-        ax.set_title(f"Top-{top_n} consensus (CT, gene) by CCT+RRA q-Storey",
+        ax.set_title(f"Top-{top_n} consensus rows by CCT+RRA q-Storey",
                      fontsize=7)
         fig.tight_layout()
         fig.savefig(viz_dir / "top_n_consensus_table.png", dpi=600)
@@ -576,19 +636,32 @@ def _process_one_pair(
     *,
     manifest_path: Path,
     out_dir: Path,
-    top_n: int,
-) -> dict:
-    """Run all 4 stages for one ``(splitter, model_target)`` pair."""
+) -> tuple[dict, dict[str, pd.DataFrame]]:
+    """Run the per-pair stages (loader + aggregators + per-pair pairwise CSVs)
+    for one ``(splitter, model_target)`` pair.
+
+    Returns ``(summary, per_pair_frames)`` where:
+      - ``summary`` is a dict to append to ``pair_summaries``.
+      - ``per_pair_frames`` is the per-aggregator DataFrame map for THIS
+        pair only; the caller accumulates these across iterations and
+        writes one concatenated CSV per aggregator at the end of main().
+
+    Top-N consensus + family heatmap are NOT computed here — they run once
+    at the end against the full concatenated dataset (choice (b) per the
+    bug-fix spec: single top-N + family heatmap across the entire audit).
+    """
     t0 = time.time()
     key_df, p_matrix, sign_matrix, method_names = load_method_p_z_matrix(
         splitter=splitter, model_target=model_target,
         manifest_path=manifest_path,
     )
-    consensus_frames = run_aggregator_dispatch(
+    per_pair_frames = run_aggregator_dispatch(
         key_df=key_df, p_matrix=p_matrix, sign_matrix=sign_matrix,
         method_names=method_names, out_dir=out_dir,
         splitter=splitter, model_target=model_target,
     )
+    # Pairwise CSVs use per-(splitter, model_target) filenames so we ALWAYS
+    # write them per-iteration (no concat-then-write needed).
     run_pairwise_spearman(
         p_matrix=p_matrix, method_names=method_names, out_dir=out_dir,
         splitter=splitter, model_target=model_target,
@@ -597,54 +670,51 @@ def _process_one_pair(
         p_matrix=p_matrix, method_names=method_names, out_dir=out_dir,
         splitter=splitter, model_target=model_target,
     )
-    family_df = run_family_consensus_heatmap(
-        consensus_frames=consensus_frames, method_names=method_names,
-        out_dir=out_dir,
-    )
-    top = run_top_n_consensus_table(
-        consensus_frames=consensus_frames, out_dir=out_dir, top_n=top_n,
-    )
-
-    return {
+    summary = {
         "splitter": splitter,
         "model_target": model_target,
         "n_methods": len(method_names),
         "n_cells": int(p_matrix.shape[0]),
-        "n_top_n_rows": int(len(top)),
-        "n_family_rows": int(len(family_df)),
+        "method_names": list(method_names),
         "elapsed_sec": round(time.time() - t0, 2),
     }
+    return summary, per_pair_frames
 
 
 def _write_provenance_and_summary(
     out_dir: Path,
     pair_summaries: list[dict],
+    errors: list[dict],
     top_n: int,
     manifest_path: Path,
 ) -> None:
-    """Write ``summary.json`` (gate_manuscript) + ``provenance.json``."""
+    """Write ``summary.json`` (gate_manuscript) + ``provenance.json``.
+
+    Always invoked at the end of ``main_with_args`` regardless of whether
+    individual pair iterations succeeded — per-pair exceptions are captured
+    in ``errors`` and surfaced under ``summary["errors"]`` so a partial
+    audit run is still inspectable.
+    """
     splitters = sorted({s["splitter"] for s in pair_summaries})
     n_methods = max((s["n_methods"] for s in pair_summaries), default=0)
 
-    # Headline: top-1 (CT, gene) consensus from the first pair (deterministic).
-    headline_pair = pair_summaries[0] if pair_summaries else None
+    # Headline: top-N (CT, gene) consensus pulled from the SINGLE concatenated
+    # top_n_consensus_table.csv (computed across all combos, choice (b) of the
+    # bug-fix spec).
     headline_top_n = []
-    if headline_pair is not None:
-        topfile = (
-            out_dir / "visualization" / "top_n_consensus_table.csv"
-        )
-        if topfile.is_file():
-            top = pd.read_csv(topfile)
-            for _, row in top.head(min(top_n, len(top))).iterrows():
-                headline_top_n.append({
-                    "cell_type": row["cell_type"],
-                    "gene": row["gene"],
-                    "cct_q_storey": float(row["cct_q_storey"])
-                    if pd.notna(row["cct_q_storey"]) else None,
-                    "rra_q_storey": float(row["rra_q_storey"])
-                    if pd.notna(row["rra_q_storey"]) else None,
-                    "consensus_score": float(row["consensus_score"]),
-                })
+    topfile = out_dir / "visualization" / "top_n_consensus_table.csv"
+    if topfile.is_file():
+        top = pd.read_csv(topfile)
+        for _, row in top.head(min(top_n, len(top))).iterrows():
+            headline_top_n.append({
+                "cell_type": row["cell_type"],
+                "gene": row["gene"],
+                "cct_q_storey": float(row["cct_q_storey"])
+                if pd.notna(row["cct_q_storey"]) else None,
+                "rra_q_storey": float(row["rra_q_storey"])
+                if pd.notna(row["rra_q_storey"]) else None,
+                "consensus_score": float(row["consensus_score"]),
+            })
 
     summary = {
         "headline_consensus_top_n": headline_top_n,
@@ -652,6 +722,7 @@ def _write_provenance_and_summary(
         "n_splitters": len(splitters),
         "splitters": splitters,
         "pairs": pair_summaries,
+        "errors": errors,
         "top_n": top_n,
     }
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2,
@@ -695,12 +766,54 @@ def _write_provenance_and_summary(
 # ---------------------------------------------------------------------------
 
 
+def _check_or_clear_existing_outputs(out_dir: Path, *, force: bool) -> None:
+    """Pre-flight check for stale aggregator CSVs.
+
+    When ``force`` is True, delete any pre-existing per-aggregator CSV /
+    Parquet so the concat-then-write at end of main() starts from a clean
+    slate (mirrors the Tier-C ``--force`` flag pattern from commit 384deb3).
+
+    When ``force`` is False, raise ``FileExistsError`` if any aggregator
+    CSV already exists — the caller must explicitly opt in to overwriting
+    stale results. This prevents accidental clobbering of a prior valid
+    audit run.
+    """
+    agg_dir = out_dir / "aggregator"
+    if not agg_dir.is_dir():
+        return
+    existing_csvs = [
+        agg_dir / f"{agg}_consensus.csv" for agg in _AGGREGATORS
+        if (agg_dir / f"{agg}_consensus.csv").is_file()
+    ]
+    if not existing_csvs:
+        return
+    if not force:
+        raise FileExistsError(
+            f"aggregator outputs already exist under {agg_dir}: "
+            f"{[p.name for p in existing_csvs]}. "
+            "Re-run with --force to overwrite, or remove the directory first."
+        )
+    # Force: nuke per-aggregator CSV + Parquet so concat-then-write is fresh.
+    for agg in _AGGREGATORS:
+        for ext in ("csv", "parquet"):
+            p = agg_dir / f"{agg}_consensus.{ext}"
+            if p.is_file():
+                p.unlink()
+
+
 def main_with_args(argv: list[str] | None = None) -> int:
     """Argparse-style entry-point usable from tests + CLI.
 
     ``argv`` mirrors :data:`sys.argv[1:]`. Returns the integer exit code so
     in-process callers (e.g., the unit tests) can assert success without
     raising ``SystemExit``.
+
+    Iteration model: per-(splitter, model_target) work happens INSIDE a
+    try/except so a single pair's failure doesn't abort the whole audit;
+    the per-aggregator results from successful pairs are accumulated and
+    concatenated into ONE CSV per aggregator at the end. ``summary.json``
+    + ``provenance.json`` are ALWAYS written via ``finally:`` so a partial
+    run is still inspectable.
     """
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument(
@@ -725,12 +838,13 @@ def main_with_args(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--force", action="store_true",
-        help="Overwrite existing outputs (idempotent re-run).",
+        help="Overwrite existing aggregator CSVs (idempotent re-run).",
     )
     args = parser.parse_args(argv)
 
     out_dir = args.out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
+    _check_or_clear_existing_outputs(out_dir, force=args.force)
 
     if args.splitter and args.model_target:
         pairs = [(args.splitter, args.model_target)]
@@ -744,30 +858,67 @@ def main_with_args(argv: list[str] | None = None) -> int:
             )
             return 1
 
+    # Accumulate per-pair frames so we can concat-then-write at the end.
+    accumulated: dict[str, list[pd.DataFrame]] = {agg: [] for agg in _AGGREGATORS}
     pair_summaries: list[dict] = []
-    for splitter, model_target in pairs:
-        try:
-            print(f"=== {splitter} / {model_target} ===", flush=True)
-            res = _process_one_pair(
-                splitter=splitter, model_target=model_target,
-                manifest_path=args.manifest_path, out_dir=out_dir,
+    errors: list[dict] = []
+    method_names_union: list[str] = []
+    method_names_seen: set[str] = set()
+
+    try:
+        for splitter, model_target in pairs:
+            try:
+                print(f"=== {splitter} / {model_target} ===", flush=True)
+                summary, per_pair_frames = _process_one_pair(
+                    splitter=splitter, model_target=model_target,
+                    manifest_path=args.manifest_path, out_dir=out_dir,
+                )
+                pair_summaries.append(summary)
+                for agg, df in per_pair_frames.items():
+                    accumulated[agg].append(df)
+                for m in summary["method_names"]:
+                    if m not in method_names_seen:
+                        method_names_seen.add(m)
+                        method_names_union.append(m)
+                print(
+                    f"  done: n_methods={summary['n_methods']}, "
+                    f"n_cells={summary['n_cells']}, "
+                    f"elapsed={summary['elapsed_sec']}s",
+                    flush=True,
+                )
+            except Exception as exc:  # noqa: BLE001
+                print(
+                    f"  FAIL: {type(exc).__name__}: {exc}",
+                    flush=True,
+                )
+                errors.append({
+                    "splitter": splitter,
+                    "model_target": model_target,
+                    "error": f"{type(exc).__name__}: {exc}",
+                })
+
+        # Concat-then-write per aggregator across all successful pairs.
+        concatenated = write_concatenated_aggregators(accumulated, out_dir)
+
+        # Choice (b): top-N + family heatmap computed ACROSS ALL combos using
+        # the concatenated frames (single audit-wide top-N table + family
+        # heatmap, not per-(splitter, model_target)).
+        if any(not df.empty for df in concatenated.values()):
+            run_family_consensus_heatmap(
+                consensus_frames=concatenated,
+                method_names=method_names_union,
+                out_dir=out_dir,
+            )
+            run_top_n_consensus_table(
+                consensus_frames=concatenated, out_dir=out_dir,
                 top_n=args.top_n,
             )
-            pair_summaries.append(res)
-            print(
-                f"  done: n_methods={res['n_methods']}, "
-                f"n_cells={res['n_cells']}, elapsed={res['elapsed_sec']}s",
-                flush=True,
-            )
-        except Exception as exc:  # noqa: BLE001
-            print(f"  FAIL: {type(exc).__name__}: {exc}", flush=True)
-            if not args.force:
-                raise
-
-    _write_provenance_and_summary(
-        out_dir=out_dir, pair_summaries=pair_summaries, top_n=args.top_n,
-        manifest_path=args.manifest_path,
-    )
+    finally:
+        # ALWAYS write provenance + summary so a partial run is inspectable.
+        _write_provenance_and_summary(
+            out_dir=out_dir, pair_summaries=pair_summaries, errors=errors,
+            top_n=args.top_n, manifest_path=args.manifest_path,
+        )
     return 0
 
 

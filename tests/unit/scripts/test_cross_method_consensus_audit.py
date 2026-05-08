@@ -426,3 +426,264 @@ def test_gate_d_required_pngs_present(mod, tmp_path):
     ])
     for fig in ("family_consensus_heatmap.png", "top_n_consensus_table.png"):
         assert (out_dir / "visualization" / fig).is_file(), f"missing {fig}"
+
+
+# ---------------------------------------------------------------------------
+# Multi-pair / accumulation / idempotency tests (bug-fix coverage)
+# ---------------------------------------------------------------------------
+
+
+def _make_multi_pair_manifest(
+    tmp_path: Path,
+    pairs: list[tuple[str, str]],
+    *,
+    n_tier_a_methods: int = 2,
+    n_tier_b_methods: int = 2,
+    cell_types: list[str] | None = None,
+    genes: list[str] | None = None,
+) -> tuple[Path, list[str]]:
+    """Build a synthetic manifest spanning multiple ``(splitter, model_target)``
+    pairs.
+
+    Tier-A records are emitted ONCE (they are not splitter-conditioned). For
+    every pair, a Tier-B ``dge_wilcoxon.csv`` is emitted under
+    ``subject_definition_recontrast/{splitter}/{model_target}/{method}/``.
+    """
+    cell_types = cell_types or ["CT_A", "CT_B"]
+    genes = genes or [f"G{i}" for i in range(4)]
+    manifest_path = tmp_path / "manifest.json"
+
+    records: list[dict] = []
+    method_names: list[str] = []
+
+    tier_a_pool = [
+        "interaction_term_de", "formal_mediation", "quantile_regression",
+        "gcm_independence", "mmd_permutation", "causal_forest",
+        "bayesian_hierarchical", "per_gene_cmi",
+    ]
+    for i in range(n_tier_a_methods):
+        method = tier_a_pool[i]
+        out = tmp_path / "cohort_inference" / method / "per_ct_gene.csv"
+        _write_method_csv(out, cell_types, genes, p_col="p", seed=10 + i,
+                          include_effect_sign=True)
+        records.append({
+            "tier": "cohort_inference",
+            "method": method,
+            "file_type": "per_ct_gene",
+            "path": str(out),
+            "config_hash": f"hash_a{i}",
+            "produced_at": "2026-05-08T00:00:00+00:00",
+            "git_sha": "deadbeef",
+            "splitter": None,
+            "model_target": None,
+            "size_bytes": out.stat().st_size,
+            "row_count": len(cell_types) * len(genes),
+            "runtime_sec": None,
+            "deps": {},
+            "lit_citations": [],
+        })
+        method_names.append(method)
+
+    tier_b_pool = ["captum_ig", "gradient_shap", "smoothgrad", "attnlrp"]
+    for splitter, model_target in pairs:
+        for i in range(n_tier_b_methods):
+            method = tier_b_pool[i]
+            out = (
+                tmp_path / "subject_definition_recontrast" / splitter
+                / model_target / method / "dge_wilcoxon.csv"
+            )
+            _write_method_csv(
+                out, cell_types, genes, p_col="p_wilcoxon",
+                seed=20 + i + abs(hash((splitter, model_target))) % 1000,
+                include_effect_sign=False,
+            )
+            records.append({
+                "tier": "subject_definition_recontrast",
+                "method": method,
+                "file_type": "dge_wilcoxon",
+                "path": str(out),
+                "config_hash": f"hash_b_{splitter}_{model_target}_{i}",
+                "produced_at": "2026-05-08T00:00:00+00:00",
+                "git_sha": "deadbeef",
+                "splitter": splitter,
+                "model_target": model_target,
+                "size_bytes": out.stat().st_size,
+                "row_count": len(cell_types) * len(genes),
+                "runtime_sec": None,
+                "deps": {},
+                "lit_citations": [],
+            })
+
+    manifest_path.write_text(json.dumps({"records": records}, indent=2))
+    return manifest_path, method_names
+
+
+def test_aggregator_csvs_concatenate_across_iterations(mod, tmp_path):
+    """When the audit iterates 2 (splitter, model_target) pairs, every
+    aggregator CSV must contain rows from BOTH pairs (i.e. ``2 * n_cells``
+    rows total) — not just the LAST pair."""
+    cell_types = ["CT_A", "CT_B"]
+    genes = [f"G{i}" for i in range(4)]
+    n_cells = len(cell_types) * len(genes)
+    pairs = [("BOCANCEA", "canonical"), ("CANRES", "gpath_only")]
+    manifest_path, _ = _make_multi_pair_manifest(
+        tmp_path, pairs=pairs,
+        n_tier_a_methods=2, n_tier_b_methods=2,
+        cell_types=cell_types, genes=genes,
+    )
+    out_dir = tmp_path / "audit_out"
+    rc = mod.main_with_args([
+        "--manifest-path", str(manifest_path),
+        "--out-dir", str(out_dir),
+    ])
+    assert rc == 0
+    for agg in ("cct", "rra", "ebm", "minp", "mcm", "hmp"):
+        csv_path = out_dir / "aggregator" / f"{agg}_consensus.csv"
+        assert csv_path.is_file(), f"{csv_path} missing"
+        df = pd.read_csv(csv_path)
+        assert len(df) == 2 * n_cells, (
+            f"{agg}_consensus.csv has {len(df)} rows, expected {2 * n_cells} "
+            f"(2 pairs * {n_cells} cells)"
+        )
+        # Both splitters must appear in the concatenated CSV.
+        splitters_seen = set(df["splitter"].unique())
+        assert splitters_seen == {"BOCANCEA", "CANRES"}, (
+            f"{agg}: splitter values = {splitters_seen}, "
+            "expected both BOCANCEA and CANRES"
+        )
+        model_targets_seen = set(df["model_target"].unique())
+        assert model_targets_seen == {"canonical", "gpath_only"}, (
+            f"{agg}: model_target values = {model_targets_seen}"
+        )
+
+
+def test_summary_json_always_written_with_errors_field(mod, tmp_path,
+                                                       monkeypatch):
+    """When a per-pair iteration crashes, the audit must still write
+    ``summary.json`` + ``provenance.json`` and record the failure under an
+    ``errors`` key in summary.json."""
+    cell_types = ["CT_A"]
+    genes = [f"G{i}" for i in range(3)]
+    pairs = [("BOCANCEA", "canonical"), ("CANRES", "gpath_only")]
+    manifest_path, _ = _make_multi_pair_manifest(
+        tmp_path, pairs=pairs,
+        n_tier_a_methods=2, n_tier_b_methods=2,
+        cell_types=cell_types, genes=genes,
+    )
+
+    real_process = mod._process_one_pair
+
+    def crashing_process(splitter, model_target, **kwargs):
+        if splitter == "CANRES":
+            raise RuntimeError("synthetic crash for testing")
+        return real_process(splitter, model_target, **kwargs)
+
+    monkeypatch.setattr(mod, "_process_one_pair", crashing_process)
+
+    out_dir = tmp_path / "audit_out"
+    rc = mod.main_with_args([
+        "--manifest-path", str(manifest_path),
+        "--out-dir", str(out_dir),
+    ])
+    # Run completes (we swallow per-pair exceptions); rc == 0 even with errors.
+    assert rc == 0
+    summary_path = out_dir / "summary.json"
+    assert summary_path.is_file(), "summary.json must be written even on error"
+    summary = json.loads(summary_path.read_text())
+    assert "errors" in summary, "summary.json must have 'errors' key"
+    assert len(summary["errors"]) >= 1
+    err = summary["errors"][0]
+    assert err["splitter"] == "CANRES"
+    assert err["model_target"] == "gpath_only"
+    assert "synthetic crash" in err["error"]
+    # provenance still written
+    assert (out_dir / "provenance.json").is_file()
+
+
+def test_force_flag_overwrites_existing_csv(mod, tmp_path):
+    """Pre-populated stale aggregator CSV must be wiped and replaced when
+    ``--force`` is set."""
+    cell_types = ["CT_A", "CT_B"]
+    genes = [f"G{i}" for i in range(3)]
+    manifest_path, _ = _make_manifest(
+        tmp_path, n_tier_a_methods=2, n_tier_b_methods=2,
+        cell_types=cell_types, genes=genes,
+    )
+    out_dir = tmp_path / "audit_out"
+    agg_dir = out_dir / "aggregator"
+    agg_dir.mkdir(parents=True, exist_ok=True)
+    stale_csv = agg_dir / "cct_consensus.csv"
+    stale = pd.DataFrame({
+        "splitter": ["STALE"] * 5, "model_target": ["STALE"] * 5,
+        "cell_type": ["STALE_CT"] * 5, "gene": [f"STALE_G{i}" for i in range(5)],
+        "cct_p": [0.999] * 5, "cct_q_storey": [0.999] * 5,
+        "cct_lenient_sig": [0] * 5, "cct_moderate_sig": [0] * 5,
+        "cct_strict_sig": [0] * 5,
+    })
+    stale.to_csv(stale_csv, index=False)
+    assert stale_csv.is_file()
+
+    rc = mod.main_with_args([
+        "--splitter", "BOCANCEA",
+        "--model-target", "canonical",
+        "--manifest-path", str(manifest_path),
+        "--out-dir", str(out_dir),
+        "--force",
+    ])
+    assert rc == 0
+    df = pd.read_csv(stale_csv)
+    # Stale rows must be gone.
+    assert "STALE" not in set(df["splitter"].unique()), (
+        "force flag must overwrite stale CSV; STALE values still present"
+    )
+    assert "STALE_CT" not in set(df["cell_type"].unique())
+
+
+def test_no_force_raises_on_existing_csv(mod, tmp_path):
+    """Without ``--force``, pre-existing aggregator CSVs cause the audit to
+    raise (mirroring the Tier-C ``--force`` flag pattern)."""
+    cell_types = ["CT_A", "CT_B"]
+    genes = [f"G{i}" for i in range(3)]
+    manifest_path, _ = _make_manifest(
+        tmp_path, n_tier_a_methods=2, n_tier_b_methods=2,
+        cell_types=cell_types, genes=genes,
+    )
+    out_dir = tmp_path / "audit_out"
+    agg_dir = out_dir / "aggregator"
+    agg_dir.mkdir(parents=True, exist_ok=True)
+    stale_csv = agg_dir / "cct_consensus.csv"
+    stale_csv.write_text("existing,stale,csv\n1,2,3\n")
+    assert stale_csv.is_file()
+
+    with pytest.raises((FileExistsError, ValueError)):
+        mod.main_with_args([
+            "--splitter", "BOCANCEA",
+            "--model-target", "canonical",
+            "--manifest-path", str(manifest_path),
+            "--out-dir", str(out_dir),
+        ])
+
+
+def test_pairwise_csvs_per_iteration(mod, tmp_path):
+    """Each (splitter, model_target) iteration must still write its own
+    pairwise spearman + RRHO CSVs (per-iteration filenames)."""
+    cell_types = ["CT_A", "CT_B"]
+    genes = [f"G{i}" for i in range(4)]
+    pairs = [("BOCANCEA", "canonical"), ("CANRES", "gpath_only")]
+    manifest_path, _ = _make_multi_pair_manifest(
+        tmp_path, pairs=pairs,
+        n_tier_a_methods=2, n_tier_b_methods=2,
+        cell_types=cell_types, genes=genes,
+    )
+    out_dir = tmp_path / "audit_out"
+    rc = mod.main_with_args([
+        "--manifest-path", str(manifest_path),
+        "--out-dir", str(out_dir),
+    ])
+    assert rc == 0
+    pairs_dir = out_dir / "pairwise_correlation"
+    for splitter, model_target in pairs:
+        spearman_csv = pairs_dir / f"spearman_{splitter}_{model_target}.csv"
+        rrho_csv = pairs_dir / f"rrho_{splitter}_{model_target}.csv"
+        assert spearman_csv.is_file(), f"missing {spearman_csv}"
+        assert rrho_csv.is_file(), f"missing {rrho_csv}"

@@ -317,3 +317,50 @@ def test_main_rejects_dpi_below_600(mod, tmp_path):
             "--out-dir", str(tmp_path / "out"),
             "--dpi", "300",
         ])
+
+
+# ---------------------------------------------------------------------------
+# Test 8: aggregator p-matrix loader merges on the 4-tuple key, not on
+# (CT, gene) only - catches the Cartesian-product blowup regression.
+# ---------------------------------------------------------------------------
+
+
+def test_load_aggregator_p_matrix_handles_multiple_splitters(mod, tmp_path):
+    """Each aggregator CSV has rows for multiple (splitter, model_target) combos.
+
+    The loader must merge on the 4-tuple key
+    ``(splitter, model_target, cell_type, gene)`` rather than on
+    ``(cell_type, gene)`` only - otherwise the inner merge across 6
+    aggregator frames produces an 18^N Cartesian-product blowup that
+    OOMs the volcano-grid renderer downstream.
+    """
+    agg_dir = tmp_path / "audit" / "aggregator"
+    agg_dir.mkdir(parents=True)
+    n_combos = 3
+    n_cells = 100
+    for agg in _AGGREGATORS:
+        rows = []
+        for s_idx in range(n_combos):
+            for c_idx in range(n_cells):
+                rows.append({
+                    "splitter": f"S{s_idx}",
+                    "model_target": f"M{s_idx}",
+                    "cell_type": f"CT{c_idx % 5}",
+                    "gene": f"G{c_idx}",
+                    f"{agg}_p": 0.05 * (c_idx + 1) / n_cells,
+                })
+        pd.DataFrame(rows).to_csv(
+            agg_dir / f"{agg}_consensus.csv", index=False,
+        )
+    # Loader should yield (n_combos * n_cells, 6), not
+    # (n_combos * n_cells * n_combos**5, 6).
+    p_matrix, names, key_df = mod._load_aggregator_p_matrix(agg_dir.parent)
+    assert p_matrix.shape == (n_combos * n_cells, 6), (
+        f"Cartesian-product bug: got shape {p_matrix.shape}, expected "
+        f"({n_combos * n_cells}, 6)"
+    )
+    assert set(names) == set(_AGGREGATORS)
+    assert list(key_df.columns) == [
+        "splitter", "model_target", "cell_type", "gene",
+    ]
+    assert len(key_df) == n_combos * n_cells
