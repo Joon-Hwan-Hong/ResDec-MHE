@@ -447,10 +447,16 @@ def preprocess_adata(
             frac=0.3,
             return_sorted=False,
         )
-        # Map back: expected log-variance for each gene
+        # Map back: expected log-variance for each gene.
         expected_log_var = np.full(len(mean_var), np.nan)
         expected_log_var[finite_mask] = loess_result
         normalized_var = np.log1p(mean_var) - expected_log_var
+        # Genes outside ``finite_mask`` (zero mean expression or
+        # non-finite mean variance — typically genes filtered by QC but
+        # still in the matrix) are mapped to ``-inf`` so the subsequent
+        # ``argsort(...)[-n_hvg:]`` HVG selection never picks them. The
+        # NaN -> -inf substitution is by design (NOT a numerical
+        # safeguard against a bug); finite-genes-only stay numeric.
         normalized_var = np.nan_to_num(normalized_var, nan=-np.inf)
 
         # Select top n_hvg by normalized within-type variance
