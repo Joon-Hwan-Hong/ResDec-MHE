@@ -38,13 +38,13 @@ from __future__ import annotations
 
 import argparse
 import importlib.metadata
-import json
+import inspect
 import logging
-import os
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 import pandas as pd
@@ -219,6 +219,49 @@ def _ver(pkg: str) -> str:
         return "unknown"
 
 
+def _filter_kwargs_for_helper(
+    helper: Callable[..., object], kwargs: dict[str, object],
+) -> dict[str, object]:
+    """Return only the entries of ``kwargs`` that ``helper`` declares as parameters.
+
+    The 8 Tier-A helpers do not share a single common keyword set
+    (e.g. ``fit_gcm`` does not take ``seed``, ``fit_bayesian_hierarchical``
+    does not take ``n_jobs``). The driver therefore prepares a superset of
+    kwargs for the bootstrap-stability wrapper and uses
+    :func:`inspect.signature` to drop entries the leaf helper does not
+    accept *before* the wrapper forwards them. Filtering here keeps the
+    leaf helpers strict — passing an undeclared kwarg directly to a helper
+    will raise :class:`TypeError`, surfacing real bugs (typos in arg names,
+    forgotten kwargs after a refactor) instead of silently swallowing them
+    via ``**_unused_kwargs``.
+
+    Parameters
+    ----------
+    helper
+        Callable whose signature determines the accepted keyword set. Both
+        ``KEYWORD_ONLY`` and ``POSITIONAL_OR_KEYWORD`` parameters are
+        considered acceptable; ``VAR_KEYWORD`` (``**kwargs``) is NOT — a
+        helper that wants to opt out of strictness must declare ``**kwargs``
+        explicitly and accept the cost.
+    kwargs
+        The keyword arguments the driver wants to pass.
+
+    Returns
+    -------
+    dict
+        Subset of ``kwargs`` with only keys present in ``helper``'s signature.
+    """
+    sig = inspect.signature(helper)
+    accepted = {
+        name for name, param in sig.parameters.items()
+        if param.kind in (
+            inspect.Parameter.KEYWORD_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        )
+    }
+    return {k: v for k, v in kwargs.items() if k in accepted}
+
+
 def _broadcast_per_ct_to_per_ct_gene(
     df_per_ct: pd.DataFrame, *, gene_names: list[str]
 ) -> pd.DataFrame:
@@ -386,17 +429,22 @@ def _run_one_method(
         )
     helper_fn, per_ct_only, _citations = METHOD_DISPATCH[method]
 
-    # Helper kwargs: pass cell_type + gene names through to enable nice
-    # output labels. n_jobs is method-internal parallelism.
+    # Helper kwargs: superset across all 8 Tier-A helpers. Each helper has a
+    # different accepted-keyword set (e.g. fit_gcm has no `seed`,
+    # fit_bayesian_hierarchical has no `n_jobs`); _filter_kwargs_for_helper
+    # drops entries the leaf helper does not declare so the helpers stay
+    # strict (unknown kwargs at the leaf raise TypeError, surfacing typos
+    # and forgotten kwargs after a refactor). Per-CT-only helpers
+    # (causal_forest, mmd_permutation) do not accept `gene_names`, so it is
+    # only included when the helper is per-(CT, gene).
     helper_kwargs: dict[str, object] = {
         "cell_type_names": cell_type_names,
+        "n_jobs": n_jobs,
+        "seed": seed,
     }
     if not per_ct_only:
         helper_kwargs["gene_names"] = gene_names
-    if method != "bayesian_hierarchical":
-        helper_kwargs["n_jobs"] = n_jobs
-    if method == "bayesian_hierarchical":
-        helper_kwargs["seed"] = seed
+    helper_kwargs = _filter_kwargs_for_helper(helper_fn, helper_kwargs)
 
     # For per-CT helpers, capture the native per-CT result first so we can
     # write per_ct.csv. The bootstrap-stability wrapper sees only the

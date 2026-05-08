@@ -117,6 +117,25 @@ class Mab1AttentionCapture(nn.Module):
     original ``mab1`` instance must be restored by the caller in a
     ``finally`` block.
 
+    Why instance swap, not forward hooks
+    ------------------------------------
+    PyTorch's :class:`torch.nn.MultiheadAttention` only returns attention
+    weights when called with ``need_weights=True``. ``ISAB.mab1`` calls the
+    underlying MAB without that flag, so a ``register_forward_hook`` on
+    either ``mab1`` or ``mab1.attention`` cannot retrieve the weights —
+    they were never computed. A second forward pass with ``need_weights=True``
+    would double the compute and require reconstructing the inputs after
+    masking and CT-conditioned inducing-point offsets — fragile.
+
+    The least-invasive alternative is to substitute ``isab.mab1`` for one
+    forward call with a wrapper module whose ``forward`` always sets
+    ``return_attention=True`` on the underlying mab1, captures the result,
+    and then returns the same outputs the caller expected. This avoids
+    monkey-patching the source ``ISAB.forward`` (which would touch
+    ``src/models/components/set_transformer.py``, the canonical training
+    code). The original ``mab1`` is restored in a ``finally`` block so the
+    model is byte-equivalent before and after extraction.
+
     Args:
         wrapped:    The original ``ISAB.mab1`` instance to delegate to.
         layer_idx:  Index used as the key in ``capture``.

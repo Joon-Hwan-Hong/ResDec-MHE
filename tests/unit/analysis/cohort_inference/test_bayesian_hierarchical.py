@@ -306,10 +306,15 @@ def test_validation_errors():
         )
 
 
-def test_n_jobs_is_silently_ignored():
-    """``n_jobs`` is wrapper-passed by ``with_stability`` but the Bayesian
-    helper has no per-(CT, gene) ``n_jobs`` opportunity (one global NUTS).
-    The kwarg must be absorbed by ``**_unused_kwargs`` without raising.
+def test_n_jobs_kwarg_raises_typeerror():
+    """Strict-at-the-leaf contract: ``fit_bayesian_hierarchical`` does NOT
+    declare ``n_jobs`` (it fits one global NumPyro NUTS with internal chain
+    parallelism), so passing it directly must raise :class:`TypeError`.
+
+    The driver (``run_cohort_inference._run_one_method``) filters
+    ``n_jobs`` out via :func:`inspect.signature` before forwarding to this
+    helper; this test pins the leaf contract so future refactors that drop
+    or rename a parameter cannot silently swallow the typo.
     """
     n_subj, n_ct, n_gene = 20, 1, 2
     pseudobulk, gpath, cogn, _ = _generate_synthetic_hierarchical(
@@ -322,24 +327,23 @@ def test_n_jobs_is_silently_ignored():
         seed=10,
     )
     cohort_df = _make_cohort_df(cogn, gpath)
-    # Should NOT raise TypeError.
-    df = fit_bayesian_hierarchical(
-        pseudobulk,
-        cohort_df,
-        cell_type_names=["CT0"],
-        gene_names=["G0", "G1"],
-        n_chains=1,
-        n_samples=50,
-        n_warmup=50,
-        seed=11,
-        n_jobs=4,
-    )
-    assert len(df) == n_ct * n_gene
+    with pytest.raises(TypeError):
+        fit_bayesian_hierarchical(
+            pseudobulk,
+            cohort_df,
+            cell_type_names=["CT0"],
+            gene_names=["G0", "G1"],
+            n_chains=1,
+            n_samples=50,
+            n_warmup=50,
+            seed=11,
+            n_jobs=4,
+        )
 
 
-def test_unknown_kwarg_silently_ignored():
-    """Forward-compat: unknown kwargs (e.g. wrapper-passed future args) must
-    be absorbed without raising ``TypeError``.
+def test_unknown_kwarg_raises_typeerror():
+    """Strict-at-the-leaf contract: passing a kwarg the helper does not
+    declare must raise :class:`TypeError`.
     """
     n_subj, n_ct, n_gene = 20, 1, 2
     pseudobulk, gpath, cogn, _ = _generate_synthetic_hierarchical(
@@ -352,17 +356,15 @@ def test_unknown_kwarg_silently_ignored():
         seed=12,
     )
     cohort_df = _make_cohort_df(cogn, gpath)
-    # Should NOT raise TypeError.
-    df = fit_bayesian_hierarchical(
-        pseudobulk,
-        cohort_df,
-        cell_type_names=["CT0"],
-        gene_names=["G0", "G1"],
-        n_chains=1,
-        n_samples=50,
-        n_warmup=50,
-        seed=13,
-        foo_bar=42,
-        another_unknown="ignored",
-    )
-    assert len(df) == n_ct * n_gene
+    with pytest.raises(TypeError):
+        fit_bayesian_hierarchical(
+            pseudobulk,
+            cohort_df,
+            cell_type_names=["CT0"],
+            gene_names=["G0", "G1"],
+            n_chains=1,
+            n_samples=50,
+            n_warmup=50,
+            seed=13,
+            foo_bar=42,
+        )

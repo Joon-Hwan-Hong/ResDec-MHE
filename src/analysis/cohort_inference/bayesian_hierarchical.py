@@ -218,7 +218,6 @@ def fit_bayesian_hierarchical(
     n_warmup: int = 1000,
     seed: int = 42,
     rhat_threshold: float = 1.05,
-    **_unused_kwargs,
 ) -> pd.DataFrame:
     """Fit a hierarchical Bayesian model for per-(CT, gene) interaction betas.
 
@@ -266,12 +265,6 @@ def fit_bayesian_hierarchical(
         Convergence threshold; emitted as a warning if
         ``rhat_max_hyperparams`` exceeds it. Does NOT raise — calling code
         is expected to read the metadata and decide whether to flag the run.
-    **_unused_kwargs
-        Absorbs any additional keyword arguments forwarded by
-        ``with_stability`` (e.g. ``n_jobs``) without crashing. The Bayesian
-        helper fits one global NumPyro NUTS over all (CT, gene) interaction
-        params at once with internal chain parallelism via NumPyro itself,
-        so there is no per-(CT, gene) ``n_jobs`` opportunity here.
 
     Returns
     -------

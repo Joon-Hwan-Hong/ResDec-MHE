@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+import pytest
 from scipy.stats import kstest
 
 from src.analysis.cohort_inference.interaction_term_de import (
@@ -237,9 +238,15 @@ def test_n_jobs_is_accepted_and_respected():
     )
 
 
-def test_unknown_kwarg_silently_ignored():
-    """Forward-compat: unknown kwargs (e.g. wrapper-passed future args) must
-    be absorbed without raising ``TypeError``.
+def test_unknown_kwarg_raises_typeerror():
+    """Strict-at-the-leaf contract: passing a kwarg the helper does not
+    declare must raise :class:`TypeError`.
+
+    The driver (``run_cohort_inference._run_one_method``) filters its
+    helper kwargs through :func:`inspect.signature` so unexpected kwargs
+    are never forwarded; this test pins the leaf contract so future
+    refactors that drop or rename a parameter cannot silently swallow the
+    typo.
     """
     rng = np.random.default_rng(1)
     n = 30
@@ -247,13 +254,11 @@ def test_unknown_kwarg_silently_ignored():
     cogn = rng.standard_normal(n)
     pseudobulk = rng.standard_normal((n, 1, 1))
     cohort_df = _make_cohort_df(cogn, gpath)
-    # Should not raise.
-    df = fit_interaction_term_de(
-        pseudobulk,
-        cohort_df,
-        cell_type_names=["CT0"],
-        gene_names=["G0"],
-        foo_bar=42,
-        another_unknown="ignored",
-    )
-    assert len(df) == 1
+    with pytest.raises(TypeError):
+        fit_interaction_term_de(
+            pseudobulk,
+            cohort_df,
+            cell_type_names=["CT0"],
+            gene_names=["G0"],
+            foo_bar=42,
+        )

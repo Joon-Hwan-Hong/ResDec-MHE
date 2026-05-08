@@ -494,3 +494,125 @@ def test_main_invalid_method_rejected_by_argparse(mod, tmp_path, monkeypatch):
         mod.main()
     # argparse exits 2 on parse error.
     assert exc.value.code == 2
+
+
+# --------------------------------------------------------------------------- #
+# Signature-based kwarg filtering (driver -> helper).                           #
+# --------------------------------------------------------------------------- #
+def test_filter_kwargs_drops_unaccepted(mod):
+    """Filter keeps only the keys the helper signature declares."""
+
+    def _helper(
+        pseudobulk,
+        cohort_df,
+        *,
+        cell_type_names=None,
+        gene_names=None,
+        n_jobs=-1,
+    ):
+        return pd.DataFrame()
+
+    out = mod._filter_kwargs_for_helper(
+        _helper,
+        {
+            "cell_type_names": ["CT0"],
+            "gene_names": ["G0"],
+            "n_jobs": 4,
+            "seed": 42,             # not declared by _helper -> drop
+            "unrelated_kwarg": 99,  # not declared -> drop
+        },
+    )
+    assert out == {
+        "cell_type_names": ["CT0"],
+        "gene_names": ["G0"],
+        "n_jobs": 4,
+    }
+
+
+def test_filter_kwargs_keeps_positional_or_keyword(mod):
+    """``POSITIONAL_OR_KEYWORD`` parameters are accepted alongside
+    ``KEYWORD_ONLY`` ones — Python's default kind for plain ``foo=1`` args."""
+
+    def _helper_no_star(pseudobulk, cohort_df, n_jobs=-1):
+        return pd.DataFrame()
+
+    out = mod._filter_kwargs_for_helper(
+        _helper_no_star,
+        {"n_jobs": 8, "drop_me": "x"},
+    )
+    assert out == {"n_jobs": 8}
+
+
+def test_filter_kwargs_drops_var_keyword(mod):
+    """A helper declaring ``**kwargs`` does NOT opt into accepting unknown
+    kwargs through this filter — the filter intentionally only respects
+    explicit parameter names. Helpers wanting forward-compat absorption
+    must opt out of strictness explicitly elsewhere.
+    """
+
+    def _helper_with_var_kwargs(
+        pseudobulk, cohort_df, *, cell_type_names=None, **kwargs,
+    ):
+        return pd.DataFrame()
+
+    out = mod._filter_kwargs_for_helper(
+        _helper_with_var_kwargs,
+        {"cell_type_names": ["CT0"], "extra": "value"},
+    )
+    assert out == {"cell_type_names": ["CT0"]}
+
+
+def test_run_one_method_filters_unknown_kwargs(mod, monkeypatch):
+    """End-to-end: the driver must not crash even when its kwargs superset
+    contains entries the helper does not declare.
+
+    The driver currently builds a superset {cell_type_names, gene_names,
+    n_jobs, seed} and filters it through ``_filter_kwargs_for_helper``.
+    ``_strict_no_seed_helper`` does NOT accept ``seed``; the driver must
+    drop it silently before forwarding."""
+    seen_kwargs: list[set[str]] = []
+
+    def _strict_no_seed_helper(
+        pseudobulk,
+        cohort_df,
+        *,
+        cell_type_names=None,
+        gene_names=None,
+        n_jobs=-1,
+    ):
+        # `seed` is intentionally NOT in this signature; if the driver
+        # forwards it, Python will raise TypeError before we get here.
+        seen_kwargs.append({"cell_type_names", "gene_names", "n_jobs"})
+        return _fake_per_ct_gene_helper(
+            pseudobulk, cohort_df,
+            cell_type_names=cell_type_names,
+            gene_names=gene_names,
+            n_jobs=n_jobs,
+        )
+
+    fake_dispatch = {"strict_no_seed": (_strict_no_seed_helper, False, [])}
+    monkeypatch.setattr(mod, "METHOD_DISPATCH", fake_dispatch)
+    n_subj, n_ct, n_gene = 30, 2, 3
+    rng = np.random.default_rng(0)
+    pb = rng.standard_normal((n_subj, n_ct, n_gene))
+    cohort_df = pd.DataFrame({
+        "ROSMAP_IndividualID": [f"S{i}" for i in range(n_subj)],
+        "cogn_global": rng.standard_normal(n_subj),
+        "gpath": rng.uniform(0.1, 4.0, n_subj),
+    })
+    res, _, _ = mod._run_one_method(
+        method="strict_no_seed",
+        pseudobulk=pb,
+        cohort_df=cohort_df,
+        cell_type_names=[f"CT{i}" for i in range(n_ct)],
+        gene_names=[f"G{i}" for i in range(n_gene)],
+        n_bootstrap=2,
+        q_threshold=0.50,
+        n_jobs=1,
+        seed=42,
+    )
+    assert set(res.keys()) == {"main", "stability"}
+    # main + 2 bootstraps -> 3 calls; each one received the filtered set.
+    assert len(seen_kwargs) == 3
+    assert all(s == {"cell_type_names", "gene_names", "n_jobs"}
+               for s in seen_kwargs)

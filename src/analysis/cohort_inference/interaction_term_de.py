@@ -130,7 +130,6 @@ def fit_interaction_term_de(
     gene_names: list[str] | None = None,
     n_jobs: int = -1,
     seed: int = 42,  # noqa: ARG001 -- accepted for wrapper-passed kwarg parity (helper is deterministic)
-    **_unused_kwargs,
 ) -> pd.DataFrame:
     """Per-(CT, gene) OLS interaction-term test with HC3 robust SEs.
 
@@ -167,13 +166,10 @@ def fit_interaction_term_de(
         n_ct=31, n_gene=4785 this is ~148 K HC3 fits per call, so
         parallelism is essential at production scale.
     seed
-        Master RNG seed; accepted for parity with the wrapper-passed kwarg
-        set (``with_stability`` forwards ``seed`` along with ``n_jobs``).
-        The OLS-HC3 fit is deterministic given inputs, so ``seed`` is
-        unused here.
-    **_unused_kwargs
-        Absorbs any additional keyword arguments forwarded by
-        ``with_stability`` or future driver wrappers without crashing.
+        Master RNG seed; accepted for parity with the driver-managed kwarg
+        set (the driver passes ``seed`` along with ``n_jobs`` after filtering
+        through :func:`inspect.signature`). The OLS-HC3 fit is deterministic
+        given inputs, so ``seed`` is unused here.
 
     Returns
     -------
