@@ -427,8 +427,17 @@ def main() -> int:
                         "Valid: ct_importance, dge_wilcoxon, wasserstein, "
                         "dge_deseq2, ccc_binned. Default matches original "
                         "pre-extension behavior.")
+    p.add_argument("--methods", type=str, default=None,
+                   help="Comma-separated method names to include; default = all "
+                        "NPZ_TARGETS entries")
     args = p.parse_args()
     include_methods = tuple(s.strip() for s in args.include_methods.split(",") if s.strip())
+    methods_filter = (
+        set(s.strip() for s in args.methods.split(",") if s.strip())
+        if args.methods else None
+    )
+    if methods_filter:
+        print(f"Filter: only running methods {sorted(methods_filter)}", flush=True)
 
     args.out_base.mkdir(parents=True, exist_ok=True)
     metadata_full = pd.read_csv(args.metadata_csv)
@@ -475,6 +484,8 @@ def main() -> int:
             "per_npz": {},
         }
         for model_target, method, npz_relpath, attr_key, is_3d in NPZ_TARGETS:
+            if methods_filter is not None and method not in methods_filter:
+                continue
             npz_path = _ROOT / npz_relpath
             out_dir = args.out_base / splitter_name / model_target / method
             if not npz_path.is_file():
