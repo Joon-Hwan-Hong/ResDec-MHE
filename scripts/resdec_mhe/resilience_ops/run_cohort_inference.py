@@ -1,0 +1,625 @@
+"""Unified driver for the 8 Tier-A cohort_inference statistical methods.
+
+Dispatches one of the 8 helpers in :mod:`src.analysis.cohort_inference`,
+applies the Meinshausen-Buhlmann subject-bootstrap stability wrapper, and
+writes ``per_ct_gene.csv`` (always; per-CT methods broadcast to all genes
+within each CT for cross-method-consensus parity), ``per_ct.csv`` (only
+for the per-CT-only helpers ``causal_forest`` and ``mmd_permutation``),
+``stability.csv``, and ``provenance.json`` under
+``outputs/canonical/cogn_residual/resilience_operationalization/cohort_inference/<method>/``.
+
+A ``ManifestRecord`` is appended for each emitted CSV under
+``tier="cohort_inference"`` so downstream Tier-D consensus audits
+(``cross_method_consensus_audit.py`` queries ``file_type="per_ct_gene"``)
+discover every method uniformly.
+
+Per-CT helpers (causal_forest, mmd_permutation):
+- Helper natively returns one row per CT.
+- Driver broadcasts the per-CT row to per-(CT, gene) so the consensus audit
+  treats them as gene-uninformative methods (effect_size, p, q identical
+  across genes within each CT). The original per-CT row is also written to
+  ``per_ct.csv`` for downstream readers that want the un-broadcast view.
+- Stability runs on the broadcast frame so ``with_stability`` (which
+  requires ``cell_type`` + ``gene`` columns) works uniformly.
+
+Bayesian (long run): NumPyro NUTS 4 chains x 2000 draws on n_subj=516,
+n_ct=31, n_gene=4785. Estimated ~3 hr; launched via tmux per
+``feedback_long_runs_need_tmux.md``. The driver itself does NOT spawn
+tmux — it is the binary launched inside the tmux session.
+
+CPU-bound helpers (other 7): joblib threading-backend, ``n_jobs=-1`` per
+helper internals.
+
+Usage:
+    PYTHONPATH=$PWD uv run python scripts/resdec_mhe/resilience_ops/run_cohort_inference.py \
+        --method interaction_term_de
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.metadata
+import json
+import logging
+import os
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+_ROOT = Path(__file__).resolve().parents[3]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from src.analysis.cohort_inference import (  # noqa: E402
+    bayesian_hierarchical,
+    causal_forest,
+    formal_mediation,
+    gcm_independence,
+    interaction_term_de,
+    mmd_permutation,
+    per_gene_cmi,
+    quantile_regression,
+)
+from src.analysis.cohort_inference.stability import with_stability  # noqa: E402
+from src.analysis.extract_helpers import (  # noqa: E402
+    append_extraction_manifest_record,
+    git_sha,
+    write_provenance,
+)
+from src.analysis.pseudobulk_io import load_pseudobulk_matrix  # noqa: E402
+from src.data.constants import CELL_TYPE_ORDER  # noqa: E402
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s | %(message)s",
+)
+logger = logging.getLogger("run_cohort_inference")
+
+_DEFAULT_OUT_BASE = (
+    _ROOT
+    / "outputs/canonical/cogn_residual/resilience_operationalization"
+    / "cohort_inference"
+)
+_DEFAULT_MANIFEST = (
+    _ROOT
+    / "outputs/canonical/cogn_residual/resilience_operationalization"
+    / "manifest.json"
+)
+_DEFAULT_PRECOMPUTED = _ROOT / "data/precomputed"
+_DEFAULT_GENE_NAMES = _ROOT / "data/precomputed/gene_names.npy"
+_DEFAULT_COHORT_PARQUET = _ROOT / "cache/metadata_cohort_filtered.parquet"
+
+# Helper -> (callable, per_ct_only bool, citation list)
+METHOD_DISPATCH: dict[str, tuple[object, bool, list[dict[str, str]]]] = {
+    "interaction_term_de": (
+        interaction_term_de.fit_interaction_term_de,
+        False,
+        [
+            {
+                "author": "MacKinnon & White",
+                "venue": "Journal of Econometrics 29(3)",
+                "title": "Some heteroskedasticity-consistent covariance matrix estimators with improved finite sample properties",
+                "id": "DOI 10.1016/0304-4076(85)90158-7",
+            },
+        ],
+    ),
+    "formal_mediation": (
+        formal_mediation.fit_formal_mediation,
+        False,
+        [
+            {
+                "author": "Imai, Keele, Tingley",
+                "venue": "Psychological Methods 15(4)",
+                "title": "A general approach to causal mediation analysis",
+                "id": "PMID 20954780; DOI 10.1037/a0020761",
+            },
+            {
+                "author": "Sobel",
+                "venue": "Sociological Methodology 13",
+                "title": "Asymptotic confidence intervals for indirect effects in structural equation models",
+                "id": "DOI 10.2307/270723",
+            },
+        ],
+    ),
+    "quantile_regression": (
+        quantile_regression.fit_quantile_regression,
+        False,
+        [
+            {
+                "author": "Koenker & Bassett",
+                "venue": "Econometrica 46(1)",
+                "title": "Regression quantiles",
+                "id": "DOI 10.2307/1913643",
+            },
+        ],
+    ),
+    "gcm_independence": (
+        gcm_independence.fit_gcm,
+        False,
+        [
+            {
+                "author": "Shah & Peters",
+                "venue": "Annals of Statistics 48(3)",
+                "title": "The hardness of conditional independence testing and the generalised covariance measure",
+                "id": "DOI 10.1214/19-AOS1857",
+            },
+        ],
+    ),
+    "mmd_permutation": (
+        mmd_permutation.fit_mmd_permutation,
+        True,
+        [
+            {
+                "author": "Gretton, Borgwardt, Rasch, Scholkopf, Smola",
+                "venue": "JMLR 13",
+                "title": "A kernel two-sample test",
+                "id": "JMLR 13:723-773 (2012)",
+            },
+        ],
+    ),
+    "causal_forest": (
+        causal_forest.fit_causal_forest,
+        True,
+        [
+            {
+                "author": "Athey, Tibshirani, Wager",
+                "venue": "Annals of Statistics 47(2)",
+                "title": "Generalized random forests",
+                "id": "Annals of Statistics 47(2):1148-1178 (2019)",
+            },
+        ],
+    ),
+    "bayesian_hierarchical": (
+        bayesian_hierarchical.fit_bayesian_hierarchical,
+        False,
+        [
+            {
+                "author": "Phan, Pradhan, Jankowiak",
+                "venue": "arXiv",
+                "title": "Composable effects for flexible and accelerated probabilistic programming in NumPyro",
+                "id": "arXiv:1912.11554",
+            },
+            {
+                "author": "Gelman et al.",
+                "venue": "Bayesian Data Analysis 3rd ed., Ch. 5",
+                "title": "Hierarchical models / partial pooling",
+                "id": "BDA3 (2013)",
+            },
+        ],
+    ),
+    "per_gene_cmi": (
+        per_gene_cmi.fit_per_gene_cmi,
+        False,
+        [
+            {
+                "author": "Frenzel & Pompe",
+                "venue": "Physical Review Letters 99(20)",
+                "title": "Partial mutual information for coupling analysis of multivariate time series",
+                "id": "DOI 10.1103/PhysRevLett.99.204101",
+            },
+            {
+                "author": "Vejmelka & Hlavackova-Schindler",
+                "venue": "Physical Review E 82(6)",
+                "title": "Mutual information estimation in higher dimensions",
+                "id": "DOI 10.1103/PhysRevE.82.067201",
+            },
+        ],
+    ),
+}
+
+
+def _ver(pkg: str) -> str:
+    """Return installed version of ``pkg`` or ``"unknown"`` (best-effort)."""
+    try:
+        return importlib.metadata.version(pkg)
+    except importlib.metadata.PackageNotFoundError:
+        return "unknown"
+
+
+def _broadcast_per_ct_to_per_ct_gene(
+    df_per_ct: pd.DataFrame, *, gene_names: list[str]
+) -> pd.DataFrame:
+    """Broadcast a per-CT result row across every gene within that CT.
+
+    Per-CT helpers (causal_forest, mmd_permutation) emit one row per CT.
+    For cross-method consensus parity (the consensus audit queries
+    ``file_type=per_ct_gene``), broadcast each per-CT row across all
+    ``gene_names`` so the helper participates uniformly. The broadcast row
+    has constant ``effect_size``, ``effect_sign``, ``p``, ``q_storey``,
+    ``q_per_ct_bh`` across every gene within that CT.
+    """
+    if "cell_type" not in df_per_ct.columns:
+        raise ValueError(
+            "per-CT result missing 'cell_type' column; got "
+            f"{list(df_per_ct.columns)}"
+        )
+    if "gene" in df_per_ct.columns:
+        raise ValueError(
+            "per-CT result already has a 'gene' column; broadcasting would "
+            "produce duplicates. Caller logic error."
+        )
+    rows: list[pd.DataFrame] = []
+    for _, row in df_per_ct.iterrows():
+        rep = pd.DataFrame(
+            {col: [row[col]] * len(gene_names) for col in df_per_ct.columns}
+        )
+        rep["gene"] = gene_names
+        rows.append(rep)
+    out = pd.concat(rows, axis=0, ignore_index=True)
+    cols = ["cell_type", "gene"] + [
+        c for c in out.columns if c not in ("cell_type", "gene")
+    ]
+    return out[cols]
+
+
+def _wrap_per_ct_helper(helper_fn, *, gene_names: list[str]):
+    """Adapt a per-CT helper into a per-(CT, gene) callable.
+
+    The bootstrap stability wrapper requires ``cell_type`` AND ``gene`` in
+    the helper's output. For per-CT helpers, the adapter calls the helper
+    then broadcasts the result across ``gene_names``. The adapter's name and
+    qualname are preserved so traceback / logger output identifies the
+    underlying helper.
+    """
+
+    def adapted(*args, **kwargs):
+        df_per_ct = helper_fn(*args, **kwargs)
+        return _broadcast_per_ct_to_per_ct_gene(
+            df_per_ct, gene_names=gene_names
+        )
+
+    adapted.__name__ = getattr(helper_fn, "__name__", "per_ct_helper")
+    adapted.__qualname__ = getattr(helper_fn, "__qualname__", "per_ct_helper")
+    adapted.__wrapped__ = helper_fn  # type: ignore[attr-defined]
+    return adapted
+
+
+def _utc_now_iso() -> str:
+    """ISO 8601 UTC timestamp with second precision (canonical schema)."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _load_inputs(
+    *,
+    cohort_parquet: Path,
+    precomputed_dir: Path,
+    gene_names_npy: Path,
+    n_jobs: int | None,
+) -> tuple[np.ndarray, pd.DataFrame, list[str], list[str]]:
+    """Load pseudobulk + cohort_df + gene/ct names with row-aligned ordering."""
+    if not cohort_parquet.is_file():
+        raise FileNotFoundError(
+            f"cohort metadata parquet missing: {cohort_parquet}; "
+            "run scripts/resdec_mhe/resilience_ops/cache_metadata.py first"
+        )
+    if not gene_names_npy.is_file():
+        raise FileNotFoundError(f"gene_names missing: {gene_names_npy}")
+    if not precomputed_dir.is_dir():
+        raise FileNotFoundError(
+            f"precomputed dir missing: {precomputed_dir}"
+        )
+
+    cohort_df = pd.read_parquet(cohort_parquet)
+    if "ROSMAP_IndividualID" not in cohort_df.columns:
+        raise ValueError(
+            "cohort parquet missing 'ROSMAP_IndividualID' column"
+        )
+    if "cogn_global" not in cohort_df.columns:
+        raise ValueError("cohort parquet missing 'cogn_global' column")
+    if "gpath" not in cohort_df.columns:
+        raise ValueError("cohort parquet missing 'gpath' column")
+
+    cohort_df = cohort_df.reset_index(drop=True)
+    subject_ids = cohort_df["ROSMAP_IndividualID"].astype(str).tolist()
+    logger.info("cohort: %d subjects loaded from %s",
+                len(subject_ids), cohort_parquet)
+
+    gene_names = list(np.load(gene_names_npy, allow_pickle=True))
+    cell_type_names = list(CELL_TYPE_ORDER)
+    logger.info("gene_names: %d (%s ... %s); cell_type_names: %d",
+                len(gene_names), gene_names[0], gene_names[-1],
+                len(cell_type_names))
+
+    pseudobulk = load_pseudobulk_matrix(
+        precomputed_dir=precomputed_dir,
+        subject_ids=subject_ids,
+        n_jobs=n_jobs,
+    )
+    logger.info("pseudobulk loaded: shape=%s, dtype=%s",
+                pseudobulk.shape, pseudobulk.dtype)
+    n_subj, n_ct, n_gene = pseudobulk.shape
+    if n_ct != len(cell_type_names):
+        raise ValueError(
+            f"pseudobulk n_ct={n_ct} != len(CELL_TYPE_ORDER)="
+            f"{len(cell_type_names)}"
+        )
+    if n_gene != len(gene_names):
+        raise ValueError(
+            f"pseudobulk n_gene={n_gene} != len(gene_names)={len(gene_names)}"
+        )
+    if n_subj != len(cohort_df):
+        raise ValueError(
+            f"pseudobulk n_subj={n_subj} != len(cohort_df)={len(cohort_df)}"
+        )
+
+    n_nan = int(np.isnan(pseudobulk).any(axis=(1, 2)).sum())
+    if n_nan:
+        logger.warning(
+            "pseudobulk: %d/%d subjects have at least one NaN row "
+            "(typically missing .pt files; per-(CT, gene) NaN drop applies)",
+            n_nan, n_subj,
+        )
+
+    return pseudobulk, cohort_df, cell_type_names, gene_names
+
+
+def _run_one_method(
+    *,
+    method: str,
+    pseudobulk: np.ndarray,
+    cohort_df: pd.DataFrame,
+    cell_type_names: list[str],
+    gene_names: list[str],
+    n_bootstrap: int,
+    q_threshold: float,
+    n_jobs: int,
+    seed: int,
+) -> tuple[dict[str, pd.DataFrame], pd.DataFrame | None, float]:
+    """Dispatch to the named helper, apply with_stability, return outputs.
+
+    Returns:
+        (result_dict, per_ct_native, runtime_sec)
+        - result_dict: dict with keys 'main' (per-(CT, gene) DataFrame) and
+          'stability' (per-(CT, gene) selection_freq).
+        - per_ct_native: original per-CT result for the per-CT-only helpers
+          (used to write per_ct.csv); ``None`` for per-(CT, gene) helpers.
+        - runtime_sec: wall-clock seconds for the wrapped fit (main +
+          n_bootstrap iterations).
+    """
+    if method not in METHOD_DISPATCH:
+        raise ValueError(
+            f"unknown method '{method}'; expected one of "
+            f"{sorted(METHOD_DISPATCH)}"
+        )
+    helper_fn, per_ct_only, _citations = METHOD_DISPATCH[method]
+
+    # Helper kwargs: pass cell_type + gene names through to enable nice
+    # output labels. n_jobs is method-internal parallelism.
+    helper_kwargs: dict[str, object] = {
+        "cell_type_names": cell_type_names,
+    }
+    if not per_ct_only:
+        helper_kwargs["gene_names"] = gene_names
+    if method != "bayesian_hierarchical":
+        helper_kwargs["n_jobs"] = n_jobs
+    if method == "bayesian_hierarchical":
+        helper_kwargs["seed"] = seed
+
+    # For per-CT helpers, capture the native per-CT result first so we can
+    # write per_ct.csv. The bootstrap-stability wrapper sees only the
+    # broadcast adapter, so the native result is computed here once.
+    per_ct_native: pd.DataFrame | None = None
+    if per_ct_only:
+        logger.info("computing per-CT native result for %s before stability",
+                    method)
+        per_ct_native = helper_fn(pseudobulk, cohort_df, **helper_kwargs)
+
+    # Build the function the stability wrapper sees.
+    if per_ct_only:
+        method_fn = _wrap_per_ct_helper(helper_fn, gene_names=gene_names)
+    else:
+        method_fn = helper_fn
+
+    wrapped = with_stability(
+        method_fn,
+        n_bootstrap=n_bootstrap,
+        q_threshold=q_threshold,
+        n_jobs=n_jobs,
+        seed=seed,
+    )
+
+    logger.info(
+        "running %s (with_stability n_bootstrap=%d, q_threshold=%.3f, n_jobs=%d)",
+        method, n_bootstrap, q_threshold, n_jobs,
+    )
+    t0 = time.time()
+    result = wrapped(pseudobulk, cohort_df, **helper_kwargs)
+    runtime_sec = time.time() - t0
+    logger.info("%s runtime: %.2f sec (main + %d bootstrap)",
+                method, runtime_sec, n_bootstrap)
+    return result, per_ct_native, runtime_sec
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument(
+        "--method", required=True, choices=sorted(METHOD_DISPATCH),
+        help="One of the 8 Tier-A cohort_inference methods.",
+    )
+    p.add_argument(
+        "--n-bootstrap", type=int, default=100,
+        help="Bootstrap iterations for the with_stability wrapper. "
+             "Default 100 per Meinshausen-Buhlmann recommendation.",
+    )
+    p.add_argument(
+        "--q-threshold", type=float, default=0.10,
+        help="Storey q-value cutoff for the stability indicator. "
+             "Default 0.10.",
+    )
+    p.add_argument(
+        "--seed", type=int, default=42,
+        help="Master RNG seed propagated to helper + stability.",
+    )
+    p.add_argument(
+        "--n-jobs", type=int, default=-1,
+        help="joblib worker count (helper + stability). Default -1 (all cores).",
+    )
+    p.add_argument(
+        "--out-base", type=Path, default=_DEFAULT_OUT_BASE,
+        help="Base directory; outputs go to <out-base>/<method>/.",
+    )
+    p.add_argument(
+        "--manifest-path", type=Path, default=_DEFAULT_MANIFEST,
+        help="Manifest JSON path; one record appended per emitted CSV.",
+    )
+    p.add_argument(
+        "--cohort-parquet", type=Path, default=_DEFAULT_COHORT_PARQUET,
+        help="Cohort metadata parquet (ROSMAP_IndividualID + covariates).",
+    )
+    p.add_argument(
+        "--precomputed-dir", type=Path, default=_DEFAULT_PRECOMPUTED,
+        help="Per-subject pseudobulk .pt directory.",
+    )
+    p.add_argument(
+        "--gene-names-npy", type=Path, default=_DEFAULT_GENE_NAMES,
+        help="gene_names.npy (length n_gene, axis-2 of pseudobulk).",
+    )
+    p.add_argument(
+        "--load-jobs", type=int, default=None,
+        help="Threads for the per-subject pseudobulk loader; default min(8, ncpu).",
+    )
+    args = p.parse_args()
+
+    method = args.method
+    out_dir = args.out_base / method
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    logger.info("=== run_cohort_inference: method=%s ===", method)
+    logger.info("out_dir=%s", out_dir)
+    logger.info(
+        "n_bootstrap=%d, q_threshold=%.3f, seed=%d, n_jobs=%d",
+        args.n_bootstrap, args.q_threshold, args.seed, args.n_jobs,
+    )
+
+    # Load inputs.
+    pseudobulk, cohort_df, cell_type_names, gene_names = _load_inputs(
+        cohort_parquet=args.cohort_parquet,
+        precomputed_dir=args.precomputed_dir,
+        gene_names_npy=args.gene_names_npy,
+        n_jobs=args.load_jobs,
+    )
+
+    # Run the method.
+    result, per_ct_native, runtime_sec = _run_one_method(
+        method=method,
+        pseudobulk=pseudobulk,
+        cohort_df=cohort_df,
+        cell_type_names=cell_type_names,
+        gene_names=gene_names,
+        n_bootstrap=args.n_bootstrap,
+        q_threshold=args.q_threshold,
+        n_jobs=args.n_jobs,
+        seed=args.seed,
+    )
+
+    # Write outputs.
+    main_df = result["main"]
+    stability_df = result["stability"]
+    per_ct_gene_path = out_dir / "per_ct_gene.csv"
+    stability_path = out_dir / "stability.csv"
+    main_df.to_csv(per_ct_gene_path, index=False)
+    stability_df.to_csv(stability_path, index=False)
+    logger.info("wrote per_ct_gene.csv: rows=%d cols=%d -> %s",
+                len(main_df), main_df.shape[1], per_ct_gene_path)
+    logger.info("wrote stability.csv: rows=%d -> %s",
+                len(stability_df), stability_path)
+
+    per_ct_path: Path | None = None
+    if per_ct_native is not None:
+        per_ct_path = out_dir / "per_ct.csv"
+        per_ct_native.to_csv(per_ct_path, index=False)
+        logger.info("wrote per_ct.csv: rows=%d -> %s",
+                    len(per_ct_native), per_ct_path)
+
+    # Provenance.
+    config: dict[str, object] = {
+        "method": method,
+        "n_bootstrap": args.n_bootstrap,
+        "q_threshold": args.q_threshold,
+        "seed": args.seed,
+        "n_jobs": args.n_jobs,
+        "n_subj": int(pseudobulk.shape[0]),
+        "n_ct": int(pseudobulk.shape[1]),
+        "n_gene": int(pseudobulk.shape[2]),
+    }
+    bayesian_attrs: dict[str, object] = {}
+    if method == "bayesian_hierarchical":
+        # Surface NumPyro convergence metadata into provenance + the
+        # acceptance gate (verify_acceptance.py reads rhat_max_hyperparams).
+        attrs = dict(getattr(main_df, "attrs", {}))
+        for k in (
+            "rhat_max_hyperparams", "n_chains", "n_samples", "n_warmup",
+        ):
+            if k in attrs:
+                bayesian_attrs[k] = attrs[k]
+        config.update(
+            {
+                "n_chains": int(attrs.get("n_chains", 4)),
+                "n_samples": int(attrs.get("n_samples", 2000)),
+                "n_warmup": int(attrs.get("n_warmup", 1000)),
+            }
+        )
+    deps = {
+        "statsmodels": _ver("statsmodels"),
+        "joblib": _ver("joblib"),
+        "scipy": _ver("scipy"),
+        "numpy": _ver("numpy"),
+        "pandas": _ver("pandas"),
+        "econml": _ver("econml") if method == "causal_forest" else "n/a",
+        "numpyro": _ver("numpyro") if method == "bayesian_hierarchical" else "n/a",
+        "jax": _ver("jax") if method == "bayesian_hierarchical" else "n/a",
+    }
+    _, per_ct_only, citations = METHOD_DISPATCH[method]
+    produced_at = _utc_now_iso()
+    extra: dict[str, object] = {
+        "n_bootstrap_actual": int(stability_df.attrs.get("n_bootstrap", args.n_bootstrap)),
+        "q_threshold_actual": float(stability_df.attrs.get("q_threshold", args.q_threshold)),
+        "per_ct_only_helper": bool(per_ct_only),
+    }
+    if bayesian_attrs:
+        extra["bayesian_diagnostics"] = bayesian_attrs
+
+    write_provenance(
+        out_dir,
+        method=method,
+        config=config,
+        deps=deps,
+        lit_citations=citations,
+        runtime_sec=runtime_sec,
+        produced_at=produced_at,
+        splitter=None,
+        extra=extra,
+    )
+    logger.info("wrote provenance.json -> %s", out_dir / "provenance.json")
+
+    # Manifest records (one per emitted CSV).
+    sha = git_sha(_ROOT)
+    args.manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    csv_outputs: list[Path] = [per_ct_gene_path, stability_path]
+    if per_ct_path is not None:
+        csv_outputs.append(per_ct_path)
+    for csv_path in csv_outputs:
+        append_extraction_manifest_record(
+            args.manifest_path,
+            tier="cohort_inference",
+            method=method,
+            out_npz=csv_path,
+            config=config,
+            git_sha=sha,
+            produced_at=produced_at,
+            runtime_sec=runtime_sec,
+            deps=deps,
+            lit_citations=citations,
+        )
+        logger.info("manifest record appended: tier=cohort_inference, "
+                    "method=%s, file_type=%s", method, csv_path.stem)
+
+    logger.info("DONE: %s in %.2f sec", method, runtime_sec)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

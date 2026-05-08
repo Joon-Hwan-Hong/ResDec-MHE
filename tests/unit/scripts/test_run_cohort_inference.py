@@ -1,0 +1,496 @@
+"""Tests for ``scripts/resdec_mhe/resilience_ops/run_cohort_inference.py``.
+
+Covers:
+- ``METHOD_DISPATCH`` contract: all 8 helpers wired with the correct
+  ``per_ct_only`` flag.
+- ``_broadcast_per_ct_to_per_ct_gene``: per-CT row replicates across
+  ``gene_names`` with constant numerics; raises when 'gene' already present.
+- ``_wrap_per_ct_helper``: adapter calls helper then broadcasts.
+- ``_run_one_method``: end-to-end with a synthetic per-(CT, gene) helper
+  (mocked into METHOD_DISPATCH) producing the expected dict structure.
+- ``main()``: full driver invocation with synthetic inputs writes
+  ``per_ct_gene.csv``, ``stability.csv``, ``provenance.json``, and a
+  manifest record under ``tier=cohort_inference``.
+- Per-CT path: ``main()`` for a per-CT helper writes ``per_ct.csv`` AND a
+  broadcast ``per_ct_gene.csv`` (same effect_size / p across genes within CT).
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
+import pandas as pd
+import pytest
+
+WT = Path(__file__).resolve().parents[3]
+SCRIPT = (
+    WT / "scripts" / "resdec_mhe" / "resilience_ops" / "run_cohort_inference.py"
+)
+
+
+@pytest.fixture(scope="module")
+def mod():
+    """Import the driver under a stable module name."""
+    if str(WT) not in sys.path:
+        sys.path.insert(0, str(WT))
+    spec = importlib.util.spec_from_file_location(
+        "run_cohort_inference", SCRIPT,
+    )
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["run_cohort_inference"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _make_inputs(
+    tmp_path: Path,
+    *,
+    n_subj: int = 30,
+    n_ct: int = 2,
+    n_gene: int = 3,
+    seed: int = 0,
+) -> dict[str, Path]:
+    """Build a synthetic cohort + pseudobulk fixture mirroring the production
+    layout (cohort_parquet + precomputed/<sid>.pt + gene_names.npy).
+    """
+    import torch
+
+    rng = np.random.default_rng(seed)
+    subject_ids = [f"S{i:04d}" for i in range(n_subj)]
+
+    # Cohort metadata.
+    cohort_df = pd.DataFrame(
+        {
+            "ROSMAP_IndividualID": subject_ids,
+            "cogn_global": rng.standard_normal(n_subj),
+            "gpath": rng.uniform(0.1, 4.0, n_subj),
+            "age_death": rng.uniform(70, 95, n_subj),
+            "msex": rng.integers(0, 2, n_subj),
+            "educ": rng.integers(8, 21, n_subj),
+            "apoe_genotype": rng.choice([33.0, 34.0, 44.0], size=n_subj),
+        }
+    )
+    cohort_parquet = tmp_path / "metadata_cohort_filtered.parquet"
+    cohort_df.to_parquet(cohort_parquet, index=False)
+
+    # gene_names.npy
+    gene_names = [f"G{i:03d}" for i in range(n_gene)]
+    gene_names_npy = tmp_path / "gene_names.npy"
+    np.save(gene_names_npy, np.array(gene_names, dtype=object))
+
+    # Per-subject pseudobulk .pt files (n_ct, n_gene tensors).
+    precomputed_dir = tmp_path / "precomputed"
+    precomputed_dir.mkdir()
+    for sid in subject_ids:
+        pb = rng.standard_normal((n_ct, n_gene)).astype(np.float64)
+        torch.save({"pseudobulk": torch.from_numpy(pb)},
+                   precomputed_dir / f"{sid}.pt")
+
+    return {
+        "cohort_parquet": cohort_parquet,
+        "gene_names_npy": gene_names_npy,
+        "precomputed_dir": precomputed_dir,
+    }
+
+
+def _fake_per_ct_gene_helper(
+    pseudobulk: np.ndarray,
+    cohort_df: pd.DataFrame,
+    *,
+    cell_type_names: list[str] | None = None,
+    gene_names: list[str] | None = None,
+    n_jobs: int = 1,
+) -> pd.DataFrame:
+    """Per-(CT, gene) deterministic synthetic helper."""
+    pb = np.asarray(pseudobulk)
+    n_subj, n_ct, n_gene = pb.shape
+    if cell_type_names is None:
+        cell_type_names = [f"CT{i}" for i in range(n_ct)]
+    if gene_names is None:
+        gene_names = [f"G{i}" for i in range(n_gene)]
+    rows = []
+    rng = np.random.default_rng(int(n_subj))
+    for ct in cell_type_names:
+        for gene in gene_names:
+            q = float(rng.beta(0.5, 1.0))
+            rows.append(
+                {
+                    "cell_type": ct,
+                    "gene": gene,
+                    "effect_size": float(rng.standard_normal()),
+                    "effect_sign": 1.0,
+                    "p": float(rng.uniform(0, 1)),
+                    "q_storey": q,
+                    "q_per_ct_bh": q,
+                    "n_used": n_subj,
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def _fake_per_ct_helper(
+    pseudobulk: np.ndarray,
+    cohort_df: pd.DataFrame,
+    *,
+    cell_type_names: list[str] | None = None,
+    n_jobs: int = 1,
+) -> pd.DataFrame:
+    """Per-CT-only deterministic synthetic helper (no 'gene' column)."""
+    pb = np.asarray(pseudobulk)
+    n_subj, n_ct, _ = pb.shape
+    if cell_type_names is None:
+        cell_type_names = [f"CT{i}" for i in range(n_ct)]
+    rows = []
+    rng = np.random.default_rng(int(n_subj) + 17)
+    for ct in cell_type_names:
+        q = float(rng.beta(0.5, 1.0))
+        rows.append(
+            {
+                "cell_type": ct,
+                "effect_size": float(abs(rng.standard_normal())),
+                "effect_sign": 1.0,
+                "p": float(rng.uniform(0, 1)),
+                "q_storey": q,
+                "q_per_ct_bh": q,
+                "n_used": n_subj,
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def test_method_dispatch_has_8_methods(mod):
+    """Sanity: dispatch table has exactly the 8 plan-prescribed methods."""
+    expected = {
+        "interaction_term_de", "formal_mediation", "quantile_regression",
+        "gcm_independence", "mmd_permutation", "causal_forest",
+        "bayesian_hierarchical", "per_gene_cmi",
+    }
+    assert set(mod.METHOD_DISPATCH) == expected
+
+
+def test_method_dispatch_per_ct_flags(mod):
+    """Per-CT-only flag is True for causal_forest + mmd_permutation only."""
+    expected_per_ct = {"causal_forest", "mmd_permutation"}
+    for name, (_fn, per_ct_only, _cite) in mod.METHOD_DISPATCH.items():
+        assert per_ct_only == (name in expected_per_ct), (
+            f"{name}: per_ct_only={per_ct_only}, "
+            f"expected {name in expected_per_ct}"
+        )
+
+
+def test_method_dispatch_callables_exist(mod):
+    """Each entry's callable must be callable + carry a __name__."""
+    for name, (fn, _per_ct, _cite) in mod.METHOD_DISPATCH.items():
+        assert callable(fn), f"{name}: not callable"
+        assert hasattr(fn, "__name__"), f"{name}: missing __name__"
+
+
+def test_broadcast_replicates_and_constant(mod):
+    """Per-CT input replicated across gene_names with constant numerics
+    within each CT row."""
+    df = pd.DataFrame(
+        {
+            "cell_type": ["CT0", "CT1"],
+            "effect_size": [0.7, 1.3],
+            "effect_sign": [1.0, -1.0],
+            "p": [0.05, 0.5],
+            "q_storey": [0.10, 0.20],
+            "q_per_ct_bh": [0.10, 0.20],
+        }
+    )
+    gene_names = ["G0", "G1", "G2"]
+    out = mod._broadcast_per_ct_to_per_ct_gene(df, gene_names=gene_names)
+    assert list(out.columns)[:2] == ["cell_type", "gene"]
+    assert len(out) == 2 * 3
+    # CT0 / G0..G2 share effect_size 0.7
+    ct0 = out[out["cell_type"] == "CT0"]
+    assert set(ct0["gene"]) == set(gene_names)
+    assert (ct0["effect_size"] == 0.7).all()
+    assert (ct0["p"] == 0.05).all()
+    # CT1 / G0..G2 share effect_size 1.3
+    ct1 = out[out["cell_type"] == "CT1"]
+    assert (ct1["effect_size"] == 1.3).all()
+    assert (ct1["effect_sign"] == -1.0).all()
+
+
+def test_broadcast_rejects_gene_column(mod):
+    """ValueError if input already has 'gene' column."""
+    df = pd.DataFrame({"cell_type": ["CT0"], "gene": ["G0"], "p": [0.1]})
+    with pytest.raises(ValueError, match="already has a 'gene' column"):
+        mod._broadcast_per_ct_to_per_ct_gene(df, gene_names=["G0"])
+
+
+def test_broadcast_rejects_missing_cell_type(mod):
+    """ValueError when 'cell_type' column missing."""
+    df = pd.DataFrame({"foo": ["X"], "p": [0.1]})
+    with pytest.raises(ValueError, match="missing 'cell_type'"):
+        mod._broadcast_per_ct_to_per_ct_gene(df, gene_names=["G0"])
+
+
+def test_wrap_per_ct_helper_calls_then_broadcasts(mod):
+    """Adapter invokes the helper, then broadcasts the result across genes."""
+    n_subj, n_ct, n_gene = 30, 3, 4
+    pb = np.zeros((n_subj, n_ct, n_gene))
+    cohort_df = pd.DataFrame(
+        {"ROSMAP_IndividualID": [f"S{i}" for i in range(n_subj)],
+         "cogn_global": np.zeros(n_subj),
+         "gpath": np.ones(n_subj)}
+    )
+    gene_names = [f"G{i}" for i in range(n_gene)]
+    adapted = mod._wrap_per_ct_helper(_fake_per_ct_helper, gene_names=gene_names)
+    out = adapted(pb, cohort_df)
+    assert "gene" in out.columns
+    assert len(out) == n_ct * n_gene
+    assert adapted.__wrapped__ is _fake_per_ct_helper
+
+
+def test_run_one_method_dispatches_per_ct_gene(mod, monkeypatch):
+    """Dispatch for a non-per-CT helper returns dict with main/stability;
+    per_ct_native is None."""
+    fake_dispatch = {
+        "fake_per_ct_gene": (_fake_per_ct_gene_helper, False, []),
+    }
+    monkeypatch.setattr(mod, "METHOD_DISPATCH", fake_dispatch)
+    n_subj, n_ct, n_gene = 30, 2, 3
+    rng = np.random.default_rng(1)
+    pb = rng.standard_normal((n_subj, n_ct, n_gene))
+    cohort_df = pd.DataFrame({
+        "ROSMAP_IndividualID": [f"S{i}" for i in range(n_subj)],
+        "cogn_global": rng.standard_normal(n_subj),
+        "gpath": rng.uniform(0.1, 4.0, n_subj),
+    })
+    res, per_ct_native, runtime = mod._run_one_method(
+        method="fake_per_ct_gene",
+        pseudobulk=pb,
+        cohort_df=cohort_df,
+        cell_type_names=[f"CT{i}" for i in range(n_ct)],
+        gene_names=[f"G{i}" for i in range(n_gene)],
+        n_bootstrap=2,
+        q_threshold=0.50,
+        n_jobs=1,
+        seed=0,
+    )
+    assert per_ct_native is None
+    assert isinstance(runtime, float)
+    assert runtime >= 0
+    assert set(res.keys()) == {"main", "stability"}
+    assert len(res["main"]) == n_ct * n_gene
+    assert len(res["stability"]) == n_ct * n_gene
+
+
+def test_run_one_method_dispatches_per_ct(mod, monkeypatch):
+    """Dispatch for a per-CT helper returns per_ct_native (length n_ct) AND
+    broadcast main (length n_ct * n_gene)."""
+    fake_dispatch = {
+        "fake_per_ct": (_fake_per_ct_helper, True, []),
+    }
+    monkeypatch.setattr(mod, "METHOD_DISPATCH", fake_dispatch)
+    n_subj, n_ct, n_gene = 30, 2, 3
+    rng = np.random.default_rng(2)
+    pb = rng.standard_normal((n_subj, n_ct, n_gene))
+    cohort_df = pd.DataFrame({
+        "ROSMAP_IndividualID": [f"S{i}" for i in range(n_subj)],
+        "cogn_global": rng.standard_normal(n_subj),
+        "gpath": rng.uniform(0.1, 4.0, n_subj),
+    })
+    res, per_ct_native, runtime = mod._run_one_method(
+        method="fake_per_ct",
+        pseudobulk=pb,
+        cohort_df=cohort_df,
+        cell_type_names=[f"CT{i}" for i in range(n_ct)],
+        gene_names=[f"G{i}" for i in range(n_gene)],
+        n_bootstrap=2,
+        q_threshold=0.50,
+        n_jobs=1,
+        seed=0,
+    )
+    assert per_ct_native is not None
+    assert len(per_ct_native) == n_ct
+    assert "gene" not in per_ct_native.columns
+    assert len(res["main"]) == n_ct * n_gene
+    assert "gene" in res["main"].columns
+
+
+def _invoke_main(mod, args_dict, monkeypatch):
+    argv = ["run_cohort_inference"]
+    for k, v in args_dict.items():
+        argv.append(f"--{k}={v}")
+    monkeypatch.setattr(sys, "argv", argv)
+    return mod.main()
+
+
+def test_main_writes_outputs_for_per_ct_gene(mod, tmp_path, monkeypatch):
+    """End-to-end main() with a per-(CT, gene) helper writes
+    per_ct_gene.csv, stability.csv, provenance.json, and 2 manifest
+    records (per_ct_gene + stability)."""
+    paths = _make_inputs(tmp_path, n_subj=30, n_ct=2, n_gene=3, seed=0)
+    out_base = tmp_path / "out"
+    manifest_path = tmp_path / "manifest.json"
+
+    fake_dispatch = {
+        "fake_per_ct_gene": (_fake_per_ct_gene_helper, False, [
+            {"author": "T", "venue": "V", "title": "T", "id": "X"},
+        ]),
+    }
+    monkeypatch.setattr(mod, "METHOD_DISPATCH", fake_dispatch)
+    # Patch CELL_TYPE_ORDER reference so the n_ct=2 fixture matches.
+    monkeypatch.setattr(mod, "CELL_TYPE_ORDER", ["CT0", "CT1"])
+
+    rc = _invoke_main(
+        mod,
+        {
+            "method": "fake_per_ct_gene",
+            "n-bootstrap": 2,
+            "q-threshold": 0.50,
+            "seed": 0,
+            "n-jobs": 1,
+            "load-jobs": 1,
+            "out-base": out_base,
+            "manifest-path": manifest_path,
+            "cohort-parquet": paths["cohort_parquet"],
+            "precomputed-dir": paths["precomputed_dir"],
+            "gene-names-npy": paths["gene_names_npy"],
+        },
+        monkeypatch,
+    )
+    assert rc == 0
+    method_dir = out_base / "fake_per_ct_gene"
+    assert (method_dir / "per_ct_gene.csv").is_file()
+    assert (method_dir / "stability.csv").is_file()
+    assert (method_dir / "provenance.json").is_file()
+    assert not (method_dir / "per_ct.csv").exists()
+
+    # Manifest contract: 2 records (per_ct_gene + stability).
+    manifest = json.loads(manifest_path.read_text())
+    records = manifest["records"]
+    assert len(records) == 2
+    file_types = sorted(r["file_type"] for r in records)
+    assert file_types == ["per_ct_gene", "stability"]
+    for r in records:
+        assert r["tier"] == "cohort_inference"
+        assert r["method"] == "fake_per_ct_gene"
+        assert Path(r["path"]).is_file()
+
+
+def test_main_writes_per_ct_for_per_ct_only(mod, tmp_path, monkeypatch):
+    """End-to-end main() with a per-CT-only helper writes per_ct.csv AND
+    a broadcast per_ct_gene.csv (effect_size constant across genes within
+    each CT). 3 manifest records (per_ct_gene + per_ct + stability)."""
+    paths = _make_inputs(tmp_path, n_subj=30, n_ct=2, n_gene=3, seed=0)
+    out_base = tmp_path / "out"
+    manifest_path = tmp_path / "manifest.json"
+
+    fake_dispatch = {
+        "fake_per_ct": (_fake_per_ct_helper, True, []),
+    }
+    monkeypatch.setattr(mod, "METHOD_DISPATCH", fake_dispatch)
+    monkeypatch.setattr(mod, "CELL_TYPE_ORDER", ["CT0", "CT1"])
+
+    rc = _invoke_main(
+        mod,
+        {
+            "method": "fake_per_ct",
+            "n-bootstrap": 2,
+            "q-threshold": 0.50,
+            "seed": 0,
+            "n-jobs": 1,
+            "load-jobs": 1,
+            "out-base": out_base,
+            "manifest-path": manifest_path,
+            "cohort-parquet": paths["cohort_parquet"],
+            "precomputed-dir": paths["precomputed_dir"],
+            "gene-names-npy": paths["gene_names_npy"],
+        },
+        monkeypatch,
+    )
+    assert rc == 0
+    method_dir = out_base / "fake_per_ct"
+    assert (method_dir / "per_ct_gene.csv").is_file()
+    assert (method_dir / "stability.csv").is_file()
+    assert (method_dir / "per_ct.csv").is_file()
+    assert (method_dir / "provenance.json").is_file()
+
+    # Broadcast invariant: within each CT, every gene row has the same p.
+    broadcast = pd.read_csv(method_dir / "per_ct_gene.csv")
+    for ct, group in broadcast.groupby("cell_type"):
+        assert group["p"].nunique() == 1, f"{ct}: p varies across genes"
+        assert group["effect_size"].nunique() == 1
+    per_ct = pd.read_csv(method_dir / "per_ct.csv")
+    assert "gene" not in per_ct.columns
+    assert len(per_ct) == 2  # n_ct
+
+    # Manifest contract: 3 records.
+    records = json.loads(manifest_path.read_text())["records"]
+    assert len(records) == 3
+    file_types = sorted(r["file_type"] for r in records)
+    assert file_types == ["per_ct", "per_ct_gene", "stability"]
+
+
+def test_main_provenance_has_canonical_schema(mod, tmp_path, monkeypatch):
+    """provenance.json carries method, config, deps, lit_citations,
+    produced_at (ISO 8601 UTC), runtime_sec."""
+    paths = _make_inputs(tmp_path, n_subj=30, n_ct=2, n_gene=3, seed=0)
+    out_base = tmp_path / "out"
+    manifest_path = tmp_path / "manifest.json"
+
+    fake_dispatch = {
+        "fake_per_ct_gene": (_fake_per_ct_gene_helper, False, [
+            {"author": "Auth", "venue": "Venue", "title": "T", "id": "ID"},
+        ]),
+    }
+    monkeypatch.setattr(mod, "METHOD_DISPATCH", fake_dispatch)
+    monkeypatch.setattr(mod, "CELL_TYPE_ORDER", ["CT0", "CT1"])
+
+    rc = _invoke_main(
+        mod,
+        {
+            "method": "fake_per_ct_gene",
+            "n-bootstrap": 1,
+            "q-threshold": 0.50,
+            "seed": 0,
+            "n-jobs": 1,
+            "load-jobs": 1,
+            "out-base": out_base,
+            "manifest-path": manifest_path,
+            "cohort-parquet": paths["cohort_parquet"],
+            "precomputed-dir": paths["precomputed_dir"],
+            "gene-names-npy": paths["gene_names_npy"],
+        },
+        monkeypatch,
+    )
+    assert rc == 0
+    prov = json.loads(
+        (out_base / "fake_per_ct_gene" / "provenance.json").read_text()
+    )
+    for k in (
+        "method", "config", "deps", "lit_citations", "produced_at",
+        "runtime_sec",
+    ):
+        assert k in prov, f"missing key {k} in provenance.json"
+    assert prov["method"] == "fake_per_ct_gene"
+    assert prov["produced_at"].endswith("Z")  # ISO 8601 UTC
+    assert prov["lit_citations"][0]["id"] == "ID"
+    assert prov["config"]["n_bootstrap"] == 1
+    assert prov["config"]["n_subj"] == 30
+
+
+def test_main_invalid_method_rejected_by_argparse(mod, tmp_path, monkeypatch):
+    """argparse rejects unknown --method values."""
+    paths = _make_inputs(tmp_path, n_subj=10, n_ct=2, n_gene=3, seed=0)
+    monkeypatch.setattr(mod, "CELL_TYPE_ORDER", ["CT0", "CT1"])
+    argv = [
+        "run_cohort_inference",
+        "--method=not_a_real_method",
+        f"--cohort-parquet={paths['cohort_parquet']}",
+        f"--precomputed-dir={paths['precomputed_dir']}",
+        f"--gene-names-npy={paths['gene_names_npy']}",
+    ]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit) as exc:
+        mod.main()
+    # argparse exits 2 on parse error.
+    assert exc.value.code == 2
