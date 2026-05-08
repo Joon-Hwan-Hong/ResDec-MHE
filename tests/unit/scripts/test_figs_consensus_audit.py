@@ -158,8 +158,16 @@ def test_family_heatmap_writes_png_at_dpi_600(mod, tmp_path):
 
 
 def test_volcano_grid_writes_png(mod, tmp_path):
-    cell_types = ["Astrocyte", "Microglia", "MGE interneuron"]
-    genes = [f"G{i}" for i in range(8)]
+    """Volcano-grid render at ~100K (CT, gene) rows.
+
+    Real audit data is 2.67M rows per (splitter, model_target); a per-point
+    matplotlib scatter at DPI=600 silently fails / hangs at that scale.
+    Upsizing this fixture from ~24 rows to ~100K rows ensures the test
+    actually exercises the density-render path and catches the regression
+    if anyone reverts hexbin -> scatter.
+    """
+    cell_types = [f"CT{i}" for i in range(20)]
+    genes = [f"G{i}" for i in range(5000)]  # 20 * 5000 = 100K (CT, gene) rows
     audit_dir = tmp_path / "audit"
     _make_aggregator_csvs(audit_dir / "aggregator", cell_types, genes)
 
@@ -170,6 +178,11 @@ def test_volcano_grid_writes_png(mod, tmp_path):
     )
     assert out_path.is_file()
     assert _png_dpi(out_path) >= 600
+    # Must be non-trivial: hexbin fails-silent if data is malformed.
+    assert out_path.stat().st_size > 50_000, (
+        f"volcano_grid.png size = {out_path.stat().st_size} bytes (<50KB); "
+        "render likely failed silently"
+    )
 
 
 # ---------------------------------------------------------------------------

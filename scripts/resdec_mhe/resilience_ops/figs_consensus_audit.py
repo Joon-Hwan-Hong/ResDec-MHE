@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import traceback
 from pathlib import Path
 
 import matplotlib
@@ -191,18 +192,25 @@ def _load_aggregator_p_matrix(
 
 
 def render_volcano_grid(audit_dir: Path, out_path: Path, dpi: int) -> None:
-    """Render n_aggs x n_aggs grid of -log10(p_i) vs -log10(p_j) scatters.
+    """Render n_aggs x n_aggs grid of -log10(p_i) vs -log10(p_j) density.
 
     Diagonal cells show the marginal -log10(p) histogram; off-diagonal cells
-    show the per-(CT, gene) scatter with a thin y=x guide. Concordant
-    agreement = points clustered along the diagonal; disagreement = scatter
-    off-diagonal. Points are coloured by their CT (stable palette) so that
-    visual identity matches the family heatmap and top-N table.
+    use a 2D hexbin density (mincnt=1) instead of a per-point scatter.
+    Concordant agreement = density along y=x; disagreement = density spread
+    off-diagonal.
+
+    Off-diagonal cells use 2D hexbin density (mincnt=1) instead of scatter;
+    with 2.67M (CT, gene) cells per (splitter, model_target) x 18 combos a
+    per-point scatter exceeds matplotlib memory at DPI=600 and silently
+    fails or hangs without raising. Per-CT coloring is intentionally dropped
+    in favour of density (a single shared colorbar reports cell counts);
+    visual CT identity remains traceable via the family heatmap and the
+    top-N consensus table, which retain the per-CT stable palette.
     """
     p_matrix, names, key_df = _load_aggregator_p_matrix(audit_dir)
+    del key_df  # Hexbin doesn't preserve per-point CT identity.
     n_methods = len(names)
     nl = _safe_neg_log10(p_matrix)
-    point_colors = [_ct_color(ct) for ct in key_df["cell_type"]]
 
     # Use log10(p) scale; clip lo=0 so we don't accidentally draw negative
     # neg_log10 values (impossible after clip) or run off-axis.
@@ -215,6 +223,7 @@ def render_volcano_grid(audit_dir: Path, out_path: Path, dpi: int) -> None:
         figsize=(2.0 * n_methods, 2.0 * n_methods), dpi=dpi,
         constrained_layout=True, squeeze=False,
     )
+    hb = None  # last hexbin handle, used for the shared colorbar.
     for i in range(n_methods):
         for j in range(n_methods):
             ax = axes[i][j]
@@ -225,8 +234,11 @@ def render_volcano_grid(audit_dir: Path, out_path: Path, dpi: int) -> None:
                 ax.set_xlim(lo, hi)
                 ax.set_yticks([])
             else:
-                ax.scatter(nl[:, j], nl[:, i], c=point_colors,
-                           s=4, alpha=0.55, linewidths=0)
+                hb = ax.hexbin(
+                    nl[:, j], nl[:, i],
+                    gridsize=30, mincnt=1, cmap="viridis",
+                    extent=(lo, hi, lo, hi),
+                )
                 ax.plot([lo, hi], [lo, hi],
                         color="black", linewidth=0.6, alpha=0.6)
                 ax.set_xlim(lo, hi)
@@ -240,6 +252,15 @@ def render_volcano_grid(audit_dir: Path, out_path: Path, dpi: int) -> None:
                 ax.set_ylabel(names[i], fontsize=8)
             else:
                 ax.set_yticklabels([])
+
+    # Single shared colorbar for the whole grid (cleaner than per-cell).
+    if hb is not None:
+        cbar = fig.colorbar(
+            hb, ax=axes.ravel().tolist(),
+            fraction=0.025, pad=0.02, shrink=0.6,
+        )
+        cbar.set_label("(CT, gene) count per hex", fontsize=8)
+        cbar.ax.tick_params(labelsize=7)
 
     fig.suptitle(
         "Volcano grid - per-aggregator -log10(p) consensus (n_methods x n_methods)",
@@ -463,48 +484,80 @@ def main_with_args(argv: list[str] | None = None) -> int:
     family_csv = args.input_dir / "visualization" / "family_consensus_heatmap.csv"
     top_n_csv = args.input_dir / "visualization" / "top_n_consensus_table.csv"
 
+    # Per-figure try/except so one figure failure doesn't kill the pipeline;
+    # per-stage logging so a hang/crash is visible to the user.
     if family_csv.is_file():
-        render_family_heatmap(
-            family_csv=family_csv,
-            out_path=out_dir / "family_consensus_heatmap.png",
-            dpi=args.dpi,
-        )
-        print(f"wrote {out_dir / 'family_consensus_heatmap.png'}")
+        family_path = out_dir / "family_consensus_heatmap.png"
+        print(f"rendering family_consensus_heatmap -> {family_path}",
+              flush=True)
+        try:
+            render_family_heatmap(
+                family_csv=family_csv,
+                out_path=family_path,
+                dpi=args.dpi,
+            )
+            print(f"wrote {family_path}", flush=True)
+        except Exception:
+            print(f"FAILED family_consensus_heatmap render:",
+                  file=sys.stderr, flush=True)
+            traceback.print_exc(file=sys.stderr)
     else:
         print(f"skip family_consensus_heatmap: {family_csv} missing",
-              file=sys.stderr)
+              file=sys.stderr, flush=True)
 
     # Volcano grid + top-N both need aggregator CSVs.
     agg_dir = args.input_dir / "aggregator"
     if agg_dir.is_dir() and any(agg_dir.glob("*_consensus.csv")):
-        render_volcano_grid(
-            audit_dir=args.input_dir,
-            out_path=out_dir / "volcano_grid.png",
-            dpi=args.dpi,
-        )
-        print(f"wrote {out_dir / 'volcano_grid.png'}")
-        if top_n_csv.is_file():
-            render_top_n_consensus(
-                top_n_csv=top_n_csv,
+        volcano_path = out_dir / "volcano_grid.png"
+        print(f"rendering volcano_grid -> {volcano_path}", flush=True)
+        try:
+            render_volcano_grid(
                 audit_dir=args.input_dir,
-                out_path=out_dir / "top_n_consensus_table.png",
+                out_path=volcano_path,
                 dpi=args.dpi,
-                top_n=args.top_n,
             )
-            print(f"wrote {out_dir / 'top_n_consensus_table.png'}")
+            print(f"wrote {volcano_path}", flush=True)
+        except Exception:
+            print(f"FAILED volcano_grid render:",
+                  file=sys.stderr, flush=True)
+            traceback.print_exc(file=sys.stderr)
+        if top_n_csv.is_file():
+            top_n_path = out_dir / "top_n_consensus_table.png"
+            print(f"rendering top_n_consensus_table -> {top_n_path}",
+                  flush=True)
+            try:
+                render_top_n_consensus(
+                    top_n_csv=top_n_csv,
+                    audit_dir=args.input_dir,
+                    out_path=top_n_path,
+                    dpi=args.dpi,
+                    top_n=args.top_n,
+                )
+                print(f"wrote {top_n_path}", flush=True)
+            except Exception:
+                print(f"FAILED top_n_consensus_table render:",
+                      file=sys.stderr, flush=True)
+                traceback.print_exc(file=sys.stderr)
         else:
             print(f"skip top_n_consensus_table: {top_n_csv} missing",
-                  file=sys.stderr)
+                  file=sys.stderr, flush=True)
     else:
         print(f"skip volcano_grid/top_n_consensus_table: aggregator/ missing in "
-              f"{args.input_dir}", file=sys.stderr)
+              f"{args.input_dir}", file=sys.stderr, flush=True)
 
     # DAG is data-independent; always render.
-    render_rework_dag(
-        out_path=out_dir / "rework_dag.png",
-        dpi=args.dpi,
-    )
-    print(f"wrote {out_dir / 'rework_dag.png'}")
+    dag_path = out_dir / "rework_dag.png"
+    print(f"rendering rework_dag -> {dag_path}", flush=True)
+    try:
+        render_rework_dag(
+            out_path=dag_path,
+            dpi=args.dpi,
+        )
+        print(f"wrote {dag_path}", flush=True)
+    except Exception:
+        print(f"FAILED rework_dag render:",
+              file=sys.stderr, flush=True)
+        traceback.print_exc(file=sys.stderr)
     return 0
 
 
