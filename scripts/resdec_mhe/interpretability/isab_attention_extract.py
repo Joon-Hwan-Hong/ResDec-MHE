@@ -12,15 +12,36 @@ Capture mechanism — instance-level swap (NOT source-code patching):
   ``mab1`` for attention weights and stashes the result in a per-layer
   capture dict. The original ``mab1`` is restored in a ``finally`` block.
 
-Reduction — per-(subject, CT, layer):
-  1. ``mean`` over the ``n_heads`` axis.
-  2. Masked-mean over the ``n_cells_max`` axis (using the cell mask).
-  3. Scatter back to ``(B*n_types, n_inducing)`` so empty CTs (whose
+Reduction — per-(subject, CT, layer, inducing-point):
+  Each cell of ``isab_attention[subj, ct, layer, ip]`` is the **normalized
+  attention entropy** of that inducing point's attention distribution over
+  the cell-type's valid cells, in ``[0, 1]``. ``0`` = peaked entirely on a
+  single cell; ``1`` = uniform over all valid cells. Empty CTs (zero valid
+  cells) and singleton CTs (one valid cell, log(1)=0 degenerate) yield 0.
+
+  This summary is preferred over a masked-mean over the kv (cells) axis,
+  which is mathematically degenerate here: ``nn.MultiheadAttention``
+  softmaxes attention rows over the kv axis so ``sum_kv attn[h, q, kv]==1``
+  and a masked-mean over valid kv positions collapses to
+  ``1 / n_valid_cells`` — a value constant across ``n_inducing`` and
+  ``n_layers``. Normalized attention entropy is a well-established
+  transformer-attention summary in the analysis literature; see
+  Vig & Belinkov 2019 (ACL W19-4808) for layer/head attention-entropy
+  analysis and HIES 2025 (arXiv:2510.13832) for head-importance ×
+  attention-entropy in transformer interpretability.
+
+  Steps:
+  1. Per-(head, induced-point) Shannon entropy of the post-softmax row,
+     restricted to valid kv positions.
+  2. Mean over the ``n_heads`` axis.
+  3. Normalize each (sample, induced-point) entropy by ``log(n_valid_cells)``
+     to get a uniformity score in ``[0, 1]`` (independent of n_valid).
+  4. Scatter back to ``(B*n_types, n_inducing)`` so empty CTs (whose
      attention was never computed by the encoder, see ``SetTransformerEncoder``
      all-empty / mixed-empty branches) become zero rows.
-  4. Reshape to ``(B, n_types, n_inducing)``; stack layers → ``(B, n_types,
+  5. Reshape to ``(B, n_types, n_inducing)``; stack layers → ``(B, n_types,
      n_layers, n_inducing)``.
-  5. Concatenate folds → ``(516, 31, n_layers, n_inducing)``.
+  6. Concatenate folds → ``(516, 31, n_layers, n_inducing)``.
 
 Outputs (default
 ``outputs/canonical/cogn_residual/resilience_operationalization/model_attention_readouts/isab_attention``):
@@ -149,18 +170,42 @@ def reduce_attention_per_subject(
     n_types: int,
     n_inducing: int,
 ) -> torch.Tensor:
-    """Reduce captured attention to ``(B, n_types, n_inducing)``.
+    """Reduce captured attention to ``(B, n_types, n_inducing)`` via normalized entropy.
+
+    Per (subject, CT, inducing-point) value is the normalized Shannon
+    entropy of that inducing point's post-softmax attention distribution
+    over the cell-type's valid cells, averaged across heads, then divided
+    by ``log(n_valid_cells)`` so the score lies in ``[0, 1]`` independent
+    of ``n_valid_cells``: ``0`` = attention peaked on a single cell;
+    ``1`` = uniform over all valid cells. References: Vig & Belinkov 2019
+    (ACL W19-4808); HIES 2025 (arXiv:2510.13832).
 
     Steps
     -----
-    1. ``mean`` over ``n_heads`` axis of ``attn`` (per-head pooling).
-    2. Masked-mean over the ``n_cells_max`` axis using ``mask_grouped`` rows
-       at ``valid_indices``. Rows whose mask is all-False produce zero
-       attention (matching how ``SetTransformerEncoder`` emits zero
-       attention for empty cell sets, see set_transformer.py L444-L450).
-    3. Scatter the reduced ``(n_valid, n_inducing)`` rows into a full
-       ``(B*n_types, n_inducing)`` grid; empty rows stay zero.
-    4. Reshape to ``(B, n_types, n_inducing)``.
+    1. Renormalize each post-softmax row over the valid kv positions only
+       (defensive — ``mab.key_padding_mask`` should already zero padded
+       positions, but be safe on residual numerical mass).
+    2. Per-(head, inducing-point) Shannon entropy ``H = -Σ p log p`` over
+       valid cells, computed via :func:`torch.special.xlogy` for NaN-safe
+       handling at ``p=0``.
+    3. Mean over ``n_heads``.
+    4. Normalize by ``log(n_valid_cells)``. Singleton rows
+       (``n_valid_cells == 1``) and empty rows (``n_valid_cells == 0``) are
+       set to ``0`` (degenerate: ``log(1) = 0``; nothing to be entropic
+       about with one or zero options).
+    5. Scatter the reduced ``(n_valid, n_inducing)`` rows into a full
+       ``(B*n_types, n_inducing)`` grid; empty CTs stay zero (matching how
+       ``SetTransformerEncoder`` emits zero attention for empty cell sets,
+       see set_transformer.py L444-L450).
+    6. Reshape to ``(B, n_types, n_inducing)``.
+
+    Note
+    ----
+    Masked-mean over the kv axis is degenerate because each attention row
+    softmaxes to 1 (``sum_kv attn[h, q, kv] == 1``); masked-mean over valid
+    kv collapses to ``1 / n_valid_cells``, which is constant across
+    ``n_inducing`` and ``n_layers``. Normalized entropy preserves
+    per-inducing-point discriminative signal.
 
     Args:
         attn:           ``(n_valid, n_heads, n_inducing, n_cells_max)`` —
@@ -175,8 +220,8 @@ def reduce_attention_per_subject(
         n_inducing:     Number of inducing points.
 
     Returns:
-        ``torch.Tensor`` of shape ``(B, n_types, n_inducing)``, dtype float32,
-        on CPU.
+        ``torch.Tensor`` of shape ``(B, n_types, n_inducing)``, dtype
+        float32, on CPU. Values lie in ``[0, 1]``.
     """
     out_grid = torch.zeros(
         B * n_types, n_inducing, dtype=torch.float32,
@@ -189,24 +234,39 @@ def reduce_attention_per_subject(
     mask_grouped = mask_grouped.detach().cpu()
     valid_indices = valid_indices.detach().cpu().to(torch.long)
 
-    # 1. Mean over heads → (n_valid, n_inducing, n_cells_max).
-    head_mean = attn.mean(dim=1)
-    # 2. Masked-mean over cells.
-    valid_mask = mask_grouped[valid_indices]            # (n_valid, n_cells_max)
-    counts = valid_mask.sum(dim=1).to(torch.float32)    # (n_valid,)
-    # broadcast mask: (n_valid, 1, n_cells_max) → (n_valid, n_inducing, n_cells_max)
-    masked_sum = (head_mean * valid_mask.unsqueeze(1)).sum(dim=-1)  # (n_valid, n_inducing)
-    safe_counts = counts.clamp(min=1.0).unsqueeze(-1)
-    reduced = masked_sum / safe_counts  # (n_valid, n_inducing)
-    # Empty rows (counts==0) → zero out so they don't pick up rounding noise.
-    if (counts == 0).any():
-        reduced = torch.where(
-            (counts > 0).unsqueeze(-1).expand_as(reduced),
-            reduced, torch.zeros_like(reduced),
-        )
-    # 3. Scatter into the full grid.
-    out_grid.index_copy_(0, valid_indices, reduced.to(torch.float32))
-    # 4. Reshape.
+    # Per-row valid-cell mask aligned to the captured attention rows.
+    valid_mask = mask_grouped[valid_indices]               # (n_valid, n_cells_max)
+
+    # 1. Zero padded kv positions explicitly and renormalize. The MAB's
+    #    key_padding_mask should already do this, but be defensive.
+    mask3 = valid_mask.unsqueeze(1).unsqueeze(1).to(attn.dtype)  # (n_valid,1,1,n_cells)
+    attn_masked = attn * mask3
+    row_sum = attn_masked.sum(dim=-1, keepdim=True).clamp_min(1e-12)
+    p = attn_masked / row_sum                              # (n_valid,n_h,n_iq,n_cells)
+
+    # 2. Per-(head, inducing-point) Shannon entropy via xlogy (0 at p=0).
+    H_per = -(torch.special.xlogy(p, p)).sum(dim=-1)       # (n_valid, n_h, n_iq)
+
+    # 3. Mean over heads.
+    H_meanh = H_per.mean(dim=1).to(torch.float32)          # (n_valid, n_iq)
+
+    # 4. Normalize by log(n_valid_cells); set degenerate rows to 0.
+    n_valid_cells = valid_mask.sum(dim=-1).to(torch.float32)            # (n_valid,)
+    log_nv = torch.log(n_valid_cells.clamp_min(1.0)).unsqueeze(-1)      # (n_valid, 1)
+    norm_H = torch.where(
+        log_nv > 1e-12,
+        H_meanh / log_nv.clamp_min(1e-12),
+        torch.zeros_like(H_meanh),
+    )
+    # Singleton rows: log(1) = 0 → degenerate; force exact 0.
+    # Empty rows: n_valid_cells == 0 → log(1) clamp also yields 0; force 0.
+    degenerate = (n_valid_cells <= 1).unsqueeze(-1)                     # (n_valid, 1)
+    norm_H = torch.where(degenerate, torch.zeros_like(norm_H), norm_H)
+
+    # 5. Scatter into the full grid; empty rows in the grid stay zero.
+    out_grid.index_copy_(0, valid_indices, norm_H.to(torch.float32))
+
+    # 6. Reshape.
     return out_grid.reshape(B, n_types, n_inducing)
 
 

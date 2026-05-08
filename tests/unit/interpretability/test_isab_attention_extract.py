@@ -4,9 +4,12 @@ Exercises the pure-Python helpers (no real ckpt / datamodule):
 
   * ``Mab1AttentionCapture`` — instance-level swap that captures attention
     weights from a real ``ISAB`` block during a forward pass.
-  * ``reduce_attention_per_subject`` — averages over heads + masked-mean over
-    cells, scatters into the full ``(B*n_types, n_inducing)`` grid, then
-    reshapes to ``(B, n_types, n_inducing)``.
+  * ``reduce_attention_per_subject`` — per-(head, induced-point) Shannon
+    entropy, mean over heads, normalized by ``log(n_valid_cells)`` to
+    yield a uniformity score in ``[0, 1]`` (Vig & Belinkov 2019
+    ACL W19-4808; HIES 2025 arXiv:2510.13832), then scattered into the
+    full ``(B*n_types, n_inducing)`` grid and reshaped to
+    ``(B, n_types, n_inducing)``.
   * ``collapse_layers_mean`` — Tier-B adapter that collapses
     ``(n_subj, n_ct, n_layers, n_inducing)`` to ``(n_subj, n_ct, n_inducing)``.
   * ``save_npz_outputs`` — writes the 3-key NPZ.
@@ -104,31 +107,73 @@ class TestMab1AttentionCapture:
 
 
 # --------------------------------------------------------------------------- #
-# reduce_attention_per_subject: head-mean + masked-cell-mean + scatter.       #
+# reduce_attention_per_subject: per-head Shannon entropy, head-mean,          #
+# normalized by log(n_valid_cells).                                            #
 # --------------------------------------------------------------------------- #
 class TestReduceAttentionPerSubject:
 
-    def test_shape_for_all_valid_input(self):
-        """Output is ``(B, n_types, n_inducing)`` for all-valid scatter."""
-        rng = np.random.default_rng(0)
-        B, n_types, n_heads, n_inducing, n_cells_max = 2, 3, 2, 4, 5
-        # Captured tensor for one ISAB layer.
-        attn = torch.from_numpy(
-            rng.uniform(0, 1, size=(B * n_types, n_heads, n_inducing, n_cells_max))
-        ).float()
-        # All cells valid → mask is all True.
+    def test_reduce_one_hot_yields_zero(self):
+        """One-hot attention rows have entropy 0 → norm_H = 0."""
+        n_valid, n_heads, n_inducing, n_cells_max = 2, 2, 3, 4
+        B, n_types = 2, 1
+        # Build one-hot rows: each (sample, head, induced_point) puts all
+        # mass on cell 0.
+        attn = torch.zeros(n_valid, n_heads, n_inducing, n_cells_max)
+        attn[..., 0] = 1.0
+        # All cells valid.
         mask = torch.ones(B * n_types, n_cells_max, dtype=torch.bool)
-        # valid_indices == every row.
         valid_indices = torch.arange(B * n_types)
         out = reduce_attention_per_subject(
             attn=attn, mask_grouped=mask, valid_indices=valid_indices,
             B=B, n_types=n_types, n_inducing=n_inducing,
+        ).cpu().numpy()
+        # Peaked → entropy 0 → norm_H 0 (all rows).
+        np.testing.assert_allclose(
+            out, np.zeros((B, n_types, n_inducing), dtype=np.float32),
+            atol=1e-6,
         )
-        assert out.shape == (B, n_types, n_inducing)
 
-    def test_empty_rows_yield_zeros(self):
-        """CTs with all-zero mask produce all-zero output rows."""
-        rng = np.random.default_rng(1)
+    def test_reduce_uniform_over_valid_cells_yields_one(self):
+        """Uniform-over-valid attention rows have norm_H = 1.
+
+        Heterogeneous valid counts across rows — assert the log normalization
+        produces ~1 in BOTH rows.
+        """
+        n_valid, n_heads, n_inducing, n_cells_max = 2, 2, 3, 4
+        B, n_types = 2, 1
+        # Mask row 0: 2 valid (cells 0, 1); mask row 1: 4 valid (all cells).
+        mask = torch.tensor(
+            [
+                [True, True, False, False],
+                [True, True, True, True],
+            ],
+            dtype=torch.bool,
+        )
+        valid_indices = torch.arange(B * n_types)
+
+        # Build attention so that for each row, valid cells share mass
+        # uniformly and invalid cells are exactly zero. This mimics what
+        # nn.MultiheadAttention's key_padding_mask would produce.
+        attn = torch.zeros(n_valid, n_heads, n_inducing, n_cells_max)
+        for r in range(n_valid):
+            n_v = int(mask[r].sum().item())
+            for c in range(n_cells_max):
+                if mask[r, c]:
+                    attn[r, :, :, c] = 1.0 / n_v
+
+        out = reduce_attention_per_subject(
+            attn=attn, mask_grouped=mask, valid_indices=valid_indices,
+            B=B, n_types=n_types, n_inducing=n_inducing,
+        ).cpu().numpy()
+        # Both rows: norm_H = log(n_v)/log(n_v) = 1.
+        np.testing.assert_allclose(
+            out, np.ones((B, n_types, n_inducing), dtype=np.float32),
+            atol=1e-5,
+        )
+
+    def test_reduce_empty_rows_are_zero_after_scatter(self):
+        """Rows in the full grid not covered by ``valid_indices`` stay 0."""
+        rng = np.random.default_rng(11)
         B, n_types, n_heads, n_inducing, n_cells_max = 2, 3, 2, 4, 5
         # Build mask where (subj 0, type 1) and (subj 1, type 2) are empty.
         mask = torch.ones(B * n_types, n_cells_max, dtype=torch.bool)
@@ -139,53 +184,106 @@ class TestReduceAttentionPerSubject:
             [g for g in range(B * n_types) if g not in empty_groups],
             dtype=torch.long,
         )
-        # Captured tensor is only over the valid sub-batch.
         n_valid = valid_indices.shape[0]
-        attn = torch.from_numpy(
-            rng.uniform(0, 1, size=(n_valid, n_heads, n_inducing, n_cells_max))
+        # Random softmax rows over valid kv positions.
+        logits = torch.from_numpy(
+            rng.normal(size=(n_valid, n_heads, n_inducing, n_cells_max))
         ).float()
+        # Zero invalid kv positions before softmax → row sums to 1 over
+        # valid kv (mirrors the production attention path).
+        valid_mask_rows = mask[valid_indices]            # (n_valid, n_cells_max)
+        logits = logits.masked_fill(
+            ~valid_mask_rows.unsqueeze(1).unsqueeze(1), float("-inf"),
+        )
+        attn = torch.softmax(logits, dim=-1)
         out = reduce_attention_per_subject(
             attn=attn, mask_grouped=mask, valid_indices=valid_indices,
             B=B, n_types=n_types, n_inducing=n_inducing,
         )
         assert out.shape == (B, n_types, n_inducing)
-        # Empty rows: (0, 1) and (1, 2)
+        # Empty rows in the scattered grid are all zero.
         np.testing.assert_array_equal(out[0, 1], np.zeros(n_inducing))
         np.testing.assert_array_equal(out[1, 2], np.zeros(n_inducing))
+        # All finite (no NaN / inf leakage).
+        assert torch.isfinite(out).all()
 
-    def test_non_empty_rows_match_manual_mean(self):
-        """Per-(subj, CT) output matches manual head-mean + masked-cell-mean."""
-        torch.manual_seed(2)
-        B, n_types, n_heads, n_inducing, n_cells_max = 2, 2, 3, 4, 4
-        attn = torch.rand(B * n_types, n_heads, n_inducing, n_cells_max)
-        mask = torch.tensor(
-            [
-                [True, True, False, False],   # subj0,t0: 2 valid
-                [True, True, True, True],     # subj0,t1: 4 valid
-                [True, False, False, False],  # subj1,t0: 1 valid
-                [True, True, True, False],    # subj1,t1: 3 valid
-            ],
-            dtype=torch.bool,
-        )
-        valid_indices = torch.arange(B * n_types)
+    def test_reduce_singleton_row_is_zero(self):
+        """Row with exactly one valid cell → norm_H = 0 (log(1) = 0)."""
+        n_valid, n_heads, n_inducing, n_cells_max = 1, 1, 2, 1
+        B, n_types = 1, 1
+        # Single cell, all attention to it.
+        attn = torch.ones(n_valid, n_heads, n_inducing, n_cells_max)
+        mask = torch.tensor([[True]], dtype=torch.bool)
+        valid_indices = torch.tensor([0], dtype=torch.long)
         out = reduce_attention_per_subject(
             attn=attn, mask_grouped=mask, valid_indices=valid_indices,
             B=B, n_types=n_types, n_inducing=n_inducing,
         ).cpu().numpy()
-        # Compute expected manually.
-        expected = np.zeros((B, n_types, n_inducing), dtype=np.float32)
-        for subj in range(B):
-            for t in range(n_types):
-                g = subj * n_types + t
-                m = mask[g].numpy()
-                if not m.any():
-                    continue
-                a = attn[g].numpy()                # (n_heads, n_inducing, n_cells)
-                head_mean = a.mean(axis=0)          # (n_inducing, n_cells)
-                # Masked-mean over cells.
-                masked = head_mean[:, m]
-                expected[subj, t] = masked.mean(axis=1)
-        np.testing.assert_allclose(out, expected, rtol=1e-5, atol=1e-6)
+        np.testing.assert_array_equal(
+            out, np.zeros((B, n_types, n_inducing), dtype=np.float32)
+        )
+
+    def test_reduce_unit_interval(self):
+        """All output values lie in ``[0, 1]`` (FP slop ≤ 1e-5)."""
+        torch.manual_seed(7)
+        n_valid, n_heads, n_inducing, n_cells_max = 3, 2, 4, 5
+        B, n_types = 3, 1
+        # Random softmax rows over varying-validity masks.
+        mask = torch.tensor(
+            [
+                [True, True, False, False, False],
+                [True, True, True, True, True],
+                [True, False, False, False, True],
+            ],
+            dtype=torch.bool,
+        )
+        valid_indices = torch.arange(B * n_types)
+        logits = torch.randn(n_valid, n_heads, n_inducing, n_cells_max)
+        # Zero invalid kv positions → softmax is concentrated on valid cells.
+        logits = logits.masked_fill(
+            ~mask.unsqueeze(1).unsqueeze(1), float("-inf"),
+        )
+        attn = torch.softmax(logits, dim=-1)
+        out = reduce_attention_per_subject(
+            attn=attn, mask_grouped=mask, valid_indices=valid_indices,
+            B=B, n_types=n_types, n_inducing=n_inducing,
+        ).cpu().numpy()
+        assert (out >= -1e-5).all(), f"Output contains negatives; min={out.min()}"
+        assert (out <= 1.0 + 1e-5).all(), f"Output exceeds 1; max={out.max()}"
+
+    def test_reduce_matches_manual_vig_belinkov(self):
+        """Helper output matches a hand-computed per-head H / log(n) reduction."""
+        # n_valid=1, n_heads=2, n_inducing=1, n_cells_max=3 (all valid).
+        n_valid, n_heads, n_inducing, n_cells_max = 1, 2, 1, 3
+        B, n_types = 1, 1
+        # Hand-pick per-head, per-iq attention rows (already softmaxed).
+        # Head 0: [0.7, 0.2, 0.1]; Head 1: [0.5, 0.4, 0.1].
+        attn = torch.tensor([[
+            [[0.7, 0.2, 0.1]],
+            [[0.5, 0.4, 0.1]],
+        ]], dtype=torch.float32)
+        assert attn.shape == (n_valid, n_heads, n_inducing, n_cells_max)
+        mask = torch.ones(B * n_types, n_cells_max, dtype=torch.bool)
+        valid_indices = torch.tensor([0], dtype=torch.long)
+        out = reduce_attention_per_subject(
+            attn=attn, mask_grouped=mask, valid_indices=valid_indices,
+            B=B, n_types=n_types, n_inducing=n_inducing,
+        ).cpu().numpy()
+        # Manual computation.
+        import math
+        rows = [
+            [0.7, 0.2, 0.1],
+            [0.5, 0.4, 0.1],
+        ]
+        Hs = [
+            -sum(p * math.log(p) for p in r if p > 0)
+            for r in rows
+        ]
+        H_meanh = (Hs[0] + Hs[1]) / 2.0
+        norm_H = H_meanh / math.log(3.0)
+        np.testing.assert_allclose(
+            out, np.array([[[norm_H]]], dtype=np.float32), atol=1e-6,
+        )
 
     def test_all_empty_returns_zeros(self):
         """When ``valid_indices`` is empty (all-empty branch in encoder)."""
