@@ -130,14 +130,6 @@ def main():
         ),
     )
     p.add_argument(
-        "--cell-type-names-source", type=Path,
-        default=(
-            _WORKTREE_ROOT
-            / "outputs/canonical/interpretability/captum_ig"
-            / "composite_attribution_summary.json"
-        ),
-    )
-    p.add_argument(
         "--metadata-path", type=Path, default=None,
         help="Override cfg.data.metadata_path (the directory containing "
              "metadata.csv). Useful when configs/default.yaml ships placeholders.",

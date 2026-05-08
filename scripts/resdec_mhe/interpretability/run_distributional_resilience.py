@@ -18,8 +18,11 @@ Inputs (defaults; CLI-overridable):
     --residual-csv    outputs/canonical/interpretability/residual_per_subject.csv
     --precomputed-dir data/precomputed
     --gene-names-npy  data/precomputed/gene_names.npy
-    --cell-type-names-source outputs/canonical/interpretability/captum_ig/composite_attribution_summary.json
     --out-dir         outputs/canonical/interpretability/distributional_resilience
+
+Cell-type names come from :data:`src.data.constants.CELL_TYPE_ORDER` —
+this is the same CT-index convention used everywhere else in the
+codebase (pseudobulk loader, model forward, Captum orchestrator).
 
 Provenance JSON lists input paths, quartile config, n_resilient /
 n_vulnerable, seed, and git SHA.
@@ -51,17 +54,13 @@ from src.utils.provenance import git_sha
 logger = logging.getLogger(__name__)
 
 
-def _load_cell_type_names(src_path: Path, n_ct: int) -> list[str]:
-    """Return axis-aligned cell-type names.
+def _load_cell_type_names(n_ct: int) -> list[str]:
+    """Return axis-aligned cell-type names of length ``n_ct``.
 
-    Uses the authoritative ``src.data.constants.CELL_TYPE_ORDER`` — this is
-    the same CT index convention used everywhere else in the codebase
-    (pseudobulk loader, model forward, Captum orchestrator). The
-    ``src_path`` argument is accepted for backward compatibility but
-    ignored: captum_summary.json's ``cell_types_ranked_by_total_attribution``
-    is NOT axis-aligned (it's sorted by attribution magnitude).
+    Uses the authoritative :data:`src.data.constants.CELL_TYPE_ORDER` —
+    the same CT-index convention used everywhere else in the codebase
+    (pseudobulk loader, model forward, Captum orchestrator).
     """
-    del src_path  # unused; kept for backward compat.
     if n_ct != len(CELL_TYPE_ORDER):
         logger.warning(
             "n_ct=%d != len(CELL_TYPE_ORDER)=%d; truncating/padding",
@@ -109,7 +108,7 @@ def _run_wasserstein(args: argparse.Namespace) -> dict:
             len(gene_names), n_gene,
         )
         gene_names = [f"gene_{j}" for j in range(n_gene)]
-    ct_names = _load_cell_type_names(Path(args.cell_type_names_source), n_ct)
+    ct_names = _load_cell_type_names(n_ct)
     t0 = time.time()
     result = wasserstein_per_celltype(
         pb, is_resilient,
@@ -147,7 +146,7 @@ def _run_stability(args: argparse.Namespace) -> dict:
             len(gene_names), n_gene,
         )
         gene_names = [f"gene_{j}" for j in range(n_gene)]
-    ct_names = _load_cell_type_names(Path(args.cell_type_names_source), n_ct)
+    ct_names = _load_cell_type_names(n_ct)
     t0 = time.time()
     per_ct: list[dict] = []
     for ct in range(n_ct):
@@ -208,11 +207,6 @@ def main():
     )
     p.add_argument("--precomputed-dir", default="data/precomputed")
     p.add_argument("--gene-names-npy", default="data/precomputed/gene_names.npy")
-    p.add_argument(
-        "--cell-type-names-source",
-        default="outputs/canonical/interpretability/captum_ig/"
-        "composite_attribution_summary.json",
-    )
     p.add_argument(
         "--out-dir",
         default="outputs/canonical/interpretability/distributional_resilience",

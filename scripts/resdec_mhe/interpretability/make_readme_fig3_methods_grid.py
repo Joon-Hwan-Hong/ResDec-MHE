@@ -856,7 +856,6 @@ def _load_attention_npz(path: Path) -> dict:
 
 def make_figure(args: argparse.Namespace) -> tuple[plt.Figure, dict[str, object]]:
     """Build the 12-panel figure (6 rows x 2 cols portrait). Returns (fig, verification_dict)."""
-    rng = np.random.default_rng(42)  # noqa: F841 — kept for future stochastic ops
     apply_theme("paper")
 
     # --- Load core JSONs ---
