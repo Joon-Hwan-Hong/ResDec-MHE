@@ -1,0 +1,517 @@
+"""Manuscript-quality figures for the cross-method consensus audit (Task 25).
+
+Produces four PNG figures (always at DPI=600) under
+``cross_method_consensus_audit/visualization/``:
+
+  ``family_consensus_heatmap.png``
+      CT rows x method-family cols at 3 thresholds (lenient / moderate /
+      strict), one panel per threshold; consumed CSV =
+      ``family_consensus_heatmap.csv`` from
+      :mod:`scripts.resdec_mhe.resilience_ops.cross_method_consensus_audit`.
+  ``volcano_grid.png``
+      ``n_methods x n_methods`` scatter grid of -log10(p_i) vs -log10(p_j)
+      across all (CT, gene) cells; concordant agreement = points along y=x.
+  ``top_n_consensus_table.png``
+      Top-N (CT, gene) rows x 6 aggregator cols heatmap, color = -log10
+      (q_storey); annotated with (CT, gene) labels.
+  ``rework_dag.png``
+      Pipeline flow diagram: Tier-B -> Tier-C -> Tier-A -> Tier-D ->
+      consensus -> figures.
+
+The companion audit script writes minimal placeholder versions of the first
+two PNGs so :func:`scripts.resdec_mhe.resilience_ops.verify_acceptance.gate_d_audit`
+passes; this script overwrites them with manuscript-quality renders and adds
+``volcano_grid.png`` + ``rework_dag.png``.
+
+Color stability: all per-CT coloring goes through
+:data:`src.visualization.config.CELL_TYPE_COLORS` (project-stable palette);
+no single CT receives a highlight, distinct marker, or red-star annotation
+per ``feedback_no_default_protagonist.md``. Method-family colors come from a
+``tab10`` slice indexed by family id (deterministic).
+
+CLI
+---
+
+::
+
+    python figs_consensus_audit.py
+        [--input-dir PATH]    # audit dir; default = canonical
+        [--out-dir PATH]      # default = <input-dir>/visualization
+        [--dpi 600]           # never lower
+        [--top-n 50]          # rows in top-N consensus heatmap
+
+The ``--input-dir`` must contain ``visualization/family_consensus_heatmap.csv``
++ ``visualization/top_n_consensus_table.csv`` + ``aggregator/*_consensus.csv``
+(produced by ``cross_method_consensus_audit.py``).
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.patches as patches
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from matplotlib.colors import LogNorm
+
+_ROOT = Path(__file__).resolve().parents[3]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from src.visualization.config import CELL_TYPE_COLORS  # noqa: E402
+
+_DEFAULT_INPUT_DIR = (
+    _ROOT / "outputs/canonical/cogn_residual/resilience_operationalization"
+    / "cross_method_consensus_audit"
+)
+
+_AGGREGATORS = ("cct", "rra", "ebm", "minp", "mcm", "hmp")
+_THRESHOLDS = ("lenient", "moderate", "strict")
+_THRESHOLD_LABELS = {
+    "lenient": "lenient (p < 0.05)",
+    "moderate": "moderate (q < 0.10)",
+    "strict": "strict (q < 0.05)",
+}
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _ct_color(ct: str) -> str:
+    return CELL_TYPE_COLORS.get(ct, "#808080")
+
+
+def _safe_neg_log10(arr: np.ndarray, floor: float = 1e-300) -> np.ndarray:
+    """Clip-then-log to avoid -inf when p=0 (storey q can hit 0 at large N)."""
+    return -np.log10(np.clip(arr.astype(np.float64), floor, 1.0))
+
+
+# ---------------------------------------------------------------------------
+# Figure 1: family consensus heatmap (3 panels, lenient / moderate / strict)
+# ---------------------------------------------------------------------------
+
+
+def render_family_heatmap(family_csv: Path, out_path: Path, dpi: int) -> None:
+    """Render CT x family fraction-significant heatmap at 3 thresholds.
+
+    Reads the CSV produced by
+    :func:`cross_method_consensus_audit.run_family_consensus_heatmap` (long
+    form: ``family``, ``cell_type``, ``frac_sig_lenient/moderate/strict``).
+    Pivots per-threshold to (family x cell_type) and renders one heatmap
+    panel per threshold (3 panels stacked vertically). Uses log-scale color
+    on the fraction-significant value (LogNorm with vmin floored at 1e-3 to
+    keep zeros visible without breaking the log mapping).
+    """
+    df = pd.read_csv(family_csv)
+    fig, axes = plt.subplots(
+        nrows=3, ncols=1,
+        figsize=(max(8, 0.38 * df["cell_type"].nunique() + 2.5), 9.5),
+        dpi=dpi, constrained_layout=True,
+    )
+
+    for ax, thr in zip(axes, _THRESHOLDS):
+        col = f"frac_sig_{thr}"
+        pivot = df.pivot_table(
+            index="family", columns="cell_type", values=col, fill_value=0.0,
+        )
+        # LogNorm with a 1e-3 floor: any zero-fraction cell is mapped to
+        # the floor color (still visible) without breaking log scale.
+        vmin_floor = 1e-3
+        data = pivot.to_numpy()
+        data_for_log = np.clip(data, vmin_floor, 1.0)
+        im = ax.imshow(
+            data_for_log, aspect="auto", cmap="viridis",
+            norm=LogNorm(vmin=vmin_floor, vmax=1.0),
+        )
+        ax.set_xticks(np.arange(pivot.shape[1]))
+        ax.set_xticklabels(pivot.columns, rotation=55, ha="right",
+                           fontsize=7)
+        # Color the CT tick labels by CT-stable palette so visual identity
+        # is preserved across all 3 panels.
+        for tick, ct in zip(ax.get_xticklabels(), pivot.columns):
+            tick.set_color(_ct_color(ct))
+        ax.set_yticks(np.arange(pivot.shape[0]))
+        ax.set_yticklabels(pivot.index, fontsize=8)
+        ax.set_title(
+            f"Method-family CT consensus - {_THRESHOLD_LABELS[thr]}",
+            fontsize=10,
+        )
+        cbar = fig.colorbar(im, ax=ax, fraction=0.022, pad=0.02)
+        cbar.set_label("frac (CT, gene) sig", fontsize=7)
+        cbar.ax.tick_params(labelsize=6)
+
+    fig.savefig(out_path, dpi=dpi, bbox_inches="tight",
+                facecolor="white")
+    plt.close(fig)
+
+
+# ---------------------------------------------------------------------------
+# Figure 2: volcano grid (n_methods x n_methods scatter)
+# ---------------------------------------------------------------------------
+
+
+def _load_aggregator_p_matrix(
+    audit_dir: Path,
+) -> tuple[np.ndarray, list[str], pd.DataFrame]:
+    """Load the per-aggregator p columns into one (n_cells, n_aggs) matrix.
+
+    Volcano grid uses the 6 aggregator p-columns as the "methods" axis (the
+    audit's user-facing per-method outputs). Returns ``(p_matrix, agg_names,
+    key_df)``.
+    """
+    agg_dir = audit_dir / "aggregator"
+    frames: list[pd.DataFrame] = []
+    names: list[str] = []
+    for agg in _AGGREGATORS:
+        csv = agg_dir / f"{agg}_consensus.csv"
+        if not csv.is_file():
+            continue
+        df = pd.read_csv(csv)[["cell_type", "gene", f"{agg}_p"]]
+        df = df.rename(columns={f"{agg}_p": agg})
+        frames.append(df)
+        names.append(agg)
+    if not frames:
+        raise FileNotFoundError(
+            f"no aggregator CSVs under {agg_dir}; "
+            "run cross_method_consensus_audit.py first"
+        )
+    merged = frames[0]
+    for df in frames[1:]:
+        merged = merged.merge(df, on=["cell_type", "gene"], how="inner")
+    key_df = merged[["cell_type", "gene"]].reset_index(drop=True)
+    p_matrix = merged[names].to_numpy(dtype=np.float64)
+    return p_matrix, names, key_df
+
+
+def render_volcano_grid(audit_dir: Path, out_path: Path, dpi: int) -> None:
+    """Render n_aggs x n_aggs grid of -log10(p_i) vs -log10(p_j) scatters.
+
+    Diagonal cells show the marginal -log10(p) histogram; off-diagonal cells
+    show the per-(CT, gene) scatter with a thin y=x guide. Concordant
+    agreement = points clustered along the diagonal; disagreement = scatter
+    off-diagonal. Points are coloured by their CT (stable palette) so that
+    visual identity matches the family heatmap and top-N table.
+    """
+    p_matrix, names, key_df = _load_aggregator_p_matrix(audit_dir)
+    n_methods = len(names)
+    nl = _safe_neg_log10(p_matrix)
+    point_colors = [_ct_color(ct) for ct in key_df["cell_type"]]
+
+    # Use log10(p) scale; clip lo=0 so we don't accidentally draw negative
+    # neg_log10 values (impossible after clip) or run off-axis.
+    lo = 0.0
+    hi = float(np.nanmax(nl))
+    hi = max(hi, 1.0)
+
+    fig, axes = plt.subplots(
+        nrows=n_methods, ncols=n_methods,
+        figsize=(2.0 * n_methods, 2.0 * n_methods), dpi=dpi,
+        constrained_layout=True, squeeze=False,
+    )
+    for i in range(n_methods):
+        for j in range(n_methods):
+            ax = axes[i][j]
+            if i == j:
+                # Marginal histogram (constant binning across panels).
+                ax.hist(nl[:, i], bins=30, range=(lo, hi),
+                        color="#444444", alpha=0.7)
+                ax.set_xlim(lo, hi)
+                ax.set_yticks([])
+            else:
+                ax.scatter(nl[:, j], nl[:, i], c=point_colors,
+                           s=4, alpha=0.55, linewidths=0)
+                ax.plot([lo, hi], [lo, hi],
+                        color="black", linewidth=0.6, alpha=0.6)
+                ax.set_xlim(lo, hi)
+                ax.set_ylim(lo, hi)
+                ax.tick_params(labelsize=6)
+            if i == n_methods - 1:
+                ax.set_xlabel(names[j], fontsize=8)
+            else:
+                ax.set_xticklabels([])
+            if j == 0:
+                ax.set_ylabel(names[i], fontsize=8)
+            else:
+                ax.set_yticklabels([])
+
+    fig.suptitle(
+        "Volcano grid - per-aggregator -log10(p) consensus (n_methods x n_methods)",
+        fontsize=11,
+    )
+    fig.savefig(out_path, dpi=dpi, bbox_inches="tight",
+                facecolor="white")
+    plt.close(fig)
+
+
+# ---------------------------------------------------------------------------
+# Figure 3: top-N consensus table heatmap (top-N rows x 6 aggregator cols)
+# ---------------------------------------------------------------------------
+
+
+def render_top_n_consensus(
+    top_n_csv: Path,
+    audit_dir: Path,
+    out_path: Path,
+    dpi: int,
+    top_n: int,
+) -> None:
+    """Render top-N (CT, gene) rows x aggregator cols heatmap.
+
+    For each (CT, gene) row in the top-N table, look up the per-aggregator
+    q_storey (joining the aggregator CSVs on (cell_type, gene)). Color =
+    ``-log10(q_storey)`` (higher = more significant). Annotate every cell
+    with its numeric value and tick-color the row labels by the CT-stable
+    palette so the (CT, gene) origin is visually traceable.
+    """
+    top = pd.read_csv(top_n_csv).head(top_n).copy()
+
+    # Pull each aggregator's q_storey into a wide table.
+    agg_dir = audit_dir / "aggregator"
+    frames: list[pd.DataFrame] = []
+    for agg in _AGGREGATORS:
+        csv = agg_dir / f"{agg}_consensus.csv"
+        if not csv.is_file():
+            continue
+        df = pd.read_csv(csv)[["cell_type", "gene", f"{agg}_q_storey"]]
+        df = df.rename(columns={f"{agg}_q_storey": agg})
+        frames.append(df)
+    if not frames:
+        raise FileNotFoundError(
+            f"no aggregator CSVs under {agg_dir}; "
+            "run cross_method_consensus_audit.py first"
+        )
+    wide = frames[0]
+    for df in frames[1:]:
+        wide = wide.merge(df, on=["cell_type", "gene"], how="outer")
+
+    merged = top.merge(wide, on=["cell_type", "gene"], how="left")
+    agg_cols = [c for c in _AGGREGATORS if c in merged.columns]
+    q_matrix = merged[agg_cols].to_numpy(dtype=np.float64)
+    nl = _safe_neg_log10(q_matrix)
+    n_rows = len(merged)
+    n_cols = len(agg_cols)
+
+    # Wider for readable annotations + tall enough to give every (CT, gene)
+    # row vertical breathing room.
+    fig, ax = plt.subplots(
+        figsize=(2.2 + 1.0 * n_cols, max(6.0, 0.22 * n_rows + 1.5)),
+        dpi=dpi, constrained_layout=True,
+    )
+    im = ax.imshow(nl, aspect="auto", cmap="viridis",
+                   vmin=0.0, vmax=max(float(np.nanmax(nl)), 1.0))
+    ax.set_xticks(np.arange(n_cols))
+    ax.set_xticklabels([c.upper() for c in agg_cols], fontsize=8)
+    ax.set_yticks(np.arange(n_rows))
+    row_labels = [
+        f"{r['cell_type']} | {r['gene']}" for _, r in merged.iterrows()
+    ]
+    ax.set_yticklabels(row_labels, fontsize=6)
+    # Color CT label by stable palette.
+    for tick, (_, row) in zip(ax.get_yticklabels(), merged.iterrows()):
+        tick.set_color(_ct_color(row["cell_type"]))
+
+    # Annotate each cell with its -log10(q_storey) value.
+    for i in range(n_rows):
+        for j in range(n_cols):
+            val = nl[i, j]
+            if not np.isfinite(val):
+                continue
+            color = "white" if val > nl.max() * 0.5 else "black"
+            ax.text(j, i, f"{val:.2f}", ha="center", va="center",
+                    color=color, fontsize=5)
+    ax.set_title(
+        f"Top-{n_rows} (CT, gene) consensus - per-aggregator -log10(q_storey)",
+        fontsize=10,
+    )
+    cbar = fig.colorbar(im, ax=ax, fraction=0.025, pad=0.02)
+    cbar.set_label("-log10(q_storey)", fontsize=8)
+    cbar.ax.tick_params(labelsize=7)
+
+    fig.savefig(out_path, dpi=dpi, bbox_inches="tight",
+                facecolor="white")
+    plt.close(fig)
+
+
+# ---------------------------------------------------------------------------
+# Figure 4: rework DAG (matplotlib-only fallback)
+# ---------------------------------------------------------------------------
+
+
+def render_rework_dag(out_path: Path, dpi: int) -> None:
+    """Render the rework pipeline DAG using matplotlib boxes + arrows.
+
+    The plan-spec prefers graphviz when available; this implementation uses
+    matplotlib so the figure renders deterministically in CI without the
+    graphviz binary on PATH (matches the plan's "fall back to matplotlib-
+    only" branch). Boxes are sized to fit text; arrows are FancyArrowPatch
+    with arrowhead size tuned for DPI=600.
+    """
+    nodes = [
+        # (label, (x, y), color)
+        ("Tier-B\nrecontrast\n(6 splitters x 3 model_targets)",
+         (0.07, 0.78), "#FFE0B2"),
+        ("Tier-C\nattention readouts\n(gene_attn, ISAB, granular_x_attn)",
+         (0.07, 0.46), "#FFCDD2"),
+        ("Tier-A\ncohort_inference methods\n(8 methods + stability)",
+         (0.07, 0.14), "#C8E6C9"),
+        ("Tier-D consensus aggregators\n(CCT, RRA, EBM, MinP, MCM, HMP)",
+         (0.45, 0.46), "#BBDEFB"),
+        ("Cross-method consensus audit\n(family heatmap, RRHO, top-N)",
+         (0.78, 0.46), "#D1C4E9"),
+        ("Manuscript figures\n(family heatmap | volcano grid |\n"
+         "top-N table | DAG)",
+         (0.78, 0.14), "#F8BBD0"),
+    ]
+    edges: list[tuple[int, int]] = [
+        (0, 3),  # Tier-B  -> Tier-D
+        (1, 3),  # Tier-C  -> Tier-D
+        (2, 3),  # Tier-A  -> Tier-D
+        (3, 4),  # Tier-D  -> Audit
+        (4, 5),  # Audit   -> Figures
+    ]
+
+    fig, ax = plt.subplots(figsize=(11, 6), dpi=dpi)
+    ax.set_xlim(0, 1)
+    ax.set_ylim(0, 1)
+    ax.set_axis_off()
+
+    box_w, box_h = 0.21, 0.18
+    for label, (x, y), color in nodes:
+        rect = patches.FancyBboxPatch(
+            (x, y), box_w, box_h, boxstyle="round,pad=0.012",
+            facecolor=color, edgecolor="black", linewidth=0.9,
+        )
+        ax.add_patch(rect)
+        ax.text(x + box_w / 2, y + box_h / 2, label,
+                ha="center", va="center", fontsize=8.5)
+
+    # Draw edges; arrow originates at right-mid of source, lands at left-mid
+    # of target (or top-mid of target if target is below).
+    for src_idx, dst_idx in edges:
+        sx, sy = nodes[src_idx][1]
+        dx, dy = nodes[dst_idx][1]
+        sx += box_w
+        sy += box_h / 2
+        dx_anchor = dx
+        dy_anchor = dy + box_h / 2
+        ax.annotate(
+            "",
+            xy=(dx_anchor, dy_anchor),
+            xytext=(sx, sy),
+            arrowprops=dict(
+                arrowstyle="-|>",
+                color="black",
+                linewidth=1.0,
+                shrinkA=2.0,
+                shrinkB=2.0,
+                mutation_scale=14,
+            ),
+        )
+
+    ax.set_title(
+        "Resilience operationalization pipeline (rework)",
+        fontsize=12, pad=12,
+    )
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=dpi, bbox_inches="tight",
+                facecolor="white")
+    plt.close(fig)
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+
+def main_with_args(argv: list[str] | None = None) -> int:
+    """Argparse-style entry point usable from tests + CLI."""
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument(
+        "--input-dir", type=Path, default=_DEFAULT_INPUT_DIR,
+        help="Audit dir (must contain visualization/ + aggregator/).",
+    )
+    parser.add_argument(
+        "--out-dir", type=Path, default=None,
+        help="Output dir (default: <input-dir>/visualization).",
+    )
+    parser.add_argument(
+        "--dpi", type=int, default=600,
+        help="DPI for all PNG outputs (>=600 required for manuscript).",
+    )
+    parser.add_argument(
+        "--top-n", type=int, default=50,
+        help="Number of (CT, gene) rows in top-N consensus heatmap.",
+    )
+    args = parser.parse_args(argv)
+
+    if args.dpi < 600:
+        # Hard guard: manuscript figures must be produced at >=600 DPI.
+        raise ValueError(f"--dpi must be >= 600, got {args.dpi}")
+
+    out_dir = args.out_dir if args.out_dir is not None else (
+        args.input_dir / "visualization"
+    )
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    family_csv = args.input_dir / "visualization" / "family_consensus_heatmap.csv"
+    top_n_csv = args.input_dir / "visualization" / "top_n_consensus_table.csv"
+
+    if family_csv.is_file():
+        render_family_heatmap(
+            family_csv=family_csv,
+            out_path=out_dir / "family_consensus_heatmap.png",
+            dpi=args.dpi,
+        )
+        print(f"wrote {out_dir / 'family_consensus_heatmap.png'}")
+    else:
+        print(f"skip family_consensus_heatmap: {family_csv} missing",
+              file=sys.stderr)
+
+    # Volcano grid + top-N both need aggregator CSVs.
+    agg_dir = args.input_dir / "aggregator"
+    if agg_dir.is_dir() and any(agg_dir.glob("*_consensus.csv")):
+        render_volcano_grid(
+            audit_dir=args.input_dir,
+            out_path=out_dir / "volcano_grid.png",
+            dpi=args.dpi,
+        )
+        print(f"wrote {out_dir / 'volcano_grid.png'}")
+        if top_n_csv.is_file():
+            render_top_n_consensus(
+                top_n_csv=top_n_csv,
+                audit_dir=args.input_dir,
+                out_path=out_dir / "top_n_consensus_table.png",
+                dpi=args.dpi,
+                top_n=args.top_n,
+            )
+            print(f"wrote {out_dir / 'top_n_consensus_table.png'}")
+        else:
+            print(f"skip top_n_consensus_table: {top_n_csv} missing",
+                  file=sys.stderr)
+    else:
+        print(f"skip volcano_grid/top_n_consensus_table: aggregator/ missing in "
+              f"{args.input_dir}", file=sys.stderr)
+
+    # DAG is data-independent; always render.
+    render_rework_dag(
+        out_path=out_dir / "rework_dag.png",
+        dpi=args.dpi,
+    )
+    print(f"wrote {out_dir / 'rework_dag.png'}")
+    return 0
+
+
+def main() -> int:
+    """``__main__`` wrapper around :func:`main_with_args`."""
+    return main_with_args(None)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

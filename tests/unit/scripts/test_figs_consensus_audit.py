@@ -1,0 +1,306 @@
+"""Unit tests for ``scripts/resdec_mhe/resilience_ops/figs_consensus_audit.py``.
+
+Each test builds tiny synthetic CSV inputs in ``tmp_path`` and exercises one
+figure-render helper, then verifies that the output PNG was written, has
+DPI >= 600 (per manuscript requirement), and that no per-CT highlighting /
+distinct color logic singles out any single cell type. Real-data render
+happens after Tier-D end-of-tier review.
+"""
+from __future__ import annotations
+
+import importlib.util
+import re
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+from PIL import Image
+
+WT = Path(__file__).resolve().parents[3]
+SCRIPT = (
+    WT / "scripts" / "resdec_mhe" / "resilience_ops"
+    / "figs_consensus_audit.py"
+)
+
+
+@pytest.fixture(scope="module")
+def mod():
+    """Import the script under a stable module name."""
+    spec = importlib.util.spec_from_file_location(
+        "figs_consensus_audit", SCRIPT,
+    )
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["figs_consensus_audit"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+_AGGREGATORS = ("cct", "rra", "ebm", "minp", "mcm", "hmp")
+_THRESHOLDS = ("lenient", "moderate", "strict")
+
+
+def _png_dpi(path: Path) -> int:
+    """Read the X DPI tag from a PNG via PIL; round to nearest int."""
+    with Image.open(path) as im:
+        # PIL stores dpi as float tuple; pHYs PNG chunk has integer pixels-
+        # per-unit so the round-trip is exact within 1 unit.
+        dpi = im.info.get("dpi") or (0, 0)
+    return int(round(dpi[0]))
+
+
+def _make_family_csv(
+    path: Path, cell_types: list[str], families: list[str],
+) -> None:
+    """Write a synthetic ``family_consensus_heatmap.csv`` (long form).
+
+    Mirrors the schema produced by
+    :func:`cross_method_consensus_audit.run_family_consensus_heatmap`.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(42)
+    rows = []
+    for fam in families:
+        for ct in cell_types:
+            row = {
+                "family": fam,
+                "cell_type": ct,
+                "n_cells": 100,
+                "frac_sig_lenient": float(rng.uniform(0.0, 0.5)),
+                "frac_sig_moderate": float(rng.uniform(0.0, 0.3)),
+                "frac_sig_strict": float(rng.uniform(0.0, 0.15)),
+                "family_methods": "method_a,method_b",
+            }
+            rows.append(row)
+    pd.DataFrame(rows).to_csv(path, index=False)
+
+
+def _make_aggregator_csvs(
+    out_dir: Path, cell_types: list[str], genes: list[str],
+) -> None:
+    """Write synthetic per-aggregator ``<agg>_consensus.csv`` outputs."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(0)
+    for agg in _AGGREGATORS:
+        rows = []
+        for ct in cell_types:
+            for g in genes:
+                p = float(rng.uniform(0.0001, 0.999))
+                q = float(rng.uniform(0.0001, 0.999))
+                rows.append({
+                    "splitter": "BOCANCEA",
+                    "model_target": "canonical",
+                    "cell_type": ct,
+                    "gene": g,
+                    f"{agg}_p": p,
+                    f"{agg}_q_storey": q,
+                    f"{agg}_lenient_sig": int(p < 0.05),
+                    f"{agg}_moderate_sig": int(q < 0.10),
+                    f"{agg}_strict_sig": int(q < 0.05),
+                })
+        pd.DataFrame(rows).to_csv(
+            out_dir / f"{agg}_consensus.csv", index=False,
+        )
+
+
+def _make_top_n_csv(
+    path: Path, cell_types: list[str], genes: list[str], n_rows: int,
+) -> None:
+    """Write a synthetic ``top_n_consensus_table.csv`` (matches script output)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(7)
+    pairs = [(ct, g) for ct in cell_types for g in genes]
+    sel = pairs[:n_rows]
+    rows = []
+    for ct, g in sel:
+        rows.append({
+            "cell_type": ct,
+            "gene": g,
+            "cct_p": float(rng.uniform(0, 0.05)),
+            "cct_q_storey": float(rng.uniform(0, 0.10)),
+            "cct_lenient_sig": 1, "cct_moderate_sig": 1,
+            "cct_strict_sig": 1,
+            "rra_p": float(rng.uniform(0, 0.05)),
+            "rra_q_storey": float(rng.uniform(0, 0.10)),
+            "consensus_score": float(rng.uniform(0, 0.2)),
+        })
+    pd.DataFrame(rows).to_csv(path, index=False)
+
+
+# ---------------------------------------------------------------------------
+# Test 1: family heatmap writes PNG at DPI=600
+# ---------------------------------------------------------------------------
+
+
+def test_family_heatmap_writes_png_at_dpi_600(mod, tmp_path):
+    cell_types = ["Astrocyte", "Microglia", "Oligodendrocyte",
+                  "MGE interneuron", "Splatter", "Vascular"]
+    families = ["F1_interaction_causal", "F3_cmi_independence",
+                "F6_tier_b_recontrast"]
+    family_csv = tmp_path / "input" / "visualization" / "family_consensus_heatmap.csv"
+    _make_family_csv(family_csv, cell_types, families)
+
+    out_path = tmp_path / "out" / "family_consensus_heatmap.png"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    mod.render_family_heatmap(
+        family_csv=family_csv, out_path=out_path, dpi=600,
+    )
+    assert out_path.is_file()
+    assert _png_dpi(out_path) >= 600, (
+        f"family_consensus_heatmap.png DPI = {_png_dpi(out_path)} (<600)"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Test 2: volcano grid writes PNG
+# ---------------------------------------------------------------------------
+
+
+def test_volcano_grid_writes_png(mod, tmp_path):
+    cell_types = ["Astrocyte", "Microglia", "MGE interneuron"]
+    genes = [f"G{i}" for i in range(8)]
+    audit_dir = tmp_path / "audit"
+    _make_aggregator_csvs(audit_dir / "aggregator", cell_types, genes)
+
+    out_path = tmp_path / "out" / "volcano_grid.png"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    mod.render_volcano_grid(
+        audit_dir=audit_dir, out_path=out_path, dpi=600,
+    )
+    assert out_path.is_file()
+    assert _png_dpi(out_path) >= 600
+
+
+# ---------------------------------------------------------------------------
+# Test 3: top-N consensus table writes PNG
+# ---------------------------------------------------------------------------
+
+
+def test_top_n_consensus_writes_png(mod, tmp_path):
+    cell_types = ["Astrocyte", "Microglia", "MGE interneuron",
+                  "Vascular", "Splatter"]
+    genes = [f"G{i}" for i in range(10)]
+    audit_dir = tmp_path / "audit"
+    _make_aggregator_csvs(audit_dir / "aggregator", cell_types, genes)
+    top_n_csv = audit_dir / "visualization" / "top_n_consensus_table.csv"
+    _make_top_n_csv(top_n_csv, cell_types, genes, n_rows=15)
+
+    out_path = tmp_path / "out" / "top_n_consensus_table.png"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    mod.render_top_n_consensus(
+        top_n_csv=top_n_csv,
+        audit_dir=audit_dir,
+        out_path=out_path,
+        dpi=600, top_n=15,
+    )
+    assert out_path.is_file()
+    assert _png_dpi(out_path) >= 600
+
+
+# ---------------------------------------------------------------------------
+# Test 4: rework DAG writes PNG (data-independent)
+# ---------------------------------------------------------------------------
+
+
+def test_rework_dag_writes_png(mod, tmp_path):
+    out_path = tmp_path / "out" / "rework_dag.png"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    mod.render_rework_dag(out_path=out_path, dpi=600)
+    assert out_path.is_file()
+    assert _png_dpi(out_path) >= 600
+
+
+# ---------------------------------------------------------------------------
+# Test 5: no per-CT highlight / no Splatter-specific special case in source
+# ---------------------------------------------------------------------------
+
+
+def test_no_splatter_special_case():
+    """Source must not branch on a specific CT name (e.g. Splatter) to apply
+    a distinct color, marker, outline, edgewidth, or zorder. Per
+    ``feedback_no_default_protagonist.md``.
+    """
+    src = SCRIPT.read_text()
+    # No CT-name-equality branches anywhere in source.
+    forbidden_patterns = [
+        r'==\s*"Splatter"',
+        r"==\s*'Splatter'",
+        r'cell_type\s*==\s*"',
+        r"cell_type\s*==\s*'",
+        r'highlight\s*=\s*True',
+        r"red[_ ]star",
+        r"facecolor\s*=\s*[\"']red[\"']",
+    ]
+    for pat in forbidden_patterns:
+        assert not re.search(pat, src), (
+            f"figs_consensus_audit.py contains forbidden per-CT special-case "
+            f"pattern: {pat!r}"
+        )
+
+    # Bonus: zero-occurrence sanity check on the literal "Splatter" beyond
+    # plain comments/docstrings (no Splatter-specific branching at all).
+    # We allow the word to appear only inside string literals that are
+    # formatting / docstring commentary - here we conservatively forbid it
+    # entirely outside imports + (this) test file. Module never references
+    # any specific CT by name, so the count must be zero.
+    assert "Splatter" not in src, (
+        "figs_consensus_audit.py references 'Splatter' by name; no single-CT "
+        "literal references allowed (default-neutral palette only)."
+    )
+
+
+# ---------------------------------------------------------------------------
+# Test 6: end-to-end main_with_args wires all 4 figs
+# ---------------------------------------------------------------------------
+
+
+def test_main_writes_all_four_pngs(mod, tmp_path):
+    """End-to-end: synthetic inputs -> main() writes all 4 PNGs."""
+    cell_types = ["Astrocyte", "Microglia", "MGE interneuron",
+                  "Vascular", "Splatter"]
+    genes = [f"G{i}" for i in range(6)]
+    families = ["F1_interaction_causal", "F3_cmi_independence",
+                "F6_tier_b_recontrast"]
+
+    audit_dir = tmp_path / "audit"
+    _make_aggregator_csvs(audit_dir / "aggregator", cell_types, genes)
+    _make_family_csv(
+        audit_dir / "visualization" / "family_consensus_heatmap.csv",
+        cell_types, families,
+    )
+    _make_top_n_csv(
+        audit_dir / "visualization" / "top_n_consensus_table.csv",
+        cell_types, genes, n_rows=20,
+    )
+
+    out_dir = tmp_path / "out"
+    rc = mod.main_with_args([
+        "--input-dir", str(audit_dir),
+        "--out-dir", str(out_dir),
+        "--dpi", "600",
+        "--top-n", "20",
+    ])
+    assert rc == 0
+    for fig in (
+        "family_consensus_heatmap.png", "volcano_grid.png",
+        "top_n_consensus_table.png", "rework_dag.png",
+    ):
+        assert (out_dir / fig).is_file(), f"missing {fig}"
+        assert _png_dpi(out_dir / fig) >= 600
+
+
+# ---------------------------------------------------------------------------
+# Test 7: --dpi < 600 raises ValueError (manuscript requirement)
+# ---------------------------------------------------------------------------
+
+
+def test_main_rejects_dpi_below_600(mod, tmp_path):
+    audit_dir = tmp_path / "audit"
+    audit_dir.mkdir()
+    with pytest.raises(ValueError, match="dpi"):
+        mod.main_with_args([
+            "--input-dir", str(audit_dir),
+            "--out-dir", str(tmp_path / "out"),
+            "--dpi", "300",
+        ])
