@@ -720,10 +720,25 @@ def analyze_embeddings(
     covariates: pd.DataFrame | None = None,
     batch_labels: np.ndarray | None = None,
     output_dir: str | Path | None = None,
-    **kwargs,
+    *,
+    run_umap: bool = True,
+    run_clustering: bool = True,
+    run_linear_probes: bool = True,
+    run_similarity: bool = True,
+    run_outlier_detection: bool = True,
+    run_trajectory: bool = True,
+    run_batch_effect: bool = True,
+    n_clusters: int | None = None,
+    umap_n_components: int = 2,
+    random_seed: int = 42,
 ) -> EmbeddingAnalysisResult:
     """
     Convenience function to analyze embeddings.
+
+    All ``run_*`` toggles, ``n_clusters``, ``umap_n_components``, and
+    ``random_seed`` mirror :meth:`EmbeddingAnalyzer.analyze` and are
+    forwarded explicitly (no ``**kwargs`` absorption — typos in keyword
+    names raise :class:`TypeError` instead of being silently ignored).
 
     Args:
         embeddings: Subject embeddings [n_subjects, embed_dim]
@@ -731,7 +746,16 @@ def analyze_embeddings(
         covariates: DataFrame with covariates
         batch_labels: Batch labels for batch effect assessment
         output_dir: If provided, save results to this directory
-        **kwargs: Additional arguments passed to analyze()
+        run_umap: Whether to run UMAP projection
+        run_clustering: Whether to run clustering
+        run_linear_probes: Whether to run linear probes
+        run_similarity: Whether to compute similarity matrix
+        run_outlier_detection: Whether to run outlier detection
+        run_trajectory: Whether to run trajectory analysis
+        run_batch_effect: Whether to run batch effect assessment
+        n_clusters: Number of clusters (auto-detected if None)
+        umap_n_components: UMAP output dimensions (2 or 3)
+        random_seed: Random seed for reproducibility
 
     Returns:
         EmbeddingAnalysisResult with analysis results
@@ -743,7 +767,18 @@ def analyze_embeddings(
         batch_labels=batch_labels,
     )
 
-    result = analyzer.analyze(**kwargs)
+    result = analyzer.analyze(
+        run_umap=run_umap,
+        run_clustering=run_clustering,
+        run_linear_probes=run_linear_probes,
+        run_similarity=run_similarity,
+        run_outlier_detection=run_outlier_detection,
+        run_trajectory=run_trajectory,
+        run_batch_effect=run_batch_effect,
+        n_clusters=n_clusters,
+        umap_n_components=umap_n_components,
+        random_seed=random_seed,
+    )
 
     if output_dir is not None:
         analyzer.save(result, output_dir)
