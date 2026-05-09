@@ -41,24 +41,35 @@ DEVIATION FROM PLAN:
     null test reachable behind an explicit flag.
 
 Per-iteration aggregator CSVs are written under
-``permutation_null/iter_{kk}/`` for traceability but are NOT registered
-in the manifest -- only the final ``permutation_null/summary.json`` is
-registered. Registering 50 x 6 = 300 per-iter CSVs would flood the
-manifest without adding referential value (the summary.json already
-carries the empirical-null distribution).
+``permutation_null/{splitter}_{model_target}/iter_{kk}/`` for traceability
+but are NOT registered in the manifest -- only the final
+``permutation_null/{splitter}_{model_target}/summary.json`` is registered.
+Registering 50 x 6 = 300 per-iter CSVs per (splitter, model_target) pair
+would flood the manifest without adding referential value (the
+summary.json already carries the empirical-null distribution).
+
+The ``{splitter}_{model_target}`` subdirectory is REQUIRED so that
+calibrating multiple Tier-D consensus pairs (the audit can be re-run
+across 6 splitters x 3 model_targets = 18 combos and the top hits change)
+does not have one pair's iter_* directories overwrite another's. Earlier
+versions of this script wrote to ``permutation_null/iter_*/`` without a
+pair-scoping subdirectory and silently overwrote prior runs.
 
 Outputs::
 
     out_dir/permutation_null/
-      iter_{kk:02d}/
-        cct_consensus.csv  rra_consensus.csv  ebm_consensus.csv
-        minp_consensus.csv mcm_consensus.csv  hmp_consensus.csv
-      summary.json
+      {splitter}_{model_target}/
+        iter_{kk:02d}/
+          cct_consensus.csv  rra_consensus.csv  ebm_consensus.csv
+          minp_consensus.csv mcm_consensus.csv  hmp_consensus.csv
+        summary.json
+        provenance.json
 
 Each ``iter_kk`` directory contains the same 6 aggregator CSVs the real
 audit emits (``aggregator/<agg>_consensus.csv``); the directory layout is
 chosen so ``verify_acceptance.gate_d_audit`` can count ``permutation_null/
-iter_*`` subdirectories to confirm N >= 50.
+*/iter_*`` subdirectories across pair subdirs to confirm N >= 50 in at
+least one pair.
 
 CLI::
 
@@ -310,9 +321,11 @@ def _write_provenance(
     manifest_path: Path,
     config: dict,
 ) -> None:
-    """Write ``permutation_null/provenance.json`` mirroring the audit script.
+    """Write ``provenance.json`` mirroring the audit script.
 
-    Citations include Wilson 2019 (HMP) for the upstream aggregator
+    Written under the per-pair subdir ``permutation_null/{splitter}_{model_target}/``
+    so each (splitter, model_target) audit pair carries its own provenance
+    trace. Citations include Wilson 2019 (HMP) for the upstream aggregator
     reference and Phipson & Smyth 2010 (PMID:21044043) for the add-one
     floor used in the empirical p-value.
     """
@@ -348,10 +361,13 @@ def _register_perm_summary_in_manifest(
     git_sha: str,
     produced_at: str,
 ) -> int:
-    """Register only ``permutation_null/summary.json`` + ``provenance.json``.
+    """Register the pair-scoped ``summary.json`` + ``provenance.json``.
 
-    Per-iter aggregator CSVs are intentionally NOT registered (300 records
-    per N=50 run would flood the manifest without referential value).
+    Both files live under ``permutation_null/{splitter}_{model_target}/``,
+    so re-running additional pairs registers separate manifest records (no
+    path collisions). Per-iter aggregator CSVs are intentionally NOT
+    registered (300 records per N=50 run would flood the manifest without
+    referential value).
     """
     config_hash = config_hash_of(config)
     records: list[ManifestRecord] = []
@@ -417,7 +433,10 @@ def main_with_args(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--out-dir", type=Path, default=_DEFAULT_OUT_DIR,
-        help="Output directory root (writes under <out-dir>/permutation_null/).",
+        help=(
+            "Output directory root (writes under "
+            "<out-dir>/permutation_null/{splitter}_{model_target}/)."
+        ),
     )
     parser.add_argument(
         "--n-perm", type=int, default=50,
@@ -454,7 +473,14 @@ def main_with_args(argv: list[str] | None = None) -> int:
         )
 
     out_dir = args.out_dir
-    perm_dir = out_dir / "permutation_null"
+    # Per-pair scoping: each (splitter, model_target) writes to its own
+    # subdir so concurrent or sequential runs across the 18 Tier-D combos
+    # (6 splitters x 3 model_targets) cannot overwrite one another. See
+    # the module docstring for the migration note.
+    perm_dir = (
+        out_dir / "permutation_null"
+        / f"{args.splitter}_{args.model_target}"
+    )
     perm_dir.mkdir(parents=True, exist_ok=True)
 
     print(

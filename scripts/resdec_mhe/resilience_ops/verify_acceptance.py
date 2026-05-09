@@ -107,12 +107,22 @@ def gate_d_audit() -> tuple[bool, str]:
     for fig in ("family_consensus_heatmap.png", "top_n_consensus_table.png"):
         if not (viz_dir / fig).is_file():
             return False, f"viz missing: {fig}"
-    perm_dir = audit_dir / "permutation_null"
-    if not perm_dir.is_dir():
+    perm_root = audit_dir / "permutation_null"
+    if not perm_root.is_dir():
         return False, f"permutation_null missing under {audit_dir}"
-    n_iters = sum(1 for p in perm_dir.iterdir() if p.is_dir())
-    if n_iters < 50:
-        return False, f"perm null iters: {n_iters} < 50"
+    # Each (splitter, model_target) pair has its own subdir; gate requires
+    # at least one pair with N>=50 iters. Pair subdirs were introduced when
+    # cross_method_perm_null.py started writing per-pair to avoid one pair
+    # overwriting another (see that script's module docstring).
+    pair_dirs = [p for p in perm_root.iterdir() if p.is_dir()]
+    if not pair_dirs:
+        return False, "no (splitter, model_target) subdirs under permutation_null/"
+    max_iters = max(
+        sum(1 for q in pair.iterdir() if q.is_dir() and q.name.startswith("iter_"))
+        for pair in pair_dirs
+    )
+    if max_iters < 50:
+        return False, f"max perm null iters across pairs: {max_iters} < 50"
     return True, "all 6 aggregators + Spearman + RRHO + 2 viz + perm null present"
 
 

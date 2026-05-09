@@ -247,7 +247,7 @@ def test_full_pipeline_flag_raises(mod, tmp_path):
 
 
 def test_iteration_outputs_written(mod, tmp_path):
-    """N=3 shuffle iterations -> ``iter_00..iter_02`` each containing 6 CSVs."""
+    """N=3 iters -> ``permutation_null/{splitter}_{model_target}/iter_00..02``."""
     cell_types = ["CT_A", "CT_B"]
     genes = [f"G{i}" for i in range(4)]
     manifest_path, _ = _make_manifest(
@@ -265,8 +265,12 @@ def test_iteration_outputs_written(mod, tmp_path):
         "--seed", "0",
     ])
     assert rc == 0
-    perm_dir = out_dir / "permutation_null"
-    iter_dirs = sorted(d for d in perm_dir.iterdir() if d.is_dir())
+    pair_dir = out_dir / "permutation_null" / "BOCANCEA_canonical"
+    assert pair_dir.is_dir(), f"pair subdir missing: {pair_dir}"
+    iter_dirs = sorted(
+        d for d in pair_dir.iterdir()
+        if d.is_dir() and d.name.startswith("iter_")
+    )
     assert [d.name for d in iter_dirs] == ["iter_00", "iter_01", "iter_02"]
     expected_aggs = {
         "cct_consensus", "rra_consensus", "ebm_consensus",
@@ -275,6 +279,74 @@ def test_iteration_outputs_written(mod, tmp_path):
     for d in iter_dirs:
         found = {p.stem for p in d.glob("*.csv")}
         assert expected_aggs <= found, f"{d.name} missing: {expected_aggs - found}"
+
+
+def test_pair_subdirs_isolate_runs(mod, tmp_path):
+    """Two consecutive runs with different (splitter, model_target) coexist.
+
+    Regression test for the bug where ``permutation_null/iter_*`` was
+    written without pair scoping and the second run silently overwrote the
+    first. Each pair must land in its own ``permutation_null/{splitter}_{
+    model_target}/iter_*`` subdir.
+    """
+    cell_types = ["CT_A", "CT_B"]
+    genes = [f"G{i}" for i in range(3)]
+    # Run 1: BOCANCEA / canonical with its own manifest tree.
+    mp1, _ = _make_manifest(
+        tmp_path / "m1", splitter="BOCANCEA", model_target="canonical",
+        n_tier_a_methods=2, n_tier_b_methods=2,
+        cell_types=cell_types, genes=genes,
+    )
+    out_dir = tmp_path / "perm_null_out"
+    rc = mod.main_with_args([
+        "--splitter", "BOCANCEA",
+        "--model-target", "canonical",
+        "--manifest-path", str(mp1),
+        "--out-dir", str(out_dir),
+        "--n-perm", "2",
+        "--n-jobs", "1",
+        "--seed", "0",
+    ])
+    assert rc == 0
+
+    # Run 2: BOCANCEA / gpath_only with its own manifest tree.
+    mp2, _ = _make_manifest(
+        tmp_path / "m2", splitter="BOCANCEA", model_target="gpath_only",
+        n_tier_a_methods=2, n_tier_b_methods=2,
+        cell_types=cell_types, genes=genes,
+    )
+    rc = mod.main_with_args([
+        "--splitter", "BOCANCEA",
+        "--model-target", "gpath_only",
+        "--manifest-path", str(mp2),
+        "--out-dir", str(out_dir),
+        "--n-perm", "2",
+        "--n-jobs", "1",
+        "--seed", "0",
+    ])
+    assert rc == 0
+
+    perm_root = out_dir / "permutation_null"
+    pair_a = perm_root / "BOCANCEA_canonical"
+    pair_b = perm_root / "BOCANCEA_gpath_only"
+    assert pair_a.is_dir(), f"first run missing: {pair_a}"
+    assert pair_b.is_dir(), f"second run missing: {pair_b}"
+    # Both pairs retain their own iter dirs and summary.json.
+    for pair in (pair_a, pair_b):
+        iter_dirs = sorted(
+            d for d in pair.iterdir()
+            if d.is_dir() and d.name.startswith("iter_")
+        )
+        assert [d.name for d in iter_dirs] == ["iter_00", "iter_01"], (
+            f"{pair.name} iter dirs wrong: {[d.name for d in iter_dirs]}"
+        )
+        assert (pair / "summary.json").is_file()
+        assert (pair / "provenance.json").is_file()
+    # Each pair's summary.json carries its own (splitter, model_target).
+    sum_a = json.loads((pair_a / "summary.json").read_text())
+    sum_b = json.loads((pair_b / "summary.json").read_text())
+    assert sum_a["model_target"] == "canonical"
+    assert sum_b["model_target"] == "gpath_only"
 
 
 # ---------------------------------------------------------------------------
@@ -300,7 +372,9 @@ def test_summary_json_keys(mod, tmp_path):
         "--n-jobs", "1",
     ])
     assert rc == 0
-    summary_path = out_dir / "permutation_null" / "summary.json"
+    summary_path = (
+        out_dir / "permutation_null" / "BOCANCEA_canonical" / "summary.json"
+    )
     assert summary_path.is_file()
     summary = json.loads(summary_path.read_text())
     assert summary["n_perm"] == 3
@@ -345,6 +419,12 @@ def test_seed_determinism(mod, tmp_path):
             "--seed", "123",
         ])
         assert rc == 0
-    df_a = pd.read_csv(out_a / "permutation_null" / "iter_00" / "cct_consensus.csv")
-    df_b = pd.read_csv(out_b / "permutation_null" / "iter_00" / "cct_consensus.csv")
+    df_a = pd.read_csv(
+        out_a / "permutation_null" / "BOCANCEA_canonical"
+        / "iter_00" / "cct_consensus.csv"
+    )
+    df_b = pd.read_csv(
+        out_b / "permutation_null" / "BOCANCEA_canonical"
+        / "iter_00" / "cct_consensus.csv"
+    )
     pd.testing.assert_frame_equal(df_a, df_b)
