@@ -105,8 +105,15 @@ _TIER_B_FAMILY = "F6_tier_b_recontrast"
 
 # Number of distinct Tier-A methods expected when the cohort_inference suite
 # is fully populated. Used to flag partial-Tier-A audit runs (warning, not
-# error). Mirrors ``EXPECTED_TIER_A_METHODS`` in ``verify_acceptance.py``.
+# error). The design specifies 8 methods; per_gene_cmi is documented as
+# SKIPPED in design.md §5 (DEVIATION 2026-05-08, infeasible compute) so the
+# effective expected count for warning-suppression is 7. The prescribed count
+# stays at 8 to record the design contract; ``_DOCUMENTED_SKIP_METHODS`` lists
+# the methods that may be missing without triggering the warning. Mirrors
+# ``EXPECTED_TIER_A_METHODS`` and ``SKIPPED_TIER_A_METHODS`` in
+# ``verify_acceptance.py``.
 _FULL_TIER_A_COUNT = 8
+_DOCUMENTED_SKIP_METHODS = frozenset({"per_gene_cmi"})
 
 # Re-export for in-script readability; the canonical source is
 # :data:`src.analysis.cohort_inference.consensus_dispatch.AGGREGATOR_NAMES`.
@@ -879,21 +886,29 @@ def _write_provenance_and_summary(
 
     # Audit-completeness warning: when the union of Tier-A methods seen
     # across all pairs is < the full count, surface a flag so a partial-
-    # Tier-A run is not silently rolled up.
+    # Tier-A run is not silently rolled up. Methods listed in
+    # ``_DOCUMENTED_SKIP_METHODS`` (e.g., per_gene_cmi -- infeasible compute,
+    # see design.md §5) are treated as expected-absent and do not trigger
+    # the warning when they are the only missing entries.
     tier_a_seen: set[str] = set()
     for s in pair_summaries:
         tier_a_seen.update(s.get("tier_a_methods", []))
+    all_missing = set(_METHOD_FAMILIES.keys()) - tier_a_seen
+    unexpected_missing = all_missing - _DOCUMENTED_SKIP_METHODS
+    documented_missing = all_missing & _DOCUMENTED_SKIP_METHODS
     audit_completeness: dict[str, list[str] | str] = {
         "tier_a_methods_seen": sorted(tier_a_seen),
-        "tier_a_methods_missing": sorted(
-            set(_METHOD_FAMILIES.keys()) - tier_a_seen
-        ),
+        "tier_a_methods_missing": sorted(all_missing),
+        "tier_a_methods_missing_documented_skip": sorted(documented_missing),
+        "tier_a_methods_missing_unexpected": sorted(unexpected_missing),
     }
-    if len(tier_a_seen) < _FULL_TIER_A_COUNT:
+    effective_full = _FULL_TIER_A_COUNT - len(_DOCUMENTED_SKIP_METHODS)
+    if unexpected_missing:
         warning = (
-            f"WARNING: only {len(tier_a_seen)}/{_FULL_TIER_A_COUNT} "
+            f"WARNING: only {len(tier_a_seen)}/{effective_full} "
             f"Tier-A methods present in audit "
-            f"(missing: {audit_completeness['tier_a_methods_missing']})"
+            f"(unexpected missing: {sorted(unexpected_missing)}; "
+            f"documented skip: {sorted(documented_missing)})"
         )
         audit_completeness["warning"] = warning
         print(warning, file=sys.stderr, flush=True)

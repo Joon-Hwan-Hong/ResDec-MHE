@@ -27,11 +27,18 @@ EXPECTED_SPLITTERS = {
 EXPECTED_TIER_C_READOUTS = {
     "gene_attention_gate", "isab_attention", "granular_cross_attention",
 }
+# Tier-A method set (8 prescribed). per_gene_cmi is documented as SKIPPED
+# in design.md §5 (DEVIATION 2026-05-08): default n_perm=100 x n_bootstrap=10
+# extrapolates to 169 days wall on the 32-core workstation. Methodology-
+# substitution alternatives (reduce n_perm, reduce grid) were rejected
+# in favor of a documented skip. F3 family covered by gcm_independence.
 EXPECTED_TIER_A_METHODS = {
     "interaction_term_de", "formal_mediation", "quantile_regression",
     "gcm_independence", "mmd_permutation", "causal_forest",
-    "bayesian_hierarchical", "per_gene_cmi",
+    "bayesian_hierarchical",
+    # "per_gene_cmi" -- SKIPPED, see design.md §5
 }
+SKIPPED_TIER_A_METHODS = {"per_gene_cmi"}
 EXPECTED_TIER_D_AGGREGATORS = {
     "cct_consensus", "rra_consensus", "ebm_consensus",
     "minp_consensus", "mcm_consensus", "hmp_consensus",
@@ -86,7 +93,11 @@ def gate_a_methods() -> tuple[bool, str]:
         rhat = prov.get("rhat_max_hyperparams")
         if rhat is not None and rhat >= 1.05:
             return False, f"Bayesian R-hat = {rhat} >= 1.05"
-    return True, f"all 8 methods + stability present; Bayesian R-hat OK"
+    skip_note = (
+        f" (skipped: {sorted(SKIPPED_TIER_A_METHODS)})" if SKIPPED_TIER_A_METHODS else ""
+    )
+    n_expected = len(EXPECTED_TIER_A_METHODS)
+    return True, f"all {n_expected} methods + stability present; Bayesian R-hat OK{skip_note}"
 
 
 def gate_d_audit() -> tuple[bool, str]:
