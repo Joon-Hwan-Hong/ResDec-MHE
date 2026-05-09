@@ -536,12 +536,20 @@ def main(args: argparse.Namespace) -> int:
     )
 
     if manifest_path is not None:
+        # Pass ``config_dict_for_hash`` (the basis-hash subset) — NOT the
+        # data-shape-extended ``config_dict`` — so the manifest's
+        # ``config_hash`` matches what the next run's ``is_stale`` check
+        # recomputes from the same basis CLI args. The extended dict's
+        # extra keys (``n_subjects``, ``n_cell_types``, ``n_heads``,
+        # ``reduction``, ``within_axis_std``) are runtime-determined and
+        # continue to flow into ``provenance.json`` only, where they're
+        # informational rather than hash-basis.
         append_extraction_manifest_record(
             manifest_path,
             tier="model_attention_readouts",
             method=METHOD,
             out_npz=out_npz,
-            config=config_dict,
+            config=config_dict_for_hash,
             git_sha=git_sha(_WORKTREE_ROOT),
             produced_at=produced_at,
             runtime_sec=runtime_sec,
