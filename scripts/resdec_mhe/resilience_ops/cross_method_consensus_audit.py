@@ -75,6 +75,9 @@ from src.analysis.manifest import (  # noqa: E402
     extend_records,
     query,
 )
+from scripts.resdec_mhe.resilience_ops.dedup_manifest import (  # noqa: E402
+    dedup_records,
+)
 
 _DEFAULT_OUT_DIR = (
     _ROOT / "outputs/canonical/cogn_residual/resilience_operationalization"
@@ -999,9 +1002,9 @@ def _check_or_clear_existing_outputs(out_dir: Path, *, force: bool) -> None:
         return
     if not force:
         raise FileExistsError(
-            f"aggregator outputs already exist under {agg_dir}: "
-            f"{[p.name for p in existing_csvs]}. "
-            "Re-run with --force to overwrite, or remove the directory first."
+            f"Existing aggregator CSV(s) found at {agg_dir}; "
+            "pass --force to overwrite, or remove existing files manually. "
+            f"Stale files: {[str(p) for p in existing_csvs]}"
         )
     # Force: nuke per-aggregator CSV + Parquet so concat-then-write is fresh.
     for agg in _AGGREGATORS:
@@ -1101,6 +1104,19 @@ def _register_audit_outputs_in_manifest(
 
     if records:
         extend_records(manifest_path, records)
+        # Dedup keeps newest produced_at per path (per the dedup_manifest
+        # contract). This is needed because the audit's --force flag may
+        # write fresh outputs for paths that already have records from
+        # prior runs; without dedup, ``query()`` returns BOTH the stale
+        # and fresh records.
+        if manifest_path.is_file():
+            existing = json.loads(manifest_path.read_text()).get(
+                "records", []
+            )
+            deduped = dedup_records(existing)
+            manifest_path.write_text(
+                json.dumps({"records": deduped}, indent=2, default=str),
+            )
     return len(records)
 
 
@@ -1141,7 +1157,13 @@ def main_with_args(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--force", action="store_true",
-        help="Overwrite existing aggregator CSVs (idempotent re-run).",
+        help=(
+            "Overwrite existing aggregator CSVs (idempotent re-run). "
+            "REQUIRED on re-runs after upstream Tier-A or Tier-B inputs "
+            "change; otherwise existing CSVs trigger FileExistsError. The "
+            "post-Tier-A pipeline must therefore pass --force when "
+            "auto-launched after every Tier-A method completes."
+        ),
     )
     args = parser.parse_args(argv)
 
@@ -1189,7 +1211,16 @@ def main_with_args(argv: list[str] | None = None) -> int:
                     f"elapsed={summary['elapsed_sec']}s",
                     flush=True,
                 )
-            except Exception as exc:  # noqa: BLE001
+            except (
+                KeyError, ValueError, FileNotFoundError, RuntimeError,
+            ) as exc:
+                # Narrowed from generic ``Exception`` so KeyboardInterrupt
+                # and other non-Exception BaseExceptions still propagate.
+                # KeyError: missing manifest key / missing CSV column.
+                # ValueError: shape / schema validation in the loader.
+                # FileNotFoundError: missing per-method CSV referenced by
+                # the manifest. RuntimeError: aggregator dispatch internal
+                # failures (cov-matrix / chi^2 degenerate cases).
                 print(
                     f"  FAIL: {type(exc).__name__}: {exc}",
                     flush=True,

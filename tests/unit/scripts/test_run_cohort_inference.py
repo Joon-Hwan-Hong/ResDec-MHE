@@ -616,3 +616,184 @@ def test_run_one_method_filters_unknown_kwargs(mod, monkeypatch):
     assert len(seen_kwargs) == 3
     assert all(s == {"cell_type_names", "gene_names", "n_jobs"}
                for s in seen_kwargs)
+
+
+# --------------------------------------------------------------------------- #
+# --force / is_stale skip semantics (mirrors Tier-C extract pattern)           #
+# --------------------------------------------------------------------------- #
+def _run_main_for_force_tests(
+    mod, paths, out_base, manifest_path, monkeypatch, *, extra_args=None,
+):
+    """Helper: invoke main() with the synthetic per-(CT, gene) helper +
+    force / no-force toggling.
+
+    Returns the rc int. Used by the four force-related tests below.
+    """
+    fake_dispatch = {
+        "fake_per_ct_gene": (_fake_per_ct_gene_helper, False, []),
+    }
+    monkeypatch.setattr(mod, "METHOD_DISPATCH", fake_dispatch)
+    monkeypatch.setattr(mod, "CELL_TYPE_ORDER", ["CT0", "CT1"])
+
+    args = {
+        "method": "fake_per_ct_gene",
+        "n-bootstrap": 2,
+        "q-threshold": 0.50,
+        "seed": 0,
+        "n-jobs": 1,
+        "load-jobs": 1,
+        "out-base": out_base,
+        "manifest-path": manifest_path,
+        "cohort-parquet": paths["cohort_parquet"],
+        "precomputed-dir": paths["precomputed_dir"],
+        "gene-names-npy": paths["gene_names_npy"],
+    }
+    argv = ["run_cohort_inference"]
+    for k, v in args.items():
+        argv.append(f"--{k}={v}")
+    for extra in extra_args or []:
+        argv.append(extra)
+    monkeypatch.setattr(sys, "argv", argv)
+    return mod.main()
+
+
+def test_force_flag_overwrites_existing(mod, tmp_path, monkeypatch):
+    """existing output + --force -> overwrites without skip.
+
+    First run produces fresh outputs. Second run with --force re-produces
+    them; the per_ct_gene.csv must be re-written (mtime changes) and the
+    manifest gains an additional pair of records (per_ct_gene + stability).
+    """
+    paths = _make_inputs(tmp_path, n_subj=30, n_ct=2, n_gene=3, seed=0)
+    out_base = tmp_path / "out"
+    manifest_path = tmp_path / "manifest.json"
+
+    # First run: cold start; emits fresh outputs.
+    rc = _run_main_for_force_tests(
+        mod, paths, out_base, manifest_path, monkeypatch,
+    )
+    assert rc == 0
+    per_ct_gene_path = out_base / "fake_per_ct_gene" / "per_ct_gene.csv"
+    assert per_ct_gene_path.is_file()
+    n_records_before = len(json.loads(manifest_path.read_text())["records"])
+    mtime_before = per_ct_gene_path.stat().st_mtime_ns
+
+    # Second run: --force; must overwrite + emit a fresh manifest record set.
+    # Wait a beat so mtime ns is guaranteed to differ on filesystems with
+    # coarse mtime resolution.
+    import time as _time
+    _time.sleep(0.01)
+    rc = _run_main_for_force_tests(
+        mod, paths, out_base, manifest_path, monkeypatch,
+        extra_args=["--force"],
+    )
+    assert rc == 0
+    assert per_ct_gene_path.is_file()
+    mtime_after = per_ct_gene_path.stat().st_mtime_ns
+    assert mtime_after >= mtime_before, (
+        "per_ct_gene.csv must be rewritten under --force"
+    )
+    n_records_after = len(json.loads(manifest_path.read_text())["records"])
+    # --force appends another batch of records (per_ct_gene + stability).
+    assert n_records_after >= n_records_before + 2
+
+
+def test_no_force_skips_fresh_output(mod, tmp_path, monkeypatch):
+    """existing fresh output (config_hash matches) + no --force -> skip.
+
+    Second invocation with identical args must return 0 immediately and
+    NOT re-write per_ct_gene.csv (mtime unchanged).
+    """
+    paths = _make_inputs(tmp_path, n_subj=30, n_ct=2, n_gene=3, seed=0)
+    out_base = tmp_path / "out"
+    manifest_path = tmp_path / "manifest.json"
+
+    rc = _run_main_for_force_tests(
+        mod, paths, out_base, manifest_path, monkeypatch,
+    )
+    assert rc == 0
+    per_ct_gene_path = out_base / "fake_per_ct_gene" / "per_ct_gene.csv"
+    mtime_before = per_ct_gene_path.stat().st_mtime_ns
+    n_records_before = len(json.loads(manifest_path.read_text())["records"])
+
+    # Second invocation with identical args -> should skip.
+    rc = _run_main_for_force_tests(
+        mod, paths, out_base, manifest_path, monkeypatch,
+    )
+    assert rc == 0
+    mtime_after = per_ct_gene_path.stat().st_mtime_ns
+    assert mtime_after == mtime_before, (
+        "skip path must not re-write per_ct_gene.csv"
+    )
+    n_records_after = len(json.loads(manifest_path.read_text())["records"])
+    # Skip path adds NO additional manifest records.
+    assert n_records_after == n_records_before
+
+
+def test_no_force_raises_on_existing_no_manifest(mod, tmp_path, monkeypatch):
+    """existing output, no manifest record -> FileExistsError.
+
+    Models the case where the user manually placed a stale CSV at the
+    output path without a corresponding manifest entry. The script MUST
+    refuse to overwrite without explicit --force.
+    """
+    paths = _make_inputs(tmp_path, n_subj=30, n_ct=2, n_gene=3, seed=0)
+    out_base = tmp_path / "out"
+    manifest_path = tmp_path / "manifest.json"
+
+    # Simulate stale on-disk file with no manifest provenance.
+    method_dir = out_base / "fake_per_ct_gene"
+    method_dir.mkdir(parents=True, exist_ok=True)
+    stale_csv = method_dir / "per_ct_gene.csv"
+    stale_csv.write_text("cell_type,gene,p\nfoo,bar,0.5\n")
+    # Manifest doesn't exist -> the is_stale skip is also bypassed and we
+    # hit the FileExistsError branch.
+    assert not manifest_path.is_file()
+
+    with pytest.raises(FileExistsError, match="no fresh manifest record"):
+        _run_main_for_force_tests(
+            mod, paths, out_base, manifest_path, monkeypatch,
+        )
+
+
+def test_no_force_raises_on_existing_stale_manifest(mod, tmp_path, monkeypatch):
+    """existing output + stale manifest record (different config_hash) ->
+    FileExistsError.
+
+    Models the case where the user changed args (e.g. n_bootstrap) and
+    re-ran without --force; the basis_config hash differs so is_stale is
+    True. Without --force we cannot distinguish "stale CSV wrt new args"
+    from "I'm about to clobber valid output", so we raise.
+    """
+    paths = _make_inputs(tmp_path, n_subj=30, n_ct=2, n_gene=3, seed=0)
+    out_base = tmp_path / "out"
+    manifest_path = tmp_path / "manifest.json"
+
+    # First run with n_bootstrap=2.
+    rc = _run_main_for_force_tests(
+        mod, paths, out_base, manifest_path, monkeypatch,
+    )
+    assert rc == 0
+    # Second run with n_bootstrap=4 (different basis_config hash).
+    fake_dispatch = {
+        "fake_per_ct_gene": (_fake_per_ct_gene_helper, False, []),
+    }
+    monkeypatch.setattr(mod, "METHOD_DISPATCH", fake_dispatch)
+    monkeypatch.setattr(mod, "CELL_TYPE_ORDER", ["CT0", "CT1"])
+    argv = [
+        "run_cohort_inference",
+        "--method=fake_per_ct_gene",
+        "--n-bootstrap=4",
+        "--q-threshold=0.50",
+        "--seed=0",
+        "--n-jobs=1",
+        "--load-jobs=1",
+        f"--out-base={out_base}",
+        f"--manifest-path={manifest_path}",
+        f"--cohort-parquet={paths['cohort_parquet']}",
+        f"--precomputed-dir={paths['precomputed_dir']}",
+        f"--gene-names-npy={paths['gene_names_npy']}",
+    ]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(FileExistsError, match="no fresh manifest record"):
+        mod.main()

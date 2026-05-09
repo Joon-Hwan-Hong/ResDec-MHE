@@ -47,6 +47,7 @@ The ``--input-dir`` must contain ``visualization/family_consensus_heatmap.csv``
 from __future__ import annotations
 
 import argparse
+import json
 import subprocess
 import sys
 import traceback
@@ -75,6 +76,9 @@ from src.analysis.manifest import (  # noqa: E402
     extend_records,
 )
 from src.visualization.config import CELL_TYPE_COLORS  # noqa: E402
+from scripts.resdec_mhe.resilience_ops.dedup_manifest import (  # noqa: E402
+    dedup_records,
+)
 
 _DEFAULT_INPUT_DIR = (
     _ROOT / "outputs/canonical/cogn_residual/resilience_operationalization"
@@ -144,6 +148,19 @@ def _register_figures_in_manifest(
         )
     if records:
         extend_records(manifest_path, records)
+        # Dedup keeps newest produced_at per path (per the dedup_manifest
+        # contract). Re-runs of the figs script overwrite the same PNG
+        # paths, so the previous append-only behaviour accumulated
+        # duplicate manifest entries that confused downstream
+        # ``query(path=...)`` callers.
+        if manifest_path.is_file():
+            existing = json.loads(manifest_path.read_text()).get(
+                "records", []
+            )
+            deduped = dedup_records(existing)
+            manifest_path.write_text(
+                json.dumps({"records": deduped}, indent=2, default=str),
+            )
     return len(records)
 
 
@@ -615,8 +632,8 @@ def main_with_args(argv: list[str] | None = None) -> int:
                 dpi=args.dpi,
             )
             print(f"wrote {family_path}", flush=True)
-        except Exception:
-            print(f"FAILED family_consensus_heatmap render:",
+        except Exception as exc:  # noqa: BLE001
+            print(f"  FAIL: {type(exc).__name__}: {exc}",
                   file=sys.stderr, flush=True)
             traceback.print_exc(file=sys.stderr)
     else:
@@ -635,8 +652,8 @@ def main_with_args(argv: list[str] | None = None) -> int:
                 dpi=args.dpi,
             )
             print(f"wrote {volcano_path}", flush=True)
-        except Exception:
-            print(f"FAILED volcano_grid render:",
+        except Exception as exc:  # noqa: BLE001
+            print(f"  FAIL: {type(exc).__name__}: {exc}",
                   file=sys.stderr, flush=True)
             traceback.print_exc(file=sys.stderr)
         if top_n_csv.is_file():
@@ -652,8 +669,8 @@ def main_with_args(argv: list[str] | None = None) -> int:
                     top_n=args.top_n,
                 )
                 print(f"wrote {top_n_path}", flush=True)
-            except Exception:
-                print(f"FAILED top_n_consensus_table render:",
+            except Exception as exc:  # noqa: BLE001
+                print(f"  FAIL: {type(exc).__name__}: {exc}",
                       file=sys.stderr, flush=True)
                 traceback.print_exc(file=sys.stderr)
         else:
@@ -672,8 +689,8 @@ def main_with_args(argv: list[str] | None = None) -> int:
             dpi=args.dpi,
         )
         print(f"wrote {dag_path}", flush=True)
-    except Exception:
-        print(f"FAILED rework_dag render:",
+    except Exception as exc:  # noqa: BLE001
+        print(f"  FAIL: {type(exc).__name__}: {exc}",
               file=sys.stderr, flush=True)
         traceback.print_exc(file=sys.stderr)
 

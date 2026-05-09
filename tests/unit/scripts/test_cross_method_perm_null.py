@@ -428,3 +428,48 @@ def test_seed_determinism(mod, tmp_path):
         / "iter_00" / "cct_consensus.csv"
     )
     pd.testing.assert_frame_equal(df_a, df_b)
+
+
+def test_manifest_register_dedups_on_rerun(mod, tmp_path):
+    """Two consecutive perm-null runs MUST result in at most one manifest
+    record per output path (latest produced_at wins). Without dedup, the
+    second run's append-only ``extend_records`` accumulates duplicate
+    summary.json + provenance.json entries."""
+    cell_types = ["CT_A", "CT_B"]
+    genes = [f"G{i}" for i in range(4)]
+    manifest_path, _ = _make_manifest(
+        tmp_path, n_tier_a_methods=2, n_tier_b_methods=2,
+        cell_types=cell_types, genes=genes,
+    )
+    out_dir = tmp_path / "perm_null_out"
+    common_args = [
+        "--splitter", "BOCANCEA",
+        "--model-target", "canonical",
+        "--manifest-path", str(manifest_path),
+        "--out-dir", str(out_dir),
+        "--n-perm", "2",
+        "--n-jobs", "1",
+        "--seed", "0",
+    ]
+    rc1 = mod.main_with_args(common_args)
+    assert rc1 == 0
+    records1 = json.loads(manifest_path.read_text())["records"]
+    perm_paths_1 = [
+        r["path"] for r in records1
+        if r.get("tier") == "cross_method_perm_null"
+    ]
+    assert len(perm_paths_1) == len(set(perm_paths_1)), (
+        "first run already produced duplicate perm-null records"
+    )
+
+    rc2 = mod.main_with_args(common_args)
+    assert rc2 == 0
+    records2 = json.loads(manifest_path.read_text())["records"]
+    perm_paths_2 = [
+        r["path"] for r in records2
+        if r.get("tier") == "cross_method_perm_null"
+    ]
+    assert len(perm_paths_2) == len(set(perm_paths_2)), (
+        "second run accumulated duplicate perm-null records "
+        f"(paths seen: {[(p, perm_paths_2.count(p)) for p in set(perm_paths_2)]})"
+    )

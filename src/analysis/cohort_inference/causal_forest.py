@@ -236,6 +236,18 @@ def fit_causal_forest(
         ``joblib`` parallel workers across CTs (threading backend). The inner
         CausalForestDML is forced to ``n_jobs=1`` to avoid nested-pool
         oversubscription; outer parallelism happens at the CT granularity.
+
+        DOCUMENTED LIMITATION: econml's :class:`CausalForestDML` uses ALL
+        available cores via the sklearn joblib backend internally (the
+        random-forest residualization stages and the HonestForest
+        ``feature_importances_`` aggregation both call sklearn's
+        ``Parallel`` without honoring the ``n_jobs=1`` we pass at the
+        CausalForestDML constructor level). Set ``OMP_NUM_THREADS`` /
+        ``MKL_NUM_THREADS`` / ``threadpoolctl.threadpool_limits`` /
+        ``sklearn.utils.parallel_backend`` at the call site if process
+        isolation or per-job CPU pinning is required. The driver's
+        ``n_jobs`` arg therefore controls only the OUTER per-CT pool size,
+        not the actual CPU footprint.
     top_k_genes
         Number of top effect-modifier genes (by feature importance) reported
         per CT. Default 5.

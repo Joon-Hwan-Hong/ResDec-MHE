@@ -702,3 +702,62 @@ def test_pairwise_csvs_per_iteration(mod, tmp_path):
         rrho_csv = pairs_dir / f"rrho_{splitter}_{model_target}.csv"
         assert spearman_csv.is_file(), f"missing {spearman_csv}"
         assert rrho_csv.is_file(), f"missing {rrho_csv}"
+
+
+def test_manifest_register_dedups_on_rerun(mod, tmp_path):
+    """Re-running the audit with --force MUST result in at most one
+    manifest record per output path (latest produced_at wins). Without
+    dedup, ``query(path=...)`` returns BOTH the stale and fresh records,
+    confusing downstream callers.
+
+    Regression test for the audit's append-only manifest registration:
+    the post-Tier-A pipeline runs the audit multiple times (once per
+    Tier-A method that completes), and each --force run must NOT
+    accumulate duplicates.
+    """
+    cell_types = [f"CT_{c}" for c in "ABC"]
+    genes = [f"G{i}" for i in range(8)]
+    manifest_path, _ = _make_manifest(
+        tmp_path, n_tier_a_methods=2, n_tier_b_methods=2,
+        cell_types=cell_types, genes=genes,
+    )
+    out_dir = tmp_path / "audit_out"
+    # Two consecutive runs with --force; each should produce ONE record per
+    # registered output path, not two.
+    rc1 = mod.main_with_args([
+        "--splitter", "BOCANCEA",
+        "--model-target", "canonical",
+        "--manifest-path", str(manifest_path),
+        "--out-dir", str(out_dir),
+    ])
+    assert rc1 == 0
+    n_after_run1 = len(json.loads(manifest_path.read_text())["records"])
+
+    rc2 = mod.main_with_args([
+        "--splitter", "BOCANCEA",
+        "--model-target", "canonical",
+        "--manifest-path", str(manifest_path),
+        "--out-dir", str(out_dir),
+        "--force",
+    ])
+    assert rc2 == 0
+    records = json.loads(manifest_path.read_text())["records"]
+    audit_records = [
+        r for r in records
+        if r.get("tier") in (
+            "cross_method_consensus_audit",
+            "cross_method_figures",
+        )
+    ]
+    paths_seen = [r["path"] for r in audit_records]
+    # Each unique path must appear exactly ONCE post-dedup.
+    assert len(paths_seen) == len(set(paths_seen)), (
+        f"manifest contains duplicate audit records: "
+        f"{[(p, paths_seen.count(p)) for p in set(paths_seen) if paths_seen.count(p) > 1]}"
+    )
+    # Sanity: total count after run-2 should be no more than count after
+    # run-1 + (audit-only delta should be 0 because dedup keeps newest
+    # produced_at). Tier-A / Tier-B records from _make_manifest stay.
+    assert len(records) <= n_after_run1, (
+        "dedup must keep newest produced_at per path, not append duplicates"
+    )

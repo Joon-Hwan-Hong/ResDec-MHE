@@ -368,3 +368,59 @@ def test_load_aggregator_p_matrix_handles_multiple_splitters(mod, tmp_path):
         "splitter", "model_target", "cell_type", "gene",
     ]
     assert len(key_df) == n_combos * n_cells
+
+
+def test_manifest_register_dedups_on_rerun(mod, tmp_path):
+    """Two consecutive figs runs MUST result in at most one manifest record
+    per PNG path (latest produced_at wins). Without dedup, the
+    append-only ``extend_records`` accumulates duplicate PNG entries."""
+    import json as _json
+
+    cell_types = ["Astrocyte", "Microglia", "MGE interneuron",
+                  "Vascular", "Splatter"]
+    genes = [f"G{i}" for i in range(6)]
+    families = ["F1_interaction_causal", "F3_cmi_independence",
+                "F6_tier_b_recontrast"]
+
+    audit_dir = tmp_path / "audit"
+    _make_aggregator_csvs(audit_dir / "aggregator", cell_types, genes)
+    _make_family_csv(
+        audit_dir / "visualization" / "family_consensus_heatmap.csv",
+        cell_types, families,
+    )
+    _make_top_n_csv(
+        audit_dir / "visualization" / "top_n_consensus_table.csv",
+        cell_types, genes, n_rows=20,
+    )
+    out_dir = tmp_path / "out"
+    manifest_path = tmp_path / "manifest.json"
+    # Seed a non-empty manifest so the figs registration's
+    # `manifest_path.is_file()` branch is exercised.
+    manifest_path.write_text(_json.dumps({"records": []}))
+    common = [
+        "--input-dir", str(audit_dir),
+        "--out-dir", str(out_dir),
+        "--dpi", "600",
+        "--top-n", "20",
+        "--manifest-path", str(manifest_path),
+    ]
+    rc1 = mod.main_with_args(common)
+    assert rc1 == 0
+    records1 = _json.loads(manifest_path.read_text())["records"]
+    fig_paths_1 = [
+        r["path"] for r in records1 if r.get("tier") == "cross_method_figures"
+    ]
+    assert len(fig_paths_1) == len(set(fig_paths_1)), (
+        "first run already produced duplicate figs records"
+    )
+
+    rc2 = mod.main_with_args(common)
+    assert rc2 == 0
+    records2 = _json.loads(manifest_path.read_text())["records"]
+    fig_paths_2 = [
+        r["path"] for r in records2 if r.get("tier") == "cross_method_figures"
+    ]
+    assert len(fig_paths_2) == len(set(fig_paths_2)), (
+        "second run accumulated duplicate figs records "
+        f"(paths seen: {[(p, fig_paths_2.count(p)) for p in set(fig_paths_2)]})"
+    )

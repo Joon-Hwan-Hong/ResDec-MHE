@@ -111,6 +111,9 @@ from src.analysis.manifest import (  # noqa: E402
 from scripts.resdec_mhe.resilience_ops.cross_method_consensus_audit import (  # noqa: E402
     load_method_p_z_matrix,
 )
+from scripts.resdec_mhe.resilience_ops.dedup_manifest import (  # noqa: E402
+    dedup_records,
+)
 
 _DEFAULT_OUT_DIR = (
     _ROOT / "outputs/canonical/cogn_residual/resilience_operationalization"
@@ -403,6 +406,20 @@ def _register_perm_summary_in_manifest(
         )
     if records:
         extend_records(manifest_path, records)
+        # Dedup keeps newest produced_at per path (per the dedup_manifest
+        # contract). Re-runs of the perm null overwrite the same
+        # ``permutation_null/{splitter}_{model_target}/summary.json`` and
+        # ``provenance.json``, so the previous append-only behaviour
+        # accumulated duplicate manifest entries that confused downstream
+        # ``query(path=...)`` callers.
+        if manifest_path.is_file():
+            existing = json.loads(manifest_path.read_text()).get(
+                "records", []
+            )
+            deduped = dedup_records(existing)
+            manifest_path.write_text(
+                json.dumps({"records": deduped}, indent=2, default=str),
+            )
     return len(records)
 
 
@@ -509,6 +526,15 @@ def main_with_args(argv: list[str] | None = None) -> int:
     )
 
     t0 = time.time()
+    # Default joblib backend = loky (subprocess fork). The threading
+    # backend would be slightly more efficient since per-iter work is
+    # numpy/scipy and releases the GIL, but loky is the more conservative
+    # choice for cross-platform reproducibility (Linux fork + macOS spawn
+    # + Windows spawn behave consistently) and avoids any potential race
+    # conditions on shared ``np.random.default_rng`` state if the
+    # underlying RNG implementation changes. The per-iter cost dominates
+    # over backend dispatch overhead at N=50, so the loky overhead is
+    # acceptable.
     iter_results = Parallel(n_jobs=args.n_jobs)(
         delayed(_one_shuffle_iter)(
             iter_idx=k, seed=args.seed,

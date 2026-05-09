@@ -69,6 +69,7 @@ from src.analysis.extract_helpers import (  # noqa: E402
     git_sha,
     write_provenance,
 )
+from src.analysis.manifest import config_hash_of, is_stale  # noqa: E402
 from src.analysis.pseudobulk_io import load_pseudobulk_matrix  # noqa: E402
 from src.data.constants import CELL_TYPE_ORDER  # noqa: E402
 
@@ -391,8 +392,9 @@ def _load_inputs(
     n_nan = int(np.isnan(pseudobulk).any(axis=(1, 2)).sum())
     if n_nan:
         logger.warning(
-            "pseudobulk: %d/%d subjects have at least one NaN row "
-            "(typically missing .pt files; per-(CT, gene) NaN drop applies)",
+            "pseudobulk: %d/%d subjects have at least one NaN cell across the "
+            "(CT, gene) pseudobulk grid (per-(CT, gene) NaN drop applied "
+            "downstream by the helper).",
             n_nan, n_subj,
         )
 
@@ -529,6 +531,12 @@ def main() -> int:
         "--load-jobs", type=int, default=None,
         help="Threads for the per-subject pseudobulk loader; default min(8, ncpu).",
     )
+    p.add_argument(
+        "--force", action="store_true",
+        help="Overwrite existing outputs. Without --force, the script "
+             "skips when the output is fresh per the manifest, or errors "
+             "if the file exists but no manifest record found.",
+    )
     args = p.parse_args()
 
     method = args.method
@@ -541,6 +549,67 @@ def main() -> int:
         "n_bootstrap=%d, q_threshold=%.3f, seed=%d, n_jobs=%d",
         args.n_bootstrap, args.q_threshold, args.seed, args.n_jobs,
     )
+
+    # Pre-flight: --force / is_stale skip semantics. Builds the basis-config
+    # dict (the parameters that determine staleness) BEFORE loading
+    # pseudobulk so the skip path is fast. This SAME basis_config is later
+    # passed to ``append_extraction_manifest_record`` so the
+    # ``is_stale`` check on the next run finds a matching hash. Method-
+    # specific defaults (n_estimators / n_chains etc.) are folded in below
+    # so re-runs with different helper-level overrides also re-run.
+    per_ct_gene_path = out_dir / "per_ct_gene.csv"
+    stability_path = out_dir / "stability.csv"
+    per_ct_path = out_dir / "per_ct.csv"
+    basis_config: dict[str, object] = {
+        "method": method,
+        "n_bootstrap": args.n_bootstrap,
+        "q_threshold": args.q_threshold,
+        "seed": args.seed,
+        "n_jobs": args.n_jobs,
+    }
+    # Fold method-specific helper defaults into the basis hash so a re-run
+    # with a different helper-level parameter (e.g. causal_forest's
+    # n_estimators / min_samples_leaf / top_k_genes) is correctly flagged as
+    # stale by the next run's is_stale check.
+    if method == "bayesian_hierarchical":
+        # Mirrors the leaf helper's defaults (see fit_bayesian_hierarchical
+        # signature). The actual chain run reports back the realized values
+        # via main_df.attrs and overwrites these in `config` below for
+        # provenance.json — the basis hash here uses the requested values.
+        basis_config["n_chains"] = 4
+        basis_config["n_samples"] = 2000
+        basis_config["n_warmup"] = 1000
+    elif method == "causal_forest":
+        # Mirrors fit_causal_forest's defaults (n_estimators=200,
+        # min_samples_leaf=10, top_k_genes=5). When the helper signature
+        # gains new tuning parameters, this dict and the helper signature
+        # must be kept in sync.
+        basis_config["n_estimators"] = 200
+        basis_config["min_samples_leaf"] = 10
+        basis_config["top_k_genes"] = 5
+    if not args.force:
+        if per_ct_gene_path.is_file():
+            if args.manifest_path.is_file() and not is_stale(
+                args.manifest_path,
+                per_ct_gene_path,
+                config_hash_of(basis_config),
+            ):
+                logger.info(
+                    "Output is fresh per manifest (path + config_hash match); "
+                    "skipping. Pass --force to rerun."
+                )
+                return 0
+            raise FileExistsError(
+                f"{per_ct_gene_path} exists but no fresh manifest record. "
+                "Pass --force to overwrite, or remove the file manually."
+            )
+    else:
+        # --force: delete any pre-existing outputs so manifest records refer
+        # to fresh data (avoids stale config_hash colliding with a stale CSV).
+        for p_ in (per_ct_gene_path, stability_path, per_ct_path):
+            if p_.is_file():
+                p_.unlink()
+                logger.info("--force: removed stale %s", p_)
 
     # Load inputs.
     pseudobulk, cohort_df, cell_type_names, gene_names = _load_inputs(
@@ -563,11 +632,11 @@ def main() -> int:
         seed=args.seed,
     )
 
-    # Write outputs.
+    # Write outputs. Paths were pre-allocated above for the --force /
+    # is_stale skip path; reuse them so manifest records and skip-check use
+    # the SAME path strings.
     main_df = result["main"]
     stability_df = result["stability"]
-    per_ct_gene_path = out_dir / "per_ct_gene.csv"
-    stability_path = out_dir / "stability.csv"
     main_df.to_csv(per_ct_gene_path, index=False)
     stability_df.to_csv(stability_path, index=False)
     logger.info("wrote per_ct_gene.csv: rows=%d cols=%d -> %s",
@@ -575,20 +644,21 @@ def main() -> int:
     logger.info("wrote stability.csv: rows=%d -> %s",
                 len(stability_df), stability_path)
 
-    per_ct_path: Path | None = None
-    if per_ct_native is not None:
-        per_ct_path = out_dir / "per_ct.csv"
+    per_ct_emitted = per_ct_native is not None
+    if per_ct_emitted:
         per_ct_native.to_csv(per_ct_path, index=False)
         logger.info("wrote per_ct.csv: rows=%d -> %s",
                     len(per_ct_native), per_ct_path)
 
-    # Provenance.
+    # Provenance / manifest config dicts. ``basis_config`` (built pre-load
+    # for the is_stale check) is the canonical hash basis; ``config``
+    # extends it with data-shape metadata for provenance.json. The two MUST
+    # share the same hash so the next run's is_stale check finds the record
+    # — see ``append_extraction_manifest_record`` call below which passes
+    # ``basis_config`` (NOT the data-shape-extended dict) so the hash is
+    # stable across runs that produce identical-shape outputs.
     config: dict[str, object] = {
-        "method": method,
-        "n_bootstrap": args.n_bootstrap,
-        "q_threshold": args.q_threshold,
-        "seed": args.seed,
-        "n_jobs": args.n_jobs,
+        **basis_config,
         "n_subj": int(pseudobulk.shape[0]),
         "n_ct": int(pseudobulk.shape[1]),
         "n_gene": int(pseudobulk.shape[2]),
@@ -597,6 +667,10 @@ def main() -> int:
     if method == "bayesian_hierarchical":
         # Surface NumPyro convergence metadata into provenance + the
         # acceptance gate (verify_acceptance.py reads rhat_max_hyperparams).
+        # Realized n_chains/n_samples/n_warmup may differ from the basis
+        # defaults if the helper internally adapts; provenance reports the
+        # realized values, but the basis hash uses the requested defaults
+        # so the is_stale skip remains stable across runs.
         attrs = dict(getattr(main_df, "attrs", {}))
         for k in (
             "rhat_max_hyperparams", "n_chains", "n_samples", "n_warmup",
@@ -605,9 +679,9 @@ def main() -> int:
                 bayesian_attrs[k] = attrs[k]
         config.update(
             {
-                "n_chains": int(attrs.get("n_chains", 4)),
-                "n_samples": int(attrs.get("n_samples", 2000)),
-                "n_warmup": int(attrs.get("n_warmup", 1000)),
+                "n_chains_actual": int(attrs.get("n_chains", 4)),
+                "n_samples_actual": int(attrs.get("n_samples", 2000)),
+                "n_warmup_actual": int(attrs.get("n_warmup", 1000)),
             }
         )
     deps = {
@@ -647,7 +721,7 @@ def main() -> int:
     sha = git_sha(_ROOT)
     args.manifest_path.parent.mkdir(parents=True, exist_ok=True)
     csv_outputs: list[Path] = [per_ct_gene_path, stability_path]
-    if per_ct_path is not None:
+    if per_ct_emitted:
         csv_outputs.append(per_ct_path)
     for csv_path in csv_outputs:
         append_extraction_manifest_record(
@@ -655,7 +729,10 @@ def main() -> int:
             tier="cohort_inference",
             method=method,
             out_npz=csv_path,
-            config=config,
+            # basis_config (NOT the data-shape-extended dict) so the
+            # is_stale check on the next run matches across identical-shape
+            # outputs.
+            config=basis_config,
             git_sha=sha,
             produced_at=produced_at,
             runtime_sec=runtime_sec,
