@@ -21,6 +21,7 @@ import statsmodels.api as sm
 from joblib import Parallel, delayed
 from numpy.typing import NDArray
 
+from src.analysis.cohort_inference._parallel import resolve_inner_n_jobs
 from src.analysis.cohort_inference.fdr import (
     _bh_style_adjust,
     bh_fdr,
@@ -158,13 +159,19 @@ def fit_interaction_term_de(
         Length-``n_gene`` list of gene names. Defaults to
         ``[f"G{i}" for i in range(n_gene)]`` if ``None``.
     n_jobs
-        ``joblib.Parallel`` worker count across (CT, gene) pairs. The
-        statsmodels HC3 OLS fit releases the GIL via the underlying LAPACK /
-        BLAS extensions, so the OUTER loop is parallelized using a threading
-        backend (matches the convention in
-        ``fit_quantile_regression``). Default ``-1`` (all cores). At
-        n_ct=31, n_gene=4785 this is ~148 K HC3 fits per call, so
-        parallelism is essential at production scale.
+        ``joblib.Parallel`` worker count across (CT, gene) pairs, using the
+        process-based ``loky`` backend. The statsmodels ``OLS.fit(cov_type=
+        "HC3")`` robust-covariance computation is pure-Python NumPy that HOLDS
+        the GIL (only the underlying OLS point-estimate solve hits BLAS), so a
+        threading backend serializes the cohort onto ~1 effective core — a
+        150-cell micro-benchmark measured ~6.2x speedup for loky over
+        threading on 8 cores. Default ``-1`` (all cores). At n_ct=31,
+        n_gene=4785 this is ~148 K HC3 fits per call, so parallelism is
+        essential at production scale. When this helper runs inside the
+        stability wrapper's outer loky pool, the inner per-cell loop is
+        downgraded to ``n_jobs=1`` (see
+        :func:`src.analysis.cohort_inference._parallel.resolve_inner_n_jobs`)
+        to avoid loky-inside-loky oversubscription.
     seed
         Master RNG seed; accepted for parity with the driver-managed kwarg
         set (the driver passes ``seed`` along with ``n_jobs`` after filtering
@@ -234,13 +241,15 @@ def fit_interaction_term_de(
                 }
             )
 
-    if n_jobs == 1 or len(pair_args) == 1:
+    # Drop inner pool to n_jobs=1 when nested inside the stability wrapper's
+    # outer loky pool (loky-inside-loky oversubscribes the box).
+    inner_n_jobs = resolve_inner_n_jobs(n_jobs)
+    if inner_n_jobs == 1 or len(pair_args) == 1:
         rows: list[_RowDict] = [_fit_one_pair(**args) for args in pair_args]
     else:
-        # Threading backend: statsmodels OLS HC3 releases the GIL via the
-        # underlying LAPACK / BLAS extensions; matches the convention in
-        # fit_quantile_regression.
-        rows = Parallel(n_jobs=n_jobs, backend="threading")(
+        # Process-based loky: HC3 robust-covariance compute holds the GIL, so
+        # threading serializes onto ~1 core (~6.2x slower than loky measured).
+        rows = Parallel(n_jobs=inner_n_jobs, backend="loky")(
             delayed(_fit_one_pair)(**args) for args in pair_args
         )
 

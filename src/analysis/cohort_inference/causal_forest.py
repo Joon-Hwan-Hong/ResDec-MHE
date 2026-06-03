@@ -46,6 +46,7 @@ from joblib import Parallel, delayed
 from numpy.typing import NDArray
 from scipy.stats import norm
 
+from src.analysis.cohort_inference._parallel import resolve_inner_n_jobs
 from src.analysis.cohort_inference.fdr import bh_fdr, storey_q_value
 
 __all__ = ["fit_causal_forest"]
@@ -233,9 +234,15 @@ def fit_causal_forest(
         avoids collisions when ``n_ct`` is small) — mirrors sibling helpers
         ``mmd_permutation`` / ``quantile_regression``.
     n_jobs
-        ``joblib`` parallel workers across CTs (threading backend). The inner
-        CausalForestDML is forced to ``n_jobs=1`` to avoid nested-pool
-        oversubscription; outer parallelism happens at the CT granularity.
+        ``joblib`` parallel workers across CTs (``threading`` backend, kept
+        deliberately — see below). The inner CausalForestDML is forced to
+        ``n_jobs=1`` to avoid nested-pool oversubscription; outer parallelism
+        happens at the CT granularity. A 31-CT micro-benchmark measured the
+        threading outer pool FASTER than a loky outer pool (65s vs 82s),
+        because econml's CausalForestDML already spawns sklearn-internal
+        process/thread parallelism (see the DOCUMENTED LIMITATION below) and a
+        loky outer pool stacks a second process pool on top of it,
+        oversubscribing the box. DO NOT switch this helper to loky.
 
         DOCUMENTED LIMITATION: econml's :class:`CausalForestDML` uses ALL
         available cores via the sklearn joblib backend internally (the
@@ -329,10 +336,16 @@ def fit_causal_forest(
         for ct_idx, ct_name in enumerate(cell_type_names)
     ]
 
-    if n_jobs == 1 or len(ct_args) == 1:
+    # Drop inner pool to n_jobs=1 when nested inside the stability wrapper's
+    # outer loky pool (the per-CT CausalForestDML already spawns sklearn-
+    # internal parallelism; an outer pool on top would oversubscribe further).
+    inner_n_jobs = resolve_inner_n_jobs(n_jobs)
+    if inner_n_jobs == 1 or len(ct_args) == 1:
         rows = [_process_one_ct(**args) for args in ct_args]
     else:
-        rows = Parallel(n_jobs=n_jobs, backend="threading")(
+        # Threading outer pool (kept — see n_jobs docstring; loky outer measured
+        # slower because econml already parallelizes internally).
+        rows = Parallel(n_jobs=inner_n_jobs, backend="threading")(
             delayed(_process_one_ct)(**args) for args in ct_args
         )
 

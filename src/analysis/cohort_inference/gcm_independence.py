@@ -51,6 +51,7 @@ from joblib import Parallel, delayed
 from numpy.typing import NDArray
 from scipy.stats import norm
 
+from src.analysis.cohort_inference._parallel import resolve_inner_n_jobs
 from src.analysis.cohort_inference.fdr import bh_fdr, storey_q_value
 
 __all__ = ["fit_gcm"]
@@ -240,11 +241,17 @@ def fit_gcm(
         Length-``n_gene`` list of gene names. Defaults to
         ``[f"G{i}" for i in range(n_gene)]`` if ``None``.
     n_jobs
-        ``joblib`` parallel workers across (CT, gene) pairs. The OLS inner
-        fits release the GIL via the C extensions, so the OUTER loop is
-        parallelized using a threading backend. The cohort-level cogn /
-        pathology arrays are closure-bound; only the per-pair gene_vec slice
-        crosses the worker boundary.
+        ``joblib`` parallel workers across (CT, gene) pairs, using the
+        ``threading`` backend. Unlike the HC3 sibling helpers
+        (interaction_term_de / formal_mediation), GCM uses DEFAULT
+        ``sm.OLS(y, X).fit()`` (no ``cov_type``); the default OLS fit is a
+        single BLAS lstsq-style solve that GENUINELY releases the GIL, so
+        threading parallelizes effectively and avoids loky's per-cell
+        pickling/process overhead. A 2000-cell micro-benchmark measured
+        threading at ~12x FASTER than loky here (ratio 0.08x) — DO NOT switch
+        this helper to loky by analogy with the IRLS/HC3 helpers. The
+        cohort-level cogn / pathology arrays are closure-bound; only the
+        per-pair gene_vec slice crosses the worker boundary.
 
     Returns
     -------
@@ -306,10 +313,15 @@ def fit_gcm(
                 }
             )
 
-    if n_jobs == 1 or len(pair_args) == 1:
+    # Drop inner pool to n_jobs=1 when nested inside the stability wrapper's
+    # outer loky pool (avoid threading-inside-loky thread oversubscription).
+    inner_n_jobs = resolve_inner_n_jobs(n_jobs)
+    if inner_n_jobs == 1 or len(pair_args) == 1:
         rows = [_process_one_pair(**args) for args in pair_args]
     else:
-        rows = Parallel(n_jobs=n_jobs, backend="threading")(
+        # Threading: default OLS solve releases the GIL (measured threading
+        # ~12x faster than loky here — see the n_jobs docstring).
+        rows = Parallel(n_jobs=inner_n_jobs, backend="threading")(
             delayed(_process_one_pair)(**args) for args in pair_args
         )
 

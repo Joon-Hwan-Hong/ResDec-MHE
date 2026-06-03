@@ -52,6 +52,7 @@ from numpy.typing import NDArray
 from scipy.special import digamma
 from sklearn.neighbors import KDTree
 
+from src.analysis.cohort_inference._parallel import resolve_inner_n_jobs
 from src.analysis.cohort_inference.fdr import bh_fdr, storey_q_value
 
 __all__ = ["fit_per_gene_cmi"]
@@ -360,9 +361,21 @@ def fit_per_gene_cmi(
         Master RNG seed; per-pair seed = ``seed + ct_idx * 7919 + g_idx``
         for reproducibility across joblib workers (sibling-helper parity).
     n_jobs
-        ``joblib`` parallel workers across (CT, gene) pairs. The KDTree
-        inner loop is GIL-releasing C, so the OUTER loop is parallelised
-        using a threading backend.
+        ``joblib`` parallel workers across (CT, gene) pairs, using the
+        process-based ``loky`` backend. Although the KDTree build/query is
+        GIL-releasing C, the per-cell ``n_perm``-iteration permutation loop is
+        a Python ``for`` loop that re-builds KDTrees and runs per-sample
+        ``query_radius`` calls in Python, holding the GIL enough that a
+        threading backend serializes the cohort — a 20-cell micro-benchmark
+        measured ~12.8x speedup for loky over threading on 8 cores. When this
+        helper runs inside the stability wrapper's outer loky pool, the inner
+        per-cell loop is downgraded to ``n_jobs=1`` (see
+        :func:`src.analysis.cohort_inference._parallel.resolve_inner_n_jobs`)
+        to avoid loky-inside-loky oversubscription. Per-pair deterministic
+        seeds make the result backend-independent. (Note: this helper is
+        skipped in the executed Tier-A set per the design doc — even at loky
+        speed the full 148 K-cell grid x n_perm is infeasible — but the
+        backend is corrected here for consistency with the sibling helpers.)
 
     Returns
     -------
@@ -439,10 +452,16 @@ def fit_per_gene_cmi(
                 }
             )
 
-    if n_jobs == 1 or len(pair_args) == 1:
+    # Drop inner pool to n_jobs=1 when nested inside the stability wrapper's
+    # outer loky pool (loky-inside-loky oversubscribes the box).
+    inner_n_jobs = resolve_inner_n_jobs(n_jobs)
+    if inner_n_jobs == 1 or len(pair_args) == 1:
         rows = [_process_one_pair(**args) for args in pair_args]
     else:
-        rows = Parallel(n_jobs=n_jobs, backend="threading")(
+        # Process-based loky: the Python permutation loop (KDTree rebuilds +
+        # per-sample query_radius) holds the GIL, so threading serializes the
+        # cohort (~12.8x slower than loky measured).
+        rows = Parallel(n_jobs=inner_n_jobs, backend="loky")(
             delayed(_process_one_pair)(**args) for args in pair_args
         )
 

@@ -797,3 +797,178 @@ def test_no_force_raises_on_existing_stale_manifest(mod, tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", argv)
     with pytest.raises(FileExistsError, match="no fresh manifest record"):
         mod.main()
+
+
+# --------------------------------------------------------------------------- #
+# Bug 2: --stability-bootstrap (OUTER) / --n-bootstrap deprecation /           #
+# inner-bootstrap surfacing into provenance.                                   #
+# --------------------------------------------------------------------------- #
+def _fake_per_ct_gene_helper_with_inner(
+    pseudobulk: np.ndarray,
+    cohort_df: pd.DataFrame,
+    *,
+    cell_type_names: list[str] | None = None,
+    gene_names: list[str] | None = None,
+    n_bootstrap: int = 300,
+    n_jobs: int = 1,
+) -> pd.DataFrame:
+    """Per-(CT, gene) fake helper that DECLARES an inner ``n_bootstrap=300``
+    default (mirrors quantile_regression) so the inner-bootstrap surfacing
+    path is exercised."""
+    return _fake_per_ct_gene_helper(
+        pseudobulk, cohort_df,
+        cell_type_names=cell_type_names, gene_names=gene_names, n_jobs=n_jobs,
+    )
+
+
+def test_inner_bootstrap_registry_matches_helper_defaults(mod):
+    """``_inner_bootstrap_for`` reports the REAL leaf-helper defaults so the
+    provenance audit value cannot drift from the helper."""
+    assert mod._inner_bootstrap_for("quantile_regression") == {"n_bootstrap": 300}
+    assert mod._inner_bootstrap_for("formal_mediation") == {"n_bootstrap": 1000}
+    assert mod._inner_bootstrap_for("mmd_permutation") == {"n_perm": 1000}
+    assert mod._inner_bootstrap_for("per_gene_cmi") == {"n_perm": 100}
+    # Analytic-p / posterior methods: no inner resampling.
+    assert mod._inner_bootstrap_for("gcm_independence") == {}
+    assert mod._inner_bootstrap_for("interaction_term_de") == {}
+    assert mod._inner_bootstrap_for("causal_forest") == {}
+    assert mod._inner_bootstrap_for("bayesian_hierarchical") == {}
+
+
+def test_stability_bootstrap_flag_and_inner_in_provenance(
+    mod, tmp_path, monkeypatch
+):
+    """--stability-bootstrap drives the OUTER loop; the INNER bootstrap default
+    + backend land in provenance.config and provenance top-level."""
+    paths = _make_inputs(tmp_path, n_subj=30, n_ct=2, n_gene=3, seed=0)
+    out_base = tmp_path / "out"
+    manifest_path = tmp_path / "manifest.json"
+
+    fake_dispatch = {
+        "fake_inner": (_fake_per_ct_gene_helper_with_inner, False, []),
+    }
+    monkeypatch.setattr(mod, "METHOD_DISPATCH", fake_dispatch)
+    monkeypatch.setattr(mod, "CELL_TYPE_ORDER", ["CT0", "CT1"])
+    # The backend map is keyed by real method names; register the fake so the
+    # log/provenance lookup resolves (defaults to 'unknown' otherwise).
+    monkeypatch.setitem(mod.BACKEND_BY_METHOD, "fake_inner", "loky")
+
+    rc = _invoke_main(
+        mod,
+        {
+            "method": "fake_inner",
+            "stability-bootstrap": 3,
+            "q-threshold": 0.50,
+            "seed": 0,
+            "n-jobs": 1,
+            "load-jobs": 1,
+            "out-base": out_base,
+            "manifest-path": manifest_path,
+            "cohort-parquet": paths["cohort_parquet"],
+            "precomputed-dir": paths["precomputed_dir"],
+            "gene-names-npy": paths["gene_names_npy"],
+        },
+        monkeypatch,
+    )
+    assert rc == 0
+    prov = json.loads(
+        (out_base / "fake_inner" / "provenance.json").read_text()
+    )
+    # OUTER stability count surfaced both as the hash-basis n_bootstrap and the
+    # unambiguous stability_bootstrap key.
+    assert prov["config"]["n_bootstrap"] == 3
+    assert prov["config"]["stability_bootstrap"] == 3
+    assert prov["n_bootstrap_actual"] == 3
+    # INNER method bootstrap default surfaced (the helper declares n_bootstrap=300).
+    assert prov["config"]["inner_bootstrap"] == {"n_bootstrap": 300}
+    assert prov["inner_bootstrap"] == {"n_bootstrap": 300}
+    assert prov["config"]["backend"] == "loky"
+
+
+def test_default_stability_bootstrap_zero_end_to_end(mod, tmp_path, monkeypatch):
+    """Omitting --stability-bootstrap defaults to 0: the OUTER loop is skipped
+    and selection_freq is an all-zeros placeholder (consistent with bayesian)."""
+    paths = _make_inputs(tmp_path, n_subj=30, n_ct=2, n_gene=3, seed=0)
+    out_base = tmp_path / "out"
+    manifest_path = tmp_path / "manifest.json"
+
+    fake_dispatch = {
+        "fake_inner": (_fake_per_ct_gene_helper_with_inner, False, []),
+    }
+    monkeypatch.setattr(mod, "METHOD_DISPATCH", fake_dispatch)
+    monkeypatch.setattr(mod, "CELL_TYPE_ORDER", ["CT0", "CT1"])
+    monkeypatch.setitem(mod.BACKEND_BY_METHOD, "fake_inner", "loky")
+
+    # NOTE: no --stability-bootstrap and no --n-bootstrap -> default 0.
+    rc = _invoke_main(
+        mod,
+        {
+            "method": "fake_inner",
+            "q-threshold": 0.50,
+            "seed": 0,
+            "n-jobs": 1,
+            "load-jobs": 1,
+            "out-base": out_base,
+            "manifest-path": manifest_path,
+            "cohort-parquet": paths["cohort_parquet"],
+            "precomputed-dir": paths["precomputed_dir"],
+            "gene-names-npy": paths["gene_names_npy"],
+        },
+        monkeypatch,
+    )
+    assert rc == 0
+    prov = json.loads(
+        (out_base / "fake_inner" / "provenance.json").read_text()
+    )
+    assert prov["config"]["stability_bootstrap"] == 0
+    assert prov["n_bootstrap_actual"] == 0
+    # selection_freq all zeros (no outer loop ran).
+    stab = pd.read_csv(out_base / "fake_inner" / "stability.csv")
+    assert (stab["selection_freq"] == 0.0).all()
+
+
+def test_deprecated_n_bootstrap_alias_maps_to_stability(
+    mod, tmp_path, monkeypatch, caplog
+):
+    """--n-bootstrap (deprecated) maps to --stability-bootstrap and logs a
+    deprecation line."""
+    import logging
+
+    paths = _make_inputs(tmp_path, n_subj=30, n_ct=2, n_gene=3, seed=0)
+    out_base = tmp_path / "out"
+    manifest_path = tmp_path / "manifest.json"
+
+    fake_dispatch = {
+        "fake_inner": (_fake_per_ct_gene_helper_with_inner, False, []),
+    }
+    monkeypatch.setattr(mod, "METHOD_DISPATCH", fake_dispatch)
+    monkeypatch.setattr(mod, "CELL_TYPE_ORDER", ["CT0", "CT1"])
+    monkeypatch.setitem(mod.BACKEND_BY_METHOD, "fake_inner", "loky")
+
+    with caplog.at_level(logging.WARNING, logger="run_cohort_inference"):
+        rc = _invoke_main(
+            mod,
+            {
+                "method": "fake_inner",
+                "n-bootstrap": 5,  # deprecated alias
+                "q-threshold": 0.50,
+                "seed": 0,
+                "n-jobs": 1,
+                "load-jobs": 1,
+                "out-base": out_base,
+                "manifest-path": manifest_path,
+                "cohort-parquet": paths["cohort_parquet"],
+                "precomputed-dir": paths["precomputed_dir"],
+                "gene-names-npy": paths["gene_names_npy"],
+            },
+            monkeypatch,
+        )
+    assert rc == 0
+    # Deprecation warning emitted.
+    assert any("DEPRECATED" in rec.message for rec in caplog.records)
+    # Alias value flowed through to the OUTER stability count.
+    prov = json.loads(
+        (out_base / "fake_inner" / "provenance.json").read_text()
+    )
+    assert prov["config"]["stability_bootstrap"] == 5
+    assert prov["n_bootstrap_actual"] == 5

@@ -27,8 +27,25 @@ n_ct=31, n_gene=4785. Estimated ~3 hr; launched via tmux per
 ``feedback_long_runs_need_tmux.md``. The driver itself does NOT spawn
 tmux — it is the binary launched inside the tmux session.
 
-CPU-bound helpers (other 7): joblib threading-backend, ``n_jobs=-1`` per
-helper internals.
+Two distinct bootstraps (do not conflate):
+
+- INNER (method-specific): the helper's own ``n_bootstrap`` / ``n_perm``
+  (quant=300, formal_mediation=1000, mmd=1000 perm, per_gene_cmi=100 perm).
+  This is the ONLY source of those methods' p-value / CI and is load-bearing.
+  The driver does NOT override it — each helper keeps its documented default —
+  but the value is surfaced into provenance.json + the start-of-run log so it
+  is auditable (see ``INNER_BOOTSTRAP``).
+- OUTER (``--stability-bootstrap``): the Meinshausen-Buhlmann subject-bootstrap
+  in ``with_stability`` that only produces the cosmetic ``selection_freq``
+  column. Defaults to 0 (skip), a DEVIATION matching bayesian_hierarchical —
+  see ``main`` / design doc §5. The deprecated ``--n-bootstrap`` alias maps to
+  ``--stability-bootstrap``.
+
+Per-helper joblib backend (measured GIL-bound status; see each helper's
+``n_jobs`` docstring): loky for quantile_regression / formal_mediation /
+interaction_term_de / mmd_permutation / per_gene_cmi (GIL-bound IRLS / HC3 /
+Python permutation loops); threading for gcm_independence (default OLS releases
+the GIL) and causal_forest (econml spawns sklearn-internal parallelism).
 
 Usage:
     PYTHONPATH=$PWD uv run python scripts/resdec_mhe/resilience_ops/run_cohort_inference.py \
@@ -210,6 +227,47 @@ METHOD_DISPATCH: dict[str, tuple[object, bool, list[dict[str, str]]]] = {
         ],
     ),
 }
+
+# Per-method backend (for the start-of-run log + provenance audit trail). The
+# authoritative backend string lives in each helper's Parallel call; this map
+# mirrors it for observability so the log shows which backend each method used.
+# See the per-helper ``n_jobs`` docstrings for the measured GIL-bound rationale.
+BACKEND_BY_METHOD: dict[str, str] = {
+    "interaction_term_de": "loky",
+    "formal_mediation": "loky",
+    "quantile_regression": "loky",
+    "mmd_permutation": "loky",
+    "per_gene_cmi": "loky",
+    "gcm_independence": "threading",
+    "causal_forest": "threading",
+    "bayesian_hierarchical": "n/a",  # NumPyro NUTS, no joblib per-cell pool
+}
+
+
+def _inner_bootstrap_for(method: str) -> dict[str, int]:
+    """Return the method's INNER (method-specific) bootstrap/perm DEFAULT(s).
+
+    Derived live from the leaf helper's signature so it cannot drift from the
+    helper's actual default. The INNER bootstrap is the helper's own
+    ``n_bootstrap`` (quant CI, formal_mediation ACME CI) or ``n_perm``
+    (mmd / per_gene_cmi permutation null) — the ONLY source of those methods'
+    p-value / CI. It is distinct from the OUTER ``--stability-bootstrap``
+    (selection_freq) and is NOT overridden by the driver: this function only
+    REPORTS the value so it lands in provenance + the log rather than being
+    invisibly hardcoded in the helper.
+
+    Returns an empty dict for methods with no inner resampling (gcm /
+    interaction_term_de / causal_forest analytic p; bayesian posterior).
+    """
+    helper_fn = METHOD_DISPATCH[method][0]
+    sig = inspect.signature(helper_fn)
+    out: dict[str, int] = {}
+    for name in ("n_bootstrap", "n_perm"):
+        if name in sig.parameters:
+            default = sig.parameters[name].default
+            if isinstance(default, int):
+                out[name] = default
+    return out
 
 
 def _ver(pkg: str) -> str:
@@ -472,13 +530,14 @@ def _run_one_method(
     )
 
     logger.info(
-        "running %s (with_stability n_bootstrap=%d, q_threshold=%.3f, n_jobs=%d)",
+        "running %s (with_stability OUTER stability_bootstrap=%d, "
+        "q_threshold=%.3f, n_jobs=%d)",
         method, n_bootstrap, q_threshold, n_jobs,
     )
     t0 = time.time()
     result = wrapped(pseudobulk, cohort_df, **helper_kwargs)
     runtime_sec = time.time() - t0
-    logger.info("%s runtime: %.2f sec (main + %d bootstrap)",
+    logger.info("%s runtime: %.2f sec (main + %d OUTER stability bootstrap)",
                 method, runtime_sec, n_bootstrap)
     return result, per_ct_native, runtime_sec
 
@@ -490,9 +549,22 @@ def main() -> int:
         help="One of the 8 Tier-A cohort_inference methods.",
     )
     p.add_argument(
-        "--n-bootstrap", type=int, default=100,
-        help="Bootstrap iterations for the with_stability wrapper. "
-             "Default 100 per Meinshausen-Buhlmann recommendation.",
+        "--stability-bootstrap", type=int, default=0,
+        help="OUTER subject-bootstrap iterations for the with_stability "
+             "wrapper (produces the cosmetic per-(CT, gene) selection_freq "
+             "column ONLY). Default 0 = skip the outer loop; selection_freq "
+             "becomes an all-zeros placeholder, consistent with "
+             "bayesian_hierarchical (DEVIATION FROM PLAN, see design doc §5). "
+             "This does NOT change any method's p-value / CI — those come "
+             "from each helper's INNER bootstrap (quant=300 etc.), which is "
+             "surfaced into provenance + the start-of-run log.",
+    )
+    p.add_argument(
+        "--n-bootstrap", type=int, default=None, dest="n_bootstrap_deprecated",
+        help="DEPRECATED alias for --stability-bootstrap (the OUTER stability "
+             "loop). Retained for backward-compat; emits a deprecation log "
+             "line and maps to --stability-bootstrap. Prefer "
+             "--stability-bootstrap.",
     )
     p.add_argument(
         "--q-threshold", type=float, default=0.10,
@@ -543,12 +615,44 @@ def main() -> int:
     out_dir = args.out_base / method
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    # Resolve the OUTER stability-bootstrap count, honoring the deprecated
+    # --n-bootstrap alias. The deprecated flag (if explicitly passed) wins and
+    # emits a deprecation line so old launch scripts keep working but the user
+    # is steered to --stability-bootstrap.
+    stability_bootstrap = args.stability_bootstrap
+    if args.n_bootstrap_deprecated is not None:
+        logger.warning(
+            "--n-bootstrap is DEPRECATED; it sets the OUTER stability loop. "
+            "Mapping --n-bootstrap=%d to --stability-bootstrap=%d. Prefer "
+            "--stability-bootstrap going forward.",
+            args.n_bootstrap_deprecated, args.n_bootstrap_deprecated,
+        )
+        stability_bootstrap = args.n_bootstrap_deprecated
+
+    # INNER (method-specific) bootstrap/perm default(s) — surfaced for the log
+    # + provenance so the load-bearing p-value/CI source is auditable rather
+    # than invisibly hardcoded in the helper. NOT overridden by the driver.
+    inner_bootstrap = _inner_bootstrap_for(method)
+    backend = BACKEND_BY_METHOD.get(method, "unknown")
+
     logger.info("=== run_cohort_inference: method=%s ===", method)
     logger.info("out_dir=%s", out_dir)
     logger.info(
-        "n_bootstrap=%d, q_threshold=%.3f, seed=%d, n_jobs=%d",
-        args.n_bootstrap, args.q_threshold, args.seed, args.n_jobs,
+        "EFFECTIVE CONFIG | method=%s backend=%s n_jobs=%d seed=%d "
+        "q_threshold=%.3f | OUTER stability_bootstrap=%d (selection_freq only) "
+        "| INNER %s | max_iter=%s",
+        method, backend, args.n_jobs, args.seed, args.q_threshold,
+        stability_bootstrap,
+        (", ".join(f"{k}={v}" for k, v in inner_bootstrap.items())
+         if inner_bootstrap else "none (analytic p / posterior)"),
+        5000 if method == "quantile_regression" else "n/a",
     )
+    if stability_bootstrap == 0:
+        logger.info(
+            "stability_bootstrap=0: OUTER selection_freq loop skipped "
+            "(all-zeros placeholder, consistent with bayesian_hierarchical); "
+            "method p-value/CI unaffected (driven by INNER bootstrap above)."
+        )
 
     # Pre-flight: --force / is_stale skip semantics. Builds the basis-config
     # dict (the parameters that determine staleness) BEFORE loading
@@ -560,9 +664,14 @@ def main() -> int:
     per_ct_gene_path = out_dir / "per_ct_gene.csv"
     stability_path = out_dir / "stability.csv"
     per_ct_path = out_dir / "per_ct.csv"
+    # NOTE: the basis-hash key is kept as ``n_bootstrap`` (mapping to the OUTER
+    # stability count) for backward-compat with already-computed methods'
+    # is_stale hash on disk; renaming the key would invalidate every existing
+    # manifest record. The default 0 matches bayesian_hierarchical's on-disk
+    # n_bootstrap=0.
     basis_config: dict[str, object] = {
         "method": method,
-        "n_bootstrap": args.n_bootstrap,
+        "n_bootstrap": stability_bootstrap,
         "q_threshold": args.q_threshold,
         "seed": args.seed,
         "n_jobs": args.n_jobs,
@@ -619,14 +728,17 @@ def main() -> int:
         n_jobs=args.load_jobs,
     )
 
-    # Run the method.
+    # Run the method. ``n_bootstrap`` here is the OUTER stability count
+    # (selection_freq); the INNER method bootstrap is the helper's own default
+    # and is NOT passed through (helper_kwargs omits it), so each method keeps
+    # its load-bearing inner bootstrap (quant=300 etc.).
     result, per_ct_native, runtime_sec = _run_one_method(
         method=method,
         pseudobulk=pseudobulk,
         cohort_df=cohort_df,
         cell_type_names=cell_type_names,
         gene_names=gene_names,
-        n_bootstrap=args.n_bootstrap,
+        n_bootstrap=stability_bootstrap,
         q_threshold=args.q_threshold,
         n_jobs=args.n_jobs,
         seed=args.seed,
@@ -657,12 +769,28 @@ def main() -> int:
     # — see ``append_extraction_manifest_record`` call below which passes
     # ``basis_config`` (NOT the data-shape-extended dict) so the hash is
     # stable across runs that produce identical-shape outputs.
+    # Provenance config = hash-basis + data shape + AUDIT-ONLY keys. The audit
+    # keys (stability_bootstrap / inner_bootstrap / backend / max_iter) are
+    # added to provenance ONLY, not basis_config, so the is_stale hash stays
+    # stable for already-computed methods. They make the load-bearing INNER
+    # bootstrap + the chosen backend visible to a future reader instead of
+    # being invisibly hardcoded in the helper.
     config: dict[str, object] = {
         **basis_config,
         "n_subj": int(pseudobulk.shape[0]),
         "n_ct": int(pseudobulk.shape[1]),
         "n_gene": int(pseudobulk.shape[2]),
+        # OUTER stability loop (alias of basis_config['n_bootstrap'], named
+        # unambiguously for provenance readers).
+        "stability_bootstrap": int(stability_bootstrap),
+        # INNER method-specific bootstrap/perm default(s) — the source of the
+        # method's p-value / CI (e.g. quant n_bootstrap=300).
+        "inner_bootstrap": inner_bootstrap,
+        "backend": backend,
     }
+    if method == "quantile_regression":
+        # max_iter is a quant-only IRLS cap; surface its (unchanged) default.
+        config["max_iter"] = 5000
     bayesian_attrs: dict[str, object] = {}
     if method == "bayesian_hierarchical":
         # Surface NumPyro convergence metadata into provenance + the
@@ -697,9 +825,16 @@ def main() -> int:
     _, per_ct_only, citations = METHOD_DISPATCH[method]
     produced_at = _utc_now_iso()
     extra: dict[str, object] = {
-        "n_bootstrap_actual": int(stability_df.attrs.get("n_bootstrap", args.n_bootstrap)),
+        # OUTER stability bootstrap actually realized (the wrapper echoes its
+        # n_bootstrap into attrs; falls back to the resolved request).
+        "n_bootstrap_actual": int(
+            stability_df.attrs.get("n_bootstrap", stability_bootstrap)
+        ),
         "q_threshold_actual": float(stability_df.attrs.get("q_threshold", args.q_threshold)),
         "per_ct_only_helper": bool(per_ct_only),
+        # INNER method bootstrap + backend echoed at top level for quick grep.
+        "inner_bootstrap": inner_bootstrap,
+        "backend": backend,
     }
     if bayesian_attrs:
         extra["bayesian_diagnostics"] = bayesian_attrs

@@ -1,9 +1,13 @@
 """Tests for src/analysis/cohort_inference/quantile_regression.py."""
 from __future__ import annotations
 
+import logging
+
 import numpy as np
 import pandas as pd
+from joblib import Parallel, delayed
 
+from src.analysis.cohort_inference import quantile_regression as qr
 from src.analysis.cohort_inference.quantile_regression import (
     fit_quantile_regression,
 )
@@ -263,3 +267,154 @@ def test_rank_deficient_returns_nan():
         "p",
     ):
         assert np.isnan(df[col].iloc[0]), f"expected NaN for column {col}"
+
+
+def _run_pairs_with_backend(pair_args, *, backend):
+    """Run _process_one_pair over a list of arg dicts with a forced joblib
+    backend; returns a DataFrame (helper for the cross-backend determinism
+    test)."""
+    rows = Parallel(n_jobs=2, backend=backend)(
+        delayed(qr._process_one_pair)(**a) for a in pair_args
+    )
+    return pd.DataFrame(rows)
+
+
+def test_backend_determinism_loky_vs_threading():
+    """loky and threading produce BITWISE-identical per-pair output.
+
+    The production helper uses the process-based ``loky`` backend (statsmodels
+    QuantReg IRLS holds the GIL, so threading serializes onto ~1 core). Because
+    the per-pair seed is deterministic (``seed + ct_idx*7919 + g_idx``), the
+    backend choice must NOT change any number — switching threading->loky is a
+    pure performance change, not a methodology change. This asserts that
+    directly at the per-pair level across a small synthetic grid.
+    """
+    rng = np.random.default_rng(7)
+    n_subj, n_ct, n_gene = 60, 3, 4
+    gpath = rng.standard_normal(n_subj)
+    pseudobulk = rng.standard_normal((n_subj, n_ct, n_gene))
+    cogn = (
+        0.3 * gpath
+        + 0.2 * pseudobulk[:, 0, 0]
+        + 0.4 * gpath * pseudobulk[:, 0, 0]
+        + rng.standard_normal(n_subj) * 0.5
+    )
+    seed = 11
+    pair_args = []
+    for ct_idx in range(n_ct):
+        for g_idx in range(n_gene):
+            pair_args.append(
+                {
+                    "ct_name": f"CT{ct_idx}",
+                    "gene_name": f"G{g_idx}",
+                    "cogn": cogn,
+                    "path": gpath,
+                    "gene_vec": pseudobulk[:, ct_idx, g_idx],
+                    "n_bootstrap": 80,
+                    "seed": seed + ct_idx * 7919 + g_idx,
+                }
+            )
+
+    df_threading = _run_pairs_with_backend(pair_args, backend="threading")
+    df_loky = _run_pairs_with_backend(pair_args, backend="loky")
+
+    assert len(df_threading) == n_ct * n_gene
+    for col in (
+        "delta_tau09",
+        "delta_tau05",
+        "delta_beta",
+        "delta_beta_ci_lo_95",
+        "delta_beta_ci_hi_95",
+        "p_diff",
+        "effect_size",
+        "effect_sign",
+        "p",
+        "n_boot_used",
+        "n_used",
+    ):
+        np.testing.assert_array_equal(
+            df_threading[col].to_numpy(),
+            df_loky[col].to_numpy(),
+            err_msg=f"column {col} differs between threading and loky backends",
+        )
+
+
+def test_max_iter_param_is_honored():
+    """``max_iter`` is plumbed through to QuantReg.fit.
+
+    A tiny ``max_iter`` (1 iteration) escalates the statsmodels
+    ``IterationLimitWarning`` to an error inside ``_fit_delta``, which returns
+    ``None`` => NaN row. With the default large ``max_iter`` the same data
+    fits cleanly (finite delta_beta). This proves the parameter actually
+    reaches the solver rather than being ignored.
+    """
+    rng = np.random.default_rng(8)
+    n = 200
+    gpath = rng.standard_normal(n)
+    gene = rng.standard_normal(n)
+    sigma = np.exp(0.6 * gpath * gene)
+    cogn = 0.3 * gpath + 0.2 * gene + sigma * rng.standard_normal(n)
+    pseudobulk = gene.reshape(n, 1, 1)
+    cohort_df = _make_cohort_df(cogn, gpath)
+
+    df_default = fit_quantile_regression(
+        pseudobulk, cohort_df, cell_type_names=["CT0"], gene_names=["G0"],
+        n_bootstrap=10, seed=8, max_iter=5000,
+    )
+    df_tiny = fit_quantile_regression(
+        pseudobulk, cohort_df, cell_type_names=["CT0"], gene_names=["G0"],
+        n_bootstrap=10, seed=8, max_iter=1,
+    )
+    # Default converges -> finite; max_iter=1 hits the iteration limit -> NaN.
+    assert np.isfinite(df_default["delta_beta"].iloc[0])
+    assert np.isnan(df_tiny["delta_beta"].iloc[0]), (
+        "max_iter=1 must hit the IRLS iteration limit and NaN the row; "
+        "if it does not, max_iter is not reaching QuantReg.fit"
+    )
+
+
+def test_max_iter_default_is_5000():
+    """Regression guard: the default max_iter is 5000 (changing it would alter
+    which cells NaN out — a methodology change)."""
+    import inspect
+
+    sig = inspect.signature(fit_quantile_regression)
+    assert sig.parameters["max_iter"].default == 5000
+
+
+def test_progress_logging_emits_completion_line(caplog):
+    """The helper logs a start-of-run config line + a final progress line so a
+    long run is observable via ``tail``."""
+    rng = np.random.default_rng(9)
+    n_subj, n_ct, n_gene = 40, 2, 2
+    gpath = rng.standard_normal(n_subj)
+    pseudobulk = rng.standard_normal((n_subj, n_ct, n_gene))
+    cogn = 0.3 * gpath + rng.standard_normal(n_subj) * 0.5
+    cohort_df = _make_cohort_df(cogn, gpath)
+    with caplog.at_level(logging.INFO, logger="src.analysis.cohort_inference.quantile_regression"):
+        fit_quantile_regression(
+            pseudobulk, cohort_df, n_bootstrap=10, seed=9, n_jobs=2,
+        )
+    msgs = "\n".join(rec.message for rec in caplog.records)
+    # Start-of-run config line includes the inner bootstrap + backend.
+    assert "inner_bootstrap=10" in msgs
+    assert "backend=loky" in msgs
+    # Final progress line "(100%)".
+    assert "cells (100%)" in msgs
+
+
+def test_progress_logging_serial_path(caplog):
+    """The serial (n_jobs=1) path also emits the progress completion line."""
+    rng = np.random.default_rng(10)
+    n_subj, n_ct, n_gene = 30, 2, 2
+    gpath = rng.standard_normal(n_subj)
+    pseudobulk = rng.standard_normal((n_subj, n_ct, n_gene))
+    cogn = 0.3 * gpath + rng.standard_normal(n_subj) * 0.5
+    cohort_df = _make_cohort_df(cogn, gpath)
+    with caplog.at_level(logging.INFO, logger="src.analysis.cohort_inference.quantile_regression"):
+        fit_quantile_regression(
+            pseudobulk, cohort_df, n_bootstrap=10, seed=10, n_jobs=1,
+        )
+    msgs = "\n".join(rec.message for rec in caplog.records)
+    assert "n_jobs=1" in msgs
+    assert "cells (100%)" in msgs

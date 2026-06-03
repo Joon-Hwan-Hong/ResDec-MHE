@@ -27,6 +27,7 @@ DOI 10.2307/1913643.
 """
 from __future__ import annotations
 
+import logging
 import warnings
 from typing import TypedDict
 
@@ -37,9 +38,17 @@ from numpy.typing import NDArray
 from statsmodels.regression.quantile_regression import QuantReg
 from statsmodels.tools.sm_exceptions import IterationLimitWarning
 
+from src.analysis.cohort_inference._parallel import resolve_inner_n_jobs
 from src.analysis.cohort_inference.fdr import bh_fdr, storey_q_value
 
 __all__ = ["fit_quantile_regression"]
+
+logger = logging.getLogger(__name__)
+
+# Emit a progress log line every this many (CT, gene) cells completed so a
+# long run is observable via ``tail`` (a prior 26-day run wrote nothing until
+# the end). 10_000 cells ≈ one line per ~7% of the 148_335-cell production grid.
+_PROGRESS_EVERY = 10_000
 
 
 class _RowDict(TypedDict):
@@ -67,7 +76,7 @@ def _design_matrix(path: NDArray, gene: NDArray) -> NDArray:
 
 
 def _fit_delta(
-    cogn: NDArray, X: NDArray
+    cogn: NDArray, X: NDArray, *, max_iter: int = 5000
 ) -> tuple[float, float, float] | None:
     """Fit two QuantReg models at tau in {0.9, 0.5} and return
     ``(delta_09, delta_05, delta_diff)`` or ``None`` on failure.
@@ -79,13 +88,18 @@ def _fit_delta(
     ``QuantReg.fit`` is escalated to an exception via ``warnings.catch_warnings``,
     which falls into the existing except-clause and returns ``None`` (NaN row).
     Otherwise, statsmodels would silently return un-converged params.
+
+    ``max_iter`` is the IRLS iteration cap passed to ``QuantReg.fit``. It is
+    plumbed through (rather than hardcoded) so the value is auditable from the
+    run log, but the default 5000 is unchanged: lowering it would change which
+    cells hit the iteration limit and NaN out, a methodology change.
     """
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", IterationLimitWarning)
             m = QuantReg(cogn, X)
-            res_09 = m.fit(q=0.9, max_iter=5000)
-            res_05 = m.fit(q=0.5, max_iter=5000)
+            res_09 = m.fit(q=0.9, max_iter=max_iter)
+            res_05 = m.fit(q=0.5, max_iter=max_iter)
     except (np.linalg.LinAlgError, ValueError, IterationLimitWarning):
         return None
     delta_09 = float(res_09.params[3])
@@ -101,11 +115,15 @@ def _bootstrap_delta_diff(
     gene: NDArray,
     n_bootstrap: int,
     seed: int,
+    *,
+    max_iter: int = 5000,
 ) -> NDArray:
     """Subject-level bootstrap of ``Delta_delta = delta_0.9 - delta_0.5``.
 
     Refits BOTH QuantReg models at each iteration on a with-replacement subject
-    resample. Returns finite Delta_delta draws.
+    resample. Returns finite Delta_delta draws. ``max_iter`` is forwarded to
+    each per-draw ``_fit_delta`` so the bootstrap fits share the IRLS cap of
+    the point estimate.
     """
     rng = np.random.default_rng(seed)
     n = cogn.size
@@ -120,7 +138,7 @@ def _bootstrap_delta_diff(
         # produce a rank-deficient design even when the original was full-rank.
         if np.linalg.matrix_rank(X_b) < X_b.shape[1]:
             continue
-        fit = _fit_delta(cogn[idx], X_b)
+        fit = _fit_delta(cogn[idx], X_b, max_iter=max_iter)
         if fit is None:
             continue
         out[i] = fit[2]
@@ -156,6 +174,7 @@ def _process_one_pair(
     gene_vec: NDArray,
     n_bootstrap: int,
     seed: int,
+    max_iter: int = 5000,
 ) -> _RowDict:
     """Compute QuantReg(tau=0.9) - QuantReg(tau=0.5) interaction-coefficient
     contrast for one (CT, gene) pair after NaN drop."""
@@ -192,12 +211,14 @@ def _process_one_pair(
     if np.linalg.matrix_rank(X) < X.shape[1]:
         return row
 
-    fit = _fit_delta(cogn_v, X)
+    fit = _fit_delta(cogn_v, X, max_iter=max_iter)
     if fit is None:
         return row
     delta_09, delta_05, delta = fit
 
-    boot = _bootstrap_delta_diff(cogn_v, path_v, gene_v, n_bootstrap, seed)
+    boot = _bootstrap_delta_diff(
+        cogn_v, path_v, gene_v, n_bootstrap, seed, max_iter=max_iter
+    )
     n_boot_used = int(boot.size)
     if boot.size > 0:
         ci_lo = float(np.percentile(boot, 2.5))
@@ -239,6 +260,7 @@ def fit_quantile_regression(
     n_bootstrap: int = 300,
     seed: int = 42,
     n_jobs: int = -1,
+    max_iter: int = 5000,
 ) -> pd.DataFrame:
     """Per-(CT, gene) quantile-regression interaction-coefficient contrast.
 
@@ -269,18 +291,43 @@ def fit_quantile_regression(
         Length-``n_gene`` list of gene names. Defaults to
         ``[f"G{i}" for i in range(n_gene)]`` if ``None``.
     n_bootstrap
-        Number of subject-level bootstrap iterations for CI / empirical p.
-        The unified driver
-        ``scripts/resdec_mhe/resilience_ops/run_cohort_inference.py`` overrides
-        this via ``--n-bootstrap`` (default 100).
+        Number of subject-level INNER bootstrap iterations for the
+        ``Delta_delta`` CI / two-sided empirical p. This is the ONLY source of
+        quant's p-value and CI (QuantReg has no analytic p for the
+        tau-difference), so it is load-bearing and must stay >= ~200 for a
+        valid p<0.05 (add-one floor 2/(B+1)) and a usable percentile CI.
+        Default 300. NOTE: this is distinct from the OUTER subject-bootstrap
+        of the stability wrapper
+        (``scripts/resdec_mhe/resilience_ops/run_cohort_inference.py``
+        ``--stability-bootstrap``), which only produces the cosmetic
+        ``selection_freq`` column and does NOT override this inner value. The
+        driver surfaces this inner default into provenance + the start-of-run
+        log so it is auditable rather than invisibly hardcoded.
     seed
         Master RNG seed; per-pair seed = ``seed + ct_idx * 7919 + g_idx``
         for reproducibility across joblib workers. The 7919 prime stride avoids
-        seed collisions when ``n_gene`` is small.
+        seed collisions when ``n_gene`` is small. Per-pair determinism makes
+        the result independent of the joblib backend, so the loky and threading
+        backends produce bitwise-identical output (verified by micro-benchmark
+        + ``test_backend_determinism_loky_vs_threading``).
     n_jobs
-        ``joblib`` parallel workers across (CT, gene) pairs. The QuantReg
-        inner loop releases the GIL via the C extension, so the OUTER loop
-        is parallelized using a threading backend.
+        ``joblib`` parallel workers across (CT, gene) pairs, using the
+        process-based ``loky`` backend. ``statsmodels`` ``QuantReg.fit`` is a
+        pure-Python IRLS solver that HOLDS the GIL, so a threading backend
+        serializes the cohort onto ~1 effective core regardless of thread
+        count (a prior production run measured 1.6 effective cores on 186
+        threads). Process-based ``loky`` is the only way to actually use all
+        cores here; a 150-cell micro-benchmark measured ~8.2x speedup over
+        threading on 8 cores with bitwise-identical numbers. When this helper
+        runs INSIDE the stability wrapper's outer loky pool, the inner per-cell
+        loop is automatically downgraded to ``n_jobs=1`` (see
+        :func:`src.analysis.cohort_inference._parallel.resolve_inner_n_jobs`)
+        to avoid loky-inside-loky oversubscription.
+    max_iter
+        IRLS iteration cap forwarded to every ``QuantReg.fit`` (point estimate
+        and each bootstrap refit). Default 5000 — exposed for auditability;
+        lowering it would change which cells hit the limit and NaN out, a
+        methodology change, so it is logged but unchanged by default.
 
     Returns
     -------
@@ -346,15 +393,47 @@ def fit_quantile_regression(
                     "gene_vec": pseudobulk_arr[:, ct_idx, g_idx],
                     "n_bootstrap": n_bootstrap,
                     "seed": seed + ct_idx * 7919 + g_idx,
+                    "max_iter": max_iter,
                 }
             )
 
-    if n_jobs == 1 or len(pair_args) == 1:
-        rows = [_process_one_pair(**args) for args in pair_args]
+    n_cells = len(pair_args)
+    # Drop the inner per-cell pool to n_jobs=1 when this helper runs inside the
+    # stability wrapper's outer loky pool (loky-inside-loky oversubscribes).
+    inner_n_jobs = resolve_inner_n_jobs(n_jobs)
+    logger.info(
+        "quantile_regression: %d (CT, gene) cells | inner_bootstrap=%d "
+        "max_iter=%d backend=loky n_jobs=%d (requested=%d)",
+        n_cells, n_bootstrap, max_iter, inner_n_jobs, n_jobs,
+    )
+
+    if inner_n_jobs == 1 or n_cells == 1:
+        # Serial path: count + log progress directly.
+        rows = []
+        for done, args in enumerate(pair_args, start=1):
+            rows.append(_process_one_pair(**args))
+            if done % _PROGRESS_EVERY == 0 or done == n_cells:
+                logger.info(
+                    "quantile_regression: %d/%d cells (%.0f%%)",
+                    done, n_cells, 100.0 * done / n_cells,
+                )
     else:
-        rows = Parallel(n_jobs=n_jobs, backend="threading")(
-            delayed(_process_one_pair)(**args) for args in pair_args
-        )
+        # Process-based loky backend (QuantReg IRLS holds the GIL — threading
+        # would serialize onto ~1 core). ``return_as="generator"`` streams
+        # results back to the parent as workers finish so we can log progress
+        # every ``_PROGRESS_EVERY`` completed cells; a prior 26-day run wrote
+        # nothing until the end, so observability matters here.
+        results_gen = Parallel(
+            n_jobs=inner_n_jobs, backend="loky", return_as="generator",
+        )(delayed(_process_one_pair)(**args) for args in pair_args)
+        rows = []
+        for done, row in enumerate(results_gen, start=1):
+            rows.append(row)
+            if done % _PROGRESS_EVERY == 0 or done == n_cells:
+                logger.info(
+                    "quantile_regression: %d/%d cells (%.0f%%)",
+                    done, n_cells, 100.0 * done / n_cells,
+                )
 
     df = pd.DataFrame(rows)
     p_vec = df["p"].to_numpy(dtype=np.float64)

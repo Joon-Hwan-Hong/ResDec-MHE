@@ -23,6 +23,7 @@ from joblib import Parallel, delayed
 from numpy.typing import NDArray
 from scipy.stats import norm
 
+from src.analysis.cohort_inference._parallel import resolve_inner_n_jobs
 from src.analysis.cohort_inference.fdr import bh_fdr, storey_q_value
 
 
@@ -278,9 +279,18 @@ def fit_formal_mediation(
         for reproducibility across joblib workers. The 7919 prime stride
         avoids seed collisions when ``n_gene`` is small.
     n_jobs
-        ``joblib`` parallel workers across (CT, gene) pairs. The bootstrap
-        inner loop is fast NumPy, so the OUTER loop is parallelized using a
-        threading backend (statsmodels/numpy release the GIL).
+        ``joblib`` parallel workers across (CT, gene) pairs, using the
+        process-based ``loky`` backend. The per-pair work is two
+        ``statsmodels`` OLS fits with ``cov_type="HC3"`` plus an
+        ``n_bootstrap``-iteration subject bootstrap; the HC3 robust-covariance
+        computation is pure-Python NumPy that HOLDS the GIL, so a threading
+        backend serializes the cohort onto ~1 effective core. A 150-cell
+        micro-benchmark measured ~11.7x speedup for loky over threading on 8
+        cores. When this helper runs inside the stability wrapper's outer loky
+        pool, the inner per-cell loop is downgraded to ``n_jobs=1`` (see
+        :func:`src.analysis.cohort_inference._parallel.resolve_inner_n_jobs`)
+        to avoid loky-inside-loky oversubscription. Per-pair deterministic
+        seeds make the result backend-independent.
 
     Returns
     -------
@@ -351,10 +361,15 @@ def fit_formal_mediation(
                 }
             )
 
-    if n_jobs == 1 or len(pair_args) == 1:
+    # Drop inner pool to n_jobs=1 when nested inside the stability wrapper's
+    # outer loky pool (loky-inside-loky oversubscribes the box).
+    inner_n_jobs = resolve_inner_n_jobs(n_jobs)
+    if inner_n_jobs == 1 or len(pair_args) == 1:
         rows = [_process_one_pair(**args) for args in pair_args]
     else:
-        rows = Parallel(n_jobs=n_jobs, backend="threading")(
+        # Process-based loky: HC3 robust-covariance compute holds the GIL, so
+        # threading would serialize onto ~1 core (~11.7x slower than loky).
+        rows = Parallel(n_jobs=inner_n_jobs, backend="loky")(
             delayed(_process_one_pair)(**args) for args in pair_args
         )
 

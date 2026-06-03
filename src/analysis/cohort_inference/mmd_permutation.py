@@ -50,6 +50,7 @@ from joblib import Parallel, delayed
 from numpy.typing import NDArray
 from scipy.spatial.distance import pdist
 
+from src.analysis.cohort_inference._parallel import resolve_inner_n_jobs
 from src.analysis.cohort_inference.fdr import bh_fdr, storey_q_value
 
 __all__ = ["fit_mmd_permutation"]
@@ -294,9 +295,18 @@ def fit_mmd_permutation(
         reproducibility across joblib workers (mirrors the prime-stride
         convention in sibling helpers ``formal_mediation`` / ``quantile_regression``).
     n_jobs
-        ``joblib`` parallel workers across CTs. Each CT's permutation loop
-        is fast NumPy, so the OUTER (CT) loop is parallelized using a
-        threading backend (NumPy / scipy.spatial release the GIL).
+        ``joblib`` parallel workers across CTs, using the process-based
+        ``loky`` backend. Although the Gram-matrix arithmetic is GIL-releasing
+        NumPy, the per-CT ``n_perm``-iteration permutation loop is a Python
+        ``for`` loop calling ``_mmd2_from_full_gram`` (small fancy-index +
+        scalar reductions) that spends enough time holding the GIL that
+        threading serializes the CTs — a 31-CT micro-benchmark measured
+        ~2.8x speedup for loky over threading on 8 cores. When this helper
+        runs inside the stability wrapper's outer loky pool, the inner per-CT
+        loop is downgraded to ``n_jobs=1`` (see
+        :func:`src.analysis.cohort_inference._parallel.resolve_inner_n_jobs`)
+        to avoid loky-inside-loky oversubscription. Per-CT deterministic seeds
+        make the result backend-independent.
     splitter_quartile
         Quantile cutoff in [0, 0.5) for the resilient / vulnerable split.
         Default 0.25 (top / bottom quartile of cogn_global).
@@ -367,10 +377,15 @@ def fit_mmd_permutation(
         for ct_idx, ct_name in enumerate(cell_type_names)
     ]
 
-    if n_jobs == 1 or len(ct_args) == 1:
+    # Drop inner pool to n_jobs=1 when nested inside the stability wrapper's
+    # outer loky pool (loky-inside-loky oversubscribes the box).
+    inner_n_jobs = resolve_inner_n_jobs(n_jobs)
+    if inner_n_jobs == 1 or len(ct_args) == 1:
         rows = [_process_one_ct(**args) for args in ct_args]
     else:
-        rows = Parallel(n_jobs=n_jobs, backend="threading")(
+        # Process-based loky: the Python permutation loop holds the GIL enough
+        # that threading serializes the CTs (~2.8x slower than loky measured).
+        rows = Parallel(n_jobs=inner_n_jobs, backend="loky")(
             delayed(_process_one_ct)(**args) for args in ct_args
         )
 
