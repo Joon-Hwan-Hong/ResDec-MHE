@@ -231,8 +231,10 @@ def _process_one_pair(
     # np.sign returns 0 for exact 0; coerce to +1 to keep the sign column
     # non-zero for the consensus-aggregator contract: downstream multiplies by
     # sign and treats 0 as missing.
-    # +1 default ensures consensus-aggregator z = sign * Phi^-1(p/2) is
-    # unbiased under H0 (where p ~= 1, z ~= 0).
+    # The +1 default is immaterial under H0: the consensus z is
+    # z = sign * Phi^-1(1 - p/2) (see p_to_z.signed_normal_quantile), and at
+    # an exact-0 effect p ~= 1 so 1 - p/2 ~= 0.5 and Phi^-1(0.5) = 0 => z ~= 0
+    # regardless of which sign is chosen.
     if sign == 0.0:
         sign = 1.0
 

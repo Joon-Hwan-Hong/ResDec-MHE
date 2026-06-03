@@ -418,3 +418,46 @@ def test_progress_logging_serial_path(caplog):
     msgs = "\n".join(rec.message for rec in caplog.records)
     assert "n_jobs=1" in msgs
     assert "cells (100%)" in msgs
+
+
+def test_consensus_contract_columns_and_sign_convention():
+    """Lock the consensus-aggregator column contract + the +1 sign default.
+
+    The cross-method consensus audit reads ``p``, ``effect_size``,
+    ``effect_sign``, ``q_storey``, ``q_per_ct_bh`` from this helper's output.
+    This test guards (1) those columns are all present, and (2) ``effect_sign``
+    is never 0 for a finite-delta row — it is coerced to +1 for an exact-0
+    delta so that the downstream ``signed_normal_quantile`` z = sign *
+    Phi^-1(1 - p/2) is well-defined. We additionally verify the property the
+    sign-default comment describes: at p ~= 1 the consensus z ~= 0 regardless
+    of the (+1) sign choice, so the default is immaterial under H0.
+    """
+    from src.analysis.cohort_inference.p_to_z import signed_normal_quantile
+
+    rng = np.random.default_rng(13)
+    n_subj, n_ct, n_gene = 80, 2, 3
+    gpath = rng.standard_normal(n_subj)
+    pseudobulk = rng.standard_normal((n_subj, n_ct, n_gene))
+    cogn = (
+        0.3 * gpath
+        + 0.2 * pseudobulk[:, 0, 0]
+        + 0.4 * gpath * pseudobulk[:, 0, 0]
+        + rng.standard_normal(n_subj) * 0.5
+    )
+    cohort_df = _make_cohort_df(cogn, gpath)
+    df = fit_quantile_regression(
+        pseudobulk, cohort_df, n_bootstrap=100, seed=13, n_jobs=1,
+    )
+    for col in ("p", "effect_size", "effect_sign", "q_storey", "q_per_ct_bh"):
+        assert col in df.columns, f"consensus contract column {col!r} missing"
+
+    finite = df["delta_beta"].notna().to_numpy()
+    signs = df.loc[finite, "effect_sign"].to_numpy()
+    assert np.isin(signs, (-1.0, 1.0)).all(), (
+        f"effect_sign must be +/-1 (never 0) for finite-delta rows; got {signs}"
+    )
+
+    # The sign default is immaterial under H0: at p ~= 1, z ~= 0 either way.
+    z_pos = signed_normal_quantile(np.array([1.0]), np.array([1.0]))[0]
+    z_neg = signed_normal_quantile(np.array([1.0]), np.array([-1.0]))[0]
+    assert abs(z_pos) < 1e-9 and abs(z_neg) < 1e-9
