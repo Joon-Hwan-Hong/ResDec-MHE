@@ -761,3 +761,317 @@ def test_manifest_register_dedups_on_rerun(mod, tmp_path):
     assert len(records) <= n_after_run1, (
         "dedup must keep newest produced_at per path, not append duplicates"
     )
+
+
+# ---------------------------------------------------------------------------
+# Two-track (A2) + cross-splitter consistency (A3) tests
+# ---------------------------------------------------------------------------
+
+
+def _write_broadcast_per_ct_csv(
+    path: Path,
+    cell_types: list[str],
+    genes: list[str],
+    *,
+    per_ct_p: dict[str, float],
+    p_col: str = "p",
+    sign: float = 1.0,
+) -> None:
+    """Write a per-CT-BROADCAST CSV: one constant p per CT repeated over genes.
+
+    Mirrors the real ``run_cohort_inference._broadcast_per_ct_to_per_ct_gene``
+    output for per-CT-only helpers (``causal_forest`` / ``mmd_permutation``):
+    the p / sign are CONSTANT across every gene within a CT, so the method
+    contributes exactly ``n_ct`` distinct p-values to the loaded matrix.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for ct in cell_types:
+        for g in genes:
+            rows.append({
+                "cell_type": ct,
+                "gene": g,
+                p_col: float(per_ct_p[ct]),
+                "effect_size": float(per_ct_p[ct]),
+                "effect_sign": float(sign),
+            })
+    pd.DataFrame(rows).to_csv(path, index=False)
+
+
+def _make_mixed_track_manifest(
+    tmp_path: Path,
+    *,
+    cell_types: list[str],
+    genes: list[str],
+    per_gene_methods: list[str],
+    per_ct_methods: list[str],
+    splitter: str = "BOCANCEA",
+    model_target: str = "canonical",
+) -> Path:
+    """Build a manifest mixing per-gene methods + per-CT-broadcast methods.
+
+    All records are Tier-A (``cohort_inference / per_ct_gene``) so the loader
+    pools them. Per-gene methods get distinct random p per (CT, gene);
+    per-CT methods get one constant p per CT broadcast across genes. A single
+    Tier-B ``dge_wilcoxon`` record is added so ``_enumerate_pairs`` finds the
+    pair and the loader has a Tier-B contribution.
+    """
+    manifest_path = tmp_path / "manifest.json"
+    records: list[dict] = []
+
+    def _rec(method, file_type, out, splitter_v, target_v):
+        records.append({
+            "tier": ("cohort_inference"
+                     if file_type == "per_ct_gene"
+                     else "subject_definition_recontrast"),
+            "method": method,
+            "file_type": file_type,
+            "path": str(out),
+            "config_hash": f"hash_{method}",
+            "produced_at": "2026-06-04T00:00:00+00:00",
+            "git_sha": "deadbeef",
+            "splitter": splitter_v,
+            "model_target": target_v,
+            "size_bytes": out.stat().st_size,
+            "row_count": len(cell_types) * len(genes),
+            "runtime_sec": None,
+            "deps": {},
+            "lit_citations": [],
+        })
+
+    for i, method in enumerate(per_gene_methods):
+        out = tmp_path / "cohort_inference" / method / "per_ct_gene.csv"
+        _write_method_csv(out, cell_types, genes, p_col="p", seed=100 + i,
+                          include_effect_sign=True)
+        _rec(method, "per_ct_gene", out, None, None)
+
+    for i, method in enumerate(per_ct_methods):
+        # Distinct constant p per CT (well under 2*n_ct distinct values).
+        per_ct_p = {ct: 0.01 + 0.03 * j for j, ct in enumerate(cell_types)}
+        out = tmp_path / "cohort_inference" / method / "per_ct_gene.csv"
+        _write_broadcast_per_ct_csv(
+            out, cell_types, genes, per_ct_p=per_ct_p, p_col="p", sign=1.0,
+        )
+        _rec(method, "per_ct_gene", out, None, None)
+
+    # One Tier-B record so _enumerate_pairs finds the pair.
+    tb_out = (
+        tmp_path / "subject_definition_recontrast" / splitter
+        / model_target / "captum_ig" / "dge_wilcoxon.csv"
+    )
+    _write_method_csv(tb_out, cell_types, genes, p_col="p_wilcoxon",
+                      seed=999, include_effect_sign=False)
+    _rec("captum_ig", "dge_wilcoxon", tb_out, splitter, model_target)
+
+    manifest_path.write_text(json.dumps({"records": records}, indent=2))
+    return manifest_path
+
+
+def test_classify_tracks_auto_and_override(mod, tmp_path):
+    """Per-gene methods (many distinct p) vs per-CT methods (<= 2*n_ct distinct
+    p) classify correctly; the manual override forces a named method to the
+    cell-type track even when its distinct-p count is high."""
+    cell_types = [f"CT_{c}" for c in "ABCDE"]
+    genes = [f"G{i}" for i in range(20)]
+    # gcm_independence = genuine per-gene; mmd_permutation = per-CT broadcast.
+    manifest_path = _make_mixed_track_manifest(
+        tmp_path, cell_types=cell_types, genes=genes,
+        per_gene_methods=["gcm_independence", "quantile_regression"],
+        per_ct_methods=["mmd_permutation"],
+    )
+    key_df, p_matrix, sign_matrix, method_names = mod.load_method_p_z_matrix(
+        splitter="BOCANCEA", model_target="canonical",
+        manifest_path=manifest_path,
+    )
+    per_gene, per_ct = mod.classify_method_tracks(
+        method_names=method_names, p_matrix=p_matrix, key_df=key_df,
+    )
+    assert set(per_gene) == {"gcm_independence", "quantile_regression",
+                             "captum_ig"}
+    assert set(per_ct) == {"mmd_permutation"}
+
+    # Override: even a high-distinct-p method named causal_forest is forced
+    # to the cell-type track. Build a manifest where causal_forest is written
+    # with genuine per-gene random p (many distinct), yet PER_CT_METHODS must
+    # still route it to the cell-type track.
+    manifest2 = _make_mixed_track_manifest(
+        tmp_path / "ovr", cell_types=cell_types, genes=genes,
+        per_gene_methods=["gcm_independence", "causal_forest"],
+        per_ct_methods=[],
+    )
+    key_df2, p2, s2, names2 = mod.load_method_p_z_matrix(
+        splitter="BOCANCEA", model_target="canonical",
+        manifest_path=manifest2,
+    )
+    pg2, pc2 = mod.classify_method_tracks(
+        method_names=names2, p_matrix=p2, key_df=key_df2,
+    )
+    assert "causal_forest" in pc2, (
+        "PER_CT_METHODS override must force causal_forest to cell-type track"
+    )
+    assert "causal_forest" not in pg2
+
+
+def test_cell_type_track_collapses_to_n_ct_rows(mod, tmp_path):
+    """The cell-type track aggregator CSVs have one row per (splitter,
+    model_target, cell_type) -- n_ct rows -- with NO gene column."""
+    cell_types = [f"CT_{c}" for c in "ABCDE"]
+    genes = [f"G{i}" for i in range(20)]
+    manifest_path = _make_mixed_track_manifest(
+        tmp_path, cell_types=cell_types, genes=genes,
+        per_gene_methods=["gcm_independence", "quantile_regression"],
+        per_ct_methods=["mmd_permutation", "causal_forest"],
+    )
+    out_dir = tmp_path / "audit_out"
+    rc = mod.main_with_args([
+        "--splitter", "BOCANCEA", "--model-target", "canonical",
+        "--manifest-path", str(manifest_path), "--out-dir", str(out_dir),
+    ])
+    assert rc == 0
+    ct_dir = out_dir / "aggregator" / "cell_type"
+    for agg in ("cct", "rra", "ebm", "minp", "mcm", "hmp"):
+        csv = ct_dir / f"{agg}_consensus.csv"
+        assert csv.is_file(), f"missing cell-type-track {csv}"
+        df = pd.read_csv(csv)
+        assert "gene" not in df.columns, (
+            f"cell-type track {agg} must NOT broadcast a gene column"
+        )
+        assert len(df) == len(cell_types), (
+            f"cell-type track {agg} has {len(df)} rows, expected "
+            f"{len(cell_types)} (one per CT)"
+        )
+        assert set(df["cell_type"].unique()) == set(cell_types)
+
+
+def test_per_gene_track_subdir_and_legacy_flat_match(mod, tmp_path):
+    """The per-gene-track CSVs live under aggregator/per_gene/ AND the legacy
+    flat aggregator/{agg}_consensus.csv is written = the per-gene track (so
+    downstream consumers keep working). Both must exclude per-CT methods from
+    the consensus."""
+    cell_types = [f"CT_{c}" for c in "ABCDE"]
+    genes = [f"G{i}" for i in range(20)]
+    manifest_path = _make_mixed_track_manifest(
+        tmp_path, cell_types=cell_types, genes=genes,
+        per_gene_methods=["gcm_independence", "quantile_regression"],
+        per_ct_methods=["mmd_permutation", "causal_forest"],
+    )
+    out_dir = tmp_path / "audit_out"
+    rc = mod.main_with_args([
+        "--splitter", "BOCANCEA", "--model-target", "canonical",
+        "--manifest-path", str(manifest_path), "--out-dir", str(out_dir),
+    ])
+    assert rc == 0
+    n_cells = len(cell_types) * len(genes)
+    for agg in ("cct", "rra", "ebm", "minp", "mcm", "hmp"):
+        flat = out_dir / "aggregator" / f"{agg}_consensus.csv"
+        pg = out_dir / "aggregator" / "per_gene" / f"{agg}_consensus.csv"
+        assert flat.is_file(), f"legacy flat {flat} must still be written"
+        assert pg.is_file(), f"per_gene-track {pg} must be written"
+        df_flat = pd.read_csv(flat)
+        df_pg = pd.read_csv(pg)
+        # Per-gene track spans every (CT, gene) cell.
+        assert len(df_pg) == n_cells
+        # Legacy flat == per-gene track (same row count + same p column).
+        assert len(df_flat) == len(df_pg)
+        pd.testing.assert_series_equal(
+            df_flat[f"{agg}_p"].reset_index(drop=True),
+            df_pg[f"{agg}_p"].reset_index(drop=True),
+            check_names=False,
+        )
+
+
+def test_cross_splitter_consistency_two_of_three(mod, tmp_path):
+    """A (CT, gene) significant under 2 of 3 splitters gets
+    cross_splitter_consistency == 2/3 and that value enters consensus_score
+    as (1 - consistency)."""
+    # Three splitters; we want a deterministic 2-of-3 significant pattern for a
+    # specific (CT, gene). We inject the per-gene-track significance directly
+    # by calling the consistency helper on a hand-built per-gene cct frame.
+    cct = pd.DataFrame({
+        "splitter": ["S1", "S2", "S3", "S1", "S2", "S3"],
+        "model_target": ["canonical"] * 6,
+        "cell_type": ["CT_A"] * 3 + ["CT_B"] * 3,
+        "gene": ["G0"] * 3 + ["G0"] * 3,
+        # CT_A/G0 sig (q<0.10) in S1+S2, not S3 -> 2/3.
+        # CT_B/G0 sig in none -> 0/3.
+        "cct_q_storey": [0.01, 0.02, 0.50, 0.40, 0.60, 0.70],
+    })
+    consistency = mod.compute_cross_splitter_consistency(
+        cct, q_threshold=0.10,
+    )
+    # Returns one row per (model_target, cell_type, gene) with the fraction.
+    row_a = consistency[
+        (consistency["cell_type"] == "CT_A")
+        & (consistency["gene"] == "G0")
+        & (consistency["model_target"] == "canonical")
+    ]
+    assert len(row_a) == 1
+    assert abs(float(row_a["cross_splitter_consistency"].iloc[0]) - 2 / 3) < 1e-9
+    row_b = consistency[
+        (consistency["cell_type"] == "CT_B") & (consistency["gene"] == "G0")
+    ]
+    assert abs(float(row_b["cross_splitter_consistency"].iloc[0]) - 0.0) < 1e-9
+
+
+def test_consensus_score_uses_cross_splitter_consistency(mod, tmp_path):
+    """End-to-end: the top-N table carries cross_splitter_consistency and the
+    consensus_score == cct_q_storey + rra_p + (1 - cross_splitter_consistency),
+    NOT the dead (1 - mean_stability) term."""
+    cell_types = [f"CT_{c}" for c in "ABCDE"]
+    genes = [f"G{i}" for i in range(20)]
+    manifest_path = _make_mixed_track_manifest(
+        tmp_path, cell_types=cell_types, genes=genes,
+        per_gene_methods=["gcm_independence", "quantile_regression"],
+        per_ct_methods=["mmd_permutation"],
+    )
+    out_dir = tmp_path / "audit_out"
+    rc = mod.main_with_args([
+        "--splitter", "BOCANCEA", "--model-target", "canonical",
+        "--manifest-path", str(manifest_path), "--out-dir", str(out_dir),
+        "--top-n", "20",
+    ])
+    assert rc == 0
+    top = pd.read_csv(out_dir / "visualization" / "top_n_consensus_table.csv")
+    assert "cross_splitter_consistency" in top.columns
+    assert "mean_stability" not in top.columns, (
+        "dead mean_stability term must be removed from the composite"
+    )
+    expected = (
+        top["cct_q_storey"].fillna(1.0)
+        + top["rra_p"].fillna(1.0)
+        + (1.0 - top["cross_splitter_consistency"].fillna(0.0))
+    )
+    np.testing.assert_allclose(
+        top["consensus_score"].to_numpy(), expected.to_numpy(), atol=1e-9,
+    )
+
+
+def test_summary_json_has_both_track_headlines(mod, tmp_path):
+    """summary.json reports BOTH the per-gene-track top-N and the cell-type
+    headline, while keeping the legacy headline_consensus_top_n key."""
+    cell_types = [f"CT_{c}" for c in "ABCDE"]
+    genes = [f"G{i}" for i in range(20)]
+    manifest_path = _make_mixed_track_manifest(
+        tmp_path, cell_types=cell_types, genes=genes,
+        per_gene_methods=["gcm_independence", "quantile_regression"],
+        per_ct_methods=["mmd_permutation", "causal_forest"],
+    )
+    out_dir = tmp_path / "audit_out"
+    rc = mod.main_with_args([
+        "--splitter", "BOCANCEA", "--model-target", "canonical",
+        "--manifest-path", str(manifest_path), "--out-dir", str(out_dir),
+    ])
+    assert rc == 0
+    summary = json.loads((out_dir / "summary.json").read_text())
+    for key in ("headline_per_gene_top_n", "headline_cell_type",
+                "headline_consensus_top_n", "n_methods", "n_splitters"):
+        assert key in summary, f"summary.json missing {key}"
+    # Legacy headline must equal the per-gene-track headline (backward compat).
+    assert summary["headline_consensus_top_n"] == summary[
+        "headline_per_gene_top_n"
+    ]
+    # Cell-type headline is a list of per-CT rows.
+    assert isinstance(summary["headline_cell_type"], list)
+    if summary["headline_cell_type"]:
+        assert "cell_type" in summary["headline_cell_type"][0]
+        assert "gene" not in summary["headline_cell_type"][0]
