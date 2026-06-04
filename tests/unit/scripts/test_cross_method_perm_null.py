@@ -473,3 +473,133 @@ def test_manifest_register_dedups_on_rerun(mod, tmp_path):
         "second run accumulated duplicate perm-null records "
         f"(paths seen: {[(p, perm_paths_2.count(p)) for p in set(perm_paths_2)]})"
     )
+
+
+# ---------------------------------------------------------------------------
+# Fix 2: perm null nulls the PER-GENE TRACK only (excludes per-CT methods)
+# ---------------------------------------------------------------------------
+
+
+def _write_broadcast_per_ct_csv(
+    path: Path,
+    cell_types: list[str],
+    genes: list[str],
+    *,
+    per_ct_p: dict[str, float],
+) -> None:
+    """Write a per-CT-BROADCAST CSV: one constant p per CT repeated over genes.
+
+    Mirrors ``run_cohort_inference._broadcast_per_ct_to_per_ct_gene`` for
+    per-CT-only helpers (``causal_forest`` / ``mmd_permutation``): the p / sign
+    are CONSTANT across every gene within a CT, so the method contributes
+    exactly ``n_ct`` distinct p-values to the loaded matrix and classifies to
+    the cell-type track.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for ct in cell_types:
+        for g in genes:
+            rows.append({
+                "cell_type": ct, "gene": g,
+                "p": float(per_ct_p[ct]),
+                "effect_size": float(per_ct_p[ct]),
+                "effect_sign": 1.0,
+            })
+    pd.DataFrame(rows).to_csv(path, index=False)
+
+
+def _make_mixed_track_manifest(
+    tmp_path: Path,
+    *,
+    cell_types: list[str],
+    genes: list[str],
+    per_gene_methods: list[str],
+    per_ct_methods: list[str],
+    splitter: str = "BOCANCEA",
+    model_target: str = "canonical",
+) -> Path:
+    """Build a manifest mixing per-gene Tier-A methods + per-CT-broadcast ones.
+
+    Per-gene methods get distinct random p per (CT, gene); per-CT methods get
+    one constant p per CT broadcast across genes. A single Tier-B
+    ``dge_wilcoxon`` record is added so the loader has a Tier-B contribution.
+    """
+    manifest_path = tmp_path / "manifest.json"
+    records: list[dict] = []
+
+    def _rec(method, file_type, out, splitter_v, target_v):
+        records.append({
+            "tier": ("cohort_inference" if file_type == "per_ct_gene"
+                     else "subject_definition_recontrast"),
+            "method": method, "file_type": file_type, "path": str(out),
+            "config_hash": f"hash_{method}",
+            "produced_at": "2026-06-04T00:00:00+00:00",
+            "git_sha": "deadbeef", "splitter": splitter_v,
+            "model_target": target_v,
+            "size_bytes": out.stat().st_size,
+            "row_count": len(cell_types) * len(genes),
+            "runtime_sec": None, "deps": {}, "lit_citations": [],
+        })
+
+    for i, method in enumerate(per_gene_methods):
+        out = tmp_path / "cohort_inference" / method / "per_ct_gene.csv"
+        _write_method_csv(out, cell_types, genes, p_col="p", seed=100 + i)
+        _rec(method, "per_ct_gene", out, None, None)
+
+    for method in per_ct_methods:
+        per_ct_p = {ct: 0.01 + 0.03 * j for j, ct in enumerate(cell_types)}
+        out = tmp_path / "cohort_inference" / method / "per_ct_gene.csv"
+        _write_broadcast_per_ct_csv(out, cell_types, genes, per_ct_p=per_ct_p)
+        _rec(method, "per_ct_gene", out, None, None)
+
+    tb_out = (
+        tmp_path / "subject_definition_recontrast" / splitter
+        / model_target / "captum_ig" / "dge_wilcoxon.csv"
+    )
+    _write_method_csv(tb_out, cell_types, genes, p_col="p_wilcoxon", seed=999)
+    _rec("captum_ig", "dge_wilcoxon", tb_out, splitter, model_target)
+
+    manifest_path.write_text(json.dumps({"records": records}, indent=2))
+    return manifest_path
+
+
+def test_perm_null_restricts_to_per_gene_track(mod, tmp_path, capsys):
+    """The perm null must shuffle/aggregate the PER-GENE-TRACK methods ONLY,
+    dropping per-CT-broadcast methods (``mmd_permutation`` / ``causal_forest``)
+    so the empirical p calibrates the same statistic the audit headline
+    reports (the per-gene track). The drop must be logged for auditability.
+    """
+    cell_types = [f"CT_{c}" for c in "ABCDE"]
+    genes = [f"G{i}" for i in range(20)]
+    manifest_path = _make_mixed_track_manifest(
+        tmp_path, cell_types=cell_types, genes=genes,
+        per_gene_methods=["gcm_independence", "quantile_regression"],
+        per_ct_methods=["mmd_permutation", "causal_forest"],
+    )
+    out_dir = tmp_path / "perm_null_out"
+    rc = mod.main_with_args([
+        "--splitter", "BOCANCEA", "--model-target", "canonical",
+        "--manifest-path", str(manifest_path), "--out-dir", str(out_dir),
+        "--n-perm", "3", "--n-jobs", "1", "--seed", "0",
+    ])
+    assert rc == 0
+    summary = json.loads(
+        (out_dir / "permutation_null" / "BOCANCEA_canonical" / "summary.json")
+        .read_text()
+    )
+    # The shuffled matrix retains the per-gene-track methods only.
+    retained = set(summary["perm_null_method_set"])
+    assert retained == {"gcm_independence", "quantile_regression", "captum_ig"}
+    # Per-CT methods are recorded as excluded.
+    assert set(summary["excluded_per_ct_methods"]) == {
+        "mmd_permutation", "causal_forest"
+    }
+    # n_methods reflects the post-drop (shuffled) matrix width.
+    assert summary["n_methods"] == 3
+    # No per-CT method is in the shuffled matrix's column set.
+    assert "mmd_permutation" not in retained
+    assert "causal_forest" not in retained
+    # A log line names the dropped methods (auditable run).
+    out = capsys.readouterr().out
+    assert "mmd_permutation" in out and "causal_forest" in out
+    assert "per-gene track" in out.lower() or "per-ct" in out.lower()

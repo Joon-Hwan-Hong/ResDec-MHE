@@ -256,6 +256,22 @@ def load_method_p_z_matrix(
             f"model_target={model_target}"
         )
 
+    # Dedup by path (latest produced_at wins) BEFORE the read loop. ``query``
+    # does NOT dedup, so a manifest that grew via append-only re-runs can hold
+    # duplicate-path records for one method (e.g. interaction_term_de x2,
+    # quantile_regression x3). Without this, ``method_names`` repeats the
+    # method and the ``reduce(outer-merge)`` below produces pandas-suffixed
+    # ``<method>_x`` / ``<method>_y`` columns, so ``merged[method_names]``
+    # raises ``KeyError``. Deduping here makes the loader robust regardless of
+    # manifest hygiene (fixes both the audit and the perm-null loader).
+    # ``dedup_records`` SKIPS records whose ``produced_at`` is not ISO 8601
+    # (it cannot order them latest-wins); if that drops every record, keep the
+    # originals so the downstream column validation / read still runs on them
+    # rather than hitting an empty-iterable ``reduce``.
+    deduped = dedup_records(records)
+    if deduped:
+        records = deduped
+
     dfs: list[pd.DataFrame] = []
     method_names: list[str] = []
     for r in records:
@@ -1386,11 +1402,17 @@ def _check_or_clear_existing_outputs(out_dir: Path, *, force: bool) -> None:
             f"Stale files: {[str(p) for p in existing_csvs]}"
         )
     # Force: nuke per-aggregator CSV + Parquet so concat-then-write is fresh.
-    for agg in _AGGREGATORS:
-        for ext in ("csv", "parquet"):
-            p = agg_dir / f"{agg}_consensus.{ext}"
-            if p.is_file():
-                p.unlink()
+    # Covers the flat (legacy = per-gene-track) path AND the two-track
+    # ``aggregator/per_gene/`` + ``aggregator/cell_type/`` subdirs so a re-run
+    # cannot leave stale per_gene / cell_type CSVs from a prior method set.
+    for parent in (agg_dir, agg_dir / "per_gene", agg_dir / "cell_type"):
+        if not parent.is_dir():
+            continue
+        for agg in _AGGREGATORS:
+            for ext in ("csv", "parquet"):
+                p = parent / f"{agg}_consensus.{ext}"
+                if p.is_file():
+                    p.unlink()
     # Also wipe stale viz + pairwise-correlation CSVs / PNGs so a
     # partial-coverage prior run doesn't leak into the new run.
     for sub in ("visualization", "pairwise_correlation"):

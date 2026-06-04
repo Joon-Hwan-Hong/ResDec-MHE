@@ -1075,3 +1075,119 @@ def test_summary_json_has_both_track_headlines(mod, tmp_path):
     if summary["headline_cell_type"]:
         assert "cell_type" in summary["headline_cell_type"][0]
         assert "gene" not in summary["headline_cell_type"][0]
+
+
+# ---------------------------------------------------------------------------
+# Loader dedup of duplicate-path manifest records (Fix 1 — BLOCKER)
+# ---------------------------------------------------------------------------
+
+
+def test_load_method_p_z_matrix_dedups_duplicate_path_records(mod, tmp_path):
+    """Manifest with duplicate-path records for one method -> the loader must
+    read each method exactly ONCE.
+
+    Reproduces the production manifest state (``interaction_term_de`` ×2,
+    ``quantile_regression`` ×3 — same ``per_ct_gene.csv`` path, from re-runs).
+    Without dedup, ``query()`` returns the duplicate records, ``method_names``
+    repeats the method, and the ``reduce(outer-merge)`` produces pandas-suffixed
+    ``<method>_x`` / ``<method>_y`` columns so ``merged[method_names]`` raises
+    ``KeyError``. The fix dedups records by ``path`` (latest ``produced_at``
+    wins) before the read loop so the loader is robust regardless of manifest
+    hygiene.
+    """
+    cell_types = ["CT_A", "CT_B"]
+    genes = [f"G{i}" for i in range(4)]
+    manifest_path = tmp_path / "manifest.json"
+
+    records: list[dict] = []
+
+    # gcm_independence: a single clean record.
+    gcm_out = tmp_path / "cohort_inference" / "gcm_independence" / "per_ct_gene.csv"
+    _write_method_csv(gcm_out, cell_types, genes, p_col="p", seed=1)
+    records.append({
+        "tier": "cohort_inference", "method": "gcm_independence",
+        "file_type": "per_ct_gene", "path": str(gcm_out),
+        "config_hash": "hash_gcm", "produced_at": "2026-05-08T00:00:00+00:00",
+        "git_sha": "deadbeef", "splitter": None, "model_target": None,
+    })
+
+    # quantile_regression: THREE duplicate-path records (same path), differing
+    # only in produced_at / config_hash — exactly the production duplicate.
+    quant_out = (
+        tmp_path / "cohort_inference" / "quantile_regression" / "per_ct_gene.csv"
+    )
+    _write_method_csv(quant_out, cell_types, genes, p_col="p", seed=2)
+    for ts, h in (
+        ("2026-05-08T00:00:00+00:00", "hash_q_old"),
+        ("2026-06-01T00:00:00+00:00", "hash_q_mid"),
+        ("2026-06-04T00:00:00+00:00", "hash_q_new"),  # latest produced_at
+    ):
+        records.append({
+            "tier": "cohort_inference", "method": "quantile_regression",
+            "file_type": "per_ct_gene", "path": str(quant_out),
+            "config_hash": h, "produced_at": ts,
+            "git_sha": "deadbeef", "splitter": None, "model_target": None,
+        })
+
+    manifest_path.write_text(json.dumps({"records": records}, indent=2))
+
+    key_df, p_matrix, sign_matrix, names = mod.load_method_p_z_matrix(
+        splitter="BOCANCEA", model_target="canonical",
+        manifest_path=manifest_path,
+    )
+
+    # Each method appears exactly once — no duplicate columns, no KeyError.
+    assert names == ["gcm_independence", "quantile_regression"]
+    assert len(names) == len(set(names))
+    n_cells = len(cell_types) * len(genes)
+    assert p_matrix.shape == (n_cells, 2)
+    assert sign_matrix.shape == (n_cells, 2)
+
+    # The surviving quantile_regression record is the latest produced_at.
+    from scripts.resdec_mhe.resilience_ops.dedup_manifest import dedup_records
+    deduped = dedup_records(records)
+    surviving = {r["path"]: r for r in deduped}
+    assert surviving[str(quant_out)]["config_hash"] == "hash_q_new"
+    assert surviving[str(quant_out)]["produced_at"] == "2026-06-04T00:00:00+00:00"
+
+
+# ---------------------------------------------------------------------------
+# --force clears the new per_gene/ + cell_type/ aggregator subdirs (Fix 3)
+# ---------------------------------------------------------------------------
+
+
+def test_force_clears_per_gene_and_cell_type_subdirs(mod, tmp_path):
+    """``--force`` must wipe stale CSVs under ``aggregator/per_gene/`` AND
+    ``aggregator/cell_type/`` (the two-track subdirs), not just the flat
+    ``aggregator/{agg}_consensus.csv`` files.
+
+    Without clearing the subdirs, a re-run can leave stale per_gene/cell_type
+    CSVs that no longer reflect the current method set.
+    """
+    cell_types = ["CT_A", "CT_B"]
+    genes = [f"G{i}" for i in range(3)]
+    manifest_path, _ = _make_manifest(
+        tmp_path, n_tier_a_methods=2, n_tier_b_methods=2,
+        cell_types=cell_types, genes=genes,
+    )
+    out_dir = tmp_path / "audit_out"
+    agg_dir = out_dir / "aggregator"
+    # Flat stale CSV (force must already clear this — present so the pre-flight
+    # check fires) plus stale per_gene/ + cell_type/ subdir CSVs.
+    (agg_dir).mkdir(parents=True, exist_ok=True)
+    (agg_dir / "cct_consensus.csv").write_text("stale,flat\n1,2\n")
+    stale_per_gene = agg_dir / "per_gene" / "cct_consensus.csv"
+    stale_per_gene.parent.mkdir(parents=True, exist_ok=True)
+    stale_per_gene.write_text("stale,per_gene\n1,2\n")
+    stale_cell_type = agg_dir / "cell_type" / "cct_consensus.csv"
+    stale_cell_type.parent.mkdir(parents=True, exist_ok=True)
+    stale_cell_type.write_text("stale,cell_type\n1,2\n")
+
+    mod._check_or_clear_existing_outputs(out_dir, force=True)
+
+    assert not stale_per_gene.exists(), (
+        "force-clear must remove stale aggregator/per_gene/ CSVs"
+    )
+    assert not stale_cell_type.exists(), (
+        "force-clear must remove stale aggregator/cell_type/ CSVs"
+    )

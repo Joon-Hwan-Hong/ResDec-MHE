@@ -5,6 +5,21 @@ Tier-B, pathology axis for Tier-A), recompute the consensus audit and store
 the distribution of consensus statistics. The empirical null gives a
 calibrated p-value for the observed (real) consensus statistics.
 
+Nulls the PER-GENE-TRACK consensus = the reported headline statistic. After
+loading the pooled (CT, gene) p-matrix, this script restricts to the per-gene-
+track methods (gcm_independence, formal_mediation, interaction_term_de,
+quantile_regression, + Tier-B attribution recontrast) and DROPS the per-CT-
+broadcast methods (causal_forest, mmd_permutation) via the same
+``classify_method_tracks`` rule the two-track audit uses. This matters because
+the audit's headline consensus is the per-gene track: a per-CT method emits one
+value per cell type which the driver broadcasts across every gene, so pooling it
+into the gene-level consensus inflates apparent agreement. Nulling the full
+pooled matrix would calibrate a DIFFERENT statistic than the audit reports and
+break the manuscript linkage "perm null validates the consensus". The dropped
+methods are logged to stdout and recorded in ``summary.json``
+(``perm_null_method_set`` = methods shuffled; ``excluded_per_ct_methods`` =
+dropped) so the run is auditable.
+
 Two variants exist for "shuffle the labels and recompute":
 
   1. SCOPED  (default; this script): shuffle each method's column of the
@@ -109,6 +124,7 @@ from src.analysis.manifest import (  # noqa: E402
     extend_records,
 )
 from scripts.resdec_mhe.resilience_ops.cross_method_consensus_audit import (  # noqa: E402
+    classify_method_tracks,
     load_method_p_z_matrix,
 )
 from scripts.resdec_mhe.resilience_ops.dedup_manifest import (  # noqa: E402
@@ -512,9 +528,29 @@ def main_with_args(argv: list[str] | None = None) -> int:
         splitter=args.splitter, model_target=args.model_target,
         manifest_path=args.manifest_path,
     )
+
+    # Restrict to the PER-GENE-TRACK methods before shuffling/aggregating so
+    # the empirical p calibrates EXACTLY the statistic the audit headline
+    # reports (the per-gene track). The audit's headline consensus excludes
+    # per-CT-broadcast methods (causal_forest, mmd_permutation) because their
+    # single per-CT vote, broadcast across n_gene rows, would inflate apparent
+    # gene-level agreement. Nulling the full pooled matrix would calibrate a
+    # DIFFERENT statistic and break the manuscript linkage "perm null validates
+    # the consensus". ``classify_method_tracks`` uses the same rule as the
+    # two-track audit (PER_CT_METHODS override + distinct-p auto-detect).
+    per_gene_methods, per_ct_methods = classify_method_tracks(
+        method_names=method_names, p_matrix=p_matrix, key_df=key_df,
+    )
+    keep_idx = [j for j, m in enumerate(method_names) if m in per_gene_methods]
+    p_matrix = p_matrix[:, keep_idx]
+    sign_matrix = sign_matrix[:, keep_idx]
+    method_names = [method_names[j] for j in keep_idx]
+
     n_cells, n_methods = p_matrix.shape
     print(
-        f"  loaded n_cells={n_cells}, n_methods={n_methods}",
+        f"  loaded n_cells={n_cells}; per-gene-track methods kept="
+        f"{method_names} (n={n_methods}); per-CT-broadcast methods dropped="
+        f"{per_ct_methods}",
         flush=True,
     )
 
@@ -581,6 +617,11 @@ def main_with_args(argv: list[str] | None = None) -> int:
         "n_jobs": int(args.n_jobs),
         "n_cells": int(n_cells),
         "n_methods": int(n_methods),
+        # Auditable record of the two-track restriction: the perm null nulls
+        # the per-gene-track methods (these were shuffled + aggregated) and
+        # excludes the per-CT-broadcast methods, matching the audit headline.
+        "perm_null_method_set": list(method_names),
+        "excluded_per_ct_methods": list(per_ct_methods),
         "real_p_min": real_p_min,
         "null_p_min_summary": null_summary,
         "elapsed_sec": elapsed,
@@ -588,7 +629,8 @@ def main_with_args(argv: list[str] | None = None) -> int:
         "variant": "scoped_per_method_shuffle",
         "note": (
             "Empirical p = (1 + #(null<=real)) / (N+1) per aggregator. "
-            "Floor at N=50 = 1/51 = 0.0196."
+            "Floor at N=50 = 1/51 = 0.0196. Nulls the per-gene-track "
+            "consensus only (per-CT-broadcast methods excluded)."
         ),
     }
     for agg in _AGGREGATORS:
