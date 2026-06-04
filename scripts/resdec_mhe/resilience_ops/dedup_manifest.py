@@ -27,12 +27,30 @@ ROOT_OUT = _ROOT / "outputs/canonical/cogn_residual/resilience_operationalizatio
 MANIFEST = ROOT_OUT / "manifest.json"
 
 
+def _normalize_z(timestamp: str) -> str:
+    """Normalize a trailing ``Z`` (UTC designator) to ``+00:00``.
+
+    ``datetime.fromisoformat`` REJECTS a trailing ``Z`` on Python <= 3.10 but
+    accepts it on >= 3.11. The manifest's records use ``Z``-suffixed UTC
+    timestamps (e.g. ``2026-05-08T18:19:28Z``), so normalize here to make
+    parsing interpreter-independent. Non-string / non-``Z`` inputs pass
+    through unchanged.
+    """
+    if isinstance(timestamp, str) and timestamp.endswith("Z"):
+        return timestamp[:-1] + "+00:00"
+    return timestamp
+
+
 def _is_iso8601(timestamp: str) -> bool:
-    """Return True iff ``timestamp`` parses as an ISO 8601 datetime."""
+    """Return True iff ``timestamp`` parses as an ISO 8601 datetime.
+
+    A trailing ``Z`` is normalized to ``+00:00`` first so the check is
+    interpreter-independent (see ``_normalize_z``).
+    """
     if not timestamp:
         return False
     try:
-        datetime.fromisoformat(timestamp)
+        datetime.fromisoformat(_normalize_z(timestamp))
     except (TypeError, ValueError):
         return False
     return True
@@ -47,6 +65,13 @@ def dedup_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     warning to stderr — keeping them risks corrupting the latest-wins
     comparison since string sort is only monotonic on correctly-formatted
     ISO strings.
+
+    On an exact ``produced_at`` tie the ``>=`` comparison makes the
+    last-seen record win the content slot, while the surviving entry keeps
+    the first-seen position. This is deterministic and harmless (duplicate
+    paths point at the same file), but noted here so the tie-break is
+    explicit: ties resolve to the last-seen record's content, first-seen
+    position.
     """
     first_index: dict[str, int] = {}
     chosen: dict[str, dict[str, Any]] = {}
@@ -67,7 +92,9 @@ def dedup_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
             first_index[path] = idx
             continue
         existing_at = chosen[path].get("produced_at") or ""
-        if produced_at >= existing_at:
+        # Normalize a trailing 'Z' on both sides so the ordering key sorts
+        # correctly and interpreter-independently (see ``_normalize_z``).
+        if _normalize_z(produced_at) >= _normalize_z(existing_at):
             chosen[path] = rec
     # Preserve first-seen order for determinism.
     return [chosen[p] for p in sorted(chosen, key=lambda k: first_index[k])]
