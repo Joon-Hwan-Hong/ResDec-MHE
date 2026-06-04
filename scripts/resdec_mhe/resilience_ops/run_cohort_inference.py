@@ -470,6 +470,7 @@ def _run_one_method(
     q_threshold: float,
     n_jobs: int,
     seed: int,
+    quant_se_method: str,
 ) -> tuple[dict[str, pd.DataFrame], pd.DataFrame | None, float]:
     """Dispatch to the named helper, apply with_stability, return outputs.
 
@@ -501,6 +502,10 @@ def _run_one_method(
         "cell_type_names": cell_type_names,
         "n_jobs": n_jobs,
         "seed": seed,
+        # quantile_regression-only: choice of inter-quantile SE. Other helpers
+        # do not declare `se_method`, so _filter_kwargs_for_helper drops it for
+        # them (and TypeError would surface if it leaked to one that didn't).
+        "se_method": quant_se_method,
     }
     if not per_ct_only:
         helper_kwargs["gene_names"] = gene_names
@@ -576,6 +581,16 @@ def main() -> int:
         help="Master RNG seed propagated to helper + stability.",
     )
     p.add_argument(
+        "--quant-se-method", choices=("analytic", "bootstrap"),
+        default="analytic",
+        help="quantile_regression ONLY: inter-quantile SE method for the "
+             "Delta_delta p-value/CI. 'analytic' (default) = Koenker 2005 "
+             "asymptotic SE (no floor); 'bootstrap' = subject-level resampling "
+             "(structurally floor-limited at 2/(B+1), cannot clear FDR at "
+             "~126K tests). Ignored by the other 7 methods. Surfaced into the "
+             "EFFECTIVE CONFIG log + provenance.json.",
+    )
+    p.add_argument(
         "--n-jobs", type=int, default=-1,
         help="joblib worker count (helper + stability). Default -1 (all cores).",
     )
@@ -635,18 +650,33 @@ def main() -> int:
     inner_bootstrap = _inner_bootstrap_for(method)
     backend = BACKEND_BY_METHOD.get(method, "unknown")
 
+    # quant-only inter-quantile SE method (Koenker 2005 analytic vs bootstrap).
+    # For non-quant methods this is reported as "n/a" so the config line stays
+    # uniform; the helper-kwargs filter drops it for those methods.
+    quant_se_method = (
+        args.quant_se_method if method == "quantile_regression" else "n/a"
+    )
+
     logger.info("=== run_cohort_inference: method=%s ===", method)
     logger.info("out_dir=%s", out_dir)
     logger.info(
         "EFFECTIVE CONFIG | method=%s backend=%s n_jobs=%d seed=%d "
         "q_threshold=%.3f | OUTER stability_bootstrap=%d (selection_freq only) "
-        "| INNER %s | max_iter=%s",
+        "| INNER %s | quant_se_method=%s | max_iter=%s",
         method, backend, args.n_jobs, args.seed, args.q_threshold,
         stability_bootstrap,
         (", ".join(f"{k}={v}" for k, v in inner_bootstrap.items())
          if inner_bootstrap else "none (analytic p / posterior)"),
+        quant_se_method,
         5000 if method == "quantile_regression" else "n/a",
     )
+    if method == "quantile_regression" and args.quant_se_method == "analytic":
+        logger.info(
+            "quant_se_method=analytic: p/CI from Koenker 2005 asymptotic "
+            "inter-quantile SE (no bootstrap floor); inner n_bootstrap=%d is "
+            "UNUSED for inference under analytic SE.",
+            inner_bootstrap.get("n_bootstrap", 0),
+        )
     if stability_bootstrap == 0:
         logger.info(
             "stability_bootstrap=0: OUTER selection_freq loop skipped "
@@ -742,6 +772,7 @@ def main() -> int:
         q_threshold=args.q_threshold,
         n_jobs=args.n_jobs,
         seed=args.seed,
+        quant_se_method=args.quant_se_method,
     )
 
     # Write outputs. Paths were pre-allocated above for the --force /
@@ -791,6 +822,11 @@ def main() -> int:
     if method == "quantile_regression":
         # max_iter is a quant-only IRLS cap; surface its (unchanged) default.
         config["max_iter"] = 5000
+        # Inter-quantile SE method (analytic Koenker 2005 vs bootstrap). Added
+        # to provenance ONLY (not basis_config) so the is_stale hash stays
+        # stable for already-computed methods; this records which inference
+        # path produced the p-value/CI on disk.
+        config["quant_se_method"] = args.quant_se_method
     bayesian_attrs: dict[str, object] = {}
     if method == "bayesian_hierarchical":
         # Surface NumPyro convergence metadata into provenance + the
@@ -836,6 +872,8 @@ def main() -> int:
         "inner_bootstrap": inner_bootstrap,
         "backend": backend,
     }
+    if method == "quantile_regression":
+        extra["quant_se_method"] = args.quant_se_method
     if bayesian_attrs:
         extra["bayesian_diagnostics"] = bayesian_attrs
 

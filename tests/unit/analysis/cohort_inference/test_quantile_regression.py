@@ -25,7 +25,7 @@ def _make_cohort_df(cogn: np.ndarray, gpath: np.ndarray) -> pd.DataFrame:
 
 
 def test_recovers_known_quantile_dependence():
-    """Stronger interaction at high cogn quantile.
+    """Stronger interaction at high cogn quantile (bootstrap SE path).
 
     Task 15 spec estimand is the tau-difference of the (gpath*gene) interaction
     coefficient delta_tau. The plan's proposed DGP ``cogn = gene + (1+gene)*eps``
@@ -40,6 +40,9 @@ def test_recovers_known_quantile_dependence():
     (textbook quantile-regression heteroskedasticity result), so the
     interaction coefficient is detectable more strongly at tau=0.9 than at
     tau=0.5. Assert delta_beta > 0 and p_diff < 0.05.
+
+    Pinned to ``se_method="bootstrap"`` so this remains a regression test of the
+    (now non-default) bootstrap inference path.
     """
     rng = np.random.default_rng(0)
     n = 200
@@ -62,6 +65,7 @@ def test_recovers_known_quantile_dependence():
         cohort_df,
         cell_type_names=["CT0"],
         gene_names=["G0"],
+        se_method="bootstrap",
         n_bootstrap=200,
         seed=0,
     )
@@ -77,6 +81,8 @@ def test_no_quantile_difference_under_homoskedastic_dgp():
 
     Constant noise variance ⇒ no heteroskedastic variation in beta_tau across
     quantiles. delta_beta should be small (< 0.1) and p_diff should not reject.
+    Pinned to ``se_method="bootstrap"`` (regression coverage of the bootstrap
+    null behavior); an analytic null is covered separately below.
     """
     rng = np.random.default_rng(1)
     n = 400
@@ -95,6 +101,7 @@ def test_no_quantile_difference_under_homoskedastic_dgp():
         cohort_df,
         cell_type_names=["CT0"],
         gene_names=["G0"],
+        se_method="bootstrap",
         n_bootstrap=300,
         seed=1,
     )
@@ -384,7 +391,11 @@ def test_max_iter_default_is_5000():
 
 def test_progress_logging_emits_completion_line(caplog):
     """The helper logs a start-of-run config line + a final progress line so a
-    long run is observable via ``tail``."""
+    long run is observable via ``tail``.
+
+    Under the default analytic SE path the bootstrap is not run, so the config
+    line reports ``se_method=analytic`` + ``inner_bootstrap=0`` (the literal
+    n_bootstrap default is still echoed in parentheses)."""
     rng = np.random.default_rng(9)
     n_subj, n_ct, n_gene = 40, 2, 2
     gpath = rng.standard_normal(n_subj)
@@ -396,11 +407,32 @@ def test_progress_logging_emits_completion_line(caplog):
             pseudobulk, cohort_df, n_bootstrap=10, seed=9, n_jobs=2,
         )
     msgs = "\n".join(rec.message for rec in caplog.records)
-    # Start-of-run config line includes the inner bootstrap + backend.
-    assert "inner_bootstrap=10" in msgs
+    # Start-of-run config line includes the se_method + (effective) inner
+    # bootstrap + backend.
+    assert "se_method=analytic" in msgs
+    assert "inner_bootstrap=0" in msgs
     assert "backend=loky" in msgs
     # Final progress line "(100%)".
     assert "cells (100%)" in msgs
+
+
+def test_progress_logging_reports_bootstrap_inner_count(caplog):
+    """Under ``se_method="bootstrap"`` the config line reports the effective
+    inner bootstrap count (==n_bootstrap), not 0."""
+    rng = np.random.default_rng(91)
+    n_subj, n_ct, n_gene = 40, 2, 2
+    gpath = rng.standard_normal(n_subj)
+    pseudobulk = rng.standard_normal((n_subj, n_ct, n_gene))
+    cogn = 0.3 * gpath + rng.standard_normal(n_subj) * 0.5
+    cohort_df = _make_cohort_df(cogn, gpath)
+    with caplog.at_level(logging.INFO, logger="src.analysis.cohort_inference.quantile_regression"):
+        fit_quantile_regression(
+            pseudobulk, cohort_df, se_method="bootstrap", n_bootstrap=10,
+            seed=91, n_jobs=2,
+        )
+    msgs = "\n".join(rec.message for rec in caplog.records)
+    assert "se_method=bootstrap" in msgs
+    assert "inner_bootstrap=10" in msgs
 
 
 def test_progress_logging_serial_path(caplog):
@@ -461,3 +493,227 @@ def test_consensus_contract_columns_and_sign_convention():
     z_pos = signed_normal_quantile(np.array([1.0]), np.array([1.0]))[0]
     z_neg = signed_normal_quantile(np.array([1.0]), np.array([-1.0]))[0]
     assert abs(z_pos) < 1e-9 and abs(z_neg) < 1e-9
+
+
+# ---------------------------------------------------------------------------
+# Analytic inter-quantile SE (Koenker 2005) — default path
+# ---------------------------------------------------------------------------
+
+
+def test_analytic_default_se_method():
+    """The default se_method is 'analytic' (regression guard for the default
+    change away from the floor-limited bootstrap)."""
+    import inspect
+
+    sig = inspect.signature(fit_quantile_regression)
+    assert sig.parameters["se_method"].default == "analytic"
+
+
+def test_invalid_se_method_raises():
+    """An unknown se_method raises ValueError before any fitting."""
+    import pytest
+
+    rng = np.random.default_rng(20)
+    n = 30
+    gpath = rng.standard_normal(n)
+    gene = rng.standard_normal(n)
+    cogn = 0.3 * gpath + rng.standard_normal(n) * 0.5
+    cohort_df = _make_cohort_df(cogn, gpath)
+    with pytest.raises(ValueError, match="se_method"):
+        fit_quantile_regression(
+            gene.reshape(n, 1, 1), cohort_df,
+            cell_type_names=["CT0"], gene_names=["G0"],
+            se_method="jackknife",
+        )
+
+
+def test_analytic_recovers_known_quantile_dependence():
+    """Analytic SE: heteroskedastic interaction DGP => positive delta + tiny p.
+
+    Same Koenker-Bassett location-scale DGP as the bootstrap recovery test
+    (``sigma = exp(0.6 * gpath * gene)``), now at n=516 (production cohort
+    size). The analytic z should be large and the two-sided analytic p tiny,
+    well below any bootstrap floor."""
+    rng = np.random.default_rng(100)
+    n = 516
+    gpath = rng.standard_normal(n)
+    gene = rng.standard_normal(n)
+    sigma = np.exp(0.6 * gpath * gene)
+    cogn = 0.3 * gpath + 0.2 * gene + sigma * rng.standard_normal(n)
+    cohort_df = _make_cohort_df(cogn, gpath)
+    df = fit_quantile_regression(
+        gene.reshape(n, 1, 1), cohort_df,
+        cell_type_names=["CT0"], gene_names=["G0"],
+        se_method="analytic", n_jobs=1,
+    )
+    assert len(df) == 1
+    assert df["delta_beta"].iloc[0] > 0
+    assert df["p"].iloc[0] < 1e-3, (
+        f"expected tiny analytic p under real effect, got {df['p'].iloc[0]}"
+    )
+    # Bootstrap path was not run => no bootstrap draws consumed.
+    assert df["n_boot_used"].iloc[0] == 0
+    # CI excludes 0 for a real positive effect.
+    assert df["delta_beta_ci_lo_95"].iloc[0] > 0
+
+
+def test_analytic_null_p_is_roughly_uniform():
+    """Analytic SE under the null: p is ~Uniform => calibrated, NOT all-tiny.
+
+    Many independent cells with genes uncorrelated with cogn and constant-
+    variance noise have delta_0.9 == delta_0.5 in expectation. The analytic p
+    should be roughly uniform: the fraction below 0.05 should be near the
+    nominal 0.05 (a loose band guards against a mis-scaled variance that would
+    drive every p to 0 or every p to 1)."""
+    rng = np.random.default_rng(101)
+    n, n_cells = 300, 300
+    gpath = rng.standard_normal(n)
+    pseudobulk = rng.standard_normal((n, 1, n_cells))
+    cogn = 0.3 * gpath + rng.standard_normal(n) * 0.5
+    cohort_df = _make_cohort_df(cogn, gpath)
+    df = fit_quantile_regression(
+        pseudobulk, cohort_df,
+        cell_type_names=["CT0"], gene_names=[f"G{i}" for i in range(n_cells)],
+        se_method="analytic", n_jobs=-1,
+    )
+    p = df["p"].dropna().to_numpy()
+    assert len(p) > 250
+    frac_below = float((p < 0.05).mean())
+    # Loose calibration band: a correctly scaled variance gives ~0.05; a
+    # variance inflated by ~n would push frac_below ~0, a variance deflated by
+    # ~n would push it ~1.
+    assert 0.0 < frac_below < 0.20, (
+        f"null frac(p<0.05)={frac_below} outside calibration band; analytic "
+        "variance is likely mis-scaled"
+    )
+    assert 0.3 < p.mean() < 0.7, f"null mean p={p.mean()} not ~0.5"
+
+
+def test_analytic_p_can_drop_below_bootstrap_floor():
+    """Analytic p has NO 2/(B+1) floor: a strong effect yields p far below the
+    bootstrap floor 2/301 = 0.006645 (the whole point of the change)."""
+    rng = np.random.default_rng(102)
+    n = 516
+    gpath = rng.standard_normal(n)
+    gene = rng.standard_normal(n)
+    sigma = np.exp(0.7 * gpath * gene)
+    cogn = 0.3 * gpath + 0.2 * gene + sigma * rng.standard_normal(n)
+    cohort_df = _make_cohort_df(cogn, gpath)
+    df = fit_quantile_regression(
+        gene.reshape(n, 1, 1), cohort_df,
+        cell_type_names=["CT0"], gene_names=["G0"],
+        se_method="analytic", n_jobs=1,
+    )
+    boot_floor = 2.0 / 301.0
+    assert df["p"].iloc[0] < boot_floor, (
+        f"analytic p={df['p'].iloc[0]} should be below the bootstrap floor "
+        f"{boot_floor}; floor removal is the motivation for this method"
+    )
+
+
+def test_analytic_vs_bootstrap_differ_but_agree_in_direction():
+    """se_method is honored: analytic and bootstrap produce DIFFERENT p columns
+    (different inference) but the SAME point estimate delta_beta, and both flag
+    the same heteroskedastic effect as significant."""
+    rng = np.random.default_rng(103)
+    n = 400
+    gpath = rng.standard_normal(n)
+    gene = rng.standard_normal(n)
+    sigma = np.exp(0.6 * gpath * gene)
+    cogn = 0.3 * gpath + 0.2 * gene + sigma * rng.standard_normal(n)
+    cohort_df = _make_cohort_df(cogn, gpath)
+    kw = dict(cell_type_names=["CT0"], gene_names=["G0"], n_jobs=1)
+    df_a = fit_quantile_regression(
+        gene.reshape(n, 1, 1), cohort_df, se_method="analytic", **kw
+    )
+    df_b = fit_quantile_regression(
+        gene.reshape(n, 1, 1), cohort_df, se_method="bootstrap",
+        n_bootstrap=300, seed=7, **kw
+    )
+    # Point estimate is fit-only, identical across SE methods.
+    np.testing.assert_allclose(
+        df_a["delta_beta"].iloc[0], df_b["delta_beta"].iloc[0], rtol=0, atol=0
+    )
+    # The p columns come from different machinery => not identical.
+    assert df_a["p"].iloc[0] != df_b["p"].iloc[0]
+    # n_boot_used distinguishes the paths.
+    assert df_a["n_boot_used"].iloc[0] == 0
+    assert df_b["n_boot_used"].iloc[0] > 0
+    # Both reject for this real effect.
+    assert df_a["p"].iloc[0] < 0.05 and df_b["p"].iloc[0] < 0.05
+
+
+def test_analytic_var_matches_statsmodels_iid_closed_form():
+    """The hand-assembled analytic difference variance equals the closed-form
+    iid combination of statsmodels' per-fit sparsities and (X^T X)^{-1}.
+
+    This locks the cross-block assembly to the formula in the module docstring:
+        Var = [s_hi^2*(hi-hi^2) + s_lo^2*(lo-lo^2)
+               - 2*s_hi*s_lo*(min(hi,lo)-hi*lo)] * (X^T X)^{-1}_{3,3}
+    where s_tau and the diagonal cov_params come from QuantReg(vcov='iid'),
+    and the diagonal block matches statsmodels cov_params to machine precision.
+    """
+    from statsmodels.regression.quantile_regression import QuantReg
+
+    rng = np.random.default_rng(104)
+    n = 516
+    gpath = rng.standard_normal(n)
+    gene = rng.standard_normal(n)
+    sigma = np.exp(0.5 * gpath * gene)
+    cogn = 0.3 * gpath + 0.2 * gene + sigma * rng.standard_normal(n)
+    X = np.column_stack([np.ones(n), gpath, gene, gpath * gene])
+
+    fit = qr._fit_delta(cogn, X, max_iter=5000)
+    assert fit is not None
+    var = qr._analytic_var_delta_diff(X, fit["sparsity_hi"], fit["sparsity_lo"])
+    assert var is not None and var > 0
+
+    hi, lo = qr._TAU_HI, qr._TAU_LO
+    s_hi, s_lo = fit["sparsity_hi"], fit["sparsity_lo"]
+    gram_inv_33 = float(np.linalg.inv(X.T @ X)[3, 3])
+    scalar = (
+        s_hi**2 * (hi - hi**2)
+        + s_lo**2 * (lo - lo**2)
+        - 2.0 * s_hi * s_lo * (min(hi, lo) - hi * lo)
+    )
+    expected_var = scalar * gram_inv_33
+    np.testing.assert_allclose(var, expected_var, rtol=1e-12, atol=0)
+
+    # Diagonal V(tau, tau) block matches statsmodels cov_params (vcov='iid') to
+    # machine precision — confirms the units convention used in the cross block.
+    m = QuantReg(cogn, X)
+    res_hi = m.fit(q=hi, vcov="iid", max_iter=5000)
+    sm_var_hi_33 = float(np.asarray(res_hi.cov_params())[3, 3])
+    hand_var_hi_33 = s_hi**2 * (hi - hi**2) * gram_inv_33
+    np.testing.assert_allclose(hand_var_hi_33, sm_var_hi_33, rtol=1e-9, atol=1e-15)
+
+
+def test_analytic_ci_is_wald_band():
+    """Analytic CI is the symmetric Wald band delta +/- z_0.975 * se, where
+    se is recoverable from the two-sided analytic p."""
+    from scipy.stats import norm
+
+    rng = np.random.default_rng(105)
+    n = 516
+    gpath = rng.standard_normal(n)
+    gene = rng.standard_normal(n)
+    sigma = np.exp(0.5 * gpath * gene)
+    cogn = 0.3 * gpath + 0.2 * gene + sigma * rng.standard_normal(n)
+    cohort_df = _make_cohort_df(cogn, gpath)
+    df = fit_quantile_regression(
+        gene.reshape(n, 1, 1), cohort_df,
+        cell_type_names=["CT0"], gene_names=["G0"],
+        se_method="analytic", n_jobs=1,
+    )
+    delta = df["delta_beta"].iloc[0]
+    lo = df["delta_beta_ci_lo_95"].iloc[0]
+    hi = df["delta_beta_ci_hi_95"].iloc[0]
+    p = df["p"].iloc[0]
+    # Symmetric about the point estimate.
+    np.testing.assert_allclose((lo + hi) / 2.0, delta, rtol=0, atol=1e-9)
+    # Half-width => se; reconstruct |z| from se and confirm it reproduces p.
+    half = (hi - lo) / 2.0
+    se = half / norm.ppf(0.975)
+    z = delta / se
+    p_recon = 2.0 * norm.sf(abs(z))
+    np.testing.assert_allclose(p_recon, p, rtol=1e-9, atol=0)

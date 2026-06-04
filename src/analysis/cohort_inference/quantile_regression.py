@@ -12,18 +12,117 @@ all four coefficients per tau; we test only the interaction coefficient
 gpath, and gene main-effect coefficients also vary with tau but are
 nuisance terms here). Reports ``Delta_delta = delta_0.9 - delta_0.5``, the
 "interaction-strengthening at the resilient frontier" estimand (column
-``delta_beta`` in the output for backward-compat). ``p_diff`` is computed by
-subject-level bootstrap resampling: for each iteration, resample subjects
-with replacement, refit BOTH QuantReg models, and recompute Delta_delta. The
-two-sided empirical p is
+``delta_beta`` in the output for backward-compat).
+
+The p-value for ``Delta_delta`` is produced by one of two methods, selected by
+``se_method``:
+
+-------------------------------------------------------------------------------
+``se_method="analytic"`` (DEFAULT) — asymptotic inter-quantile SE per Koenker
+(2005)
+-------------------------------------------------------------------------------
+
+WHY THIS IS THE DEFAULT (DEVIATION FROM THE PRIOR BOOTSTRAP DEFAULT):
+The subject-bootstrap p (``se_method="bootstrap"``, below) is *structurally
+floor-limited*. With ``n_bootstrap=300`` the smallest attainable two-sided
+add-one p is ``2/(300+1) = 0.006645``. At single-cell multiple-testing scale
+(~126 K (CT, gene) cells), Benjamini-Hochberg FDR < 0.10 requires at least
+``ceil(0.006645 * 125993 / 0.10) = 8372`` cells *simultaneously at the floor*
+— so the bootstrap p can NEVER yield an FDR-significant hit regardless of the
+underlying biology. The analytic asymptotic p has no such floor (it is a
+continuous function of the z-statistic) and is therefore the new default.
+The bootstrap path is retained, fully intact and selectable, for the record.
+
+WHAT KOENKER (2005) SAYS (the reference) — *Quantile Regression*, Cambridge
+University Press, ch. 3-4 (asymptotic theory of the QR process). The joint
+asymptotic covariance of the coefficient estimators at two quantiles
+tau_i, tau_j is
+
+    V(tau_i, tau_j) = H(tau_i)^{-1} J(tau_i, tau_j) H(tau_j)^{-1}
+
+where (with x_k the k-th design row and f_k the conditional response density
+at the tau-th conditional quantile)
+
+    H(tau)         = (1/n) sum_k x_k x_k^T f_k(Q_k(tau))            ["Hessian"]
+    J(tau_i,tau_j) = (min(tau_i,tau_j) - tau_i*tau_j) (1/n) sum_k x_k x_k^T .
+
+In the iid-error simplification f_k(Q_k(tau)) = f(F^{-1}(tau)) is constant
+across k, so H(tau) = f(F^{-1}(tau)) * Gram, with Gram = (1/n) sum_k x_k x_k^T
+= (X^T X) / n, and the QR "sparsity" is s(tau) = 1 / f(F^{-1}(tau)).
+
+WHAT THIS CODE COMPUTES (the translation, and a deliberate, flagged units
+convention) — for each tau we fit QuantReg with ``vcov='iid'`` (NOT the
+statsmodels default ``'robust'``) so that ``res.sparsity`` = s(tau) and
+``res.cov_params()`` are on the *same* iid footing as the hand-assembled
+cross block. statsmodels' ``vcov='iid'`` formula (read directly from
+``QuantReg.fit`` source, statsmodels 0.14.6) is
+
+    cov_params(tau) = s(tau)^2 * tau*(1-tau) * (X^T X)^{-1}                (A)
+
+i.e. the covariance of the *estimator* beta_hat itself. We assemble ALL FOUR
+blocks consistently in this same estimator-covariance convention:
+
+    V(tau_i, tau_j) = s(tau_i) * s(tau_j) * (min(tau_i,tau_j) - tau_i*tau_j)
+                      * (X^T X)^{-1}                                       (B)
+
+The diagonal of (B) reduces to (A) exactly (verified to machine precision vs
+statsmodels ``cov_params()`` under ``vcov='iid'``: max abs diff ~1e-18).
+
+UNITS DEVIATION (flagged): the literal Koenker form V = H^{-1} J H^{-1} with
+Gram = (X^T X)/n gives V_Avar = s_i s_j (min-prod) * n * (X^T X)^{-1}, which is
+the covariance of sqrt(n)*(beta_hat - beta) — the *asymptotic* covariance.
+The covariance of beta_hat itself is V_Avar / n, and the explicit factor of n
+cancels, leaving (B). Formula (B) (no explicit n) is the estimator-covariance
+convention statsmodels reports and the one needed for Var(delta_hat_i -
+delta_hat_j). Using the literal n-bearing V_Avar here would inflate every
+variance by exactly n (=516 in the production cohort) and drive every p -> 1.
+This is a units/convention correction, not a methodological change: it is the
+unique scaling that (i) matches statsmodels ``cov_params`` on the diagonal to
+machine precision and (ii) matches a brute-force subject-bootstrap covariance
+of the two-fit difference (ratio analytic/bootstrap-var ~= 0.97 on n=516
+synthetic heteroskedastic data).
+
+Then for the interaction coefficient (index 3 in [1, gpath, gene, gpath*gene]),
+with e = e_4 the selector,
+
+    Var(delta_hat_i - delta_hat_j) =
+        e^T [ V(tau_i,tau_i) + V(tau_j,tau_j)
+              - V(tau_i,tau_j) - V(tau_j,tau_i) ] e
+    z      = Delta_delta / sqrt(Var)
+    p      = 2 * (1 - Phi(|z|))          (two-sided)
+    CI_95  = Delta_delta +/- 1.96 * sqrt(Var)
+
+IID-ERROR ASSUMPTION + SPARSITY CAVEAT (stated explicitly): formula (B) assumes
+iid errors (the conditional response density at the tau-th quantile is the same
+for every subject). This is the standard simplification that makes the
+inter-quantile difference tractable; under heteroskedastic errors the exact
+H(tau) carries per-subject density weights f_k and does not telescope to a
+clean cross block. The weak link is the sparsity estimate s(0.9): tau=0.9 is a
+tail quantile and statsmodels estimates s(tau) by kernel density of the
+residuals (Hall-Sheather bandwidth, Epanechnikov kernel), which is noisier in
+the tail at n=516. The analytic p is therefore an asymptotic approximation; it
+is the right tool to clear the FDR floor but its tail calibration rests on the
+iid + kernel-sparsity assumptions above.
+
+-------------------------------------------------------------------------------
+``se_method="bootstrap"`` — subject-level bootstrap (retained, not default)
+-------------------------------------------------------------------------------
+
+For each iteration, resample subjects with replacement, refit BOTH QuantReg
+models, and recompute Delta_delta. The two-sided empirical p is
 ``2 * min(P(Delta_boot < 0), P(Delta_boot > 0))`` with the standard add-one
-floor used in permutation/bootstrap testing.
+floor used in permutation/bootstrap testing. This is the historical method;
+it is floor-limited as described above and is kept for reproducibility of the
+prior run + as a cross-check where it has resolution.
 
-Multiple-testing adjustments: Storey 2002 q-values across all (CT, gene) p,
-and per-CT BH-FDR within each CT's gene-level p.
+-------------------------------------------------------------------------------
 
-Reference: Koenker & Bassett (1978), Econometrica 46(1): 33-50,
-DOI 10.2307/1913643.
+Multiple-testing adjustments (both methods): Storey 2002 q-values across all
+(CT, gene) p, and per-CT BH-FDR within each CT's gene-level p.
+
+References:
+- Koenker & Bassett (1978), Econometrica 46(1): 33-50, DOI 10.2307/1913643.
+- Koenker (2005), *Quantile Regression*, Cambridge University Press, ch. 3-4.
 """
 from __future__ import annotations
 
@@ -35,6 +134,7 @@ import numpy as np
 import pandas as pd
 from joblib import Parallel, delayed
 from numpy.typing import NDArray
+from scipy.stats import norm
 from statsmodels.regression.quantile_regression import QuantReg
 from statsmodels.tools.sm_exceptions import IterationLimitWarning
 
@@ -49,6 +149,17 @@ logger = logging.getLogger(__name__)
 # long run is observable via ``tail`` (a prior 26-day run wrote nothing until
 # the end). 10_000 cells ≈ one line per ~7% of the 148_335-cell production grid.
 _PROGRESS_EVERY = 10_000
+
+# The two quantiles tested: resilient frontier (high) and median (reference).
+# Defined once so the analytic cross-block math and the bootstrap fits stay in
+# lock-step (changing one without the other would mis-pair tau in V(tau_i,tau_j)).
+_TAU_HI = 0.9
+_TAU_LO = 0.5
+
+# Two-sided z-multiplier for the 95% analytic CI (Phi^-1(0.975) = 1.959964).
+_Z_95 = float(norm.ppf(0.975))
+
+_SE_METHODS = ("analytic", "bootstrap")
 
 
 class _RowDict(TypedDict):
@@ -75,14 +186,40 @@ def _design_matrix(path: NDArray, gene: NDArray) -> NDArray:
     )
 
 
+class _DeltaFit(TypedDict):
+    """Result of fitting both QuantReg models for one (CT, gene) pair.
+
+    ``delta_*`` are the interaction-coefficient point estimates; ``sparsity_*``
+    are the iid sparsity estimates s(tau) = 1/f(F^{-1}(tau)) returned by
+    statsmodels (only meaningful, and only consumed, under the analytic SE
+    path). The bootstrap path ignores the sparsities.
+    """
+
+    delta_hi: float
+    delta_lo: float
+    delta_diff: float
+    sparsity_hi: float
+    sparsity_lo: float
+
+
 def _fit_delta(
     cogn: NDArray, X: NDArray, *, max_iter: int = 5000
-) -> tuple[float, float, float] | None:
-    """Fit two QuantReg models at tau in {0.9, 0.5} and return
-    ``(delta_09, delta_05, delta_diff)`` or ``None`` on failure.
+) -> _DeltaFit | None:
+    """Fit two QuantReg models at tau in {_TAU_HI, _TAU_LO} and return a
+    :class:`_DeltaFit` (delta point estimates + iid sparsities) or ``None`` on
+    failure.
 
     QuantReg can silently produce junk on rank-deficient designs, so the caller
     is responsible for an explicit ``matrix_rank`` check before calling this.
+
+    ``vcov='iid'`` is requested explicitly (NOT the statsmodels default
+    ``'robust'``). This is load-bearing for the analytic SE: it makes
+    ``res.sparsity`` = s(tau) and ``res.cov_params()`` the iid estimator
+    covariance s(tau)^2 * tau*(1-tau) * (X^T X)^{-1}, which is the SAME footing
+    as the hand-assembled cross block V(tau_i, tau_j) (see module docstring).
+    The point estimate ``params[3]`` is identical across vcov choices (vcov only
+    affects the reported covariance, not the IRLS solution), so requesting
+    ``'iid'`` does not change the bootstrap path's delta draws.
 
     Non-convergence is treated as failure: an ``IterationLimitWarning`` from
     ``QuantReg.fit`` is escalated to an exception via ``warnings.catch_warnings``,
@@ -98,15 +235,72 @@ def _fit_delta(
         with warnings.catch_warnings():
             warnings.simplefilter("error", IterationLimitWarning)
             m = QuantReg(cogn, X)
-            res_09 = m.fit(q=0.9, max_iter=max_iter)
-            res_05 = m.fit(q=0.5, max_iter=max_iter)
+            res_hi = m.fit(q=_TAU_HI, vcov="iid", max_iter=max_iter)
+            res_lo = m.fit(q=_TAU_LO, vcov="iid", max_iter=max_iter)
     except (np.linalg.LinAlgError, ValueError, IterationLimitWarning):
         return None
-    delta_09 = float(res_09.params[3])
-    delta_05 = float(res_05.params[3])
-    if not (np.isfinite(delta_09) and np.isfinite(delta_05)):
+    delta_hi = float(res_hi.params[3])
+    delta_lo = float(res_lo.params[3])
+    sparsity_hi = float(res_hi.sparsity)
+    sparsity_lo = float(res_lo.sparsity)
+    if not (np.isfinite(delta_hi) and np.isfinite(delta_lo)):
         return None
-    return delta_09, delta_05, delta_09 - delta_05
+    return _DeltaFit(
+        delta_hi=delta_hi,
+        delta_lo=delta_lo,
+        delta_diff=delta_hi - delta_lo,
+        sparsity_hi=sparsity_hi,
+        sparsity_lo=sparsity_lo,
+    )
+
+
+def _analytic_var_delta_diff(
+    X: NDArray, sparsity_hi: float, sparsity_lo: float
+) -> float | None:
+    """Asymptotic variance of ``delta_hat_{TAU_HI} - delta_hat_{TAU_LO}`` for the
+    interaction coefficient (index 3), per Koenker (2005) iid form.
+
+    Assembles all four blocks of the joint estimator covariance in the
+    statsmodels ``vcov='iid'`` convention (covariance of beta_hat itself; see
+    module docstring for the units derivation):
+
+        V(tau_i, tau_j) = s(tau_i) * s(tau_j) * (min(tau_i,tau_j) - tau_i*tau_j)
+                          * (X^T X)^{-1}
+
+    and returns the e_4-selected difference variance
+
+        Var = [V(hi,hi) + V(lo,lo) - V(hi,lo) - V(lo,hi)]_{3,3} .
+
+    Because all four blocks share the common matrix (X^T X)^{-1}, the [3,3]
+    element factors as the scalar combination of sparsities/quantiles times the
+    (3,3) entry of (X^T X)^{-1}:
+
+        Var = [s_hi^2*(hi-hi^2) + s_lo^2*(lo-lo^2)
+               - 2*s_hi*s_lo*(min(hi,lo)-hi*lo)] * (X^T X)^{-1}_{3,3} .
+
+    Returns ``None`` if (X^T X) is singular (caller already rank-guards the
+    design, but the explicit check keeps this function safe in isolation) or if
+    the assembled variance is non-finite / non-positive (a degenerate sparsity
+    estimate can in principle drive the scalar negative; such a cell is NaN'd
+    rather than producing a complex/invalid z).
+    """
+    XtX = X.T @ X
+    try:
+        XtX_inv = np.linalg.inv(XtX)
+    except np.linalg.LinAlgError:
+        return None
+    gram_inv_33 = float(XtX_inv[3, 3])
+
+    hi, lo = _TAU_HI, _TAU_LO
+    s_hi, s_lo = sparsity_hi, sparsity_lo
+    diag_hi = s_hi * s_hi * (hi - hi * hi)
+    diag_lo = s_lo * s_lo * (lo - lo * lo)
+    cross = s_hi * s_lo * (min(hi, lo) - hi * lo)
+    scalar = diag_hi + diag_lo - 2.0 * cross
+    var = scalar * gram_inv_33
+    if not np.isfinite(var) or var <= 0.0:
+        return None
+    return float(var)
 
 
 def _bootstrap_delta_diff(
@@ -141,7 +335,7 @@ def _bootstrap_delta_diff(
         fit = _fit_delta(cogn[idx], X_b, max_iter=max_iter)
         if fit is None:
             continue
-        out[i] = fit[2]
+        out[i] = fit["delta_diff"]
     return out[np.isfinite(out)]
 
 
@@ -165,6 +359,22 @@ def _empirical_p_two_sided(boot_delta: NDArray) -> float:
     )
 
 
+def _consensus_sign(delta: float) -> float:
+    """Sign of ``delta`` coerced to +1 at exact 0 for the consensus contract.
+
+    ``np.sign`` returns 0 for an exact-0 effect; the cross-method consensus
+    aggregator multiplies by this sign and treats 0 as missing, so we coerce 0
+    to +1. The +1 default is immaterial under H0: the consensus z is
+    z = sign * Phi^-1(1 - p/2) (see p_to_z.signed_normal_quantile), and at an
+    exact-0 effect p ~= 1 so 1 - p/2 ~= 0.5 and Phi^-1(0.5) = 0 => z ~= 0
+    regardless of which sign is chosen.
+    """
+    sign = float(np.sign(delta))
+    if sign == 0.0:
+        sign = 1.0
+    return sign
+
+
 def _process_one_pair(
     *,
     ct_name: str,
@@ -174,10 +384,23 @@ def _process_one_pair(
     gene_vec: NDArray,
     n_bootstrap: int,
     seed: int,
+    se_method: str = "analytic",
     max_iter: int = 5000,
 ) -> _RowDict:
-    """Compute QuantReg(tau=0.9) - QuantReg(tau=0.5) interaction-coefficient
-    contrast for one (CT, gene) pair after NaN drop."""
+    """Compute QuantReg(tau=_TAU_HI) - QuantReg(tau=_TAU_LO) interaction-
+    coefficient contrast for one (CT, gene) pair after NaN drop.
+
+    ``se_method`` selects how the p-value / CI for ``Delta_delta`` is produced:
+
+    - ``"analytic"`` (default): asymptotic inter-quantile SE per Koenker (2005).
+      Two fits only (no bootstrap). ``n_bootstrap`` / ``seed`` are unused;
+      ``n_boot_used`` is 0. CI = Delta_delta +/- z_0.975 * sqrt(Var).
+    - ``"bootstrap"``: subject-level bootstrap (historical, floor-limited).
+      ``n_bootstrap`` refits at each draw; CI = 2.5/97.5 percentiles;
+      p = two-sided add-one empirical p.
+
+    Both paths populate the SAME row schema; ``p`` aliases ``p_diff``.
+    """
     valid = np.isfinite(cogn) & np.isfinite(path) & np.isfinite(gene_vec)
     n_used = int(valid.sum())
     nan = float("nan")
@@ -214,29 +437,36 @@ def _process_one_pair(
     fit = _fit_delta(cogn_v, X, max_iter=max_iter)
     if fit is None:
         return row
-    delta_09, delta_05, delta = fit
+    delta_09 = fit["delta_hi"]
+    delta_05 = fit["delta_lo"]
+    delta = fit["delta_diff"]
 
-    boot = _bootstrap_delta_diff(
-        cogn_v, path_v, gene_v, n_bootstrap, seed, max_iter=max_iter
-    )
-    n_boot_used = int(boot.size)
-    if boot.size > 0:
-        ci_lo = float(np.percentile(boot, 2.5))
-        ci_hi = float(np.percentile(boot, 97.5))
-        p_diff = _empirical_p_two_sided(boot)
-    else:
-        ci_lo = ci_hi = p_diff = nan
-
-    sign = float(np.sign(delta))
-    # np.sign returns 0 for exact 0; coerce to +1 to keep the sign column
-    # non-zero for the consensus-aggregator contract: downstream multiplies by
-    # sign and treats 0 as missing.
-    # The +1 default is immaterial under H0: the consensus z is
-    # z = sign * Phi^-1(1 - p/2) (see p_to_z.signed_normal_quantile), and at
-    # an exact-0 effect p ~= 1 so 1 - p/2 ~= 0.5 and Phi^-1(0.5) = 0 => z ~= 0
-    # regardless of which sign is chosen.
-    if sign == 0.0:
-        sign = 1.0
+    if se_method == "analytic":
+        var = _analytic_var_delta_diff(
+            X, fit["sparsity_hi"], fit["sparsity_lo"]
+        )
+        if var is None:
+            # Degenerate sparsity / singular Gram: leave inference NaN but keep
+            # the point estimates (delta_09/05/diff) and the sign for the row.
+            ci_lo = ci_hi = p_diff = nan
+        else:
+            se = float(np.sqrt(var))
+            z = delta / se
+            p_diff = float(2.0 * norm.sf(abs(z)))
+            ci_lo = float(delta - _Z_95 * se)
+            ci_hi = float(delta + _Z_95 * se)
+        n_boot_used = 0
+    else:  # se_method == "bootstrap"
+        boot = _bootstrap_delta_diff(
+            cogn_v, path_v, gene_v, n_bootstrap, seed, max_iter=max_iter
+        )
+        n_boot_used = int(boot.size)
+        if boot.size > 0:
+            ci_lo = float(np.percentile(boot, 2.5))
+            ci_hi = float(np.percentile(boot, 97.5))
+            p_diff = _empirical_p_two_sided(boot)
+        else:
+            ci_lo = ci_hi = p_diff = nan
 
     row.update(
         delta_tau09=delta_09,
@@ -246,7 +476,7 @@ def _process_one_pair(
         delta_beta_ci_hi_95=ci_hi,
         p_diff=p_diff,
         effect_size=abs(delta),
-        effect_sign=sign,
+        effect_sign=_consensus_sign(delta),
         p=p_diff,
         n_boot_used=n_boot_used,
     )
@@ -259,6 +489,7 @@ def fit_quantile_regression(
     *,
     cell_type_names: list[str] | None = None,
     gene_names: list[str] | None = None,
+    se_method: str = "analytic",
     n_bootstrap: int = 300,
     seed: int = 42,
     n_jobs: int = -1,
@@ -270,13 +501,29 @@ def fit_quantile_regression(
     resilient frontier (tau=0.9) relative to the median (tau=0.5). Per (CT, gene):
 
     1. Fit ``cogn = alpha + beta * gpath + gamma * gene + delta_tau * (gpath*gene)``
-       at tau=0.9 and tau=0.5 via ``statsmodels.regression.quantile_regression.QuantReg``.
+       at tau=0.9 and tau=0.5 via ``statsmodels.regression.quantile_regression.QuantReg``
+       (with ``vcov='iid'``).
     2. Compute ``Delta_delta = delta_0.9 - delta_0.5`` (column ``delta_beta`` in
        the output, kept for backward-compat with consensus aggregator).
-    3. Subject-level bootstrap of ``Delta_delta`` (default ``n_bootstrap=300``):
-       resample subjects with replacement, refit BOTH QuantReg models, recompute
-       ``Delta_delta`` per iteration. Return 95% percentile CI and a two-sided
-       empirical p with the add-one floor convention.
+    3. Produce the p-value / CI for ``Delta_delta`` via ``se_method``:
+
+       - ``"analytic"`` (DEFAULT): asymptotic inter-quantile SE per Koenker
+         (2005). Two fits only — assemble Var(Delta_delta) from the joint
+         estimator covariance V(tau_i, tau_j) (iid form; see module docstring),
+         then z = Delta_delta / sqrt(Var), two-sided p = 2*(1-Phi(|z|)), and
+         a Wald CI Delta_delta +/- 1.96*sqrt(Var). NO floor.
+       - ``"bootstrap"``: subject-level bootstrap of ``Delta_delta``
+         (``n_bootstrap`` refits), 95% percentile CI, two-sided add-one
+         empirical p. Historical method; structurally floor-limited at
+         2/(n_bootstrap+1) (see DEVIATION note below).
+
+    DEVIATION (default change): the prior default was ``"bootstrap"``. The
+    bootstrap p is floor-limited at single-cell multiple-testing scale (with
+    n_bootstrap=300 the add-one floor is 2/301 = 0.006645; at ~126 K cells
+    Benjamini-Hochberg FDR<0.10 needs >=8372 cells simultaneously at the floor),
+    so it can never produce an FDR-significant hit. ``"analytic"`` (Koenker 2005)
+    has no floor and is the new default; ``"bootstrap"`` is retained, fully
+    intact and selectable, for reproducibility + cross-check.
 
     Parameters
     ----------
@@ -292,14 +539,19 @@ def fit_quantile_regression(
     gene_names
         Length-``n_gene`` list of gene names. Defaults to
         ``[f"G{i}" for i in range(n_gene)]`` if ``None``.
+    se_method
+        Inference method for the ``Delta_delta`` p-value / CI. One of
+        ``"analytic"`` (default, Koenker 2005 asymptotic SE; no floor) or
+        ``"bootstrap"`` (subject-level resampling; floor-limited). Under
+        ``"analytic"`` the ``n_bootstrap`` / ``seed`` arguments are unused for
+        inference and ``n_boot_used`` is 0 for every row.
     n_bootstrap
-        Number of subject-level INNER bootstrap iterations for the
-        ``Delta_delta`` CI / two-sided empirical p. This is the ONLY source of
-        quant's p-value and CI (QuantReg has no analytic p for the
-        tau-difference), so it is load-bearing and must stay >= ~200 for a
-        valid p<0.05 (add-one floor 2/(B+1)) and a usable percentile CI.
-        Default 300. NOTE: this is distinct from the OUTER subject-bootstrap
-        of the stability wrapper
+        Number of subject-level bootstrap iterations for the ``Delta_delta``
+        CI / two-sided empirical p — ONLY consumed when
+        ``se_method="bootstrap"``. Under bootstrap this is the only source of
+        quant's p-value/CI, so it must stay >= ~200 for a valid p<0.05 (add-one
+        floor 2/(B+1)) and a usable percentile CI. Default 300. NOTE: this is
+        distinct from the OUTER subject-bootstrap of the stability wrapper
         (``scripts/resdec_mhe/resilience_ops/run_cohort_inference.py``
         ``--stability-bootstrap``), which only produces the cosmetic
         ``selection_freq`` column and does NOT override this inner value. The
@@ -307,11 +559,12 @@ def fit_quantile_regression(
         log so it is auditable rather than invisibly hardcoded.
     seed
         Master RNG seed; per-pair seed = ``seed + ct_idx * 7919 + g_idx``
-        for reproducibility across joblib workers. The 7919 prime stride avoids
-        seed collisions when ``n_gene`` is small. Per-pair determinism makes
-        the result independent of the joblib backend, so the loky and threading
-        backends produce bitwise-identical output (verified by micro-benchmark
-        + ``test_backend_determinism_loky_vs_threading``).
+        for reproducibility across joblib workers (bootstrap path only). The
+        7919 prime stride avoids seed collisions when ``n_gene`` is small.
+        Per-pair determinism makes the result independent of the joblib backend,
+        so the loky and threading backends produce bitwise-identical output
+        (verified by micro-benchmark + ``test_backend_determinism_loky_vs_threading``).
+        The analytic path is deterministic and does not consume the seed.
     n_jobs
         ``joblib`` parallel workers across (CT, gene) pairs, using the
         process-based ``loky`` backend. ``statsmodels`` ``QuantReg.fit`` is a
@@ -341,9 +594,14 @@ def fit_quantile_regression(
         - ``delta_tau09`` (float, interaction coefficient delta at tau=0.9)
         - ``delta_tau05`` (float, interaction coefficient delta at tau=0.5)
         - ``delta_beta`` (float, ``delta_tau09 - delta_tau05``)
-        - ``delta_beta_ci_lo_95`` (float, 2.5-percentile of bootstrap)
-        - ``delta_beta_ci_hi_95`` (float, 97.5-percentile of bootstrap)
-        - ``p_diff`` (float, two-sided empirical p; add-one-floored)
+        - ``delta_beta_ci_lo_95`` (float, 95% CI lower bound: analytic Wald
+          ``delta_beta - 1.96*sqrt(Var)`` under ``se_method="analytic"``;
+          2.5-percentile of bootstrap under ``"bootstrap"``)
+        - ``delta_beta_ci_hi_95`` (float, 95% CI upper bound: analytic Wald
+          ``delta_beta + 1.96*sqrt(Var)`` under ``se_method="analytic"``;
+          97.5-percentile of bootstrap under ``"bootstrap"``)
+        - ``p_diff`` (float, two-sided p: analytic ``2*(1-Phi(|z|))`` under
+          ``"analytic"`` — no floor; add-one empirical under ``"bootstrap"``)
         - ``effect_size`` (float, ``abs(delta_beta)``; consensus-aggregator
           contract: downstream multiplies by sign and treats 0 as missing)
         - ``effect_sign`` (float, ``np.sign(delta_beta)``; consensus-aggregator
@@ -351,9 +609,14 @@ def fit_quantile_regression(
         - ``p`` (float, alias for ``p_diff``; consensus-aggregator contract)
         - ``q_storey`` (float, Storey 2002 q from ``p``)
         - ``q_per_ct_bh`` (float, BH-FDR within each CT's gene-level p)
-        - ``n_boot_used`` (int, count of finite bootstrap draws used for CI / p)
+        - ``n_boot_used`` (int, count of finite bootstrap draws used for CI / p;
+          always 0 under ``se_method="analytic"``)
         - ``n_used`` (int, sample size after NaN drop per fit)
     """
+    if se_method not in _SE_METHODS:
+        raise ValueError(
+            f"se_method={se_method!r} invalid; expected one of {_SE_METHODS}"
+        )
     pseudobulk_arr = np.asarray(pseudobulk, dtype=np.float64)
     n_subj, n_ct, n_gene = pseudobulk_arr.shape
 
@@ -395,6 +658,7 @@ def fit_quantile_regression(
                     "gene_vec": pseudobulk_arr[:, ct_idx, g_idx],
                     "n_bootstrap": n_bootstrap,
                     "seed": seed + ct_idx * 7919 + g_idx,
+                    "se_method": se_method,
                     "max_iter": max_iter,
                 }
             )
@@ -403,10 +667,17 @@ def fit_quantile_regression(
     # Drop the inner per-cell pool to n_jobs=1 when this helper runs inside the
     # stability wrapper's outer loky pool (loky-inside-loky oversubscribes).
     inner_n_jobs = resolve_inner_n_jobs(n_jobs)
+    # ``inner_bootstrap`` in the log reflects the value actually consumed: the
+    # bootstrap count under se_method="bootstrap", or 0 under "analytic" (where
+    # the bootstrap is not run). The literal n_bootstrap arg is still echoed in
+    # parentheses so an analytic run records what the unused default was.
+    effective_inner_boot = n_bootstrap if se_method == "bootstrap" else 0
     logger.info(
-        "quantile_regression: %d (CT, gene) cells | inner_bootstrap=%d "
-        "max_iter=%d backend=loky n_jobs=%d (requested=%d)",
-        n_cells, n_bootstrap, max_iter, inner_n_jobs, n_jobs,
+        "quantile_regression: %d (CT, gene) cells | se_method=%s "
+        "inner_bootstrap=%d (n_bootstrap=%d) max_iter=%d backend=loky "
+        "n_jobs=%d (requested=%d)",
+        n_cells, se_method, effective_inner_boot, n_bootstrap, max_iter,
+        inner_n_jobs, n_jobs,
     )
 
     if inner_n_jobs == 1 or n_cells == 1:
