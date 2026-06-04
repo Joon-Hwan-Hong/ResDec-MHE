@@ -138,6 +138,7 @@ from scipy.stats import norm
 from statsmodels.regression.quantile_regression import QuantReg
 from statsmodels.tools.sm_exceptions import IterationLimitWarning
 
+from src.analysis.cohort_inference._design import is_ill_conditioned
 from src.analysis.cohort_inference._parallel import resolve_inner_n_jobs
 from src.analysis.cohort_inference.fdr import bh_fdr, storey_q_value
 
@@ -428,10 +429,16 @@ def _process_one_pair(
     gene_v = gene_vec[valid]
 
     X = _design_matrix(path_v, gene_v)
-    # QuantReg may silently return junk on rank-deficient designs (e.g.,
-    # gene == gpath ⇒ collinearity between cols 1,2 and 3 = (col1*col2)).
-    # Explicit rank guard mirrors formal_mediation._fit_one_pair.
-    if np.linalg.matrix_rank(X) < X.shape[1]:
+    # Ill-conditioning guard (shared with interaction_term_de): QuantReg may
+    # silently return junk on degenerate designs. This SUBSUMES the prior
+    # matrix_rank check: an exactly rank-deficient design (e.g. gene == gpath ⇒
+    # collinearity between cols 1,2 and 3 = col1*col2; or a constant gene) has
+    # cond == inf, and the guard ALSO catches the dominant real-data failure the
+    # rank check missed — a gene that is *nearly* (not exactly) constant within
+    # the CT ⇒ technically full-rank but near-singular ⇒ diverged interaction
+    # coefficient (|delta| up to 398k on real data). See src/.../_design.py for
+    # the threshold rationale + empirical validation.
+    if is_ill_conditioned(X):
         return row
 
     fit = _fit_delta(cogn_v, X, max_iter=max_iter)

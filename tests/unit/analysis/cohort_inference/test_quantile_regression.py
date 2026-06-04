@@ -276,6 +276,74 @@ def test_rank_deficient_returns_nan():
         assert np.isnan(df[col].iloc[0]), f"expected NaN for column {col}"
 
 
+def test_near_constant_gene_ill_conditioned_returns_nan():
+    """A gene that is *nearly* (not exactly) constant within the CT yields a
+    full-rank but near-singular design ⇒ the ill-conditioning guard NaNs the
+    row, preventing the diverged-delta artifact (|delta| up to 398k on real
+    data). The pre-existing matrix_rank check (== 4) would let this through;
+    only the condition-number guard catches it."""
+    n = 200
+    rng = np.random.default_rng(741)
+    gpath = rng.standard_normal(n)
+    cogn = 0.3 * gpath + rng.standard_normal(n) * 0.5
+    # Near-constant gene: variance ~1e-12, the real diverged-coefficient case.
+    gene = 5.0 + 1e-6 * rng.standard_normal(n)
+    pseudobulk = gene.reshape(n, 1, 1)
+    cohort_df = _make_cohort_df(cogn, gpath)
+    df = fit_quantile_regression(
+        pseudobulk,
+        cohort_df,
+        cell_type_names=["CT0"],
+        gene_names=["G0"],
+        se_method="analytic",
+        n_jobs=1,
+    )
+    assert len(df) == 1
+    # All subjects present (NOT a coverage problem) — the guard fires on
+    # conditioning, not on n_used.
+    assert df["n_used"].iloc[0] == n
+    for col in (
+        "delta_tau09",
+        "delta_tau05",
+        "delta_beta",
+        "delta_beta_ci_lo_95",
+        "delta_beta_ci_hi_95",
+        "p_diff",
+        "effect_size",
+        "effect_sign",
+        "p",
+    ):
+        assert np.isnan(df[col].iloc[0]), f"expected NaN for column {col}"
+
+
+def test_well_conditioned_gene_still_returns_finite_sane_coefficient():
+    """Regression: the guard does NOT touch a well-conditioned design. An
+    independent gene with real variance under a heteroskedastic-interaction DGP
+    still yields a finite, O(1) delta_beta (positive, as the interaction
+    strengthens at the high quantile)."""
+    rng = np.random.default_rng(100)
+    n = 516
+    gpath = rng.standard_normal(n)
+    gene = rng.standard_normal(n)
+    sigma = np.exp(0.6 * gpath * gene)
+    cogn = 0.3 * gpath + 0.2 * gene + sigma * rng.standard_normal(n)
+    pseudobulk = gene.reshape(n, 1, 1)
+    cohort_df = _make_cohort_df(cogn, gpath)
+    df = fit_quantile_regression(
+        pseudobulk,
+        cohort_df,
+        cell_type_names=["CT0"],
+        gene_names=["G0"],
+        se_method="analytic",
+        n_jobs=1,
+    )
+    delta = df["delta_beta"].iloc[0]
+    assert np.isfinite(delta)
+    # Sane O(1) coefficient — the kept cells look like this, not |delta| = 398k.
+    assert abs(delta) < 10.0
+    assert delta > 0
+
+
 def _run_pairs_with_backend(pair_args, *, backend):
     """Run _process_one_pair over a list of arg dicts with a forced joblib
     backend; returns a DataFrame (helper for the cross-backend determinism

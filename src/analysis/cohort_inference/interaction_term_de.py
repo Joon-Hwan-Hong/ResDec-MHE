@@ -21,6 +21,7 @@ import statsmodels.api as sm
 from joblib import Parallel, delayed
 from numpy.typing import NDArray
 
+from src.analysis.cohort_inference._design import is_ill_conditioned
 from src.analysis.cohort_inference._parallel import resolve_inner_n_jobs
 from src.analysis.cohort_inference.fdr import (
     _bh_style_adjust,
@@ -95,6 +96,16 @@ def _fit_one_pair(
     gene_i = gene_vec[valid]
     interaction = path_i * gene_i
     X = np.column_stack([np.ones(n_used), path_i, gene_i, interaction])
+    # Ill-conditioning guard (shared with quantile_regression): a gene that is
+    # near-constant within this CT makes the `gene` column near-parallel to the
+    # intercept ⇒ technically full-rank but near-singular design ⇒ diverged
+    # interaction coefficient (|beta| up to 580k on real data). statsmodels does
+    # NOT raise on such a design (it returns a finite but meaningless estimate),
+    # so guard explicitly and emit the NaN row — identical handling to an
+    # exactly-singular design. See src/.../_design.py for the threshold
+    # rationale + empirical validation.
+    if is_ill_conditioned(X):
+        return row
     try:
         model = sm.OLS(cogn_i, X)
         res = model.fit(cov_type="HC3")

@@ -144,6 +144,89 @@ def test_n_used_below_threshold_returns_nan_row():
     assert np.isnan(df["effect_sign"].iloc[0])
 
 
+def test_near_constant_gene_ill_conditioned_returns_nan():
+    """A gene that is *nearly* (not exactly) constant within the CT yields a
+    full-rank but near-singular design ⇒ the ill-conditioning guard NaNs the
+    row, preventing the diverged-coefficient artifact (|beta| up to 580k on
+    real data). The pre-existing rank check (matrix_rank == 4) would let this
+    through; only the condition-number guard catches it."""
+    n = 200
+    rng = np.random.default_rng(321)
+    gpath = rng.standard_normal(n)
+    cogn = rng.standard_normal(n)
+    # Gene ~ constant with a tiny ripple: variance ~1e-12 (near-constant), the
+    # exact pathology that diverged the real interaction coefficients.
+    gene = 5.0 + 1e-6 * rng.standard_normal(n)
+    pseudobulk = gene.reshape(n, 1, 1)
+    cohort_df = _make_cohort_df(cogn, gpath)
+    df = fit_interaction_term_de(
+        pseudobulk,
+        cohort_df,
+        cell_type_names=["CT0"],
+        gene_names=["G0"],
+    )
+    assert len(df) == 1
+    # All subjects present (NOT a coverage problem) — the guard fires on
+    # conditioning, not on n_used.
+    assert df["n_used"].iloc[0] == n
+    for col in ("beta_interaction", "se_interaction", "t_stat", "p"):
+        assert np.isnan(df[col].iloc[0]), f"expected NaN for column {col}"
+    assert np.isnan(df["effect_size"].iloc[0])
+    assert np.isnan(df["effect_sign"].iloc[0])
+
+
+def test_collinear_gene_proportional_to_gpath_returns_nan():
+    """gene = scalar * gpath ⇒ collinear design ⇒ NaN row. This is the explicit
+    collinearity case (gene has full variance, so it is caught by the
+    condition-number arm of the guard, not the variance floor)."""
+    n = 200
+    rng = np.random.default_rng(654)
+    gpath = rng.standard_normal(n)
+    cogn = 0.5 * gpath + rng.standard_normal(n) * 0.5
+    gene = 3.0 * gpath  # exact collinearity with gpath
+    pseudobulk = gene.reshape(n, 1, 1)
+    cohort_df = _make_cohort_df(cogn, gpath)
+    df = fit_interaction_term_de(
+        pseudobulk,
+        cohort_df,
+        cell_type_names=["CT0"],
+        gene_names=["G0"],
+    )
+    assert len(df) == 1
+    for col in ("beta_interaction", "se_interaction", "t_stat", "p"):
+        assert np.isnan(df[col].iloc[0]), f"expected NaN for column {col}"
+
+
+def test_well_conditioned_gene_still_returns_finite_sane_coefficient():
+    """Regression: the guard does NOT touch a well-conditioned design. An
+    independent gene with real variance still yields a finite, O(1) interaction
+    coefficient (here the true beta_3 = 0.5 is recovered)."""
+    rng = np.random.default_rng(0)
+    n = 200
+    gpath = rng.standard_normal(n)
+    gene = rng.standard_normal(n)
+    cogn = (
+        0.3 * gpath
+        + 0.2 * gene
+        + 0.5 * gpath * gene
+        + rng.standard_normal(n) * 0.5
+    )
+    pseudobulk = gene.reshape(n, 1, 1)
+    cohort_df = _make_cohort_df(cogn, gpath)
+    df = fit_interaction_term_de(
+        pseudobulk,
+        cohort_df,
+        cell_type_names=["CT0"],
+        gene_names=["G0"],
+    )
+    beta = df["beta_interaction"].iloc[0]
+    assert np.isfinite(beta)
+    # Sane O(1) coefficient — the whole point of the guard is that the kept
+    # cells look like this, not like |beta| = 580k.
+    assert abs(beta) < 10.0
+    assert abs(beta - 0.5) < 0.1
+
+
 def test_storey_q_positive_under_1_over_n_clamp():
     """When all p < lambda (pi_0 = 1/n floor active), q values are strictly
     positive (the 1/n clamp prevents zero) and bounded above by 1."""
