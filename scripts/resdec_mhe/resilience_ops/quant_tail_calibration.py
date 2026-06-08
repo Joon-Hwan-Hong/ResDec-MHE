@@ -421,7 +421,6 @@ def _plot_calibration(
                         color=color, linewidth=1.6, solid_capstyle="butt",
                         zorder=2,
                     )
-            # Point estimates (shared delta) once, as small ticks.
         ax.plot(
             [float(r["delta"]) for r in rows], y,
             linestyle="none", marker="|", markersize=8, color="#333333",

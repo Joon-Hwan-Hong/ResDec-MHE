@@ -170,7 +170,8 @@ def _bca_interval(
 
     Returns ``(nan, nan)`` when BCa is undefined: empty boot, fewer than two
     jackknife replicates, ``prop in {0, 1}`` (z0 = +-inf), zero/non-finite
-    jackknife dispersion, or a non-finite acceleration / adjusted endpoint.
+    jackknife dispersion, a non-finite acceleration / adjusted endpoint, or an
+    inverted (lo > hi) interval.
     """
     if boot.size == 0 or jack.size < 2:
         return (float("nan"), float("nan"))
@@ -199,6 +200,12 @@ def _bca_interval(
         return (float("nan"), float("nan"))
     lo = float(np.percentile(boot, 100.0 * a1))
     hi = float(np.percentile(boot, 100.0 * a2))
+    # Guard a backwards interval: an extreme z0 (theta_hat at a bootstrap tail)
+    # can in principle flip the sign of 1 - a(z0+z) between the two tails and
+    # invert the endpoints. |accel| is bounded ~1/6 by the jackknife skewness so
+    # this is not expected at n~516, but NaN the cell rather than ship lo > hi.
+    if lo > hi:
+        return (float("nan"), float("nan"))
     return (lo, hi)
 
 
