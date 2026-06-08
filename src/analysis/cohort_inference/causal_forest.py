@@ -56,6 +56,8 @@ class _RowDict(TypedDict):
     cell_type: str
     ate: float
     ate_se: float
+    ate_ci_lo_95: float
+    ate_ci_hi_95: float
     z_stat: float
     p: float
     effect_size: float
@@ -88,6 +90,8 @@ def _process_one_ct(
         "cell_type": ct_name,
         "ate": nan,
         "ate_se": nan,
+        "ate_ci_lo_95": nan,
+        "ate_ci_hi_95": nan,
         "z_stat": nan,
         "p": nan,
         "effect_size": nan,
@@ -151,6 +155,8 @@ def _process_one_ct(
     if not (np.isfinite(ate) and np.isfinite(ate_se)) or ate_se <= 0.0:
         return row
 
+    ci_lo, ci_hi = ate_inf.conf_int_mean(alpha=0.05)   # econml normal CI = ate +- 1.959964*ate_se
+
     z = ate / ate_se
     p = float(2.0 * (1.0 - norm.cdf(abs(z))))
     sign = float(np.sign(ate))
@@ -179,6 +185,8 @@ def _process_one_ct(
     row.update(
         ate=ate,
         ate_se=ate_se,
+        ate_ci_lo_95=float(np.ravel(ci_lo)[0]),
+        ate_ci_hi_95=float(np.ravel(ci_hi)[0]),
         z_stat=float(z),
         p=p,
         effect_size=abs(ate),
@@ -268,6 +276,12 @@ def fit_causal_forest(
         - ``ate`` (float, average treatment effect)
         - ``ate_se`` (float, population-mean SE from
           ``ate_inference(X).stderr_mean``)
+        - ``ate_ci_lo_95`` (float, lower bound of the 95% Wald CI from
+          ``ate_inference(X).conf_int_mean(alpha=0.05)``; equals
+          ``ate - 1.959964 * ate_se``)
+        - ``ate_ci_hi_95`` (float, upper bound of the 95% Wald CI from
+          ``ate_inference(X).conf_int_mean(alpha=0.05)``; equals
+          ``ate + 1.959964 * ate_se``)
         - ``z_stat`` (float, ``ate / ate_se``)
         - ``p`` (float, two-sided p-value
           ``2 * (1 - Phi(|z_stat|))``)
@@ -364,6 +378,8 @@ def fit_causal_forest(
             "cell_type",
             "ate",
             "ate_se",
+            "ate_ci_lo_95",
+            "ate_ci_hi_95",
             "z_stat",
             "p",
             "effect_size",

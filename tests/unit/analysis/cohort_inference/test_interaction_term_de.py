@@ -345,3 +345,24 @@ def test_unknown_kwarg_raises_typeerror():
             gene_names=["G0"],
             foo_bar=42,
         )
+
+
+def test_interaction_ci_is_z_based_and_brackets_beta():
+    rng = np.random.default_rng(2)
+    n = 200
+    pb = rng.normal(size=(n, 1, 1))
+    df = pd.DataFrame({"cogn_global": rng.normal(size=n), "gpath": rng.normal(size=n)})
+    out = fit_interaction_term_de(pb, df, n_jobs=1)
+    r = out.iloc[0]
+    assert {"beta_interaction_ci_lo_95", "beta_interaction_ci_hi_95"} <= set(out.columns)
+    z = 1.959963984540054
+    assert abs(r["beta_interaction_ci_lo_95"] - (r["beta_interaction"] - z * r["se_interaction"])) < 1e-6
+    assert abs(r["beta_interaction_ci_hi_95"] - (r["beta_interaction"] + z * r["se_interaction"])) < 1e-6
+
+
+def test_interaction_ci_nan_on_constant_gene():
+    n = 50
+    pb = np.zeros((n, 1, 1))   # constant gene => ill-conditioned guard => NaN row
+    df = pd.DataFrame({"cogn_global": np.arange(n) * 1.0, "gpath": np.arange(n) * 0.5})
+    out = fit_interaction_term_de(pb, df, n_jobs=1)
+    assert np.isnan(out["beta_interaction_ci_lo_95"].iloc[0])

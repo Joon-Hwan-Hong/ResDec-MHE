@@ -48,6 +48,8 @@ class _RowDict(TypedDict):
     gene: str
     beta_interaction: float
     se_interaction: float
+    beta_interaction_ci_lo_95: float
+    beta_interaction_ci_hi_95: float
     t_stat: float
     p: float
     n_used: int
@@ -80,6 +82,8 @@ def _fit_one_pair(
         "gene": gene_name,
         "beta_interaction": float("nan"),
         "se_interaction": float("nan"),
+        "beta_interaction_ci_lo_95": float("nan"),
+        "beta_interaction_ci_hi_95": float("nan"),
         "t_stat": float("nan"),
         "p": float("nan"),
         "n_used": n_used,
@@ -123,6 +127,9 @@ def _fit_one_pair(
         return row
     row["beta_interaction"] = beta
     row["se_interaction"] = se
+    ci = np.asarray(res.conf_int(alpha=0.05))   # z-based under HC3 (use_t=False); matches t_stat/p
+    row["beta_interaction_ci_lo_95"] = float(ci[3, 0])
+    row["beta_interaction_ci_hi_95"] = float(ci[3, 1])
     row["t_stat"] = t
     row["p"] = p
     row["effect_size"] = abs(beta)
@@ -203,6 +210,12 @@ def fit_interaction_term_de(
           and treats 0 as missing)
         - ``beta_interaction`` (float, OLS estimate of b3)
         - ``se_interaction`` (float, HC3 standard error of b3)
+        - ``beta_interaction_ci_lo_95`` (float, lower bound of the 95% CI for
+          b3 from ``res.conf_int(alpha=0.05)``; z-based under HC3 since
+          statsmodels sets ``use_t=False``, so internally consistent with
+          ``t_stat``/``p``)
+        - ``beta_interaction_ci_hi_95`` (float, upper bound of the 95% CI for
+          b3; z-based, as above)
         - ``t_stat`` (float, OLS t-statistic for b3 under HC3 robust SE,
           equal to ``b3 / HC3-bse[3]``)
         - ``p`` (float, two-sided p-value for b3 != 0)
@@ -283,6 +296,8 @@ def fit_interaction_term_de(
             "effect_sign",
             "beta_interaction",
             "se_interaction",
+            "beta_interaction_ci_lo_95",
+            "beta_interaction_ci_hi_95",
             "t_stat",
             "p",
             "q_storey",

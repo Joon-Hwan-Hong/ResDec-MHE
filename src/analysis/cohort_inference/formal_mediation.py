@@ -33,6 +33,8 @@ class _RowDict(TypedDict):
     acme: float
     acme_ci_lo_95: float
     acme_ci_hi_95: float
+    acme_ci_pct_lo_95: float
+    acme_ci_pct_hi_95: float
     acme_p: float
     acme_p_sobel: float
     ade: float
@@ -148,6 +150,80 @@ def _empirical_p_two_sided(boot_acme: NDArray) -> float:
     )
 
 
+def _bca_interval(
+    boot: NDArray,
+    *,
+    theta_hat: float,
+    jack: NDArray,
+    alpha: float = 0.025,
+) -> tuple[float, float]:
+    """BCa 95% interval (Efron 1987, JASA 82:171-185).
+
+    ``boot`` = finite bootstrap replicates of theta; ``theta_hat`` = observed
+    statistic on the full sample; ``jack`` = finite leave-one-out jackknife
+    replicates of theta; ``alpha`` = per-tail mass (0.025 => 95% two-sided).
+
+    Bias-correction ``z0 = Phi^-1(#{boot < theta_hat}/B)``; acceleration
+    ``a = sum(u_i^3) / (6 (sum(u_i^2))^1.5)`` with ``u_i = jack_mean - jack_i``
+    (Efron & Tibshirani 1993 eq. 14.15); adjusted percentiles
+    ``alpha_j = Phi(z0 + (z0 + z_j)/(1 - a (z0 + z_j)))``.
+
+    Returns ``(nan, nan)`` when BCa is undefined: empty boot, fewer than two
+    jackknife replicates, ``prop in {0, 1}`` (z0 = +-inf), zero/non-finite
+    jackknife dispersion, or a non-finite acceleration / adjusted endpoint.
+    """
+    if boot.size == 0 or jack.size < 2:
+        return (float("nan"), float("nan"))
+    prop = float(np.mean(boot < theta_hat))
+    if prop <= 0.0 or prop >= 1.0:
+        return (float("nan"), float("nan"))
+    z0 = float(norm.ppf(prop))
+    diffs = float(jack.mean()) - jack
+    num = float(np.sum(diffs ** 3))
+    den = float(6.0 * (np.sum(diffs ** 2)) ** 1.5)
+    if den == 0.0 or not np.isfinite(den):
+        return (float("nan"), float("nan"))
+    accel = num / den
+    if not np.isfinite(accel):
+        return (float("nan"), float("nan"))
+
+    def _adj_pct(z: float) -> float:
+        denom = 1.0 - accel * (z0 + z)
+        if denom == 0.0:
+            return float("nan")
+        return float(norm.cdf(z0 + (z0 + z) / denom))
+
+    a1 = _adj_pct(float(norm.ppf(alpha)))
+    a2 = _adj_pct(float(norm.ppf(1.0 - alpha)))
+    if not (np.isfinite(a1) and np.isfinite(a2)):
+        return (float("nan"), float("nan"))
+    lo = float(np.percentile(boot, 100.0 * a1))
+    hi = float(np.percentile(boot, 100.0 * a2))
+    return (lo, hi)
+
+
+def _jackknife_acme(cogn: NDArray, path: NDArray, gene: NDArray) -> NDArray:
+    """Leave-one-subject-out jackknife of ACME = a*b. Returns finite replicates.
+
+    One refit per held-out subject via :func:`_fit_one_pair` (same estimator as
+    the point estimate). Failed refits (singular / non-finite) are dropped; the
+    caller's :func:`_bca_interval` requires >= 2 survivors.
+    """
+    n = cogn.size
+    out = np.empty(n, dtype=np.float64)
+    out.fill(np.nan)
+    keep = np.ones(n, dtype=bool)
+    for i in range(n):
+        keep[i] = False
+        fit = _fit_one_pair(cogn[keep], path[keep], gene[keep])
+        keep[i] = True
+        if fit is None:
+            continue
+        a_i, b_i, _, _, _ = fit
+        out[i] = a_i * b_i
+    return out[np.isfinite(out)]
+
+
 def _process_one_pair(
     *,
     ct_name: str,
@@ -169,6 +245,8 @@ def _process_one_pair(
         "acme": nan,
         "acme_ci_lo_95": nan,
         "acme_ci_hi_95": nan,
+        "acme_ci_pct_lo_95": nan,
+        "acme_ci_pct_hi_95": nan,
         "acme_p": nan,
         "acme_p_sobel": nan,
         "ade": nan,
@@ -199,11 +277,13 @@ def _process_one_pair(
 
     boot_acme = _bootstrap_acme(cogn_v, path_v, gene_v, n_bootstrap, seed)
     if boot_acme.size > 0:
-        ci_lo = float(np.percentile(boot_acme, 2.5))
-        ci_hi = float(np.percentile(boot_acme, 97.5))
+        ci_pct_lo = float(np.percentile(boot_acme, 2.5))
+        ci_pct_hi = float(np.percentile(boot_acme, 97.5))
+        jack = _jackknife_acme(cogn_v, path_v, gene_v)
+        ci_lo, ci_hi = _bca_interval(boot_acme, theta_hat=acme, jack=jack)
         acme_p = _empirical_p_two_sided(boot_acme)
     else:
-        ci_lo = ci_hi = acme_p = float("nan")
+        ci_lo = ci_hi = ci_pct_lo = ci_pct_hi = acme_p = float("nan")
 
     sobel_p = _sobel_p(a, b, se_a, se_b)
 
@@ -218,6 +298,8 @@ def _process_one_pair(
         acme=acme,
         acme_ci_lo_95=ci_lo,
         acme_ci_hi_95=ci_hi,
+        acme_ci_pct_lo_95=ci_pct_lo,
+        acme_ci_pct_hi_95=ci_pct_hi,
         acme_p=acme_p,
         acme_p_sobel=sobel_p,
         ade=ade,
@@ -252,8 +334,12 @@ def fit_formal_mediation(
     3. ACME = ``a * b`` (indirect effect); ADE = ``c_prime`` (direct effect);
        Total = ACME + ADE; Prop. Mediated = ACME / Total.
     4. Subject-level bootstrap of ACME (default ``n_bootstrap=1000``) for a
-       95% CI (2.5/97.5 percentiles) and an add-one-floored two-sided
-       empirical p-value.
+       95% CI and an add-one-floored two-sided empirical p-value. The primary
+       CI is BCa (Efron 1987, bias-correction + leave-one-subject-out jackknife
+       acceleration); the percentile CI (2.5/97.5) is retained as a secondary
+       ``acme_ci_pct_*`` pair. The CI and ``acme_p`` are computed separately
+       (the p-value is the doubled-min-tail empirical p, not a CI inversion),
+       so "CI excludes 0" is NOT equivalent to "p < 0.05".
     5. Parametric Sobel z-test cross-check computed directly from the HC3
        coefficients and SEs (Sobel 1982 delta method). Reported as
        ``acme_p_sobel``.
@@ -300,10 +386,17 @@ def fit_formal_mediation(
         - ``cell_type`` (str)
         - ``gene`` (str)
         - ``acme`` (float, point estimate of a*b)
-        - ``acme_ci_lo_95`` (float, 2.5-percentile of bootstrap)
-        - ``acme_ci_hi_95`` (float, 97.5-percentile of bootstrap)
+        - ``acme_ci_lo_95`` (float, BCa lower endpoint; Efron 1987,
+          JASA 82:171-185)
+        - ``acme_ci_hi_95`` (float, BCa upper endpoint; Efron 1987)
+        - ``acme_ci_pct_lo_95`` (float, 2.5-percentile of bootstrap;
+          secondary percentile CI)
+        - ``acme_ci_pct_hi_95`` (float, 97.5-percentile of bootstrap;
+          secondary percentile CI)
         - ``acme_p`` (float, two-sided empirical p from bootstrap;
-          add-one-floored)
+          add-one-floored). Computed separately from the CI (doubled-min-tail
+          empirical p, not a CI inversion), so "CI excludes 0" is NOT
+          equivalent to "p < 0.05".
         - ``acme_p_sobel`` (float, parametric Sobel p from HC3 SEs)
         - ``ade`` (float, c_prime point estimate)
         - ``total_effect`` (float, ``acme + ade``)
@@ -390,6 +483,8 @@ def fit_formal_mediation(
             "acme",
             "acme_ci_lo_95",
             "acme_ci_hi_95",
+            "acme_ci_pct_lo_95",
+            "acme_ci_pct_hi_95",
             "acme_p",
             "acme_p_sobel",
             "ade",

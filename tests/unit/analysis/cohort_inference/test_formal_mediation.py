@@ -224,6 +224,40 @@ def test_rank_deficient_design_returns_nan():
         assert np.isnan(out[col].iloc[0]), f"expected NaN for column {col}"
 
 
+def test_bca_reduces_to_percentile_when_z0_and_accel_zero():
+    from src.analysis.cohort_inference.formal_mediation import _bca_interval
+    boot = np.linspace(-1.0, 1.0, 100001)      # symmetric, theta_hat=0 is the median => z0=0
+    jack = np.array([-2.0, -1.0, 0.0, 1.0, 2.0])  # symmetric => skew 0 => accel 0
+    lo, hi = _bca_interval(boot, theta_hat=0.0, jack=jack, alpha=0.025)
+    pct_lo, pct_hi = np.percentile(boot, [2.5, 97.5])
+    assert abs(lo - pct_lo) < 1e-3
+    assert abs(hi - pct_hi) < 1e-3
+
+
+def test_jackknife_acme_length_and_finiteness():
+    from src.analysis.cohort_inference.formal_mediation import _jackknife_acme
+    rng = np.random.default_rng(0)
+    n = 40
+    path = rng.normal(size=n)
+    gene = 0.5 * path + rng.normal(size=n)
+    cogn = 0.3 * path + 0.4 * gene + rng.normal(size=n)
+    jack = _jackknife_acme(cogn, path, gene)
+    assert jack.shape == (n,)
+    assert np.all(np.isfinite(jack))
+
+
+def test_formal_mediation_has_bca_and_percentile_columns():
+    rng = np.random.default_rng(1)
+    n = 60
+    pb = rng.normal(size=(n, 1, 1))
+    df = pd.DataFrame({"cogn_global": rng.normal(size=n), "gpath": rng.normal(size=n)})
+    out = fit_formal_mediation(pb, df, n_bootstrap=200, seed=42, n_jobs=1)
+    for c in ["acme_ci_lo_95", "acme_ci_hi_95", "acme_ci_pct_lo_95", "acme_ci_pct_hi_95"]:
+        assert c in out.columns
+    assert np.isfinite(out["acme_p"].iloc[0])
+    assert 0.0 <= out["acme_p"].iloc[0] <= 1.0
+
+
 def test_joblib_parallel_matches_serial():
     """Threaded joblib (n_jobs=2) over multiple (CT, gene) pairs matches n_jobs=1."""
     rng = np.random.default_rng(5)

@@ -224,6 +224,8 @@ def test_output_schema():
         "cell_type",
         "ate",
         "ate_se",
+        "ate_ci_lo_95",
+        "ate_ci_hi_95",
         "z_stat",
         "p",
         "effect_size",
@@ -238,6 +240,32 @@ def test_output_schema():
     assert list(df.columns) == expected_cols
     # Per-CT only: one row per CT.
     assert list(df["cell_type"]) == ["CT_A", "CT_B"]
+
+
+def test_causal_forest_ci_matches_z_and_present():
+    rng = np.random.default_rng(3)
+    n = 220
+    pb = rng.normal(size=(n, 1, 8))
+    df = pd.DataFrame({"cogn_global": rng.normal(size=n), "gpath": rng.normal(size=n)})
+    out = fit_causal_forest(pb, df, n_estimators=80, min_samples_leaf=10, n_jobs=1, seed=0)
+    r = out.iloc[0]
+    assert {"ate_ci_lo_95", "ate_ci_hi_95"} <= set(out.columns)
+    if np.isfinite(r["ate"]):
+        z = 1.959963984540054
+        assert abs(r["ate_ci_lo_95"] - (r["ate"] - z * r["ate_se"])) < 1e-6
+        assert abs(r["ate_ci_hi_95"] - (r["ate"] + z * r["ate_se"])) < 1e-6
+
+
+def test_broadcast_carries_ate_ci_columns():
+    from scripts.resdec_mhe.resilience_ops.run_cohort_inference import _broadcast_per_ct_to_per_ct_gene
+    df_per_ct = pd.DataFrame({
+        "cell_type": ["A"], "ate": [0.2], "ate_se": [0.1],
+        "ate_ci_lo_95": [0.004], "ate_ci_hi_95": [0.396],
+        "p": [0.05], "effect_size": [0.2], "effect_sign": [1.0],
+    })
+    out = _broadcast_per_ct_to_per_ct_gene(df_per_ct, gene_names=["g0", "g1"])
+    assert {"ate_ci_lo_95", "ate_ci_hi_95"} <= set(out.columns)
+    assert (out["ate_ci_lo_95"] == 0.004).all()
 
 
 def test_missing_cogn_global_raises():
