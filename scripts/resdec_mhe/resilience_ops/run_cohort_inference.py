@@ -470,7 +470,7 @@ def _run_one_method(
     q_threshold: float,
     n_jobs: int,
     seed: int,
-    quant_se_method: str,
+    quant_se_method: str = "analytic",
 ) -> tuple[dict[str, pd.DataFrame], pd.DataFrame | None, float]:
     """Dispatch to the named helper, apply with_stability, return outputs.
 
@@ -482,6 +482,14 @@ def _run_one_method(
           (used to write per_ct.csv); ``None`` for per-(CT, gene) helpers.
         - runtime_sec: wall-clock seconds for the wrapped fit (main +
           n_bootstrap iterations).
+
+    ``quant_se_method`` defaults to ``"analytic"`` to match the driver's
+    ``--quant-se-method`` argparse default; it only affects
+    ``quantile_regression`` (where it maps to the helper's ``se_method``)
+    and is dropped by ``_filter_kwargs_for_helper`` for the other 7 helpers,
+    none of which declare ``se_method``. The production caller in ``main()``
+    always passes it explicitly, so behavior is unchanged; the default only
+    keeps the helper callable without the kwarg.
     """
     if method not in METHOD_DISPATCH:
         raise ValueError(
