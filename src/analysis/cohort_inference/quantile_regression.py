@@ -340,6 +340,39 @@ def _bootstrap_delta_diff(
     return out[np.isfinite(out)]
 
 
+def _bootstrap_studentized_delta_diff(
+    cogn: NDArray, path: NDArray, gene: NDArray, n_bootstrap: int, seed: int,
+    *, max_iter: int = 5000,
+) -> tuple[NDArray, NDArray]:
+    """Subject bootstrap returning paired ``(delta_diff_b, se_b)`` draws.
+
+    Per draw: resample subjects, refit both QuantReg (``_fit_delta``), and
+    recompute the Koenker analytic SE on the resampled design
+    (``_analytic_var_delta_diff``). Used by the tau=0.9 tail-calibration
+    cross-check to form the studentized (bootstrap-t) interval that directly
+    calibrates the analytic Wald CI. Drops draws with rank-deficient designs,
+    failed fits, or degenerate variance.
+    """
+    rng = np.random.default_rng(seed)
+    n = cogn.size
+    deltas: list[float] = []
+    ses: list[float] = []
+    for _ in range(n_bootstrap):
+        idx = rng.integers(0, n, size=n)
+        X_b = _design_matrix(path[idx], gene[idx])
+        if np.linalg.matrix_rank(X_b) < X_b.shape[1]:
+            continue
+        fit = _fit_delta(cogn[idx], X_b, max_iter=max_iter)
+        if fit is None:
+            continue
+        var = _analytic_var_delta_diff(X_b, fit["sparsity_hi"], fit["sparsity_lo"])
+        if var is None:
+            continue
+        deltas.append(fit["delta_diff"])
+        ses.append(float(np.sqrt(var)))
+    return np.asarray(deltas, dtype=np.float64), np.asarray(ses, dtype=np.float64)
+
+
 def _empirical_p_two_sided(boot_delta: NDArray) -> float:
     """Doubled minimum tail probability around zero with add-one floor.
 
