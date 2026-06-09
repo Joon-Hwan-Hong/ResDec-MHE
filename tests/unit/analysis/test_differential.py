@@ -1,13 +1,80 @@
 """Unit tests for src.analysis.differential (DAE/DCR/DCCI helpers)."""
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
 from src.analysis.differential import (
+    binned_subgroup_ct_importance,
     binned_subgroup_dge_deseq2,
     differential_attribution_effect,
     differential_ccc_importance,
     differential_ct_ranking,
 )
+
+
+def _degenerate_ct_attribution():
+    """Attribution with one all-NaN cell type (CT0) and non-empty groups.
+
+    An all-NaN slice makes ``np.nanmean`` emit "Mean of empty slice"; the
+    empty-group SmallSampleWarning path is covered separately below.
+    """
+    rng = np.random.default_rng(0)
+    n_subj, n_ct = 12, 3
+    attribution = rng.random((n_subj, n_ct))
+    attribution[:, 0] = np.nan  # all-NaN cell type -> nanmean empty-slice warning
+    resilient_idx = np.arange(0, 6)
+    vulnerable_idx = np.arange(6, 12)
+    ct_names = [f"CT{i}" for i in range(n_ct)]
+    return attribution, resilient_idx, vulnerable_idx, ct_names
+
+
+def test_binned_subgroup_ct_importance_degenerate_emits_no_warning():
+    """Degenerate (all-NaN) cell type must not leak SmallSample/empty-slice warnings."""
+    attribution, res_idx, vul_idx, ct_names = _degenerate_ct_attribution()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        binned_subgroup_ct_importance(
+            attribution, resilient_idx=res_idx, vulnerable_idx=vul_idx,
+            ct_names=ct_names,
+        )
+    assert caught == [], f"unexpected warnings: {[str(w.message) for w in caught]}"
+
+
+def test_binned_subgroup_ct_importance_degenerate_output_unchanged():
+    """Suppressing warnings must not change p-values or means (NaN in same places)."""
+    attribution, res_idx, vul_idx, ct_names = _degenerate_ct_attribution()
+    df = binned_subgroup_ct_importance(
+        attribution, resilient_idx=res_idx, vulnerable_idx=vul_idx, ct_names=ct_names,
+    )
+    # CT0 is all-NaN: mannwhitneyu returns NaN p, both means are NaN.
+    ct0 = df[df["cell_type"] == "CT0"].iloc[0]
+    assert np.isnan(ct0["p_wilcoxon"])
+    assert np.isnan(ct0["mean_resilient"])
+    assert np.isnan(ct0["mean_vulnerable"])
+    # Non-degenerate CTs produce finite means.
+    ct1 = df[df["cell_type"] == "CT1"].iloc[0]
+    assert np.isfinite(ct1["mean_resilient"])
+    assert np.isfinite(ct1["mean_vulnerable"])
+
+
+def test_binned_subgroup_ct_importance_empty_group_emits_no_warning():
+    """Empty resilient group -> mannwhitneyu SmallSampleWarning must be suppressed."""
+    rng = np.random.default_rng(1)
+    attribution = rng.random((8, 2))
+    ct_names = ["CT0", "CT1"]
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        df = binned_subgroup_ct_importance(
+            attribution,
+            resilient_idx=np.array([], dtype=int),  # empty -> SmallSampleWarning
+            vulnerable_idx=np.arange(4, 8),
+            ct_names=ct_names,
+        )
+    assert caught == [], f"unexpected warnings: {[str(w.message) for w in caught]}"
+    # Empty resilient group: p is NaN, resilient mean is NaN for every CT.
+    assert df["p_wilcoxon"].isna().all()
+    assert df["mean_resilient"].isna().all()
 
 
 def test_dae_returns_per_pair_pvalues():

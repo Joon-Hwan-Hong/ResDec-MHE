@@ -301,7 +301,7 @@ def deseq2_de(
     dds = DeseqDataSet(
         counts=counts_df,
         metadata=metadata,
-        design_factors="condition",
+        design="~condition",
         refit_cooks=True,
         inference=inference,
         quiet=True,

@@ -202,7 +202,13 @@ def splatter_deepdive(attn: np.ndarray, ct_names: list[str], sids: np.ndarray,
             if n_used < 2:
                 coatt_corrs[pair_key] = None
             else:
-                coatt_corrs[pair_key] = float(np.corrcoef(x[mask], y[mask])[0, 1])
+                # A constant (zero-variance) slice leaves corrcoef undefined ->
+                # NaN; that NaN is the intended NaN-safe result, so silence only
+                # the benign invalid-divide diagnostic numpy raises.
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    coatt_corrs[pair_key] = float(
+                        np.corrcoef(x[mask], y[mask])[0, 1]
+                    )
             coatt_n[pair_key] = {"n_used": n_used, "n_dropped_nan": n_dropped}
 
     # Join to residual / metadata for biology correlations.

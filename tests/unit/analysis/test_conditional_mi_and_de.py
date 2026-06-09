@@ -64,6 +64,62 @@ def test_wilcoxon_de_method_label():
     df = wilcoxon_de(expr, is_res)
     assert (df["method"] == "wilcoxon").all()
 
+# ---------- deseq2 design-API equivalence --------------------------------
+
+@pytest.mark.slow
+def test_deseq2_design_formula_matches_deprecated_design_factors():
+    """``design="~condition"`` must give byte-identical results to the
+    deprecated ``design_factors="condition"``.
+
+    Guards the migration off the deprecated ``design_factors`` argument: in
+    the pinned pydeseq2 both forms resolve ``dds.design`` to ``"~condition"``,
+    so the full DE result table (log2FoldChange/stat/pvalue/padj) must match
+    exactly. A future pydeseq2 bump that breaks this equivalence fails here
+    rather than silently shifting DE outputs.
+    """
+    import warnings as _warnings
+
+    pytest.importorskip("pydeseq2")
+    from pydeseq2.dds import DeseqDataSet
+    from pydeseq2.default_inference import DefaultInference
+    from pydeseq2.ds import DeseqStats
+
+    rng = np.random.default_rng(0)
+    n_subj, n_gene = 16, 12
+    counts = rng.integers(5, 200, size=(n_subj, n_gene))
+    is_res = np.zeros(n_subj, dtype=bool)
+    is_res[:8] = True
+    metadata = pd.DataFrame(
+        {"condition": np.where(is_res, "resilient", "vulnerable")},
+        index=[f"S{i:04d}" for i in range(n_subj)],
+    )
+    counts_df = pd.DataFrame(
+        counts, index=metadata.index, columns=[f"g{j}" for j in range(n_gene)],
+    )
+
+    def _run(design_kwargs: dict) -> pd.DataFrame:
+        inference = DefaultInference(n_cpus=2)
+        with _warnings.catch_warnings():
+            _warnings.simplefilter("ignore")
+            dds = DeseqDataSet(
+                counts=counts_df, metadata=metadata, inference=inference,
+                refit_cooks=True, quiet=True, **design_kwargs,
+            )
+            dds.deseq2()
+            st = DeseqStats(
+                dds, contrast=["condition", "resilient", "vulnerable"],
+                inference=inference, quiet=True, independent_filter=True,
+            )
+            st.summary()
+        return st.results_df.copy()
+
+    old = _run({"design_factors": "condition"})
+    new = _run({"design": "~condition"})
+    for col in ("log2FoldChange", "stat", "pvalue", "padj"):
+        assert np.array_equal(
+            old[col].to_numpy(), new[col].to_numpy(), equal_nan=True
+        ), f"design-API divergence in {col}"
+
 # ---------- conditional_mi -----------------------------------------------
 
 def test_cmi_emits_one_entry_per_cell_type():

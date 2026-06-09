@@ -215,8 +215,19 @@ def compute_calibration_metrics(
         }
 
     # Spearman correlation between per-subject |residual| and sigma --
-    # if sigma is informative, this should be > 0.
-    spearman = stats.spearmanr(abs_resid, data.sigma)
+    # if sigma is informative, this should be > 0. A constant input (e.g.
+    # uniform sigma) leaves the coefficient undefined; scipy returns NaN and
+    # warns, so we short-circuit to the same NaN without the warning. The
+    # exact-zero std check matches scipy's trigger precisely (it warns only on
+    # exactly-constant input); do not loosen to np.isclose, which would
+    # over-suppress near-constant inputs scipy scores fine.
+    if np.std(abs_resid) == 0.0 or np.std(data.sigma) == 0.0:
+        spearman_rho = float("nan")
+        spearman_p = float("nan")
+    else:
+        spearman = stats.spearmanr(abs_resid, data.sigma)
+        spearman_rho = float(spearman.statistic)
+        spearman_p = float(spearman.pvalue)
     return {
         "n": int(len(data.y_true)),
         "n_ad": int(data.is_ad.sum()),
@@ -226,8 +237,8 @@ def compute_calibration_metrics(
         "coverage_by_nominal": coverage,
         "pit_ks_statistic": float(ks_stat),
         "pit_ks_pvalue": float(ks_p),
-        "abs_residual_vs_sigma_spearman_rho": float(spearman.statistic),
-        "abs_residual_vs_sigma_spearman_pvalue": float(spearman.pvalue),
+        "abs_residual_vs_sigma_spearman_rho": spearman_rho,
+        "abs_residual_vs_sigma_spearman_pvalue": spearman_p,
         "per_sigma_quartile_residual": per_quartile_residual,
         "nominal_levels": list(nominal),
     }

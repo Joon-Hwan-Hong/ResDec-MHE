@@ -11,6 +11,7 @@ wrapper over the DAE primitive on the (CT, CT) axis instead of (CT, gene).
 """
 from __future__ import annotations
 
+import warnings
 from typing import Sequence
 
 import numpy as np
@@ -236,14 +237,30 @@ def binned_subgroup_ct_importance(
     for ct_idx in range(n_ct):
         x_res = attribution[resilient_idx, ct_idx]
         x_vul = attribution[vulnerable_idx, ct_idx]
-        try:
-            _, p = stats.mannwhitneyu(x_res, x_vul, alternative="two-sided")
-        except ValueError:
-            p = 1.0
+        # A cell type with an empty or all-NaN slice yields a degenerate
+        # (NaN p, NaN means) row — correct and kept as-is. Silence only the
+        # benign diagnostics those degenerate inputs raise; the computation is
+        # unchanged.
+        with warnings.catch_warnings():
+            # scipy's SmallSampleWarning subclasses RuntimeWarning; match it by
+            # message so we need not import it from a private scipy module.
+            warnings.filterwarnings(
+                "ignore", message=".*sample arguments is too small.*",
+                category=RuntimeWarning,
+            )
+            warnings.filterwarnings(
+                "ignore", message="Mean of empty slice", category=RuntimeWarning
+            )
+            try:
+                _, p = stats.mannwhitneyu(x_res, x_vul, alternative="two-sided")
+            except ValueError:
+                p = 1.0
+            mean_res = float(np.nanmean(x_res))
+            mean_vul = float(np.nanmean(x_vul))
         rows.append({
             "cell_type": ct_names[ct_idx],
-            "mean_resilient": float(np.nanmean(x_res)),
-            "mean_vulnerable": float(np.nanmean(x_vul)),
+            "mean_resilient": mean_res,
+            "mean_vulnerable": mean_vul,
             "p_wilcoxon": float(p),
         })
     df = pd.DataFrame(rows)

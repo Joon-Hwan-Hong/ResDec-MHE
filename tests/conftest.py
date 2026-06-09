@@ -2,6 +2,21 @@
 Shared test fixtures for cognitive resilience model tests.
 """
 
+import warnings as _warnings
+
+# Import-time third-party warnings fire during collection, before pytest applies the
+# `filterwarnings` ini block (a pytest.ini entry alone does not catch them — verified
+# for the torch_geometric notice). Filter them here at the earliest point so they are
+# suppressed wherever the offending module is first imported.
+_warnings.filterwarnings(
+    "ignore", message=r".*xla_pmap_p is deprecated.*", category=DeprecationWarning,
+)
+_warnings.filterwarnings(
+    "ignore", message=r".*torch_geometric\.distributed.*has been deprecated.*",
+    category=DeprecationWarning,
+)
+_warnings.filterwarnings("ignore", category=ImportWarning, module=r"umap.*")
+
 import sys
 import types
 from pathlib import Path
