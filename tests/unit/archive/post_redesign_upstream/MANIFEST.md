@@ -91,7 +91,7 @@ Active visualization primitives `test_composite.py`, `test_config.py`, `test_the
 
 ### Frozen head internals (locked `src/models/resdec_head/` sublayers)
 
-- `test_cross_stage_attention.py` — `CrossStageAttention`; canonical n_stages=1 covered by head smoke
+- `test_cross_stage_attention.py` — `CrossStageAttention` fires only at n_stages≥2 (non-canonical; `DEFAULT_N_STAGES=1` does not instantiate it); archived with the multi-stage machinery
 - `test_film_metadata.py` — `FiLMMetadata` (canonical FiLM receives zero metadata); locked
 - `test_hyper_connections.py` — `HyperConnection`; locked
 - `test_multi_stage.py` — n_stages∈{2,3} composition machinery (canonical is n_stages=1)
@@ -108,5 +108,5 @@ Active visualization primitives `test_composite.py`, `test_config.py`, `test_the
 
 ### Off-canonical-path
 
-- `test_regional_analysis.py` — `RegionalAnalyzer` / `RegionalAnalysisResult` used only by legacy `scripts/analysis/run_analysis.py`; zero references in `scripts/resdec_mhe/*` or the canonical encoder (39 tests)
+- `test_regional_analysis.py` — `RegionalAnalyzer` / `RegionalAnalysisResult` used only by legacy `scripts/analysis/run_analysis.py`; zero references in `scripts/resdec_mhe/*` or the canonical encoder
 - `test_losses.py` (was `tests/unit/training/test_losses.py`, 5 tests) — DELETED, not moved: tested off-path `BetaNLLLoss` (used only by deprecated `src/training/lightning_module.py`), and the comprehensive pre-redesign `test_losses.py` already in this archive (see `### tests/unit/training/` entry above) is a superset of its coverage
