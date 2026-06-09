@@ -430,14 +430,40 @@ def test_with_stability_precomputed_main_skips_main_refit():
 
 
 def test_with_stability_precomputed_main_matches_recompute():
-    """Passing precomputed_main yields byte-identical main AND stability vs letting
-    the wrapper recompute the (deterministic) main, bootstrap loop included."""
-    pseudobulk = np.zeros((8, 2, 2))
-    cohort_df = _make_cohort_df(8)
+    """Passing precomputed_main yields byte-identical main AND a non-trivial,
+    byte-identical stability frame vs letting the wrapper recompute the main,
+    bootstrap loop included. The method here is keyed on the resample CONTENT
+    (not call order), so distinct bootstrap resamples give distinct q-values
+    (non-degenerate stability) while the reuse and recompute paths still match —
+    the byte-identity that the per-CT single-fit optimization relies on."""
+
+    def _content_method_fn(pseudobulk, cohort_df, **kwargs):
+        pb = np.asarray(pseudobulk, dtype=np.float64)
+        _, n_ct, n_gene = pb.shape
+        rows = []
+        for c in range(n_ct):
+            for g in range(n_gene):
+                q = float(abs(np.tanh(pb[:, c, g].sum())))
+                rows.append(
+                    {
+                        "cell_type": f"CT{c}",
+                        "gene": f"G{g}",
+                        "effect_size": 0.1,
+                        "effect_sign": 1.0,
+                        "p": q,
+                        "q_storey": q,
+                        "q_per_ct_bh": q,
+                    }
+                )
+        return pd.DataFrame(rows)
+
+    rng = np.random.default_rng(1)
+    pseudobulk = rng.standard_normal((10, 2, 2))
+    cohort_df = _make_cohort_df(10)
     wrapped = with_stability(
-        _fake_method_fn, n_bootstrap=3, q_threshold=0.5, n_jobs=1, seed=1
+        _content_method_fn, n_bootstrap=5, q_threshold=0.5, n_jobs=1, seed=1
     )
-    main = _fake_method_fn(pseudobulk, cohort_df)
+    main = _content_method_fn(pseudobulk, cohort_df)
     out_pre = wrapped(pseudobulk, cohort_df, precomputed_main=main)
     out_cmp = wrapped(pseudobulk, cohort_df)
     pd.testing.assert_frame_equal(out_pre["main"], out_cmp["main"])

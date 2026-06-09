@@ -972,3 +972,30 @@ def test_deprecated_n_bootstrap_alias_maps_to_stability(
     )
     assert prov["config"]["stability_bootstrap"] == 5
     assert prov["n_bootstrap_actual"] == 5
+
+
+def test_broadcast_equals_wrap_per_ct_helper_main(mod):
+    """The single-fit optimization reuses ``_broadcast_per_ct_to_per_ct_gene(
+    per_ct_native)`` as the stability wrapper's main; that must equal what the
+    old path produced via ``_wrap_per_ct_helper(helper)(...)``. Lock the
+    equivalence so a future change to one path can't silently diverge."""
+    df_per_ct = pd.DataFrame(
+        {
+            "cell_type": ["A", "B"],
+            "ate": [0.2, -0.1],
+            "ate_se": [0.05, 0.04],
+            "p": [0.01, 0.2],
+            "effect_size": [0.2, 0.1],
+            "effect_sign": [1.0, -1.0],
+            "q_storey": [0.02, 0.3],
+            "q_per_ct_bh": [0.02, 0.3],
+        }
+    )
+    gene_names = ["g0", "g1", "g2"]
+    direct = mod._broadcast_per_ct_to_per_ct_gene(df_per_ct, gene_names=gene_names)
+    via_adapter = mod._wrap_per_ct_helper(
+        lambda *a, **k: df_per_ct, gene_names=gene_names
+    )(np.zeros((4, 2, 3)), pd.DataFrame({"x": range(4)}))
+    pd.testing.assert_frame_equal(
+        direct.reset_index(drop=True), via_adapter.reset_index(drop=True)
+    )
