@@ -519,6 +519,10 @@ def _run_one_method(
         helper_kwargs["gene_names"] = gene_names
     helper_kwargs = _filter_kwargs_for_helper(helper_fn, helper_kwargs)
 
+    # Time the full method cost: the per-CT native fit (for per-CT helpers) plus
+    # the stability-wrapped call. Timing only the wrapped call would report ~0 for
+    # per-CT methods, whose real cost is the native fit now reused as the main.
+    t0 = time.time()
     # For per-CT helpers, capture the native per-CT result first: it is written
     # to per_ct.csv AND broadcast to per-(CT, gene) to serve as the stability
     # wrapper's main result, so the helper is fit once here rather than a second
@@ -552,13 +556,12 @@ def _run_one_method(
         "q_threshold=%.3f, n_jobs=%d)",
         method, n_bootstrap, q_threshold, n_jobs,
     )
-    t0 = time.time()
     result = wrapped(
         pseudobulk, cohort_df, precomputed_main=precomputed_main, **helper_kwargs
     )
     runtime_sec = time.time() - t0
-    logger.info("%s runtime: %.2f sec (main + %d OUTER stability bootstrap)",
-                method, runtime_sec, n_bootstrap)
+    logger.info("%s runtime: %.2f sec (native fit + main + %d OUTER stability "
+                "bootstrap)", method, runtime_sec, n_bootstrap)
     return result, per_ct_native, runtime_sec
 
 
