@@ -125,12 +125,19 @@ def with_stability(
         DataFrame[cell_type, gene, selection_freq]}``. The stability frame
         carries ``df.attrs['n_bootstrap'] = n_bootstrap`` and
         ``df.attrs['q_threshold'] = q_threshold`` for downstream provenance.
+
+        The wrapped function also accepts an optional ``precomputed_main``
+        keyword: when given, it is used as the ``main`` result instead of
+        recomputing ``method_fn`` on the unbootstrapped data (the bootstrap loop
+        still refits per resample), letting a caller that already holds the main
+        result avoid a redundant fit.
     """
 
     def wrapped(
         pseudobulk: NDArray | pd.DataFrame,
         cohort_df: pd.DataFrame,
         *args: Any,
+        precomputed_main: pd.DataFrame | None = None,
         **kwargs: Any,
     ) -> dict[str, pd.DataFrame]:
         pseudobulk_arr = np.asarray(pseudobulk)
@@ -145,8 +152,14 @@ def with_stability(
                 f"len(cohort_df)={len(cohort_df)} != n_subj={n_subj}"
             )
 
-        # Main pass-through on the unbootstrapped data.
-        main_df = method_fn(pseudobulk_arr, cohort_df, *args, **kwargs)
+        # Main result on the unbootstrapped data. A caller that already holds it
+        # (per-CT methods compute the native fit once for per_ct.csv, then
+        # broadcast it) can pass ``precomputed_main`` to skip a redundant refit;
+        # the bootstrap loop below still refits each resample.
+        if precomputed_main is not None:
+            main_df = precomputed_main
+        else:
+            main_df = method_fn(pseudobulk_arr, cohort_df, *args, **kwargs)
 
         # Build the (CT, gene) skeleton from the main frame so unseen pairs
         # in any bootstrap default to selection_freq = 0.

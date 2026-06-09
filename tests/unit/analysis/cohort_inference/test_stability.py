@@ -404,3 +404,41 @@ def test_n_bootstrap_zero_yields_zero_freq():
     freq = out["stability"]["selection_freq"].to_numpy()
     assert freq.size == n_ct * n_gene
     assert np.all(freq == 0.0)
+
+
+def test_with_stability_precomputed_main_skips_main_refit():
+    """precomputed_main is used as the main result without calling method_fn; at
+    n_bootstrap=0 the method is never fit (the per-CT single-fit optimization)."""
+
+    def _boom(pseudobulk, cohort_df, **kwargs):
+        raise AssertionError("method_fn was refit despite precomputed_main")
+
+    pre = pd.DataFrame(
+        {
+            "cell_type": ["A", "A"],
+            "gene": ["g0", "g1"],
+            "q_storey": [0.5, 0.5],
+            "effect_sign": [1.0, 1.0],
+        }
+    )
+    wrapped = with_stability(_boom, n_bootstrap=0, seed=0)
+    pseudobulk = np.zeros((6, 1, 2))
+    cohort_df = _make_cohort_df(6)
+    out = wrapped(pseudobulk, cohort_df, precomputed_main=pre)
+    pd.testing.assert_frame_equal(out["main"], pre)
+    assert (out["stability"]["selection_freq"] == 0.0).all()
+
+
+def test_with_stability_precomputed_main_matches_recompute():
+    """Passing precomputed_main yields byte-identical main AND stability vs letting
+    the wrapper recompute the (deterministic) main, bootstrap loop included."""
+    pseudobulk = np.zeros((8, 2, 2))
+    cohort_df = _make_cohort_df(8)
+    wrapped = with_stability(
+        _fake_method_fn, n_bootstrap=3, q_threshold=0.5, n_jobs=1, seed=1
+    )
+    main = _fake_method_fn(pseudobulk, cohort_df)
+    out_pre = wrapped(pseudobulk, cohort_df, precomputed_main=main)
+    out_cmp = wrapped(pseudobulk, cohort_df)
+    pd.testing.assert_frame_equal(out_pre["main"], out_cmp["main"])
+    pd.testing.assert_frame_equal(out_pre["stability"], out_cmp["stability"])

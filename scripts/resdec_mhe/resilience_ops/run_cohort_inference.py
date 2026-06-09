@@ -519,14 +519,19 @@ def _run_one_method(
         helper_kwargs["gene_names"] = gene_names
     helper_kwargs = _filter_kwargs_for_helper(helper_fn, helper_kwargs)
 
-    # For per-CT helpers, capture the native per-CT result first so we can
-    # write per_ct.csv. The bootstrap-stability wrapper sees only the
-    # broadcast adapter, so the native result is computed here once.
+    # For per-CT helpers, capture the native per-CT result first: it is written
+    # to per_ct.csv AND broadcast to per-(CT, gene) to serve as the stability
+    # wrapper's main result, so the helper is fit once here rather than a second
+    # time inside the wrapper.
     per_ct_native: pd.DataFrame | None = None
+    precomputed_main: pd.DataFrame | None = None
     if per_ct_only:
         logger.info("computing per-CT native result for %s before stability",
                     method)
         per_ct_native = helper_fn(pseudobulk, cohort_df, **helper_kwargs)
+        precomputed_main = _broadcast_per_ct_to_per_ct_gene(
+            per_ct_native, gene_names=gene_names
+        )
 
     # Build the function the stability wrapper sees.
     if per_ct_only:
@@ -548,7 +553,9 @@ def _run_one_method(
         method, n_bootstrap, q_threshold, n_jobs,
     )
     t0 = time.time()
-    result = wrapped(pseudobulk, cohort_df, **helper_kwargs)
+    result = wrapped(
+        pseudobulk, cohort_df, precomputed_main=precomputed_main, **helper_kwargs
+    )
     runtime_sec = time.time() - t0
     logger.info("%s runtime: %.2f sec (main + %d OUTER stability bootstrap)",
                 method, runtime_sec, n_bootstrap)
