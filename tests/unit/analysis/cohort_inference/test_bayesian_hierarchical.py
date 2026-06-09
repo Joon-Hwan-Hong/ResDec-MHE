@@ -156,8 +156,14 @@ def test_rhat_below_threshold_on_synthetic():
     )
 
 
+@pytest.mark.filterwarnings("ignore:.*may not have converged.*:RuntimeWarning")
 def test_drops_nan_subjects():
-    """NaN in cogn or gpath drops the subject globally; n_used reflects this."""
+    """NaN in cogn or gpath drops the subject globally; n_used reflects this.
+
+    The short 2-chain x 200-draw fit here does not converge; the helper's
+    R-hat diagnostic is expected and irrelevant to the NaN-drop assertion, so
+    it is scoped out at the test level rather than globally.
+    """
     n_subj, n_ct, n_gene = 30, 2, 3
     pseudobulk, gpath, cogn, _ = _generate_synthetic_hierarchical(
         n_subj=n_subj,

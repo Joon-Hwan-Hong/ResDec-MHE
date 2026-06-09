@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -118,6 +119,30 @@ def test_compute_calibration_metrics_overconfident(synthetic_overconfident):
         assert emp < p, f"Expected over-confident empirical < nominal at p={p}; got {emp}"
     # PIT KS should reject uniformity.
     assert metrics["pit_ks_pvalue"] < 0.05
+
+def test_compute_calibration_metrics_constant_sigma_no_warning(synthetic_well_calibrated):
+    """Constant sigma -> Spearman rho is NaN with no ConstantInputWarning.
+
+    The well-calibrated fixture reports a single sigma for every subject, so
+    the |residual|-vs-sigma Spearman has a constant input. scipy returns NaN
+    rho; the guard must reproduce that NaN silently.
+    """
+    from scipy.stats import ConstantInputWarning
+
+    from scripts.resdec_mhe.interpretability.make_calibration_figure import (
+        compute_calibration_metrics,
+    )
+    data = _build_data(synthetic_well_calibrated)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        metrics = compute_calibration_metrics(data)
+
+    constant_warnings = [w for w in caught if issubclass(w.category, ConstantInputWarning)]
+    assert constant_warnings == [], (
+        f"unexpected ConstantInputWarning: {[str(w.message) for w in constant_warnings]}"
+    )
+    assert np.isnan(metrics["abs_residual_vs_sigma_spearman_rho"])
+    assert np.isnan(metrics["abs_residual_vs_sigma_spearman_pvalue"])
 
 def test_load_calibration_data_canonical():
     """End-to-end load against canonical artifacts (skip if missing)."""
