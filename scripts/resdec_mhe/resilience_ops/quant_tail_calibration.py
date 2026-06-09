@@ -22,15 +22,17 @@ pseudobulk + cohort covariates:
 
 1. the analytic Wald CI (``_fit_delta`` + ``_analytic_var_delta_diff``;
    ``delta +- 1.959964 * sqrt(var)``);
-2. the PERCENTILE bootstrap CI (``_bootstrap_delta_diff`` at B=2000;
-   2.5/97.5 percentiles of the Delta_delta draws);
-3. the STUDENTIZED (bootstrap-t, Davison & Hinkley 1997 §5.2) CI from
-   ``_bootstrap_studentized_delta_diff`` at B=2000: with ``delta`` the analytic
-   point estimate, ``se_an = sqrt(analytic var)``, and per-draw
+2. the PERCENTILE bootstrap CI (2.5/97.5 percentiles of the Delta_delta draws);
+3. the STUDENTIZED (bootstrap-t, Davison & Hinkley 1997 §5.2) CI: with ``delta``
+   the analytic point estimate, ``se_an = sqrt(analytic var)``, and per-draw
    ``t_b = (delta_b - delta) / se_b``,
 
        lo = delta - quantile_{0.975}(t_b) * se_an
        hi = delta - quantile_{0.025}(t_b) * se_an .
+
+   Both bootstrap CIs come from a single ``_bootstrap_delta_diff_with_se`` pass
+   at B=2000: one QuantReg refit set per resample yields the Delta_delta draws
+   (percentile) and their per-draw analytic SEs (studentized).
 
    The studentized interval is the one that directly calibrates the analytic
    Wald band: under exact normal-pivot behavior its t* quantiles equal
@@ -67,6 +69,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from joblib import Parallel, delayed
 
 _ROOT = Path(__file__).resolve().parents[3]
 if str(_ROOT) not in sys.path:
@@ -80,8 +83,7 @@ from scripts.resdec_mhe.resilience_ops.run_cohort_inference import (  # noqa: E4
 )
 from src.analysis.cohort_inference.quantile_regression import (  # noqa: E402
     _analytic_var_delta_diff,
-    _bootstrap_delta_diff,
-    _bootstrap_studentized_delta_diff,
+    _bootstrap_delta_diff_with_se,
     _design_matrix,
     _fit_delta,
 )
@@ -269,27 +271,28 @@ def _evaluate_cell(
     se_an = float(np.sqrt(var))
     ci_an = (delta - _Z_95 * se_an, delta + _Z_95 * se_an)
 
-    # Percentile bootstrap CI.
-    boot = _bootstrap_delta_diff(
+    # One bootstrap pass yields both CIs: the percentile CI from the Delta_delta
+    # draws and the studentized CI from their per-draw analytic SEs (computing
+    # them separately would double the QuantReg refits for the same resamples).
+    boot_deltas, boot_ses = _bootstrap_delta_diff_with_se(
         cogn_v, path_v, gene_v, n_bootstrap, seed, max_iter=max_iter
     )
-    if boot.size > 0:
+    if boot_deltas.size > 0:
         ci_pct = (
-            float(np.percentile(boot, 2.5)),
-            float(np.percentile(boot, 97.5)),
+            float(np.percentile(boot_deltas, 2.5)),
+            float(np.percentile(boot_deltas, 97.5)),
         )
     else:
         ci_pct = (float("nan"), float("nan"))
 
-    # Studentized (bootstrap-t) CI: t_b = (delta_b - delta) / se_b, then invert.
-    deltas_b, ses_b = _bootstrap_studentized_delta_diff(
-        cogn_v, path_v, gene_v, n_bootstrap, seed, max_iter=max_iter
-    )
-    if deltas_b.size > 0:
-        t_b = (deltas_b - delta) / ses_b
+    # Studentized (bootstrap-t) CI from the draws with a finite analytic SE:
+    # t_b = (delta_b - delta) / se_b, then invert (upper t* quantile maps to the
+    # LOWER CI endpoint).
+    se_finite = np.isfinite(boot_ses)
+    if se_finite.any():
+        t_b = (boot_deltas[se_finite] - delta) / boot_ses[se_finite]
         t_lo = float(np.quantile(t_b, 0.025))
         t_hi = float(np.quantile(t_b, 0.975))
-        # Note the cross: upper t* quantile maps to the LOWER CI endpoint.
         ci_stud = (delta - t_hi * se_an, delta - t_lo * se_an)
     else:
         t_lo = t_hi = float("nan")
@@ -466,19 +469,25 @@ def _evaluate_group(
     n_bootstrap: int,
     seed: int,
     group_name: str,
+    n_jobs: int = -1,
     max_iter: int = 5000,
 ) -> tuple[list[dict[str, object]], list[str]]:
     """Evaluate every selected cell in ``df_sel``; return (rows, labels).
 
-    Each cell gets a deterministic per-cell seed derived from the master seed +
-    the (ct_idx, g_idx) so the bootstrap draws are reproducible and independent
-    of row order / parallelism. Non-fittable cells are skipped (their label is
-    dropped too, so rows and labels stay aligned).
+    Each cell gets a deterministic per-cell seed ``seed + ct_idx*7919 + g_idx``,
+    so the bootstrap draws are reproducible and independent of row order /
+    parallelism. The per-cell evaluations run on a process-based ``loky`` pool
+    (``n_jobs``): each cell is a B-iteration QuantReg bootstrap, and QuantReg's
+    IRLS holds the GIL, so a process pool is required — a threading backend (or a
+    serial loop) collapses the whole group onto ~1 effective core. ``Parallel``
+    preserves input order, so the rows match the serial enumeration exactly;
+    non-fittable cells are skipped (their label is dropped too, so rows and
+    labels stay aligned).
     """
-    rows: list[dict[str, object]] = []
-    labels: list[str] = []
-    n_total = len(df_sel)
-    for i, (_, rec) in enumerate(df_sel.iterrows()):
+    # Resolve the work-list first (skip cells absent from the pseudobulk axes),
+    # so each loky task receives only the small per-cell vectors, not the frame.
+    work: list[tuple[str, str, int, int, int]] = []
+    for _, rec in df_sel.iterrows():
         ct = str(rec["cell_type"])
         gene = str(rec["gene"])
         if ct not in ct_index or gene not in gene_index:
@@ -489,8 +498,14 @@ def _evaluate_group(
             continue
         ct_idx = ct_index[ct]
         g_idx = gene_index[gene]
-        cell_seed = seed + ct_idx * 7919 + g_idx
-        row = _evaluate_cell(
+        work.append((ct, gene, ct_idx, g_idx, seed + ct_idx * 7919 + g_idx))
+
+    logger.info(
+        "[%s] evaluating %d cells on loky n_jobs=%d (B=%d each)",
+        group_name, len(work), n_jobs, n_bootstrap,
+    )
+    results = Parallel(n_jobs=n_jobs, backend="loky")(
+        delayed(_evaluate_cell)(
             gene_vec=pseudobulk[:, ct_idx, g_idx],
             cogn=cogn,
             path=path,
@@ -498,19 +513,22 @@ def _evaluate_group(
             seed=cell_seed,
             max_iter=max_iter,
         )
+        for (_, _, ct_idx, g_idx, cell_seed) in work
+    )
+
+    rows: list[dict[str, object]] = []
+    labels: list[str] = []
+    for (ct, gene, _ct_idx, _g_idx, _cell_seed), row in zip(work, results):
         if row is None:
             logger.warning(
                 "[%s] cell (%s, %s) not fittable; skipping", group_name, ct, gene,
             )
             continue
-        row = {"cell_type": ct, "gene": gene, "group": group_name, **row}
-        rows.append(row)
+        rows.append({"cell_type": ct, "gene": gene, "group": group_name, **row})
         labels.append(f"{ct} | {gene}")
-        if (i + 1) % 25 == 0 or (i + 1) == n_total:
-            logger.info(
-                "[%s] evaluated %d/%d selected cells (%d fittable)",
-                group_name, i + 1, n_total, len(rows),
-            )
+    logger.info(
+        "[%s] %d/%d cells fittable", group_name, len(rows), len(work),
+    )
     return rows, labels
 
 
@@ -551,6 +569,12 @@ def main() -> int:
     p.add_argument(
         "--max-iter", type=int, default=5000,
         help="IRLS iteration cap forwarded to every QuantReg.fit.",
+    )
+    p.add_argument(
+        "--n-jobs", type=int, default=-1,
+        help="loky workers for the per-cell bootstrap (default -1 = all cores). "
+             "QuantReg IRLS holds the GIL, so this is a process pool, not "
+             "threads (a threading/serial path collapses onto ~1 core).",
     )
     args = p.parse_args()
 
@@ -597,6 +621,7 @@ def main() -> int:
         n_bootstrap=args.n_bootstrap,
         seed=args.seed,
         group_name="significant",
+        n_jobs=args.n_jobs,
         max_iter=args.max_iter,
     )
     control_rows, control_labels = _evaluate_group(
@@ -609,6 +634,7 @@ def main() -> int:
         n_bootstrap=args.n_bootstrap,
         seed=args.seed,
         group_name="control",
+        n_jobs=args.n_jobs,
         max_iter=args.max_iter,
     )
 

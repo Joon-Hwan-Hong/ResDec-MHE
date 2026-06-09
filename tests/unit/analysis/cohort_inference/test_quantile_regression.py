@@ -756,16 +756,27 @@ def test_analytic_var_matches_statsmodels_iid_closed_form():
     np.testing.assert_allclose(hand_var_hi_33, sm_var_hi_33, rtol=1e-9, atol=1e-15)
 
 
-def test_studentized_bootstrap_returns_paired_finite_draws():
-    from src.analysis.cohort_inference.quantile_regression import _bootstrap_studentized_delta_diff
+def test_bootstrap_with_se_matches_plain_bootstrap_draws():
+    """Single-pass bootstrap returns the SAME Delta_delta draws as
+    ``_bootstrap_delta_diff`` (same seed => same resamples) plus a per-draw
+    analytic SE, so a caller needing both CIs pays one refit set, not two."""
+    from src.analysis.cohort_inference.quantile_regression import (
+        _bootstrap_delta_diff,
+        _bootstrap_delta_diff_with_se,
+    )
     rng = np.random.default_rng(4)
     n = 120
     path = rng.normal(size=n); gene = rng.normal(size=n)
-    cogn = 0.3*path + 0.2*gene + 0.4*(path*gene) + rng.normal(size=n)
-    deltas, ses = _bootstrap_studentized_delta_diff(cogn, path, gene, n_bootstrap=200, seed=42)
+    cogn = 0.3 * path + 0.2 * gene + 0.4 * (path * gene) + rng.normal(size=n)
+    plain = _bootstrap_delta_diff(cogn, path, gene, n_bootstrap=200, seed=42)
+    deltas, ses = _bootstrap_delta_diff_with_se(
+        cogn, path, gene, n_bootstrap=200, seed=42
+    )
     assert deltas.shape == ses.shape
-    assert deltas.size > 100
-    assert np.all(np.isfinite(deltas)) and np.all(ses > 0)
+    np.testing.assert_array_equal(deltas, plain)   # identical draws, no double refit
+    fin = np.isfinite(ses)
+    assert int(fin.sum()) > 100                    # most draws have a finite analytic SE
+    assert np.all(ses[fin] > 0)
 
 
 def test_analytic_ci_is_wald_band():

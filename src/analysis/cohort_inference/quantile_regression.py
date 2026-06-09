@@ -112,8 +112,8 @@ For each iteration, resample subjects with replacement, refit BOTH QuantReg
 models, and recompute Delta_delta. The two-sided empirical p is
 ``2 * min(P(Delta_boot < 0), P(Delta_boot > 0))`` with the standard add-one
 floor used in permutation/bootstrap testing. This is the historical method;
-it is floor-limited as described above and is kept for reproducibility of the
-prior run + as a cross-check where it has resolution.
+it is floor-limited as described above and is kept for reproducibility + as a
+cross-check where it has resolution.
 
 -------------------------------------------------------------------------------
 
@@ -146,9 +146,8 @@ __all__ = ["fit_quantile_regression"]
 
 logger = logging.getLogger(__name__)
 
-# Emit a progress log line every this many (CT, gene) cells completed so a
-# long run is observable via ``tail`` (a prior 26-day run wrote nothing until
-# the end). 10_000 cells ≈ one line per ~7% of the 148_335-cell production grid.
+# Emit a progress log line every this many completed (CT, gene) cells so a long
+# run is observable via ``tail`` rather than looking like a hang.
 _PROGRESS_EVERY = 10_000
 
 # The two quantiles tested: resilient frontier (high) and median (reference).
@@ -340,18 +339,23 @@ def _bootstrap_delta_diff(
     return out[np.isfinite(out)]
 
 
-def _bootstrap_studentized_delta_diff(
+def _bootstrap_delta_diff_with_se(
     cogn: NDArray, path: NDArray, gene: NDArray, n_bootstrap: int, seed: int,
     *, max_iter: int = 5000,
 ) -> tuple[NDArray, NDArray]:
-    """Subject bootstrap returning paired ``(delta_diff_b, se_b)`` draws.
+    """Single-pass subject bootstrap returning per-draw ``(delta_diff, se)``.
 
-    Per draw: resample subjects, refit both QuantReg (``_fit_delta``), and
-    recompute the Koenker analytic SE on the resampled design
-    (``_analytic_var_delta_diff``). Used by the tau=0.9 tail-calibration
-    cross-check to form the studentized (bootstrap-t) interval that directly
-    calibrates the analytic Wald CI. Drops draws with rank-deficient designs,
-    failed fits, or degenerate variance.
+    One refit per resample yields BOTH the ``Delta_delta`` draw (for a percentile
+    CI) and its Koenker analytic SE (for a studentized bootstrap-t CI), so a
+    caller needing both pays a single set of QuantReg refits instead of two.
+    Same ``seed`` => same resamples as :func:`_bootstrap_delta_diff`, so the
+    returned ``deltas`` are exactly that function's draws; ``ses[i]`` is the
+    analytic SE of draw ``i``, or NaN when :func:`_analytic_var_delta_diff` is
+    degenerate for that resample (a studentized CI then uses only the finite-SE
+    draws).
+
+    Returns ``(deltas, ses)`` of equal length over the fit-OK draws (rank-OK +
+    converged), in draw order.
     """
     rng = np.random.default_rng(seed)
     n = cogn.size
@@ -365,11 +369,9 @@ def _bootstrap_studentized_delta_diff(
         fit = _fit_delta(cogn[idx], X_b, max_iter=max_iter)
         if fit is None:
             continue
-        var = _analytic_var_delta_diff(X_b, fit["sparsity_hi"], fit["sparsity_lo"])
-        if var is None:
-            continue
         deltas.append(fit["delta_diff"])
-        ses.append(float(np.sqrt(var)))
+        var = _analytic_var_delta_diff(X_b, fit["sparsity_hi"], fit["sparsity_lo"])
+        ses.append(float(np.sqrt(var)) if var is not None else float("nan"))
     return np.asarray(deltas, dtype=np.float64), np.asarray(ses, dtype=np.float64)
 
 
@@ -610,8 +612,7 @@ def fit_quantile_regression(
         process-based ``loky`` backend. ``statsmodels`` ``QuantReg.fit`` is a
         pure-Python IRLS solver that HOLDS the GIL, so a threading backend
         serializes the cohort onto ~1 effective core regardless of thread
-        count (a prior production run measured 1.6 effective cores on 186
-        threads). Process-based ``loky`` is the only way to actually use all
+        count. Process-based ``loky`` is the only way to actually use all
         cores here; a 150-cell micro-benchmark measured ~8.2x speedup over
         threading on 8 cores with bitwise-identical numbers. When this helper
         runs INSIDE the stability wrapper's outer loky pool, the inner per-cell
@@ -734,8 +735,8 @@ def fit_quantile_regression(
         # Process-based loky backend (QuantReg IRLS holds the GIL — threading
         # would serialize onto ~1 core). ``return_as="generator"`` streams
         # results back to the parent as workers finish so we can log progress
-        # every ``_PROGRESS_EVERY`` completed cells; a prior 26-day run wrote
-        # nothing until the end, so observability matters here.
+        # every ``_PROGRESS_EVERY`` completed cells, keeping a long run
+        # observable rather than silent until the end.
         results_gen = Parallel(
             n_jobs=inner_n_jobs, backend="loky", return_as="generator",
         )(delayed(_process_one_pair)(**args) for args in pair_args)
