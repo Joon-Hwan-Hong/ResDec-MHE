@@ -65,15 +65,6 @@ def main():
             / "outputs/canonical/interpretability/de_resilient_vs_vulnerable"
         ),
     )
-    p.add_argument(
-        "--cell-type-names-source", type=Path,
-        default=(
-            _WORKTREE_ROOT
-            / "outputs/canonical/interpretability/captum_ig"
-            / "composite_attribution_summary.json"
-        ),
-        help="JSON containing cell_types_ranked_by_total_attribution.",
-    )
     p.add_argument("--method", choices=["wilcoxon", "deseq2"], default="wilcoxon")
     p.add_argument("--quartile-fraction", type=float, default=0.25,
                    help="Top/bottom fraction of residual distribution (default 0.25).")
@@ -126,25 +117,13 @@ def main():
             len(gene_names), n_gene,
         )
         gene_names = [f"gene_{j}" for j in range(n_gene)]
-    # Axis-aligned CT names from the authoritative constant. The captum
-    # summary JSON's "cell_types_ranked_by_total_attribution" is ordered
-    # by attribution magnitude (not CT index) so we don't use it for
-    # labeling — report it separately if needed.
+    # Axis-aligned CT names from the authoritative constant.
     if n_ct != len(CELL_TYPE_ORDER):
         logger.warning(
             "n_ct=%d != len(CELL_TYPE_ORDER)=%d; truncating/padding",
             n_ct, len(CELL_TYPE_ORDER),
         )
     ct_names = list(CELL_TYPE_ORDER[:n_ct])
-    src = Path(args.cell_type_names_source)
-    if src.exists():
-        s = json.loads(src.read_text())
-        raw = s.get("cell_types_ranked_by_total_attribution") or s.get("cell_types")
-        if isinstance(raw, list) and raw and isinstance(raw[0], dict):
-            logger.info(
-                "cell_types_ranked_by_attribution (top 5, NOT axis-aligned): %s",
-                [d["cell_type"] for d in raw[:5]],
-            )
 
     # Per-CT DE.
     per_ct_summary = []

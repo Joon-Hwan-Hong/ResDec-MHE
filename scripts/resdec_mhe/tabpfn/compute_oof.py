@@ -119,10 +119,18 @@ def process_oof_fold(
         reg.fit(X_tr, y_train[tr_idx])
         try:
             mean, sigma = predict_with_sigma(reg, X_va)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
+            # ``predict_with_sigma`` wraps TabPFN's quantile-extension API,
+            # which can raise a wide range of failures depending on the
+            # installed TabPFN version (RuntimeError on small folds,
+            # ValueError on degenerate quantile grids, AttributeError on
+            # API drift, NotImplementedError on unsupported input dtype).
+            # A bare ``Exception`` catch is intentional here to keep the
+            # mean-only fallback robust across versions; the log includes
+            # the exception class so failures are still diagnosable.
             logger.warning(
-                "  inner %d: quantile path failed (%s); fallback to mean-only",
-                inner_fold, e,
+                "  inner %d: quantile path failed (%s: %s); fallback to mean-only",
+                inner_fold, type(e).__name__, e,
             )
             mean = reg.predict(X_va)
             sigma = np.ones_like(mean, dtype=np.float32)

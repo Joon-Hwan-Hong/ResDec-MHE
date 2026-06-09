@@ -841,9 +841,26 @@ class Predictor:
                     masked_rpb = np.where(mask_expanded, rpb, 0.0)
                     batch_sum = masked_rpb.sum(axis=0)
                     batch_count = mask_expanded.sum(axis=0)
-                    # Per-subject pseudobulk: mean across valid regions
+                    # Per-subject pseudobulk: mean across valid regions.
+                    # Subjects with all regions masked (no valid region)
+                    # produce NaN from np.nanmean over an all-NaN slice;
+                    # those rows are then replaced with 0 so downstream
+                    # consumers see a finite vector. The substitution is
+                    # intentional (subject has no signal there), not a
+                    # numerical safeguard. Logged once per batch when
+                    # triggered so silently-zero rows can be diagnosed.
                     masked_nan = np.where(mask_expanded, rpb, np.nan)
                     per_subj = np.nanmean(masked_nan, axis=1)
+                    n_nan_subj = int(np.isnan(per_subj).any(
+                        axis=tuple(range(1, per_subj.ndim))
+                    ).sum())
+                    if n_nan_subj:
+                        logger.warning(
+                            "predict: %d/%d subjects in batch have "
+                            "all-masked regions; per-subject pseudobulk "
+                            "rows substituted with 0.0.",
+                            n_nan_subj, per_subj.shape[0],
+                        )
                     per_subj = np.nan_to_num(per_subj, nan=0.0)
                     per_subject_pseudobulk_parts.append(per_subj)
                 else:

@@ -41,18 +41,18 @@ if [ ! -f "$RESIDUAL_CSV" ]; then
     fi
 fi
 
-CT_NAMES_SOURCE="$INTERP_OUT/captum_ig/composite_attribution_summary.json"
 VARIANT_CANONICAL_DIR="$ROOT/outputs/canonical/cogn_residual/${VARIANT_NAME}/p5_seed42"
 VARIANT_CAPTUM_NPZ="$INTERP_OUT/captum_ig/composite_attributions.npz"
 N_FAILED=0
 
-# 1. Wasserstein-1 per (CT, gene) between resilient and vulnerable quartiles
+# 1. Wasserstein-1 per (CT, gene) between resilient and vulnerable quartiles.
+# CT names come from src.data.constants.CELL_TYPE_ORDER inside the script;
+# no external source needed.
 echo "[$(date -Iseconds)] Wasserstein-1 per (CT, gene)" | tee -a "$LOG"
 if uv run python scripts/resdec_mhe/interpretability/run_distributional_resilience.py wasserstein \
     --residual-csv "$RESIDUAL_CSV" \
     --precomputed-dir "$ROOT/data/precomputed" \
     --gene-names-npy "$ROOT/data/precomputed/gene_names.npy" \
-    --cell-type-names-source "$CT_NAMES_SOURCE" \
     --out-dir "$DIST_OUT" \
     >> "$LOG" 2>&1; then
     echo "[$(date -Iseconds)] Wasserstein done" | tee -a "$LOG"

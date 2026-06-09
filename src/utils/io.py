@@ -445,9 +445,21 @@ def unpack_hgt_for_ccc(
             # [n_edge_types, n_heads] → mean over heads
             edge_attention_scores = np.nanmean(mean_by_edge, axis=1)  # [n_edge_types]
 
-    # Replace any remaining NaN (from all-NaN slices) with 0
+    # All-NaN reduce slices (an edge-type with no observations) yield NaN
+    # from np.nanmean. Downstream callers (CCC bar plots, edge-type
+    # heatmaps) expect float scores and treat zero as "no signal", so
+    # the substitution is intentional. Logged once when triggered so
+    # silently-zero attention can be diagnosed.
     if edge_attention_scores is not None:
-        edge_attention_scores = np.nan_to_num(edge_attention_scores, nan=0.0)
+        n_nan = int(np.isnan(edge_attention_scores).sum())
+        if n_nan:
+            logger.warning(
+                "unpack_hgt_for_ccc: %d/%d entries are NaN "
+                "(all-NaN edge-type slices); substituting 0.0 — "
+                "downstream consumers treat 0 as 'no signal'.",
+                n_nan, edge_attention_scores.size,
+            )
+            edge_attention_scores = np.nan_to_num(edge_attention_scores, nan=0.0)
 
     return edge_attention_scores, edge_metadata, edge_type_names
 

@@ -25,6 +25,25 @@ from src.utils.statistics import compute_calibration_metrics, CALIBRATION_LEVELS
 
 logger = logging.getLogger(__name__)
 
+# --- Significance / effect-size thresholds -------------------------------
+# The two-tailed alpha that gates correlate "significant" labelling.
+# Matches the conventional psychology / neuroscience screening cutoff
+# (Fisher 1925; later codified across the social-sciences literature).
+# Used both for the per-correlate "not_significant" interpretation gate
+# and for the post-FDR ``significant`` flag column.
+ALPHA_SIGNIFICANCE: float = 0.05
+
+# Correlation magnitude bands for a Spearman |rho|, drawn from the
+# Cohen (1988) interpretation table for behavioural-science effect
+# sizes:
+#   small ~0.10, medium ~0.30, large ~0.50.
+# Cohen, J. (1988) Statistical Power Analysis for the Behavioural
+# Sciences (2nd edn), Lawrence Erlbaum, Hillsdale NJ. Tables 3.4.1
+# (correlation r) and 8.3.1 (rank correlation rho) — adapted for the
+# project's ``strong / moderate / weak`` labels.
+CORR_STRONG_THRESHOLD: float = 0.5
+CORR_MODERATE_THRESHOLD: float = 0.3
+
 
 @dataclass
 class UncertaintyAnalysisResult:
@@ -234,12 +253,13 @@ class UncertaintyAnalyzer:
             # Compute Spearman correlation (more robust to outliers)
             corr, pval = stats.spearmanr(pred_valid, values_valid)
 
-            # Interpretation
-            if pval > 0.05:
+            # Interpretation: significance gate at ALPHA_SIGNIFICANCE,
+            # then Cohen (1988) bands on |rho|.
+            if pval > ALPHA_SIGNIFICANCE:
                 interp = "not_significant"
-            elif abs(corr) > 0.5:
+            elif abs(corr) > CORR_STRONG_THRESHOLD:
                 interp = "strong"
-            elif abs(corr) > 0.3:
+            elif abs(corr) > CORR_MODERATE_THRESHOLD:
                 interp = "moderate"
             else:
                 interp = "weak"
@@ -248,7 +268,7 @@ class UncertaintyAnalyzer:
                 "covariate": col,
                 "correlation": float(corr),
                 "p_value": float(pval),
-                "significant": pval < 0.05,
+                "significant": pval < ALPHA_SIGNIFICANCE,
                 "interpretation": interp,
             })
 

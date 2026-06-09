@@ -37,6 +37,7 @@ Design Decisions:
 import contextlib
 import logging
 import tempfile
+import time
 import warnings
 from pathlib import Path
 from typing import Any
@@ -951,7 +952,9 @@ class PrecomputedDataset(Dataset):
             to its tensor dict and detected_cell_type_order is the order
             read from the first .pt file (or None).
         """
-        import time as _time
+        # ``torch.distributed`` is imported lazily because it pulls in the
+        # full DDP backend; the surrounding class is also used in
+        # single-process workers where DDP is not initialised.
         import torch.distributed as dist
 
         ddp_active = dist.is_initialized() and dist.get_world_size() > 1
@@ -987,7 +990,7 @@ class PrecomputedDataset(Dataset):
             for load_rank in range(world_size):
                 if rank == load_rank:
                     try:
-                        t0 = _time.monotonic()
+                        t0 = time.monotonic()
                         total_cell_bytes = 0
                         is_first_loaded = True
 
@@ -1079,7 +1082,7 @@ class PrecomputedDataset(Dataset):
                             total_cell_bytes += entry["cell_data"].nelement() * entry["cell_data"].element_size()
                             cache[sid] = entry
 
-                        elapsed = _time.monotonic() - t0
+                        elapsed = time.monotonic() - t0
                         logger.info(
                             "Rank %d: loaded %d subjects via mmap (MAP_SHARED) in %.1f s "
                             "(cell_data: %.1f GB, source: %s)",
@@ -1379,14 +1382,12 @@ class PrecomputedDataset(Dataset):
             Mapping of subject_id -> dict of tensors (same structure as
             ``_small_cache``).
         """
-        import time as _time
-
         # Use _shared_mmap() context manager to set MAP_SHARED during loading
         # and restore MAP_PRIVATE on exit (normal or exceptional).
         cm = _shared_mmap() if use_mmap else contextlib.nullcontext()
 
         feature_dir = Path(feature_dir)
-        t0 = _time.monotonic()
+        t0 = time.monotonic()
         cache: dict[str, dict[str, Any]] = {}
         total_cell_bytes = 0
         with cm:
@@ -1417,7 +1418,7 @@ class PrecomputedDataset(Dataset):
                     entry["available_regions"] = list(pt_data["available_regions"])
                 total_cell_bytes += entry["cell_data"].nelement() * entry["cell_data"].element_size()
                 cache[sid] = entry
-        elapsed = _time.monotonic() - t0
+        elapsed = time.monotonic() - t0
         logger.info(
             "Pre-loaded %d subjects into cache in %.1f s (cell_data: %.1f GB, mmap=%s)",
             len(cache), elapsed, total_cell_bytes / (1024**3), use_mmap,

@@ -133,7 +133,7 @@ def parse_summary_json(path: Path) -> dict[str, list[float]] | None:
         return None
     try:
         data = json.loads(path.read_text())
-    except Exception as exc:
+    except (json.JSONDecodeError, OSError) as exc:
         logger.warning("Failed to parse %s (%s); treating as missing.", path, exc)
         return None
     per_fold = data.get("per_fold")
@@ -202,7 +202,7 @@ def parse_classical_csv(path: Path) -> list[dict]:
         return []
     try:
         df = pd.read_csv(path)
-    except Exception as exc:
+    except (OSError, pd.errors.ParserError, pd.errors.EmptyDataError) as exc:
         logger.warning("Failed to read %s (%s); skipping.", path, exc)
         return []
 
@@ -243,7 +243,7 @@ def parse_dl_baseline_csv(path: Path) -> dict[str, list[float]] | None:
         return None
     try:
         df = pd.read_csv(path)
-    except Exception as exc:
+    except (OSError, pd.errors.ParserError, pd.errors.EmptyDataError) as exc:
         logger.warning("Failed to read %s (%s); skipping.", path, exc)
         return None
     required = {"fold", *_METRIC_KEYS}
@@ -287,16 +287,17 @@ def parse_tabpfn_standalone(
         metrics["r2"].append(float(r2_score(y_true, y_pred)))
         metrics["mae"].append(float(mean_absolute_error(y_true, y_pred)))
         metrics["rmse"].append(float(np.sqrt(np.mean((y_true - y_pred) ** 2))))
-        # Pearson/Spearman return nan if input is degenerate; catch via try/except.
+        # Pearson/Spearman return nan if input is degenerate; scipy can also
+        # raise ValueError on length-1 inputs or all-identical inputs.
         try:
             metrics["pearson_r"].append(float(pearsonr(y_true, y_pred).statistic))
-        except Exception:
+        except (ValueError, ZeroDivisionError):
             metrics["pearson_r"].append(float("nan"))
         try:
             metrics["spearman_rho"].append(
                 float(spearmanr(y_true, y_pred).statistic),
             )
-        except Exception:
+        except (ValueError, ZeroDivisionError):
             metrics["spearman_rho"].append(float("nan"))
     return metrics
 
@@ -353,7 +354,9 @@ def _parse_per_fold_npz(
             return None
         try:
             d = np.load(npz_path, allow_pickle=True)
-        except Exception as exc:
+        except (OSError, ValueError) as exc:
+            # OSError: missing/unreadable file. ValueError: corrupt npz
+            # or mismatched allow_pickle. Either way, fallback skipped.
             logger.warning("Failed to read %s (%s); fallback skipped.", npz_path, exc)
             return None
         # npz keys mirror _METRIC_KEYS exactly in our training script.
