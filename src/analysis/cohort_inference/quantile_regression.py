@@ -26,10 +26,9 @@ WHY THIS IS THE DEFAULT (DEVIATION FROM THE PRIOR BOOTSTRAP DEFAULT):
 The subject-bootstrap p (``se_method="bootstrap"``, below) is *structurally
 floor-limited*. With ``n_bootstrap=300`` the smallest attainable two-sided
 add-one p is ``2/(300+1) = 0.006645``. At single-cell multiple-testing scale
-(~126 K (CT, gene) cells), Benjamini-Hochberg FDR < 0.10 requires at least
-``ceil(0.006645 * 125993 / 0.10) = 8372`` cells *simultaneously at the floor*
-— so the bootstrap p can NEVER yield an FDR-significant hit regardless of the
-underlying biology. The analytic asymptotic p has no such floor (it is a
+(the full (CT, gene) grid), Benjamini-Hochberg FDR < 0.10 requires thousands of
+cells *simultaneously at that floor* — so the bootstrap p can NEVER yield an
+FDR-significant hit regardless of the underlying biology. The analytic asymptotic p has no such floor (it is a
 continuous function of the z-statistic) and is therefore the new default.
 The bootstrap path is retained, fully intact and selectable, for the record.
 
@@ -328,9 +327,11 @@ def _bootstrap_delta_diff(
         path_b = path[idx]
         gene_b = gene[idx]
         X_b = _design_matrix(path_b, gene_b)
-        # Per-bootstrap rank check: with-replacement resampling can occasionally
-        # produce a rank-deficient design even when the original was full-rank.
-        if np.linalg.matrix_rank(X_b) < X_b.shape[1]:
+        # Same ill-conditioning guard as the point fit: a with-replacement
+        # resample can be near-singular (near-constant gene within the resample)
+        # even when the original design was well-conditioned, so screen it on the
+        # same is_ill_conditioned criterion the point estimate uses.
+        if is_ill_conditioned(X_b):
             continue
         fit = _fit_delta(cogn[idx], X_b, max_iter=max_iter)
         if fit is None:
@@ -364,7 +365,7 @@ def _bootstrap_delta_diff_with_se(
     for _ in range(n_bootstrap):
         idx = rng.integers(0, n, size=n)
         X_b = _design_matrix(path[idx], gene[idx])
-        if np.linalg.matrix_rank(X_b) < X_b.shape[1]:
+        if is_ill_conditioned(X_b):  # same guard as the point fit (see _bootstrap_delta_diff)
             continue
         fit = _fit_delta(cogn[idx], X_b, max_iter=max_iter)
         if fit is None:
@@ -561,8 +562,9 @@ def fit_quantile_regression(
 
     DEVIATION (default change): the prior default was ``"bootstrap"``. The
     bootstrap p is floor-limited at single-cell multiple-testing scale (with
-    n_bootstrap=300 the add-one floor is 2/301 = 0.006645; at ~126 K cells
-    Benjamini-Hochberg FDR<0.10 needs >=8372 cells simultaneously at the floor),
+    n_bootstrap=300 the add-one floor is 2/301 = 0.006645; at single-cell scale
+    Benjamini-Hochberg FDR<0.10 needs thousands of cells simultaneously at the
+    floor),
     so it can never produce an FDR-significant hit. ``"analytic"`` (Koenker 2005)
     has no floor and is the new default; ``"bootstrap"`` is retained, fully
     intact and selectable, for reproducibility + cross-check.
@@ -613,8 +615,7 @@ def fit_quantile_regression(
         pure-Python IRLS solver that HOLDS the GIL, so a threading backend
         serializes the cohort onto ~1 effective core regardless of thread
         count. Process-based ``loky`` is the only way to actually use all
-        cores here; a 150-cell micro-benchmark measured ~8.2x speedup over
-        threading on 8 cores with bitwise-identical numbers. When this helper
+        cores here, with bitwise-identical numbers. When this helper
         runs INSIDE the stability wrapper's outer loky pool, the inner per-cell
         loop is automatically downgraded to ``n_jobs=1`` (see
         :func:`src.analysis.cohort_inference._parallel.resolve_inner_n_jobs`)

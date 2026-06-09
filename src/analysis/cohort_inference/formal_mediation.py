@@ -202,8 +202,9 @@ def _bca_interval(
     hi = float(np.percentile(boot, 100.0 * a2))
     # Guard a backwards interval: an extreme z0 (theta_hat at a bootstrap tail)
     # can in principle flip the sign of 1 - a(z0+z) between the two tails and
-    # invert the endpoints. |accel| is bounded ~1/6 by the jackknife skewness so
-    # this is not expected at n~516, but NaN the cell rather than ship lo > hi.
+    # invert the endpoints. |accel| is bounded ~1/6 by the jackknife skewness and
+    # |z0| by the bootstrap count, so this is not expected in practice, but NaN
+    # the cell rather than ship lo > hi.
     if lo > hi:
         return (float("nan"), float("nan"))
     return (lo, hi)

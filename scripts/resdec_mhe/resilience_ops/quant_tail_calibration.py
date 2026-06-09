@@ -87,6 +87,7 @@ from src.analysis.cohort_inference.quantile_regression import (  # noqa: E402
     _design_matrix,
     _fit_delta,
 )
+from src.analysis.cohort_inference._design import is_ill_conditioned  # noqa: E402
 
 logging.basicConfig(
     level=logging.INFO,
@@ -131,7 +132,7 @@ def _excludes_zero(ci: tuple[float, float]) -> bool:
 
 
 def _ci_width(ci: tuple[float, float]) -> float:
-    """Signed-agnostic CI width ``hi - lo`` (NaN if either endpoint non-finite)."""
+    """Sign-agnostic CI width ``hi - lo`` (NaN if either endpoint non-finite)."""
     lo, hi = float(ci[0]), float(ci[1])
     if not (np.isfinite(lo) and np.isfinite(hi)):
         return float("nan")
@@ -259,7 +260,11 @@ def _evaluate_cell(
     path_v = path[valid]
 
     X = _design_matrix(path_v, gene_v)
-    if np.linalg.matrix_rank(X) < X.shape[1]:
+    # Same admissibility guard as the production point fit (_process_one_pair):
+    # is_ill_conditioned subsumes the bare rank check and also drops near-singular
+    # (near-constant-gene) designs, so the cross-check screens the cell exactly as
+    # the analytic pipeline it calibrates would.
+    if is_ill_conditioned(X):
         return None
     fit = _fit_delta(cogn_v, X, max_iter=max_iter)
     if fit is None:
@@ -533,7 +538,9 @@ def _evaluate_group(
 
 
 def main() -> int:
-    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p = argparse.ArgumentParser(
+        description=__doc__.strip().split("\n\n")[0].replace("\n", " ")
+    )
     p.add_argument(
         "--per-ct-gene", type=Path, default=_DEFAULT_PER_CT_GENE,
         help="Analytic quantile_regression per_ct_gene.csv to calibrate.",
