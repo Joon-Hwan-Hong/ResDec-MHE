@@ -63,6 +63,10 @@ ResDec-MHE Lightning module + ResDecMHEHead + scripts/resdec_mhe/...).
 - `test_metrics.py` — `ResilienceMetrics`. Used by deprecated `src/training/lightning_module.py` (line 45) and `scripts/analysis/run_analysis.py` (line 697). Canonical `resdec_lightning_module.py` does NOT import metrics module.
 - `test_run_analysis_script.py` — old `scripts/analysis/run_analysis.py` orchestrator (HGT/CCC era plot pipeline)
 
+### tests/unit/models/ (2026-04-28 batch)
+
+- `test_cell_type_selector.py` — `CellTypeSelector` (`src/models/components/cell_type_selector.py`): pre-redesign sigmoid cell-type-weighting module, exported but not instantiated by the canonical encoder `src/models/full_model.py` (datasets.py mentions it only in docstrings)
+
 ---
 
 ## 2026-06-09 batch — frozen ResDec-MHE architecture + paper-figure smoke + off-path
