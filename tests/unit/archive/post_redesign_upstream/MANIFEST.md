@@ -109,3 +109,4 @@ Active visualization primitives `test_composite.py`, `test_config.py`, `test_the
 ### Off-canonical-path
 
 - `test_regional_analysis.py` — `RegionalAnalyzer` / `RegionalAnalysisResult` used only by legacy `scripts/analysis/run_analysis.py`; zero references in `scripts/resdec_mhe/*` or the canonical encoder (39 tests)
+- `test_losses.py` (was `tests/unit/training/test_losses.py`, 5 tests) — DELETED, not moved: tested off-path `BetaNLLLoss` (used only by deprecated `src/training/lightning_module.py`), and the comprehensive pre-redesign `test_losses.py` already in this archive (see `### tests/unit/training/` entry above) is a superset of its coverage
