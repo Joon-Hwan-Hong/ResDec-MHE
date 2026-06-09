@@ -46,7 +46,12 @@ def test_partial_mask_zeros_masked_regions_and_valid_sum_to_one():
 
 
 def test_all_masked_forward_output_is_finite():
-    """All-masked input -> finite (near-zero) pooled + region_context, no NaN."""
+    """All-masked input -> finite pooled + region_context (no NaN).
+
+    Load-bearing guard for the ``-1e9`` mask-fill + post-softmax zero-out:
+    without the clamp, softmax of an all-``-inf`` row is NaN and propagates into
+    ``pooled``, so this assertion fails if the NaN-safety is removed.
+    """
     handler = RegionHandler(d_model=16, n_regions=N_REGIONS)
     handler.eval()
     x = torch.randn(2, N_REGIONS, 31, 16)
@@ -62,9 +67,10 @@ def test_all_masked_forward_output_is_finite():
 def test_all_masked_region_weights_grad_is_finite():
     """All-masked backward -> region_weights.grad is finite (no NaN).
 
-    Guards the masked-softmax sentinel + zero-out path: an all-masked row
-    must not produce an indeterminate-form NaN gradient on the shared
-    ``region_weights`` parameter, which would poison every subsequent step.
+    Complements the forward-finiteness guard above: confirms the all-masked path
+    also leaves the shared ``region_weights`` gradient NaN-free. (The forward
+    test is what actually fails if the ``-1e9`` clamp is removed; backward grad
+    contracts to zero regardless, so this is a weaker, complementary check.)
     """
     handler = RegionHandler(d_model=16, n_regions=N_REGIONS)
     x = torch.randn(2, N_REGIONS, 31, 16, requires_grad=True)

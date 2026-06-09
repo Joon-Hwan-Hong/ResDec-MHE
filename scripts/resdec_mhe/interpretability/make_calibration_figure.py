@@ -217,7 +217,10 @@ def compute_calibration_metrics(
     # Spearman correlation between per-subject |residual| and sigma --
     # if sigma is informative, this should be > 0. A constant input (e.g.
     # uniform sigma) leaves the coefficient undefined; scipy returns NaN and
-    # warns, so we short-circuit to the same NaN without the warning.
+    # warns, so we short-circuit to the same NaN without the warning. The
+    # exact-zero std check matches scipy's trigger precisely (it warns only on
+    # exactly-constant input); do not loosen to np.isclose, which would
+    # over-suppress near-constant inputs scipy scores fine.
     if np.std(abs_resid) == 0.0 or np.std(data.sigma) == 0.0:
         spearman_rho = float("nan")
         spearman_p = float("nan")

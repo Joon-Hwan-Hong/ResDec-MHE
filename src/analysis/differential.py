@@ -17,7 +17,6 @@ from typing import Sequence
 import numpy as np
 import pandas as pd
 from scipy import stats
-from scipy.stats._stats_py import SmallSampleWarning
 from statsmodels.stats.multitest import multipletests
 
 
@@ -243,7 +242,12 @@ def binned_subgroup_ct_importance(
         # benign diagnostics those degenerate inputs raise; the computation is
         # unchanged.
         with warnings.catch_warnings():
-            warnings.simplefilter("ignore", SmallSampleWarning)
+            # scipy's SmallSampleWarning subclasses RuntimeWarning; match it by
+            # message so we need not import it from a private scipy module.
+            warnings.filterwarnings(
+                "ignore", message=".*sample arguments is too small.*",
+                category=RuntimeWarning,
+            )
             warnings.filterwarnings(
                 "ignore", message="Mean of empty slice", category=RuntimeWarning
             )
