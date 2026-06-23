@@ -58,9 +58,12 @@ def _build_trial_config(
 
     lr = trial.suggest_float("lr", 1e-4, 1e-2, log=True)
     weight_decay = trial.suggest_float("weight_decay", 1e-9, 1e-3, log=True)
-    # Hard-coded {1,2,3}: ResDecMHEHead validates n_stages ∈ {1,2,3} at init
-    # (src/models/resdec_head/resdec_mhe_head.py:100). Adding 4 raises
-    # ValueError at fold 0; the model's HyperConn assumes ≤3 stages.
+    # Hard-coded {1,2,3}: ResDecMHEHead validates n_stages against the design
+    # allowlist _VALID_N_STAGES=(1,2,3) at init (src/models/resdec_head/
+    # resdec_mhe_head.py). The cap is that allowlist (n_stages > 3 has no plan
+    # justification), not a HyperConnection structural limit (HyperConnection is
+    # sized by n_streams, independent of n_stages). Adding 4 raises ValueError
+    # at fold 0.
     n_stages = trial.suggest_categorical("n_stages", [1, 2, 3])
     aux_lambda = trial.suggest_float("aux_lambdas_0", 0.0, 5.0)
     n_heads = trial.suggest_categorical("n_heads", [2, 4, 8, 16])

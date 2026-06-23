@@ -127,7 +127,11 @@ def test_main_oof_threads_flag_to_every_regressor_call(monkeypatch, tmp_path, fl
     top_k_dir.mkdir()
     import json as _json
     (top_k_dir / f"top_{top_k}_features_fold0.json").write_text(
-        _json.dumps({"indices": list(range(top_k))})
+        _json.dumps({
+            "indices": list(range(top_k)),
+            "n_features_total": n_feats_total,
+            "feature_set": "A",
+        })
     )
     output_dir = tmp_path / "out"
 
@@ -221,7 +225,11 @@ def test_main_outer_threads_flag_to_every_regressor_call(monkeypatch, tmp_path, 
     import json as _json
     for f in range(2):
         (top_k_dir / f"top_{top_k}_features_fold{f}.json").write_text(
-            _json.dumps({"indices": list(range(top_k))})
+            _json.dumps({
+                "indices": list(range(top_k)),
+                "n_features_total": n_feats_total,
+                "feature_set": "A",
+            })
         )
     output_dir = tmp_path / "out"
 

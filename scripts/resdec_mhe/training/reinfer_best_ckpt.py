@@ -40,6 +40,7 @@ from omegaconf import OmegaConf
 
 from src.data.datamodule import CognitiveResilienceDataModule
 from src.data.splits import load_splits
+from src.models.resdec_head.npt_stage import assert_canonical_npt_inference_batching
 from src.training.resdec_lightning_module import ResDecLightningModule
 
 logger = logging.getLogger(__name__)
@@ -125,6 +126,8 @@ def main(args: argparse.Namespace) -> None:
     # TODO: upstream into CognitiveResilienceDataModule.setup so future
     # callers don't need to know this gotcha.
     dm.setup(stage="fit")
+    # Reported metrics assume the as-trained full-cohort NPT batching.
+    assert_canonical_npt_inference_batching(dm.batch_size, shuffle=False)
 
     model = ResDecLightningModule.load_from_checkpoint(
         str(ckpt_path), config=cfg, map_location="cpu"

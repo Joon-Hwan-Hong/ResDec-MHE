@@ -9,10 +9,13 @@ metadata vector.
 from __future__ import annotations
 
 import functools
+import logging
 from pathlib import Path
 
 import pandas as pd
 import torch
+
+logger = logging.getLogger(__name__)
 
 METADATA_FIELDS = [
     "apoe_e2", "apoe_e3", "apoe_e4", "apoe_missing",
@@ -20,11 +23,12 @@ METADATA_FIELDS = [
     "age", "age_missing",
 ]  # total 8 dims
 
-# Reference age stats for z-scoring (cohort-wide; fit once, frozen).
-# Pass fold-specific train-set stats via age_mean/age_std arg to avoid val
-# leakage — these defaults exist only as a fallback for callers that have
-# no per-fold stats available.
-_AGE_MEAN = 86.0  # ROSMAP cohort approx
+# Cohort-wide reference age stats for z-scoring, derived from the ROSMAP
+# age-at-death distribution. Used only as an explicit fallback when a caller
+# requests age z-scoring without passing fold-specific train-set stats; that
+# fallback path emits a warning because reusing cohort-wide stats across a
+# train/val split leaks val information into the scaling.
+_AGE_MEAN = 86.0
 _AGE_STD = 6.5
 
 
@@ -54,8 +58,8 @@ def flatten_pseudobulk(pt_subject: dict) -> torch.Tensor:
 def load_metadata_vector(
     subject_id: str,
     meta_csv: Path,
-    age_mean: float = _AGE_MEAN,
-    age_std: float = _AGE_STD,
+    age_mean: float | None = None,
+    age_std: float | None = None,
 ) -> tuple[torch.Tensor, list[str]]:
     """Build an 8-dim metadata vector for FiLM conditioning.
 
@@ -76,13 +80,16 @@ def load_metadata_vector(
     Args:
         subject_id: ROSMAP_IndividualID, e.g. "R1015854".
         meta_csv: Path to metadata CSV.
-        age_mean: Mean for age z-scoring. Defaults to cohort-wide approx
-            (86.0); pass fold-specific train-set stats to avoid val leakage.
-        age_std: Std for age z-scoring. Defaults to cohort-wide approx (6.5);
-            pass fold-specific train-set stats to avoid val leakage.
+        age_mean: Mean for age z-scoring. When None and the subject has a
+            non-NaN age, the cohort-wide ROSMAP fallback (86.0) is used and a
+            warning is emitted; pass fold-specific train-set stats to avoid val
+            leakage.
+        age_std: Std for age z-scoring. When None and the subject has a non-NaN
+            age, the cohort-wide ROSMAP fallback (6.5) is used and a warning is
+            emitted; pass fold-specific train-set stats to avoid val leakage.
 
     Returns:
-        (vector [8], field_names) — vector is float32 on CPU.
+        (vector [8], field_names), vector is float32 on CPU.
     """
     # ``Path`` lru_cache key requires hashable input; coerce string paths.
     df = _load_meta_df(Path(meta_csv))
@@ -126,6 +133,12 @@ def load_metadata_vector(
     if pd.isna(age):
         vec[7] = 1.0
     else:
+        if age_mean is None or age_std is None:
+            logger.warning(
+                "using cohort-wide fallback age stats; pass fold-train "
+                "stats to avoid leakage"
+            )
+            age_mean, age_std = _AGE_MEAN, _AGE_STD
         vec[6] = (float(age) - age_mean) / age_std
 
     return vec, METADATA_FIELDS

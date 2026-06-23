@@ -7,7 +7,6 @@ from src.models.components.set_transformer import (
     PMA,
     SetTransformerEncoder,
 )
-from src.models.components.cell_type_selector import CellTypeSelector
 from src.models.components.hgt_conv_tensor import HGTConvTensor
 from src.models.components.region_handler import RegionHandler
 
@@ -17,7 +16,6 @@ __all__ = [
     "ISAB",
     "PMA",
     "SetTransformerEncoder",
-    "CellTypeSelector",
     "HGTConvTensor",
     "RegionHandler",
 ]

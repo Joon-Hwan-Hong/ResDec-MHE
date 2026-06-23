@@ -6,7 +6,6 @@ from src.models.components import (
     ISAB,
     PMA,
     SetTransformerEncoder,
-    CellTypeSelector,
     RegionHandler,
 )
 from src.models.branches import (
@@ -31,7 +30,6 @@ __all__ = [
     "ISAB",
     "PMA",
     "SetTransformerEncoder",
-    "CellTypeSelector",
     "RegionHandler",
     # Branches
     "HGTEncoderTensor",

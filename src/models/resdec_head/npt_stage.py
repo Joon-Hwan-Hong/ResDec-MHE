@@ -21,6 +21,33 @@ from .differential_attention import DifferentialAttention
 from .hyper_connections import HyperConnection
 
 
+# Canonical inference batching policy for full-cohort NPT (see NPTStage.forward).
+# Because a subject's prediction depends on its co-batched neighbours, the
+# reported metrics are only reproducible when inference uses the same dataloader
+# batching as training: this batch_size and shuffle disabled. The deeper
+# co-batch-invariant fix is deferred to the Stage-3a re-run.
+CANONICAL_NPT_INFERENCE_BATCH_SIZE = 24
+
+
+def assert_canonical_npt_inference_batching(batch_size: int, shuffle: bool) -> None:
+    """Guard that an inference or interpretability dataloader uses the
+    as-reported full-cohort NPT batching. Raises ValueError on any deviation so
+    a silent batch_size override cannot change predictions unnoticed."""
+    if shuffle:
+        raise ValueError(
+            "full-cohort NPT inference requires shuffle=False. A shuffled loader "
+            "makes each subject's co-batched neighbours, and thus its "
+            "prediction, non-reproducible."
+        )
+    if batch_size != CANONICAL_NPT_INFERENCE_BATCH_SIZE:
+        raise ValueError(
+            f"full-cohort NPT inference must use batch_size="
+            f"{CANONICAL_NPT_INFERENCE_BATCH_SIZE}, the regime the reported "
+            f"metrics were computed under; got {batch_size}. A different "
+            f"batch_size changes the row-attention context and the predictions."
+        )
+
+
 class NPTStage(nn.Module):
     def __init__(self, d_subject: int = 64, n_heads: int = 4,
                  n_hc_streams: int = 4, lambda_init: float = 0.8,
@@ -76,10 +103,21 @@ class NPTStage(nn.Module):
 
     def forward(self, z_cond: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | None]:
         """
-        z_cond: [B, d_subject] — all subjects in one batch (full-cohort NPT)
-        Returns: (latent [B, d_subject], scalar [B] | None).
-                 scalar is None when ``emit_scalar=False`` (callers like TabMWrapper
-                 pick latent via ``sub_out[0]`` and ignore the second return).
+        z_cond: [B, d_subject], all subjects in one batch (full-cohort NPT).
+        Returns: (latent [B, d_subject], scalar [B] or None). scalar is None
+                 when ``emit_scalar=False`` (callers like TabMWrapper take
+                 ``sub_out[0]`` and ignore the second return).
+
+        Batch-composition dependence: attention runs over the batch axis (the
+        ``unsqueeze(0)`` below makes the B subjects the sequence), so a
+        subject's latent depends on the OTHER subjects co-batched with it and on
+        batch_size. The reported canonical metrics hold under the as-trained
+        dataloader regime (batch_size=24, shuffle=False). Inference and
+        single-subject interpretability (LOCO, SAE patching) must hold that same
+        fixed batching for the composite and the per-subject deltas to be
+        reproducible. A co-batch-invariant variant (batch=1 self-attention, or a
+        fixed support set) changes the trained function and is deferred to the
+        Stage-3a TabPFN-3 re-run and the architecture-simplification arm.
         """
         # Reshape to [1, B, d] so attention sees B subjects as seq length.
         x_seq = z_cond.unsqueeze(0)

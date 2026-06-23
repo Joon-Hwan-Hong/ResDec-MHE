@@ -209,12 +209,10 @@ class HGTConvTensor(nn.Module):
         k_j = k[src_idx]  # [E_total, H, dk]
         v_j = v[src_idx]  # [E_total, H, dk]
 
-        # 3. Relation-specific attention — all edge types at once.
-        # einsum: edges have no B dim → "ehd,nhdk->nehk"
-        all_k = torch.einsum("ehd,nhdk->nehk", k_j, self.w_att)  # [n_et, E_total, H, dk]
-        e_idx = torch.arange(E_total, device=x.device)
-        k_transformed = all_k[edge_type, e_idx]  # [E_total, H, dk]
-        del all_k
+        # 3. Relation-specific attention: gather each edge's own relation weight,
+        # then transform that edge once (no n_edge_types intermediate).
+        w_att_e = self.w_att[edge_type]  # [E_total, H, dk, dk]
+        k_transformed = torch.einsum("ehd,ehdk->ehk", k_j, w_att_e)  # [E_total, H, dk]
         attn_scores = (q_i * k_transformed).sum(dim=-1) / (self.d_k**0.5)  # [E_total, H]
 
         # Edge attribute bias
@@ -231,10 +229,10 @@ class HGTConvTensor(nn.Module):
 
         attn_weights = self.dropout(attn_weights)
 
-        # 5. Relation-specific message — all types at once
-        all_v = torch.einsum("ehd,nhdk->nehk", v_j, self.w_msg)  # [n_et, E_total, H, dk]
-        v_transformed = all_v[edge_type, e_idx]  # [E_total, H, dk]
-        del all_v
+        # 5. Relation-specific message: gather each edge's own relation weight,
+        # then transform that edge once (no n_edge_types intermediate).
+        w_msg_e = self.w_msg[edge_type]  # [E_total, H, dk, dk]
+        v_transformed = torch.einsum("ehd,ehdk->ehk", v_j, w_msg_e)  # [E_total, H, dk]
         messages = attn_weights.unsqueeze(-1) * v_transformed  # [E_total, H, dk]
 
         # Edge scaling
@@ -242,7 +240,10 @@ class HGTConvTensor(nn.Module):
             edge_scale = torch.sigmoid(self.edge_scale_lin(edge_attr))  # [E_total, 1]
             messages = messages * edge_scale.unsqueeze(-1)
 
-        # 6. Scatter add to destinations
+        # 6. Scatter add to destinations.
+        # scatter_add_ accumulates in float32 but is non-deterministic on CUDA
+        # (atomic adds in undefined order); a source of GPU non-determinism
+        # alongside set_transformer attention (see reproducibility.py).
         messages_flat = messages.reshape(E_total, self.out_channels)  # [E_total, d_out]
         out = torch.zeros(total_nodes, self.out_channels, device=x.device, dtype=torch.float32)
         out.scatter_add_(

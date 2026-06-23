@@ -368,9 +368,11 @@ class CognitiveResilienceDataModule(pl.LightningDataModule):
         Reads ``age_death`` from ``self.metadata`` restricted to the fold's
         train subject IDs. Val/test datasets reuse these stats (set via
         ``self._train_age_mean`` / ``self._train_age_std``) to prevent val
-        leakage through per-fold z-score statistics. Falls back to leaving
-        the stats as None when ``age_death`` is missing — the downstream
-        ``load_metadata_vector`` default (cohort-wide approx) then applies.
+        leakage through per-fold z-score statistics. When ``age_death`` is
+        absent or no train subject has a non-NaN age, the stats are left as
+        None. Passing None downstream makes ``load_metadata_vector`` warn and
+        use the cohort-wide ROSMAP fallback stats for any subject that does
+        carry an age.
         """
         if "age_death" not in self.metadata.columns:
             return

@@ -76,11 +76,10 @@ class GeneAttentionGate(nn.Module):
                 torch.randn(n_cell_types, n_genes) * 0.01
             )
 
-        # Temperature buffer kept for backward compatibility with checkpoints
-        # and the TemperatureAnnealing callback. Setting it is a no-op for
-        # sigmoid gating, but we store it to avoid breaking checkpoint loading.
-        # The constructor enforces ``temperature >= 0.05`` above, so no
-        # additional clamp is needed.
+        # Buffer retained only for checkpoint state_dict compatibility; it does
+        # not affect the gate (sigmoid gating ignores temperature). The
+        # constructor enforces ``temperature >= 0.05`` above, so no additional
+        # clamp is needed.
         self.register_buffer("_temperature_buf", torch.tensor(float(temperature)))
 
     @property

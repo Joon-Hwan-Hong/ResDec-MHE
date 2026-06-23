@@ -52,6 +52,59 @@ from scripts.resdec_mhe.tabpfn._helpers import (
 logger = logging.getLogger(__name__)
 
 
+def load_validated_top_k(
+    top_k_path: Path, n_features_total: int, feature_set: str
+) -> list[int]:
+    """Load top-K indices from JSON, validating provenance before use.
+
+    Guards against a stale top-K cache built on a different feature dimension
+    or a different feature set silently selecting a wrong-but-valid subset of
+    columns (which would corrupt the residual target). Checks that the JSON's
+    recorded ``n_features_total`` matches the live full feature width and that
+    its ``feature_set`` matches the requested one, then bounds-checks the
+    indices against the feature width.
+
+    Parameters
+    ----------
+    top_k_path : Path
+        Path to the per-fold top-K JSON written by compute_top_k_features.
+    n_features_total : int
+        Live full feature dimension (columns of the pre-subset matrix).
+    feature_set : str
+        Feature-set tag the caller is computing for.
+
+    Returns
+    -------
+    list[int]
+        The validated top-K column indices.
+    """
+    meta = json.loads(top_k_path.read_text())
+    json_n_total = meta.get("n_features_total")
+    if json_n_total != n_features_total:
+        raise ValueError(
+            f"Top-K cache {top_k_path} was built on n_features_total="
+            f"{json_n_total} but the live feature matrix has "
+            f"{n_features_total} columns. Rebuild the top-K JSON with "
+            f"compute_top_k_features for this feature dimension."
+        )
+    json_feature_set = meta.get("feature_set", "A")
+    if json_feature_set != feature_set:
+        raise ValueError(
+            f"Top-K cache {top_k_path} was built for feature_set="
+            f"{json_feature_set!r} but feature_set={feature_set!r} was "
+            f"requested. Rebuild the top-K JSON for feature_set="
+            f"{feature_set!r}."
+        )
+    top_k = meta["indices"]
+    if top_k and max(top_k) >= n_features_total:
+        raise ValueError(
+            f"Top-K cache {top_k_path} (feature_set={feature_set!r}) holds "
+            f"index {max(top_k)} which is out of bounds for a feature matrix "
+            f"with {n_features_total} columns."
+        )
+    return top_k
+
+
 def process_oof_fold(
     fold_idx: int,
     fold_split: dict,
@@ -87,11 +140,12 @@ def process_oof_fold(
     top_k_path = top_k_filename(
         top_k_dir, args.top_k, fold_idx, args.feature_set,
     )
-    top_k = json.loads(top_k_path.read_text())["indices"]
+    X_full = np.stack([features[s] for s in train_ids]).astype(np.float32)
+    top_k = load_validated_top_k(
+        top_k_path, X_full.shape[1], args.feature_set,
+    )
 
-    X_train_full = np.stack(
-        [features[s] for s in train_ids]
-    )[:, top_k].astype(np.float32)
+    X_train_full = X_full[:, top_k]
     y_train = np.array([targets[s] for s in train_ids], dtype=np.float32)
     logger.info(
         "  X shape: %s, y shape: %s", X_train_full.shape, y_train.shape

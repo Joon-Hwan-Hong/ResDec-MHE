@@ -77,9 +77,6 @@ class CognitiveResilienceModel(PyroModule):
         n_isab_layers: Number of ISAB layers in CellTransformer (default: 2)
         n_inducing_points: Number of inducing points in ISAB (default: 32)
         n_attention_heads: Number of attention heads in PathologyStratifiedAttention (default: 4)
-        gene_gate_temperature: Initial temperature for gene attention gate (default: 2.0,
-            per design doc τ_max). Higher = softer attention. Annealed during training.
-            Applied to both HGT and CellTransformer gene gates.
         use_bayesian_head: Whether to use Bayesian prediction head (default: True)
         d_head_hidden: Hidden dimension in prediction head (default: 64)
         dropout: Dropout probability (default: 0.1)
@@ -118,7 +115,6 @@ class CognitiveResilienceModel(PyroModule):
         n_isab_layers: int = 2,
         n_inducing_points: int = 32,
         n_attention_heads: int = 4,
-        gene_gate_temperature: float = 2.0,
         use_bayesian_head: bool = True,
         d_head_hidden: int = 64,
         dropout: float = 0.1,
@@ -192,7 +188,6 @@ class CognitiveResilienceModel(PyroModule):
         self.hgt_gene_gate = GeneAttentionGate(
             n_cell_types=n_cell_types,
             n_genes=n_genes,
-            temperature=gene_gate_temperature,
         )
         self.hgt_input_proj = nn.Linear(n_genes, d_embed)
 
@@ -219,8 +214,7 @@ class CognitiveResilienceModel(PyroModule):
         )
 
         # Branch 2: Cell Transformer (cell-level heterogeneity)
-        # CellTransformer has its own GeneAttentionGate internally (Task 2).
-        # gene_gate_temperature is passed to control both gates identically.
+        # CellTransformer has its own GeneAttentionGate internally.
         self.cell_transformer = CellTransformer(
             n_genes=n_genes,
             n_cell_types=n_cell_types,
@@ -230,7 +224,6 @@ class CognitiveResilienceModel(PyroModule):
             n_inducing=n_inducing_points,
             n_pma_seeds=n_pma_seeds,
             dropout=dropout,
-            gene_gate_temperature=gene_gate_temperature,
             use_gradient_checkpointing=use_gradient_checkpointing,
             condition_on_cell_type=condition_on_cell_type,
         )
@@ -921,7 +914,6 @@ def build_model_from_config(model_cfg) -> CognitiveResilienceModel:
         n_isab_layers=model_cfg.set_transformer.n_isab_layers,
         n_inducing_points=model_cfg.set_transformer.n_inducing_points,
         n_attention_heads=model_cfg.pathology_attention.n_heads,
-        gene_gate_temperature=_cfg_get(model_cfg.gene_gate, "initial_temperature", 2.0, "model.gene_gate"),
         use_bayesian_head=use_bayesian,
         d_head_hidden=model_cfg.head.d_hidden,
         dropout=_cfg_get(model_cfg, "dropout", 0.1, "model"),

@@ -35,6 +35,7 @@ if str(_WORKTREE_ROOT) not in sys.path:
 
 from src.data.datamodule import CognitiveResilienceDataModule
 from src.data.splits import load_splits
+from src.models.resdec_head.npt_stage import assert_canonical_npt_inference_batching
 from src.training.resdec_lightning_module import ResDecLightningModule
 from src.utils.provenance import git_sha, pick_max_r2_ckpt
 
@@ -183,6 +184,8 @@ def main():
             adata=None,
         )
         dm.setup(stage="fit")
+        # Reported metrics assume the as-trained full-cohort NPT batching.
+        assert_canonical_npt_inference_batching(dm.batch_size, shuffle=False)
 
         model = ResDecLightningModule.load_from_checkpoint(
             str(ckpt_path), config=fold_cfg, map_location="cpu",

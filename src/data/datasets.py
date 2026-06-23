@@ -10,9 +10,10 @@ Handles loading and batching of:
 Design Decisions:
 
 1. Cell type selection: Dataset provides cells for ALL 31 cell types.
-   CellTypeSelector in the model learns which types are most relevant for
-   predicting cognitive resilience. This enables end-to-end learning of cell
-   type importance rather than requiring a priori biological assumptions.
+   The model learns which types are most relevant for predicting cognitive
+   resilience (via the cross-attention fusion branch weighting and attention),
+   enabling end-to-end learning of cell type importance rather than requiring
+   a priori biological assumptions.
 
 2. Cell data format: Both CognitiveResilienceDataset and PrecomputedDataset
    return flat cell representations:
@@ -233,10 +234,10 @@ class CognitiveResilienceDataset(Dataset):
                 z-scoring. Same leakage guard as age_mean.
 
         Note:
-            Cell-level data is provided for ALL cell types. The model's CellTypeSelector
-            learns which types are most relevant for prediction. This enables
-            end-to-end learning of cell type importance rather than requiring a
-            priori biological assumptions.
+            Cell-level data is provided for ALL cell types. The model learns
+            which types are most relevant for prediction, enabling end-to-end
+            learning of cell type importance rather than requiring a priori
+            biological assumptions.
         """
         self.adata = adata
         self.metadata = metadata.set_index(subject_column) if subject_column in metadata.columns else metadata
@@ -416,7 +417,7 @@ class CognitiveResilienceDataset(Dataset):
         Note:
             Cell-level data is provided for ALL 31 cell types. Cell types with
             fewer cells than min_cells_threshold will have all-False masks.
-            The model's CellTypeSelector learns which types to use.
+            The model learns which types to use.
         """
         subject_id = self.subject_ids[idx]
 
@@ -674,7 +675,7 @@ class CognitiveResilienceDataset(Dataset):
 
         Returns data for all 31 cell types. Cell types with fewer cells than
         min_cells_threshold will have empty data (zero cells in offsets). The
-        model's CellTypeSelector learns which types to use for prediction.
+        model learns which types to use for prediction.
 
         Args:
             adata_subject: AnnData subset for one subject

@@ -31,7 +31,9 @@ model:
     # large R² drop. Full metric suite in the paper-baseline table output.
     n_stages: 1
     # aux_lambdas length must match n_stages. At n=1, L_aux_1 == L_main exactly
-    # (since prediction == stage_1), so λ_1=1 effectively double-weights MSE.
+    # (since prediction == stage_1), so λ_1=1 effectively double-weights MSE
+    # (effective weight 1 + λ_1 = 2.0). The lr / weight_decay below were tuned
+    # under this 2.0 scaling. Re-tune them if aux_lambdas changes.
     aux_lambdas: [1.0]
     use_diff_attn: false  # canonical: vanilla nn.MultiheadAttention
 

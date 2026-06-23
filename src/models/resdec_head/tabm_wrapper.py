@@ -2,7 +2,10 @@
 
 Applies a shared submodule k times with per-member rank-1 (s_k, r_k) scaling:
     y_k = submodule(x * s_k) * r_k
-Returns (mean, std) across the k members for both prediction and uncertainty.
+Returns (mean, std_or_None) across the k members. std is computed only when
+return_std=True. The canonical loss does not consume the per-member std (aug-U
+uncertainty weighting uses the cached TabPFN sigma), so the default path returns
+(mean, None) and skips the reduction.
 Used by ResDecMHEHead to wrap each boosting stage.
 """
 from __future__ import annotations
@@ -21,7 +24,9 @@ class TabMWrapper(nn.Module):
         self.s = nn.Parameter(torch.randn(k, self.d_in) * 0.01 + 1.0)
         self.r = nn.Parameter(torch.randn(k, self.d_out) * 0.01 + 1.0)
 
-    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def forward(
+        self, x: torch.Tensor, return_std: bool = False
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
         # x: [B, d_in]
         outputs = []
         for ki in range(self.k):
@@ -37,9 +42,13 @@ class TabMWrapper(nn.Module):
             outputs.append(sub_out * self.r[ki])
         stacked = torch.stack(outputs, dim=1)  # [B, k, d_out]
         mean = stacked.mean(dim=1)
+        if not return_std:
+            # Canonical path: the loss does not consume the per-member std, so
+            # skip the reduction entirely.
+            return mean, None
         # unbiased=False (population std) so k=1 returns 0 instead of NaN.
-        # For k≥2 this differs from the Bessel-corrected estimate by a factor
-        # of sqrt(k/(k-1)), which is ≤1.07 for k=8 (the project default) — a
+        # For k>=2 this differs from the Bessel-corrected estimate by a factor
+        # of sqrt(k/(k-1)), which is <=1.07 for k=8 (the project default), a
         # negligible bias compared to the benefit of well-defined k=1 behavior.
         std = stacked.std(dim=1, unbiased=False)
         return mean, std

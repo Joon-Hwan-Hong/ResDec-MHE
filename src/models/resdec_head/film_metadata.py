@@ -9,6 +9,16 @@ import torch.nn as nn
 
 
 class FiLMMetadata(nn.Module):
+    """FiLM conditioning on a metadata vector of length d_metadata.
+
+    The d_metadata input vector must be produced by
+    src.data.tabpfn_input.load_metadata_vector, whose entries follow
+    src.data.tabpfn_input.METADATA_FIELDS order. This module assumes that
+    field order: gamma_proj and beta_proj index the metadata channels
+    positionally, so a vector built in any other order would silently
+    condition on the wrong fields.
+    """
+
     def __init__(self, d_subject: int, d_metadata: int):
         super().__init__()
         self.gamma_proj = nn.Linear(d_metadata, d_subject)

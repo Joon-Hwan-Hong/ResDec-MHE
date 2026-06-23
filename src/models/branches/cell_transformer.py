@@ -58,14 +58,7 @@ class CellTransformer(nn.Module):
         dropout: float = 0.1,
         use_gradient_checkpointing: bool = False,
         condition_on_cell_type: bool = True,
-        gene_gate_temperature: float = 2.0,
     ):
-        # NOTE: ``gene_gate_temperature`` is ACCEPTED but not used by the
-        # current GeneAttentionGate implementation (the gate switched from
-        # softmax to sigmoid; see gene_attention_gate.py L75-L87). The
-        # parameter is retained at this call site for backward
-        # compatibility with old config YAMLs. Removing it would require
-        # bumping the config schema version; treat as a no-op until then.
         super().__init__()
 
         if n_genes <= 0:
@@ -83,7 +76,6 @@ class CellTransformer(nn.Module):
         self.gene_gate = GeneAttentionGate(
             n_cell_types=n_cell_types,
             n_genes=n_genes,
-            temperature=gene_gate_temperature,
         )
 
         # Input projection: applied to flat cell data BEFORE padding.
@@ -218,14 +210,6 @@ class CellTransformer(nn.Module):
             attention_out = attention_flat.view(B, n_types, *attn_shape)
 
         return embeddings, attention_out
-
-    @property
-    def gene_gate_temperature(self) -> float:
-        return self.gene_gate.temperature
-
-    @gene_gate_temperature.setter
-    def gene_gate_temperature(self, value: float) -> None:
-        self.gene_gate.temperature = value
 
     def extra_repr(self) -> str:
         return (

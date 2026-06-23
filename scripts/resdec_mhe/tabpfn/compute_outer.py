@@ -13,7 +13,6 @@ training residual targets). The OUTER-fold predictions here are:
 from __future__ import annotations
 
 import argparse
-import json
 import logging
 from pathlib import Path
 
@@ -44,6 +43,10 @@ from scripts.resdec_mhe.tabpfn._helpers import (
     resolve_tabpfn_cache_dir,
     top_k_filename,
 )
+# Top-K provenance guard lives next to the OOF consumer (the canonical
+# stage-1 target producer) so both consumers validate the cache identically
+# without a separate shared module.
+from scripts.resdec_mhe.tabpfn.compute_oof import load_validated_top_k
 
 logger = logging.getLogger(__name__)
 
@@ -86,11 +89,14 @@ def process_outer_fold(
         len(val_ids), n_val_raw, dropped_val_no_feat, dropped_val_no_tgt,
     )
     top_k_path = top_k_filename(top_k_dir, args.top_k, fold_idx, args.feature_set)
-    top_k = json.loads(top_k_path.read_text())["indices"]
-
-    X_train = np.stack(
+    X_train_full = np.stack(
         [features[s] for s in train_ids]
-    )[:, top_k].astype(np.float32)
+    ).astype(np.float32)
+    top_k = load_validated_top_k(
+        top_k_path, X_train_full.shape[1], args.feature_set,
+    )
+
+    X_train = X_train_full[:, top_k]
     y_train = np.array([targets[s] for s in train_ids], dtype=np.float32)
     X_val = np.stack(
         [features[s] for s in val_ids]

@@ -147,8 +147,16 @@ class ResDecMHEHead(nn.Module):
 
         Returns dict with `prediction` (sum of present stage scalars) plus
         `stage_k` and `latent_k` for each k in [1, n_stages]. Absent stages
-        are NOT in the dict — downstream consumers must use `.get()` or
+        are NOT in the dict, so downstream consumers must use `.get()` or
         guard on n_stages.
+
+        Batch-composition dependence: each stage routes through TabM/NPTStage
+        row-attention over the batch axis (see NPTStage.forward), so a subject's
+        prediction depends on the other subjects co-batched with it and on
+        batch_size. The reported metrics hold under the as-trained dataloader
+        regime (batch_size=24, shuffle=False). Inference and single-subject
+        interpretability must hold that same fixed batching to be reproducible.
+        The co-batch-invariant variant is deferred to the Stage-3a re-run.
         """
         # Bypass FiLM entirely when use_film=False (no-FiLM ablation). When
         # enabled, FiLM modulates z_encoder by metadata-derived γ/β.

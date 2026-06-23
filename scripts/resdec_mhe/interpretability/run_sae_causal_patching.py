@@ -1,4 +1,4 @@
-"""Orlov 2026 §4.2 SAE causal feature patching for ResDec-MHE canonical.
+"""Orlov 2026 §4.2 SAE representational feature-patching specificity check for ResDec-MHE canonical.
 
 The 60-run SAE sweep (EXP-020) flagged exactly **1 / 323** SAE features in the
 canonical batch_topk/fused/exp32_k64_seed0 config that has Splatter as its
@@ -7,9 +7,13 @@ top decoder-direction cell type (feature_idx=572, ct_dominance=0.1546). The
 features under the same criteria — strengthening the distributed-representation
 claim.
 
-This script is the causal follow-up: does **patching feature 572 at the SAE
-bottleneck** shift downstream cognition predictions in a Splatter-magnitude-
-dependent direction?
+This script is the representational follow-up: does **patching feature 572 at
+the SAE bottleneck** shift downstream cognition predictions in a Splatter-
+magnitude-dependent direction? A measurable shift is convergence evidence at
+the SAE-representation level, NOT a certified causal mechanism: the patch edits
+the SAE-reconstructed representation at the fused bottleneck, not the model's
+internal computation, and attribution faithfulness through a TabPFN-class model
+is uncertified.
 
 The canonical SAE was trained on the **fused** layer (per-CT embeddings, shape
 ``[B, 31, 64]``). Patching pipeline per subject:
@@ -31,7 +35,7 @@ Three patch modes are evaluated against a no-patch baseline:
                      the entire 5-fold per-(subject, CT) cohort
   * ``push_down``  — patch_value = 1st percentile (over nonzero values)
 
-To establish causal **specificity**, the same protocol is run against
+To assess representational **specificity**, the same protocol is run against
 ``--n-random`` random feature controls (uniformly sampled feature indices
 that are NOT feature 572 and NOT dead at the cohort level).
 
@@ -85,6 +89,7 @@ from src.analysis.sparse_autoencoder import (  # noqa: E402
 from src.data.constants import CELL_TYPE_ORDER  # noqa: E402
 from src.data.datamodule import CognitiveResilienceDataModule  # noqa: E402
 from src.data.splits import load_splits  # noqa: E402
+from src.models.resdec_head.npt_stage import assert_canonical_npt_inference_batching  # noqa: E402
 from src.training.resdec_lightning_module import ResDecLightningModule  # noqa: E402
 from src.utils.provenance import git_sha, pick_max_r2_ckpt  # noqa: E402
 
@@ -517,6 +522,7 @@ def _gather_val_outputs(
     composites: list[float] = []
     truths: list[float] = []
     splatter_counts: list[int] = []
+    missing_sids: list[str] = []
     with torch.no_grad():
         for cache in cached_batches:
             residuals = forward_with_patched_fused(
@@ -524,11 +530,20 @@ def _gather_val_outputs(
                 mode=mode, feature_idx=feature_idx, patch_value=patch_value,
             )
             for i, sid in enumerate(cache["subject_ids"]):
-                ytab = tabpfn_map.get(sid, np.nan)
-                composites.append(float(residuals[i]) + float(ytab))
+                if sid not in tabpfn_map:
+                    missing_sids.append(sid)
+                    continue
+                composites.append(float(residuals[i]) + float(tabpfn_map[sid]))
                 truths.append(float(cache["y_true"][i]))
                 splatter_counts.append(int(cache["splatter_cells"][i]))
                 sids_all.append(sid)
+    if missing_sids:
+        raise ValueError(
+            f"{len(missing_sids)} validation subject(s) absent from the fold "
+            f"TabPFN map (example ids: {missing_sids[:3]}). Their composite "
+            f"prediction would be NaN and would silently corrupt R2. Check the "
+            f"tabpfn_outer cache and subject-id dtype alignment."
+        )
 
     return {
         "subject_ids": np.asarray(sids_all, dtype=object),
@@ -675,6 +690,8 @@ def main(argv: list[str] | None = None) -> int:
             adata=None,
         )
         dm.setup(stage="fit")
+        # Reported metrics assume the as-trained full-cohort NPT batching.
+        assert_canonical_npt_inference_batching(dm.batch_size, shuffle=False)
 
         model = ResDecLightningModule.load_from_checkpoint(
             str(ckpt_path), config=fold_cfg, map_location="cpu",
@@ -943,7 +960,7 @@ def _render_markdown(summary: dict) -> str:
     """Render a human-readable summary of the patching results."""
     lines: list[str] = []
     cfg = summary["sae_config"]
-    lines.append("# SAE Causal Patching — Splatter feature 572")
+    lines.append("# SAE representational feature-patching specificity check: Splatter feature 572")
     lines.append("")
     lines.append(
         f"SAE config: **{cfg['architecture']}/{cfg['layer']}/exp{cfg['expansion']}_k{cfg['k']}**"
@@ -1031,8 +1048,12 @@ def _render_markdown(summary: dict) -> str:
     )
     if cond_a and cond_b and cond_c:
         verdict = (
-            "**Causal**: the feature changes predictions in a magnitude-meaningful "
-            "way that exceeds the random-feature noise floor."
+            "**Specificity-consistent (representational)**: the patch moves "
+            "predictions beyond the random-feature floor in a magnitude-meaningful "
+            "way. This is convergence evidence at the SAE-representation level, "
+            "NOT a certified causal mechanism (the design doc scopes this work to "
+            "representation, and SAE-patching faithfulness through a TabPFN-class "
+            "model is uncertified)."
         )
     elif cond_a or cond_b:
         verdict = (

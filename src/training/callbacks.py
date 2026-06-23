@@ -5,10 +5,10 @@ MinEpochEarlyStopping: EarlyStopping wrapper that enforces a minimum number of
   epochs before patience counting begins. Protects LR warmup and temperature
   annealing phases from premature termination.
 
-TemperatureAnnealing: Anneals gene attention gate temperature during training.
-  - Warmup phase: keeps tau_max for stability
-  - Anneal phase: exponential/linear/cosine decay from tau_max to tau_min
-  - Post-anneal: clamps at tau_min
+TemperatureAnnealing: Inert. The gene attention gate uses sigmoid gating and
+  ignores temperature, so the epoch hook is a no-op. ``get_temperature`` is
+  kept as a pure schedule function (still consumed by the HPO loop), and the
+  class is retained because training/HPO entry points still construct it.
 
 GradientNormLogger: Monitors per-branch gradient norms to detect training
   imbalances across the two encoder branches (HGT, cell transformer).
@@ -97,9 +97,15 @@ class MinEpochEarlyStopping(EarlyStopping):
 
 class TemperatureAnnealing(pl.Callback):
     """
-    Anneal gene attention gate temperature during training.
+    Gene attention gate temperature schedule (inert).
 
-    Schedule:
+    The gene attention gate uses sigmoid gating and ignores temperature, so
+    this callback no longer mutates model state. ``get_temperature`` is kept as
+    a pure function of the schedule (still consumed by the HPO loop), and the
+    epoch hook is a no-op. The class is retained because training/HPO entry
+    points still construct it from ``training.temperature_annealing.*`` config.
+
+    Schedule (returned by ``get_temperature``):
     - Epochs [0, warmup_epochs): temperature = tau_max
     - Epochs [warmup_epochs, warmup_epochs + anneal_epochs): decay tau_max -> tau_min
     - Epochs >= warmup_epochs + anneal_epochs: temperature = tau_min
@@ -173,27 +179,9 @@ class TemperatureAnnealing(pl.Callback):
         raise ValueError(f"Unknown schedule: {self.schedule}")
 
     def on_train_epoch_start(self, trainer: pl.Trainer, pl_module: pl.LightningModule) -> None:
-        """Set gene gate temperature at the start of each epoch.
-
-        Sets temperature on both gene gates (HGT branch and CellTransformer
-        branch). On checkpoint resume, the temperature buffer may contain a
-        stale value. This callback is authoritative — it recomputes from
-        trainer.current_epoch, which Lightning restores correctly.
+        """No-op: the sigmoid gene gate ignores temperature, so there is
+        nothing to set per epoch. Kept to satisfy the Callback interface.
         """
-        epoch = trainer.current_epoch
-        tau = self.get_temperature(epoch)
-
-        model = getattr(pl_module, "model", None)
-        # Temperature annealing: sets gene gate temperature if gates exist.
-        # No-op if gene gates are absent.
-        hgt_gate = getattr(model, "hgt_gene_gate", None)
-        if hgt_gate is not None:
-            hgt_gate.temperature = tau
-        ct_gate = getattr(getattr(model, "cell_transformer", None), "gene_gate", None)
-        if ct_gate is not None:
-            ct_gate.temperature = tau
-
-        pl_module.log("gene_gate_temperature", tau, rank_zero_only=True, sync_dist=True)
 
     def __repr__(self) -> str:
         return (

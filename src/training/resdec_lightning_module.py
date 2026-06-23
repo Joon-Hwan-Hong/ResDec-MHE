@@ -102,7 +102,8 @@ class ResDecLightningModule(pl.LightningModule):
 
         # Encoder's own prediction_head is bypassed under ResDec-MHE: we consume the
         # 'attended' subject embedding directly and feed it to self.head. Freeze the
-        # prediction_head to avoid wasted optimizer state (verified: grad is always zero).
+        # prediction_head so it gets no gradient; configure_optimizers also filters
+        # requires_grad=False params out of AdamW, so no optimizer state is allocated.
         if hasattr(self.encoder, "prediction_head"):
             for p in self.encoder.prediction_head.parameters():
                 p.requires_grad_(False)
@@ -119,11 +120,15 @@ class ResDecLightningModule(pl.LightningModule):
         # N-stage composer knobs; defaults match the canonical configuration.
         k_tabm = int(resdec_cfg.get("k_tabm", DEFAULT_K_TABM))
         n_stages = int(resdec_cfg.get("n_stages", DEFAULT_N_STAGES))
-        # Ablation flags — default True (canonical). False disables the
-        # corresponding component for ablation runs (DiffAttn / HyperConnection /
-        # FiLM).
+        # Ablation flags. use_film / use_hyper_conn default True (canonical keeps
+        # FiLM + HyperConnection). use_diff_attn defaults FALSE: canonical is
+        # vanilla MHA and DifferentialAttention is ablation-only, so a config that
+        # omits the flag gets vanilla MHA. (The prior True default silently built
+        # DiffAttn in the flag-omitting ablation configs, confounding those runs;
+        # the affected ablation numbers, e.g. no-TabPFN R2=0.266, get re-run and
+        # corrected at the Stage-3a TabPFN-3 migration.)
         use_film = bool(resdec_cfg.get("use_film", True))
-        use_diff_attn = bool(resdec_cfg.get("use_diff_attn", True))
+        use_diff_attn = bool(resdec_cfg.get("use_diff_attn", False))
         use_hyper_conn = bool(resdec_cfg.get("use_hyper_conn", True))
         aux_lambdas = list(resdec_cfg.get("aux_lambdas", [1.0] * n_stages))
         if len(aux_lambdas) != n_stages:
@@ -281,15 +286,21 @@ class ResDecLightningModule(pl.LightningModule):
 
     def _tabpfn_train_batch(
         self, subject_ids: list[str], device: torch.device, dtype: torch.dtype,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+        need_sigma: bool = True,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
         """Gather TabPFN OOF ``(y, σ)`` for training subjects in batch order.
 
-        Returns ``(y_tabpfn [B], sigma_tabpfn [B])``. σ is needed for the
-        aug-U weighting ``w(σ) = 1 / (σ² + eps)`` applied to aux_2/aux_3 losses.
+        Returns ``(y_tabpfn [B], sigma_tabpfn [B] or None)``. σ feeds the aug-U
+        weighting ``w(σ) = 1 / (σ² + eps)`` on aux_2/aux_3 losses only, so it is
+        built only when ``need_sigma`` is set (canonical n_stages=1 never
+        weights, so it skips the σ gather and tensor).
         """
         try:
             y_vals = [self.tabpfn_train_map[sid][0] for sid in subject_ids]
-            sigma_vals = [self.tabpfn_train_map[sid][1] for sid in subject_ids]
+            sigma_vals = (
+                [self.tabpfn_train_map[sid][1] for sid in subject_ids]
+                if need_sigma else None
+            )
         except KeyError as exc:
             raise KeyError(
                 f"Subject {exc.args[0]!r} is missing from the TabPFN OOF cache "
@@ -297,7 +308,10 @@ class ResDecLightningModule(pl.LightningModule):
                 f"Check cfg.data.fold matches the DataModule fold_idx."
             ) from exc
         y = torch.tensor(y_vals, device=device, dtype=dtype)
-        sigma = torch.tensor(sigma_vals, device=device, dtype=dtype)
+        sigma = (
+            torch.tensor(sigma_vals, device=device, dtype=dtype)
+            if need_sigma else None
+        )
         return y, sigma
 
     def _tabpfn_val_batch(
@@ -330,10 +344,12 @@ class ResDecLightningModule(pl.LightningModule):
 
         Reads ``batch["metadata"]`` populated by the datamodule via
         ``src.data.tabpfn_input.load_metadata_vector`` (APOE + sex + age +
-        missingness bits). Falls back to a zero tensor when the key is
-        absent — tests and legacy callers that construct minimal batches
-        rely on this path. FiLM is initialised so that gamma=1, beta=0, so
-        a zero metadata vector leaves z unchanged (near-identity).
+        missingness bits, in METADATA_FIELDS order). Falls back to a zero
+        tensor when the key is absent. That zero vector is a near-identity
+        no-op only (FiLM inits gamma=1, beta=0, so zeros leave z unchanged);
+        it is NOT the true all-missing encoding, which sets the missingness
+        bits. The fallback is for tests and legacy callers that build minimal
+        batches; the production datamodule always populates metadata.
         """
         md = batch.get("metadata")
         if md is None:
@@ -413,8 +429,11 @@ class ResDecLightningModule(pl.LightningModule):
             # All loss terms share a single backward pass.
 
             subject_ids = batch["subject_ids"]  # list[str] from collate_for_hgt
+            # sigma feeds aug-U weighting only (stages 2+); skip building it otherwise.
+            need_sigma = self._use_sigma_weighting and self._n_stages >= 2
             y_tabpfn, sigma_tabpfn = self._tabpfn_train_batch(
                 subject_ids, device=cognition.device, dtype=cognition.dtype,
+                need_sigma=need_sigma,
             )
             residual_target = cognition - y_tabpfn  # [B]
 
@@ -565,8 +584,15 @@ class ResDecLightningModule(pl.LightningModule):
         self.log("val/mse", mse, prog_bar=True, sync_dist=True)
         self.log("val/mae", mae, prog_bar=False, sync_dist=True)
         self.log("val/rmse", rmse, prog_bar=False, sync_dist=True)
-        if not math.isnan(r2):
-            self.log("val/r2", r2, prog_bar=True, sync_dist=True)
+        # Always log val/r2 (the monitored metric). On a degenerate val shard
+        # (constant target gives r2=NaN) log -inf so a max-mode checkpoint /
+        # early-stop never selects that epoch and the strict monitor does not
+        # raise on a missing key.
+        self.log(
+            "val/r2",
+            r2 if not math.isnan(r2) else float("-inf"),
+            prog_bar=True, sync_dist=True,
+        )
         if not math.isnan(pearson_r):
             self.log("val/pearson_r", pearson_r, prog_bar=False, sync_dist=True)
         if not math.isnan(spearman_rho):
@@ -648,10 +674,27 @@ class ResDecLightningModule(pl.LightningModule):
         if weight_decay is None:
             weight_decay = 0.0
 
-        betas = tuple(train_cfg.get("betas", (0.9, 0.999)))
+        # betas: same top-level-then-optimizer precedence as lr / weight_decay,
+        # so training.optimizer.betas is honored instead of being silently dropped.
+        top_betas = train_cfg.get("betas")
+        opt_betas = train_cfg.optimizer.get("betas")
+        if (
+            top_betas is not None
+            and opt_betas is not None
+            and tuple(top_betas) != tuple(opt_betas)
+        ):
+            logger.warning(
+                "Both training.betas=%s and training.optimizer.betas=%s are "
+                "set; using top-level training.betas (%s).",
+                top_betas, opt_betas, top_betas,
+            )
+        resolved_betas = top_betas if top_betas is not None else opt_betas
+        if resolved_betas is None:
+            resolved_betas = (0.9, 0.999)
+        betas = tuple(resolved_betas)
 
         optimizer = torch.optim.AdamW(
-            self.parameters(),
+            (p for p in self.parameters() if p.requires_grad),
             lr=float(lr),
             weight_decay=float(weight_decay),
             betas=betas,

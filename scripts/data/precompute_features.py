@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Pre-compute per-subject .npz feature files from AnnData.
+"""Pre-compute per-subject .pt feature files from AnnData.
 
-Creates PrecomputedDataset-compatible .npz files for each subject,
+Creates PrecomputedDataset-compatible .pt files for each subject,
 avoiding the need to load the full AnnData during training. This is
 the recommended approach for large datasets (e.g., full ROSMAP with
 3.9M cells) where on-the-fly processing is too slow or memory-intensive.
@@ -40,7 +40,7 @@ logger = logging.getLogger(__name__)
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Pre-compute per-subject .npz features from AnnData"
+        description="Pre-compute per-subject .pt features from AnnData"
     )
     parser.add_argument(
         "--config", type=str, required=True,
@@ -48,7 +48,7 @@ def main():
     )
     parser.add_argument(
         "--output-dir", type=str, required=True,
-        help="Directory to save .npz files (one per subject)",
+        help="Directory to save .pt files (one per subject)",
     )
     parser.add_argument(
         "--liana-dir", type=str, default=None,
@@ -65,7 +65,7 @@ def main():
     )
     parser.add_argument(
         "--overwrite", action="store_true",
-        help="Overwrite existing .npz files (default: skip existing)",
+        help="Overwrite existing .pt files (default: skip existing)",
     )
     args = parser.parse_args()
 
@@ -190,7 +190,7 @@ def main():
 
     skip_existing = set()
     if not args.overwrite:
-        existing = set(p.stem for p in output_dir.glob("*.npz"))
+        existing = {p.stem for p in output_dir.glob("*.pt")}
         skip_existing = existing & set(subject_ids)
         if skip_existing:
             logger.info(
