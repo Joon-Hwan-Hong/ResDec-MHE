@@ -227,6 +227,10 @@ def calibration_coverage(
         Per-subject truth, point prediction, and reported standard
         deviation. All three must share shape. Non-finite or non-positive
         ``sigma`` entries are filtered out (division-by-zero guard).
+        ``sigma`` MUST be the predictive standard deviation of ``y_pred``;
+        passing a sigma from a different predictor (for example a base
+        model whose output ``y_pred`` has since been adjusted) yields a
+        mis-specified coverage.
     nominal : iterable of floats in (0, 1)
         Nominal coverage levels to evaluate.
 

@@ -88,6 +88,19 @@ def process_outer_fold(
         len(train_ids), n_train_raw, dropped_train_no_feat, dropped_train_no_tgt,
         len(val_ids), n_val_raw, dropped_val_no_feat, dropped_val_no_tgt,
     )
+    # The per-fold R2 denominator is len(val_ids). Dropping val subjects would
+    # change that denominator silently in the CSV, which only records the kept
+    # counts. Fail loud if any val subject lacks features or targets so the
+    # baseline R2 is always over the full intended fold val set; the canonical
+    # cohort never drops, so this holds. Re-run with the dropped subjects
+    # restored (or use a feature/target set that covers them) if it fires.
+    if len(val_ids) != n_val_raw:
+        raise ValueError(
+            f"fold {fold_idx}: {n_val_raw - len(val_ids)} of {n_val_raw} val "
+            f"subjects dropped (no_features={dropped_val_no_feat}, "
+            f"no_target={dropped_val_no_tgt}); the per-fold R2 would be over a "
+            "reduced val set. Restore the missing subjects before reporting."
+        )
     top_k_path = top_k_filename(top_k_dir, args.top_k, fold_idx, args.feature_set)
     X_train_full = np.stack(
         [features[s] for s in train_ids]

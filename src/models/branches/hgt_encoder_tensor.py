@@ -204,6 +204,9 @@ class HGTEncoderTensor(nn.Module):
 
             # LayerScale + residual
             scale = self.layer_scales[layer_idx].view(1, -1, 1)  # [1, N, 1]
+            # This residual-branch dropout is in ADDITION to the attention-weight
+            # dropout applied inside HGTConvTensor; both use the shared `dropout`
+            # rate, so each layer carries two dropout applications under one budget.
             h = h + scale * self.dropout(h_new)
 
         # Output projection (if needed)

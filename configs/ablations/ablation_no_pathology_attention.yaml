@@ -42,8 +42,6 @@ model:
   d_embed: 64
   d_fused: 64
   dropout: 0.23364921626695692
-  gene_gate:
-    initial_temperature: 0.9362042554951886
   hgt:
     n_layers: 4
     n_heads: 4
@@ -99,12 +97,6 @@ training:
   loss:
     type: beta_nll
     beta: 0.4223692687206656
-  temperature_annealing:
-    tau_max: 2.0
-    tau_min: 1.8080229511190997
-    warmup_epochs: 5
-    anneal_epochs: 18
-    schedule: exponential
   kl_annealing:
     enabled: true
     alpha_min: 0.01
@@ -156,18 +148,6 @@ hpo:
       type: loguniform
       low: 0.001
       high: 0.035
-    tau_min:
-      type: uniform
-      low: 1.5
-      high: 2.0
-    anneal_epochs:
-      type: int
-      low: 10
-      high: 30
-    gene_gate_temp:
-      type: uniform
-      low: 0.3
-      high: 2.0
 inference:
   num_posterior_samples: 100
   extract_attention: true

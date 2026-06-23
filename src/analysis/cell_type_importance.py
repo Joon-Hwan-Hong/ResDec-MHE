@@ -88,6 +88,12 @@ class CellTypeImportanceAnalyzer:
         # Validate shapes
         self._validate_inputs()
 
+        # Single source of truth for the head-averaged attention used by every
+        # analysis: [n_subjects, n_cell_types]. Caching it here guarantees the
+        # overall, by-pathology, and by-region helpers share one head-aggregation
+        # definition instead of recomputing self.attention.mean(axis=1) three times.
+        self._attention_per_subject = self.attention.mean(axis=1)
+
     def _validate_inputs(self) -> None:
         """Validate input array shapes and consistency."""
         if self.attention.ndim != 3:
@@ -168,8 +174,8 @@ class CellTypeImportanceAnalyzer:
         Returns:
             DataFrame with columns: cell_type, mean_attention, std_attention, rank
         """
-        # Average across heads: [n_subjects, n_cell_types]
-        attention_per_subject = self.attention.mean(axis=1)
+        # Head-averaged attention (cached single source of truth): [n_subjects, n_cell_types]
+        attention_per_subject = self._attention_per_subject
 
         # Statistics across subjects
         mean_attention = attention_per_subject.mean(axis=0)
@@ -215,12 +221,30 @@ class CellTypeImportanceAnalyzer:
 
         # Exclude NaN pathology subjects from analysis
         nan_mask = np.isnan(self.pathology_scores)
-        # Guard np.digitize against NaN — NaN produces arbitrary bin assignments
+        # Guard np.digitize against NaN: NaN produces arbitrary bin assignments
         safe_scores = np.where(nan_mask, -np.inf, self.pathology_scores)
         tertile_assignments = np.digitize(safe_scores, tertile_edges[1:-1])
 
-        # Average attention across heads: [n_subjects, n_cell_types]
-        attention_per_subject = self.attention.mean(axis=1)
+        # Report per-tertile membership and warn on any empty tertile. Zero-inflated
+        # pathology (heavy mass at the median) can lift an interior edge so a tertile
+        # is under-populated or empty, producing a table with fewer than n_tertiles
+        # groups. Log counts so that collapse is visible rather than silent.
+        tertile_counts = {
+            tertile_label: int(((tertile_assignments == tertile_idx) & ~nan_mask).sum())
+            for tertile_idx, tertile_label in enumerate(tertile_labels)
+        }
+        logger.info("Pathology tertile counts: %s", tertile_counts)
+        empty_tertiles = [label for label, count in tertile_counts.items() if count == 0]
+        if empty_tertiles:
+            logger.warning(
+                "Pathology tertile(s) %s have zero members; the by_pathology table "
+                "will omit them. Tertile counts: %s",
+                empty_tertiles,
+                tertile_counts,
+            )
+
+        # Head-averaged attention (cached single source of truth): [n_subjects, n_cell_types]
+        attention_per_subject = self._attention_per_subject
 
         rows = []
         for tertile_idx, tertile_label in enumerate(tertile_labels):
@@ -259,8 +283,8 @@ class CellTypeImportanceAnalyzer:
         if self.region_labels is None:
             raise ValueError("region_labels required for region stratification")
 
-        # Average attention across heads: [n_subjects, n_cell_types]
-        attention_per_subject = self.attention.mean(axis=1)
+        # Head-averaged attention (cached single source of truth): [n_subjects, n_cell_types]
+        attention_per_subject = self._attention_per_subject
 
         # Get unique regions
         # Filter out empty strings (subjects with no region label)

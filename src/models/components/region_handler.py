@@ -124,11 +124,27 @@ class RegionHandler(nn.Module):
         return pooled, region_context, normalized_weights
 
     def get_region_weights(self) -> torch.Tensor:
-        """Get normalized region importance weights [n_regions]."""
+        """Get the learned region-importance prior [n_regions].
+
+        This is an UNMASKED global softmax over ``region_weights``, i.e. the
+        population-level, mask-agnostic prior. It is NOT the per-subject
+        effective weight: ``forward`` applies a masked softmax that zeroes
+        absent regions and renormalizes per subject (``normalized_weights``),
+        so a subject missing a region puts zero weight on it regardless of
+        this prior. Treat this as the learned prior over regions, not as
+        observed per-subject region usage, when reporting in figures/captions.
+        For per-subject effective usage, average the ``normalized_weights``
+        returned by ``forward`` over a dataset pass.
+        """
         return F.softmax(self.region_weights, dim=0)
 
     def get_region_importance_dict(self) -> dict[str, float]:
-        """Get region weights as {name: weight} for analysis."""
+        """Get the learned region prior as {name: weight} for analysis.
+
+        Reports ``get_region_weights`` (the unmasked population-level prior),
+        not the per-subject masked weights used in ``forward``. See
+        ``get_region_weights`` for the prior-vs-effective-weight distinction.
+        """
         weights = self.get_region_weights().detach().cpu().tolist()
         return dict(zip(self.REGIONS, weights))
 

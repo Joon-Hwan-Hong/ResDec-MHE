@@ -524,26 +524,27 @@ class TestStrataCollapseFallback:
     """Tests for fallback when strata collapse to single class."""
 
     def test_falls_back_when_strata_collapse(self):
-        """Should fall back to non-stratified splits when strata collapse."""
+        """Homogeneous data must still produce valid 5-fold splits.
+
+        With the rank-based median tie-break, a constant column splits into two
+        balanced bins rather than collapsing to a single stratum, so degenerate
+        all-equal input is handled by stratification itself and still yields
+        valid, leakage-free splits.
+        """
         from src.data.splits import create_stratified_splits
 
-        # Create highly homogeneous data where all subjects end up in same stratum
         n = 50
         metadata = pd.DataFrame({
             "ROSMAP_IndividualID": [f"subj_{i:03d}" for i in range(n)],
-            "gpath": [0.5] * n,  # All same value
-            "cogn_global": [0.5] * n,  # All same value
+            "gpath": [0.5] * n,        # constant
+            "cogn_global": [0.5] * n,  # constant
         })
 
-        # Should warn about collapsed strata but still produce valid splits
-        with warnings.catch_warnings(record=True) as w:
-            warnings.simplefilter("always")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
             splits = create_stratified_splits(metadata, n_folds=5, random_state=42)
 
-            # Should have warned about strata collapse
-            assert any("collapsed" in str(warning.message).lower() for warning in w)
-
-        # Should still produce valid splits
+        # Degenerate input does not crash and still yields valid splits.
         assert len(splits["holdout_test"]) > 0
         assert len(splits["folds"]) == 5
         for fold in splits["folds"]:

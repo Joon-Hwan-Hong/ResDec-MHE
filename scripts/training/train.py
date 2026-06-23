@@ -36,7 +36,6 @@ from src.training.callbacks import (
     MinEpochEarlyStopping,
     ResilienceModelCheckpoint,
     SerialCompilationWarmup,
-    TemperatureAnnealing,
 )
 from src.training.lightning_module import CognitiveResilienceLightningModule
 from src.utils.config import load_config
@@ -93,7 +92,6 @@ def setup_callbacks(config: DictConfig) -> list[pl.Callback]:
     - ModelCheckpoint: save best model by val_nll (predictive quality for Bayesian, MSE for deterministic)
     - EarlyStopping: stop unpromising runs
     - LearningRateMonitor: log LR to TensorBoard
-    - TemperatureAnnealing: anneal gene gate temperature
     - GradientNormLogger: monitor per-branch gradient health
     - ResilienceModelCheckpoint: save custom metadata (version, hash, RNG states)
 
@@ -135,18 +133,6 @@ def setup_callbacks(config: DictConfig) -> list[pl.Callback]:
     # LearningRateMonitor — works for both deterministic (CosineAnnealingLR)
     # and Bayesian (ExponentialLR) paths since both use standard torch optimizers.
     callbacks.append(LearningRateMonitor(logging_interval="step"))
-
-    # TemperatureAnnealing
-    ta_cfg = train_cfg.temperature_annealing
-    callbacks.append(
-        TemperatureAnnealing(
-            tau_max=ta_cfg.tau_max,
-            tau_min=ta_cfg.tau_min,
-            warmup_epochs=ta_cfg.warmup_epochs,
-            anneal_epochs=ta_cfg.anneal_epochs,
-            schedule=ta_cfg.schedule,
-        )
-    )
 
     # KL Annealing (Bayesian head only)
     kl_cfg = train_cfg.get("kl_annealing", {})

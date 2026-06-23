@@ -80,12 +80,6 @@ model:
   d_fused: 64
   dropout: 0.1   # Shared dropout rate across branches
 
-  # Gene Attention Gate (shared config for both HGT and CellTransformer gates)
-  gene_gate:
-    initial_temperature: 1.0
-    # min_temperature, warmup_epochs, anneal_epochs, anneal_schedule are
-    # controlled via training.temperature_annealing.* (not model config)
-
   # Branch 1: HGT Encoder (GeneAttentionGate → Linear → RegionHandler → HGT)
   hgt:
     n_layers: 3
@@ -168,7 +162,7 @@ training:
   # Learning rate scheduler
   scheduler:
     type: "cosine"               # Cosine annealing with linear warmup
-    warmup_epochs: 5             # Linear warmup for LR scheduler (independent of temperature_annealing.warmup_epochs below)
+    warmup_epochs: 5             # Linear warmup for LR scheduler
     eta_min: 0.000001            # Minimum learning rate
 
   # Loss function
@@ -176,19 +170,11 @@ training:
     type: "beta_nll"  # "beta_nll" (Bayesian head) or "mse" (deterministic head)
     beta: 0.5  # For beta_nll: 0=MSE, 1=NLL
 
-  # Temperature annealing (for gene attention gate)
-  temperature_annealing:
-    tau_max: 2.0                 # Starting temperature (soft)
-    tau_min: 0.1                 # Final temperature (sharp)
-    warmup_epochs: 5             # Keep tau_max for this many epochs (independent of scheduler.warmup_epochs above)
-    anneal_epochs: 25            # Lowered from 50 to match observed HPO8 best trial (3fef4d69, anneal=25). Top trials peaked at iter 10-27.
-    schedule: "exponential"      # Annealing schedule: "exponential", "linear", "cosine"
-
   # KL annealing (Bayesian head only)
   kl_annealing:
     enabled: true
     alpha_min: 0.01            # Floor >0 to maintain minimal regularization
-    warmup_epochs: 5           # Must be <= temperature_annealing.warmup_epochs
+    warmup_epochs: 5           # Ramp KL weight from alpha_min to 1.0 over this many epochs
     schedule: "linear"         # Linear ramp from alpha_min to 1.0
     temperature: 1.0           # Cold posterior (Wenzel et al., 2020): T<1 scales down KL. 1.0 = standard.
 

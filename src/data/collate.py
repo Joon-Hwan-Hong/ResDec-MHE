@@ -163,7 +163,11 @@ def _collate_cell_data(
         if s["cell_data"].shape[0] > 0:
             all_data.append(s["cell_data"])
 
-    cell_data = torch.cat(all_data) if all_data else torch.empty(0, n_genes)
+    cell_data = (
+        torch.cat(all_data)
+        if all_data
+        else torch.empty((0, n_genes), dtype=batch[0]["cell_data"].dtype)
+    )
     cell_offsets = torch.stack(batch_offsets)  # [B, n_types + 1]
     return cell_data, cell_offsets
 
@@ -183,14 +187,14 @@ def _collate_edges(
     # All samples must have ``pseudobulk[0] == n_nodes_per_graph`` (the fixed
     # 31 cell types). If a future dataset returns variable per-subject node
     # counts, the per-sample ``i * n_nodes_per_graph`` offset arithmetic
-    # would silently mis-shift edge indices.
-    assert all(
-        s["pseudobulk"].shape[0] == n_nodes_per_graph for s in batch
-    ), (
-        f"_collate_edges expects every sample to have "
-        f"pseudobulk.shape[0] == {n_nodes_per_graph}; got shapes "
-        f"{[s['pseudobulk'].shape[0] for s in batch]}."
-    )
+    # would silently mis-shift edge indices. A raise (not an assert) keeps the
+    # invariant active under ``python -O``.
+    if not all(s["pseudobulk"].shape[0] == n_nodes_per_graph for s in batch):
+        raise ValueError(
+            f"_collate_edges expects every sample to have "
+            f"pseudobulk.shape[0] == {n_nodes_per_graph}; got shapes "
+            f"{[s['pseudobulk'].shape[0] for s in batch]}."
+        )
 
     all_edge_indices: list[torch.Tensor] = []
     all_edge_types: list[torch.Tensor] = []
@@ -608,6 +612,15 @@ def create_dataloader(
         with a unique seed derived from (global_seed + worker_id). This
         ensures each worker produces unique but reproducible cell samples
         across runs.
+
+    On-the-fly AnnData and num_workers:
+        With an on-the-fly CognitiveResilienceDataset over a large AnnData,
+        num_workers > 0 forks the full multi-GB AnnData object into every
+        worker process. create_dataloader does NOT guard against this, and the
+        datamodule forces num_workers=0 only for the PrecomputedDataset path
+        (see _effective_num_workers), so an on-the-fly loader keeps its
+        configured workers. PrecomputedDataset (precomputed .pt files) is the
+        only safe path for num_workers > 0 at scale.
 
     Args:
         dataset: CognitiveResilienceDataset or PrecomputedDataset

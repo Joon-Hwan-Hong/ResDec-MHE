@@ -1,11 +1,13 @@
-"""Tests for src/analysis/tabpfn_attribution.py (Captum IG on TabPFN)."""
+"""Tests for src/analysis/tabpfn_attribution.py (Captum FeatureAblation on TabPFN)."""
 
+import json
 import os
 from pathlib import Path
 
 import pytest
 import numpy as np
 
+import src.analysis.tabpfn_attribution as tm
 from src.analysis.tabpfn_attribution import (
     hydrate_feature_indices,
     attribute_tabpfn_fold,
@@ -49,6 +51,107 @@ def test_hydrate_indices_empty():
     assert len(df) == 0
     # Schema still correct
     assert list(df.columns) == ["feature_idx", "ct_id", "gene_id"]
+
+# ---------------------------------------------------------------------------
+# CPU-only fast path: mocks TabPFN + the FeatureAblation attributor so the
+# (CT, gene)-ranking contract of attribute_tabpfn_fold runs in default CI
+# without weights, cuda, or the TABPFN_MODEL_CACHE_DIR env var.
+# ---------------------------------------------------------------------------
+
+
+def test_attribute_tabpfn_fold_mocked_shapes(monkeypatch, tmp_path):
+    """attribute_tabpfn_fold output contract, with TabPFN + ablation mocked.
+
+    Stubs the data loaders, the top-K JSON, the TabPFN fit, and the
+    FeatureAblation attribution with deterministic arrays so the shape, schema,
+    per-subject record, and mean_abs_attrib aggregation are asserted on CPU.
+    """
+    top_k = 2000
+    n_train, n_val = 5, 3
+    n_features_total = N_CT * N_GENES
+
+    # Deterministic top-K indices in [0, N_CT * N_GENES). Spaced so several
+    # cell types and genes appear in the hydrated schema.
+    top_k_indices = list(range(0, top_k * 7, 7))[:top_k]
+    assert max(top_k_indices) < n_features_total
+    (tmp_path / "top_2000_features_fold0.json").write_text(
+        json.dumps({"indices": top_k_indices})
+    )
+
+    train_ids = [f"tr_{i:03d}" for i in range(n_train)]
+    val_ids = [f"va_{i:03d}" for i in range(n_val)]
+
+    def _fake_load_splits(_path):
+        return {"folds": [{"train": train_ids, "val": val_ids}]}
+
+    def _fake_load_flat_features(_dir, ids):
+        rng = np.random.default_rng(0)
+        return {s: rng.standard_normal(n_features_total).astype(np.float32) for s in ids}
+
+    def _fake_load_targets(_csv, ids):
+        return {s: float(i) for i, s in enumerate(ids)}
+
+    class _DummyReg:
+        pass
+
+    def _fake_fit_tabpfn(X_train, y_train, device="cpu", seed=42):
+        assert X_train.shape == (n_train, top_k)
+        return _DummyReg()
+
+    # Deterministic attributions: attr[i, j] = i - j so np.abs(...).mean(axis=0)
+    # is checkable and argsort over |attr| is well-defined.
+    fake_attr = (
+        np.arange(n_val)[:, None] - np.arange(top_k)[None, :]
+    ).astype(np.float32)
+
+    def _fake_compute_attributions(reg, X_val, *, baselines, device):
+        assert X_val.shape == (n_val, top_k)
+        assert baselines.shape == (top_k,)
+        return fake_attr
+
+    monkeypatch.setattr(tm, "load_splits", _fake_load_splits)
+    monkeypatch.setattr(tm, "load_flat_features", _fake_load_flat_features)
+    monkeypatch.setattr(tm, "load_targets", _fake_load_targets)
+    monkeypatch.setattr(tm, "_fit_tabpfn", _fake_fit_tabpfn)
+    monkeypatch.setattr(tm, "_compute_attributions", _fake_compute_attributions)
+    # Set the cache dir via monkeypatch (auto-restored at test teardown) and
+    # pass None, so attribute_tabpfn_fold does not write os.environ unrestored
+    # (an unrestored write leaks into the slow/cuda smoke test on 1-GPU hosts).
+    monkeypatch.setenv("TABPFN_MODEL_CACHE_DIR", str(tmp_path / "tabpfn_cache"))
+
+    result = attribute_tabpfn_fold(
+        fold_idx=0,
+        precomputed_dir=tmp_path,
+        meta_csv=tmp_path / "metadata.csv",
+        splits_path=tmp_path / "splits.json",
+        top_k_dir=tmp_path,
+        device="cpu",
+        tabpfn_model_cache_dir=None,
+    )
+
+    # Shapes
+    assert result["attributions"].shape == (n_val, top_k)
+    assert result["mean_abs_attrib"].shape == (top_k,)
+    # Feature schema: top-K hydrated to (feature_idx, ct_id, gene_id).
+    assert result["feature_schema"].shape == (top_k, 3)
+    # Subjects
+    assert result["val_subject_ids"] == val_ids
+    # mean_abs_attrib is the per-feature mean of |attributions| over subjects.
+    np.testing.assert_allclose(
+        result["mean_abs_attrib"], np.abs(fake_attr).mean(axis=0), rtol=1e-6
+    )
+    # Per-subject top-20 record schema.
+    assert len(result["top_attrib_per_subject"]) == n_val
+    for sid, tops in result["top_attrib_per_subject"].items():
+        assert len(tops) == 20
+        for t in tops:
+            assert 0 <= t["ct_id"] < N_CT
+            assert 0 <= t["gene_id"] < N_GENES
+            assert "score" in t
+            assert "feature_idx" in t
+    assert result["method"] == "feature_ablation"
+    assert result["fold_idx"] == 0
+
 
 # ---------------------------------------------------------------------------
 # End-to-end smoke — fits TabPFN on fold 0, runs attribution on 3 val subjects.

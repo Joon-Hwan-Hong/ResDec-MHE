@@ -80,11 +80,23 @@ def create_stratification_variable(
                 UserWarning,
                 stacklevel=2,
             )
-            median = values.median()
-            return pd.Series(
-                ["low" if v <= median else "high" for v in values],
+            # Tie-breaking rank keeps the two bins balanced when many
+            # values sit at the median (v <= median would dump every tie
+            # into 'low', the exact case this fallback is reached for).
+            n = len(values)
+            ranks = values.rank(method="first")
+            binned = pd.Series(
+                np.where(ranks <= n / 2, "low", "high"),
                 index=values.index,
             )
+            low_count = int((binned == "low").sum())
+            logger.info(
+                "Median fallback for %s: %d low / %d high",
+                col_name,
+                low_count,
+                n - low_count,
+            )
+            return binned
 
     # Bin pathology
     metadata["pathology_bin"] = bin_column(
@@ -239,6 +251,23 @@ def create_stratified_splits(
             UserWarning
         )
 
+    # StratifiedKFold needs every retained class (including the merged
+    # '__rare_combined__' bucket) to have at least n_folds members, else
+    # .split() raises. Recount per-class on train_val (the test split can
+    # drop a class below n_folds even though the full cohort cleared the
+    # min_count_for_split threshold) and downgrade to non-stratified
+    # K-fold when any class is too small.
+    if use_stratified_kfold:
+        _, train_val_class_counts = np.unique(train_val_strata, return_counts=True)
+        smallest_class = int(train_val_class_counts.min())
+        if smallest_class < n_folds:
+            warnings.warn(
+                f"Smallest train/val stratum has {smallest_class} members "
+                f"(< n_folds={n_folds}). Falling back to non-stratified K-fold.",
+                UserWarning,
+            )
+            use_stratified_kfold = False
+
     # Use StratifiedKFold if possible, otherwise fall back to KFold
     # - Each subject appears in exactly one validation set across all folds
     # - Validation sets are disjoint (no overlap)
@@ -249,7 +278,24 @@ def create_stratified_splits(
             shuffle=True,
             random_state=random_state,
         )
-        fold_iterator = kfold.split(train_val_subjects, train_val_strata)
+        # StratifiedKFold.split validates per-class counts lazily, so a
+        # too-small class surfaces as a ValueError only on materialization.
+        # Materialize here and downgrade to non-stratified K-fold rather
+        # than letting the error propagate.
+        try:
+            fold_iterator = list(kfold.split(train_val_subjects, train_val_strata))
+        except ValueError as e:
+            warnings.warn(
+                f"StratifiedKFold split failed ({e}). "
+                "Falling back to non-stratified K-fold.",
+                UserWarning,
+            )
+            kfold = KFold(
+                n_splits=n_folds,
+                shuffle=True,
+                random_state=random_state,
+            )
+            fold_iterator = kfold.split(train_val_subjects)
     else:
         kfold = KFold(
             n_splits=n_folds,

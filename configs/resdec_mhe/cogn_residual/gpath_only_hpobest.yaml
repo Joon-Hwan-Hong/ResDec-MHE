@@ -49,8 +49,6 @@ model:
   d_embed: 64
   d_fused: 64
   dropout: 0.1
-  gene_gate:
-    initial_temperature: 1.0
   hgt:
     n_layers: 3
     n_heads: 4
@@ -112,12 +110,6 @@ training:
   loss:
     type: beta_nll
     beta: 0.5
-  temperature_annealing:
-    tau_max: 2.0
-    tau_min: 0.1
-    warmup_epochs: 5
-    anneal_epochs: 25
-    schedule: exponential
   kl_annealing:
     enabled: true
     alpha_min: 0.01

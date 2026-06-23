@@ -131,15 +131,7 @@ def test_sampling_strategy_invalid(default_config: DictConfig) -> None:
     with pytest.raises(ValueError, match=r"data\.cell_sampling\.sampling_strategy.*invalid value"):
         validate_config(default_config, required_keys=REQUIRED_KEYS)
 
-# ── 14. temperature annealing schedule invalid ───────────────────────────
-
-def test_annealing_schedule_invalid(default_config: DictConfig) -> None:
-    """schedule='step' is not in the allowed enum."""
-    default_config.training.temperature_annealing.schedule = "step"
-    with pytest.raises(ValueError, match=r"training\.temperature_annealing\.schedule.*invalid value"):
-        validate_config(default_config, required_keys=REQUIRED_KEYS)
-
-# ── 15. test_frac out of range ─────────────────────────────────────────
+# ── 14. test_frac out of range ─────────────────────────────────────────
 
 def test_split_test_frac_out_of_range(default_config: DictConfig) -> None:
     """test_frac must be in (0, 1)."""
@@ -147,16 +139,7 @@ def test_split_test_frac_out_of_range(default_config: DictConfig) -> None:
     with pytest.raises(ValueError, match=r"data\.splits\.test_frac.*invalid value"):
         validate_config(default_config, required_keys=REQUIRED_KEYS)
 
-# ── 16. tau_min >= tau_max ───────────────────────────────────────────────
-
-def test_tau_min_gte_tau_max(default_config: DictConfig) -> None:
-    """tau_min >= tau_max should fail cross-field validation."""
-    default_config.training.temperature_annealing.tau_min = 5.0
-    default_config.training.temperature_annealing.tau_max = 2.0
-    with pytest.raises(ValueError, match=r"tau_min.*must be.*tau_max"):
-        validate_config(default_config, required_keys=REQUIRED_KEYS)
-
-# ── 17. eta_min >= lr ────────────────────────────────────────────────────
+# ── 15. eta_min >= lr ────────────────────────────────────────────────────
 
 def test_eta_min_gte_lr(default_config: DictConfig) -> None:
     """eta_min >= lr should fail cross-field validation."""
@@ -165,10 +148,58 @@ def test_eta_min_gte_lr(default_config: DictConfig) -> None:
     with pytest.raises(ValueError, match=r"eta_min.*must be.*lr"):
         validate_config(default_config, required_keys=REQUIRED_KEYS)
 
-# ── 18. n_regions mismatch ──────────────────────────────────────────────
+# ── 16. n_regions mismatch ──────────────────────────────────────────────
 
 def test_n_regions_mismatch(default_config: DictConfig) -> None:
     """model.n_regions != N_REGIONS constant should fail validation."""
     default_config.model.n_regions = 99
     with pytest.raises(ValueError, match=r"n_regions.*fixed by dataset schema"):
+        validate_config(default_config, required_keys=REQUIRED_KEYS)
+
+# ── 17. guide_lr non-positive ────────────────────────────────────────────
+
+def test_guide_lr_non_positive(default_config: DictConfig) -> None:
+    """A concrete guide_lr <= 0 should fail the v > 0 range check."""
+    default_config.training.optimizer.guide_lr = 0.0
+    with pytest.raises(ValueError, match=r"training\.optimizer\.guide_lr.*invalid value"):
+        validate_config(default_config, required_keys=REQUIRED_KEYS)
+
+# ── 18. guide_lr null sentinel accepted ──────────────────────────────────
+
+def test_guide_lr_null_accepted(default_config: DictConfig) -> None:
+    """guide_lr: null is a documented sentinel (reuse encoder LR) and must pass."""
+    default_config.training.optimizer.guide_lr = None
+    # Should not raise
+    validate_config(default_config, required_keys=REQUIRED_KEYS)
+
+# ── 19. n_inducing_points non-positive ───────────────────────────────────
+
+def test_n_inducing_points_non_positive(default_config: DictConfig) -> None:
+    """set_transformer.n_inducing_points <= 0 should fail the v > 0 check."""
+    default_config.model.set_transformer.n_inducing_points = 0
+    with pytest.raises(ValueError, match=r"model\.set_transformer\.n_inducing_points.*invalid value"):
+        validate_config(default_config, required_keys=REQUIRED_KEYS)
+
+# ── 20. fusion n_heads non-positive ──────────────────────────────────────
+
+def test_fusion_n_heads_non_positive(default_config: DictConfig) -> None:
+    """fusion.n_heads <= 0 should fail the v > 0 check."""
+    default_config.model.fusion.n_heads = 0
+    with pytest.raises(ValueError, match=r"model\.fusion\.n_heads.*invalid value"):
+        validate_config(default_config, required_keys=REQUIRED_KEYS)
+
+# ── 21. scheduler T_max non-positive ─────────────────────────────────────
+
+def test_scheduler_t_max_non_positive(default_config: DictConfig) -> None:
+    """scheduler.T_max <= 0 should fail the v > 0 check."""
+    default_config.training.scheduler.T_max = 0
+    with pytest.raises(ValueError, match=r"training\.scheduler\.T_max.*invalid value"):
+        validate_config(default_config, required_keys=REQUIRED_KEYS)
+
+# ── 22. malformed betas ──────────────────────────────────────────────────
+
+def test_betas_malformed(default_config: DictConfig) -> None:
+    """A betas sequence of the wrong length should fail the bespoke check."""
+    default_config.training.optimizer.betas = [0.9]
+    with pytest.raises(ValueError, match=r"training\.optimizer\.betas.*length-2"):
         validate_config(default_config, required_keys=REQUIRED_KEYS)

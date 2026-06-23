@@ -31,6 +31,18 @@ class CellSampler:
         Worker-level re-seeding is handled by _worker_init_fn() in
         src.data.collate, which seeds each worker's CellSampler.rng with
         (base_seed + worker_id) for unique but reproducible samples per worker.
+
+    Reproducibility scope (canonical vs on-the-fly):
+        This sampler holds a single shared ``self.rng`` that is advanced by the
+        DataLoader __getitem__ visitation order. Identical sampled barcodes
+        across runs therefore require num_workers, batch_size, and DDP
+        world_size to be held constant, and the on-the-fly path does not assert
+        this. PrecomputedDataset is the canonical reproducible path: it reads
+        deterministic precomputed pseudobulk/cell features from disk and does
+        not invoke this sampler, so reported results are independent of loader
+        worker/batch/world-size configuration. Use CellSampler.sample() on the
+        on-the-fly path for augmentation only, where draw-to-draw variation is
+        acceptable, not for runs whose numbers must reproduce exactly.
     """
 
     def __init__(

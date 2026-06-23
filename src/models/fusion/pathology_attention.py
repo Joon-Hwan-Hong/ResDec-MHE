@@ -7,15 +7,22 @@ This directly models the resilience question: "Given high pathology,
 which cell states associate with preserved cognition?"
 
 Pathology modulates attention additively: raw Q-K attention scores receive
-an unbounded bias term computed from the pathology embedding and cell-type
-embeddings.  This yields a clean decomposition:
+an unbounded bias term computed from BOTH the pathology embedding and the
+cell-type embeddings.  Because the bias depends on the cell embedding (which
+also drives the base Q-K score via key_proj), the additive term is a
+pathology-by-cell-state interaction, not a pathology-only effect:
 
-    final_attention ~ softmax(base_Q-K_relevance + pathology_effect)
+    final_attention ~ softmax(base_Q-K_relevance + pathology_by_cell_state_bias)
 
-Because the bias is unbounded and additive, its sign and magnitude are
-directly interpretable:
-  * Positive bias  -> pathology increases attention to that cell type
-  * Negative bias  -> pathology decreases attention to that cell type
+The bias is unbounded and additive, so its sign and magnitude are
+interpretable as the joint pathology-by-cell-state contribution to attention:
+  * Positive bias  -> this pathology level shifts attention toward that cell type
+  * Negative bias  -> this pathology level shifts attention away from that cell type
+
+Downstream interpretability should attribute the bias to the pathology-by-cell-state
+interaction, NOT to pathology alone, since the same cell embedding enters both
+the base score and the bias.  A pathology-only bias would require dropping
+cell_type_embeddings from bias_input.
 """
 
 import torch
@@ -33,12 +40,14 @@ class PathologyStratifiedAttention(nn.Module):
 
     Design choices:
     - Pathology-conditioned query: Different pathology -> different attention pattern
-    - Additive pathology bias: An unbounded bias term is *added* to the raw Q-K
-      attention scores, shifting (not scaling) the attention distribution.
-      The bias values directly represent pathology's effect on attention to each
-      cell type (positive = pathology increases attention, negative = decreases).
-      This enables a clean decomposition:
-        final_attention ≈ base_Q-K_relevance + pathology_effect
+    - Additive pathology-by-cell-state bias: An unbounded bias term is *added*
+      to the raw Q-K attention scores, shifting (not scaling) the attention
+      distribution.  The bias is a function of BOTH path_emb and the cell
+      embedding, so it represents a pathology-by-cell-state interaction effect
+      on attention, not a pathology-only effect (positive = this pathology level
+      shifts attention toward that cell type, negative = away).  It is an
+      additive interaction term, not a clean pathology-only decomposition:
+        final_attention ≈ base_Q-K_relevance + pathology_by_cell_state_bias
     - Multi-head: Each head can learn different resilience patterns
     """
 

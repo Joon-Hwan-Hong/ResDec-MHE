@@ -215,8 +215,8 @@ def build_summary_table(trials: list[dict]) -> pd.DataFrame:
 
     Returns:
         DataFrame with columns: trial_id, epoch, val_nll, [additional metrics],
-        lr, dropout, weight_decay, beta, guide_lr, tau_min, anneal_epochs,
-        gene_gate_temp, total_time_s, best_val_nll, best_epoch, total_epochs.
+        the sampled HP columns (e.g. lr, dropout, weight_decay, beta, guide_lr),
+        total_time_s, best_val_nll, best_epoch, total_epochs.
     """
     rows = []
     for t in trials:
@@ -332,13 +332,6 @@ def export_top_configs(
             logger.warning("Trial %s has invalid HP combo — skipping export",
                            trial["trial_id"])
             continue
-
-        # Match HPO's min_epochs = warmup + anneal (so early stopping can't
-        # fire before the temperature annealing schedule completes)
-        ta = config.training.get("temperature_annealing", {})
-        if ta.get("tau_min", 2.0) < ta.get("tau_max", 2.0):
-            min_ep = ta.get("warmup_epochs", 5) + ta.get("anneal_epochs", 20)
-            OmegaConf.update(config, "training.early_stopping.min_epochs", min_ep)
 
         # Add provenance metadata
         OmegaConf.update(config, "_hpo_provenance.trial_id", trial["trial_id"])

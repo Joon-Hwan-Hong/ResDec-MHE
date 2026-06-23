@@ -256,6 +256,18 @@ def _make_gradient_shap_baselines(
     zeros = torch.zeros_like(pseudobulk[:1])  # [1, C, G]
     if n_baselines <= 0:
         return zeros
+    # The gaussian baseline scale is a single global std over the input. That
+    # is only well-defined per subject; with a multi-subject batch the std
+    # mixes subjects and makes the baseline distribution batch-composition
+    # dependent. Pin the single-subject regime (the canonical attribution
+    # batch size) so the scale is per-subject by construction.
+    if pseudobulk.shape[0] != 1:
+        raise ValueError(
+            "_make_gradient_shap_baselines assumes a single-subject batch "
+            f"(got batch size {pseudobulk.shape[0]}); the global input std "
+            "would otherwise mix subjects. Run with attribution_batch_size=1 "
+            "or compute the baseline std per subject."
+        )
     base_std = pseudobulk.std().item() * stdev_scale
     if base_std == 0.0:
         base_std = 1e-3
@@ -526,8 +538,10 @@ def main(args: argparse.Namespace) -> int:
     )
 
     # Per-method summaries reuse the same logic as captum_composite_attribution.
-    gs_summary = summarize(gs_npz, ct_names, gene_names, top_k=int(args.top_k))
-    sg_summary = summarize(sg_npz, ct_names, gene_names, top_k=int(args.top_k))
+    # Pass the live in-memory gs/sg arrays via attr= so summarize skips the
+    # redundant re-read of the just-written .npz.
+    gs_summary = summarize(gs_npz, ct_names, gene_names, top_k=int(args.top_k), attr=gs)
+    sg_summary = summarize(sg_npz, ct_names, gene_names, top_k=int(args.top_k), attr=sg)
     # Stamp gene-name provenance so consumers can detect placeholder use.
     gs_summary["_no_gene_names"] = not used_real_gene_names
     sg_summary["_no_gene_names"] = not used_real_gene_names
@@ -574,6 +588,16 @@ def main(args: argparse.Namespace) -> int:
     # is 2-way (GS × SG only) rather than the canonical 3-way (with IG).
     comparison["ig_loaded"] = bool(ig_loaded)
     comparison["ig_skip_reason"] = ig_skip_reason
+    # GradientSHAP draws an input-stdev gaussian baseline distribution while
+    # IG and SmoothGrad both use a fixed zero baseline. A low GS-vs-IG (or
+    # GS-vs-SG) Spearman can therefore reflect this baseline difference rather
+    # than method instability; the SG-vs-IG comparison shares the zero baseline.
+    comparison["baseline_note"] = (
+        "GradientSHAP uses an input-stdev gaussian baseline distribution; "
+        "IntegratedGradients and SmoothGrad use a fixed zero baseline. "
+        "GS-vs-IG and GS-vs-SG rho conflate method and baseline choice; "
+        "SG-vs-IG shares the zero baseline."
+    )
 
     def _provenance_arg_serializer(v: object) -> object:
         """Best-effort JSON-safe serializer for argparse Namespace values.

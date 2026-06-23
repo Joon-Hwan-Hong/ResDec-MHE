@@ -26,13 +26,14 @@ def _make_normal_prior(shape: list[int], head_module: "BayesianPredictionHead"):
     Uses a sentinel buffer registered on head_module that moves with .to().
     The prior samples on whatever device the sentinel is currently on.
     Caches loc/scale tensors per device to avoid re-allocation every forward pass.
+    The cache is keyed by device and retains an entry per device, so it does not
+    thrash under CPU/GPU or multi-device interleaving (loc/scale are tiny).
     """
     _cache: dict[torch.device, tuple[torch.Tensor, torch.Tensor]] = {}
 
     def prior_fn(module):
         device = head_module._device_sentinel.device
         if device not in _cache:
-            _cache.clear()  # Only keep one device's tensors
             _cache[device] = (
                 torch.zeros(shape, device=device),
                 torch.ones(shape, device=device),
@@ -49,13 +50,15 @@ def _make_shifted_prior(shape: list[int], loc_value: float, head_module: "Bayesi
     instead of torch.zeros. Used to center the fc_mean.bias prior at the
     training-set target mean, reducing KL penalty for shifting predictions
     toward the true data mean.
+
+    The cache is keyed by device and retains an entry per device, so it does not
+    thrash under CPU/GPU or multi-device interleaving (loc/scale are tiny).
     """
     _cache: dict[torch.device, tuple[torch.Tensor, torch.Tensor]] = {}
 
     def prior_fn(module):
         device = head_module._device_sentinel.device
         if device not in _cache:
-            _cache.clear()  # Only keep one device's tensors
             _cache[device] = (
                 torch.full(shape, loc_value, device=device),
                 torch.ones(shape, device=device),

@@ -9,9 +9,12 @@ n_genes]`` attribution matrix.
 
 Why we attribute ``f̂_1`` rather than the composite ``ŷ = ŷ_tabpfn + f̂_1``:
 TabPFN-2.6 predictions are pre-cached (in-context learning, not differentiable
-in our PyTorch graph). IG on f̂_1 isolates **what the encoder + head learned to
-contribute on top of TabPFN** — exactly the biologically interpretable signal
-unique to our architecture.
+in our PyTorch graph). IG on f̂_1 isolates what the encoder + head learned to
+contribute on top of TabPFN, exactly the biologically interpretable signal
+unique to our architecture. The TabPFN base is OUTSIDE the attributed function
+by construction (it is added at val time outside the gradient graph), so
+"attribution through the model" here means the encoder + head residual only,
+not the composite prediction.
 
 Output (default ``outputs/canonical/interpretability/captum_ig/``):
   - composite_attributions.npz       — keys: subject_ids [N], attributions [N, C, G],
@@ -215,10 +218,15 @@ def attribute_one_fold(args: argparse.Namespace, fold: int,
 
 
 def summarize(attr_npz_path: Path, ct_names: list[str], gene_names: list[str],
-              top_k: int = 50) -> dict:
-    """Build top-K summaries from the saved per-subject attribution array."""
-    d = np.load(attr_npz_path, allow_pickle=True)
-    attr = d["attributions"]  # [N, C, G]
+              top_k: int = 50, attr: np.ndarray | None = None) -> dict:
+    """Build top-K summaries from the per-subject attribution array.
+
+    Pass ``attr`` to use an in-memory array directly; otherwise the array is
+    read back from ``attr_npz_path``. The path-based entry point is kept for
+    callers (e.g. tests) that only have the saved ``.npz``.
+    """
+    if attr is None:
+        attr = np.load(attr_npz_path, allow_pickle=True)["attributions"]  # [N, C, G]
     abs_attr = np.abs(attr)
 
     global_importance = abs_attr.mean(axis=(0, 1))  # [G]
@@ -338,7 +346,9 @@ def main(args: argparse.Namespace) -> int:
         Path(cfg.data.precomputed_dir), n_genes
     )
 
-    summary = summarize(out_npz, ct_names, gene_names, top_k=int(args.top_k))
+    # Pass the in-memory attribution array (still live from the savez above)
+    # so summarize() does not re-read the multi-MB .npz from disk.
+    summary = summarize(out_npz, ct_names, gene_names, top_k=int(args.top_k), attr=attr)
     # Stamp gene-name provenance so a downstream consumer can detect that
     # ``gene_<i>`` placeholders were used (the summary is then unreadable
     # without re-running with a real sidecar).

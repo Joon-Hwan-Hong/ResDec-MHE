@@ -303,7 +303,6 @@ def build_config_from_ray(ray_config: dict, base_config: DictConfig) -> DictConf
         "beta": "training.loss.beta",
         "batch_size": "data.dataloader.batch_size",
         "n_inducing": "model.set_transformer.n_inducing_points",
-        "gene_gate_temp": "model.gene_gate.initial_temperature",
         "gene_gate_l1": "training.regularization.gene_gate_l1",
         "guide_lr": "training.optimizer.guide_lr",
         "fusion_type": "model.fusion.type",
@@ -311,8 +310,8 @@ def build_config_from_ray(ray_config: dict, base_config: DictConfig) -> DictConf
     }
 
     for name, value in ray_config.items():
-        # BOHB's ConfigSpace returns numpy types (np.int64, np.str_) that
-        # OmegaConf rejects. Convert to native Python types.
+        # Ray/Optuna search outputs can be numpy scalars (np.int64, np.str_)
+        # that OmegaConf rejects. Convert to native Python types.
         if hasattr(value, 'item'):
             value = value.item()  # np scalar → Python scalar
         elif isinstance(value, np.generic):
@@ -331,15 +330,12 @@ def build_config_from_ray(ray_config: dict, base_config: DictConfig) -> DictConf
             OmegaConf.update(config, "model.set_transformer.n_heads", value)
         elif name == "dropout":
             OmegaConf.update(config, "model.dropout", value)
-        elif name == "tau_min":
-            OmegaConf.update(config, "training.temperature_annealing.tau_min", value)
-        elif name == "anneal_epochs":
-            OmegaConf.update(config, "training.temperature_annealing.anneal_epochs", int(value))
         else:
             logger.warning("Unknown parameter '%s' — skipping", name)
 
-    # concat_normalized doesn't use attention heads — reset to default so
-    # Ax/BO doesn't model fusion_n_heads as relevant for this fusion type.
+    # concat_normalized ignores fusion_n_heads, so reset it to the default
+    # so the TPE sampler does not waste samples on an axis that is inert for
+    # this fusion type.
     if config.model.fusion.type == "concat_normalized":
         OmegaConf.update(config, "model.fusion.n_heads", 4)
 
@@ -375,41 +371,44 @@ def build_config_from_ray(ray_config: dict, base_config: DictConfig) -> DictConf
 
 def shorten_annealing_for_hpo(
     config: DictConfig,
-    full_max_epochs: int = 100,
+    full_max_epochs: int | None = None,
 ) -> DictConfig:
-    """Proportionally shorten annealing schedules for HPO trials.
+    """Proportionally shorten the KL-annealing warmup for HPO trials.
 
-    When HPO uses fewer max_epochs than full training, temperature annealing
-    and KL annealing schedules must be shortened proportionally so the model
-    still completes its full annealing cycle within the trial budget.
-
-    Also updates early_stopping.min_epochs to match the shortened schedule
-    (warmup + anneal), so early stopping can fire after annealing completes.
+    When HPO uses fewer ``max_epochs`` than full training, the KL-annealing
+    warmup must be shortened proportionally so the model still completes its
+    annealing cycle within the trial budget. The ``early_stopping.min_epochs``
+    floor is shortened by the same ratio so early stopping can fire after the
+    shortened warmup completes.
 
     Args:
         config: Trial config (modified in-place and returned).
-        full_max_epochs: The max_epochs used in full training (for computing ratio).
+        full_max_epochs: The max_epochs used in full training (for computing
+            the ratio). If ``None``, read from ``config.hpo.full_max_epochs``,
+            falling back to ``config.training.max_epochs`` (ratio 1.0, i.e. no
+            shortening) when that key is absent.
 
     Returns:
-        The same config with shortened annealing schedules.
+        The same config with the shortened KL-annealing warmup.
     """
+    if full_max_epochs is None:
+        full_max_epochs = config.get("hpo", {}).get(
+            "full_max_epochs", config.training.max_epochs
+        )
     ratio = config.training.max_epochs / full_max_epochs
     if ratio >= 1.0:
         return config
-
-    # Temperature annealing
-    ta = config.training.temperature_annealing
-    ta.warmup_epochs = max(1, round(ta.warmup_epochs * ratio))
-    ta.anneal_epochs = max(1, round(ta.anneal_epochs * ratio))
 
     # KL annealing
     kl = config.training.get("kl_annealing", {})
     if kl and kl.get("enabled", False):
         kl.warmup_epochs = max(1, round(kl.warmup_epochs * ratio))
 
-    # Update min_epochs to match shortened schedule
-    new_min = ta.warmup_epochs + ta.anneal_epochs
-    config.training.early_stopping.min_epochs = new_min
+    # Shorten the early-stopping floor by the same ratio so it tracks the
+    # reduced budget.
+    config.training.early_stopping.min_epochs = max(
+        1, round(config.training.early_stopping.min_epochs * ratio)
+    )
 
     return config
 
@@ -462,7 +461,7 @@ def train_fn(ray_config: dict, base_config: dict, splits: dict, metadata, preloa
     from ray import tune
 
     from src.data.datamodule import CognitiveResilienceDataModule
-    from src.training.callbacks import TemperatureAnnealing, KLAnnealingCallback
+    from src.training.callbacks import KLAnnealingCallback
     from src.training.lightning_module import CognitiveResilienceLightningModule
     from src.utils.reproducibility import set_seed
 
@@ -481,18 +480,9 @@ def train_fn(ray_config: dict, base_config: dict, splits: dict, metadata, preloa
 
     OmegaConf.update(config, "data.splits.n_folds", n_folds)
 
-    # Annealing schedule adjustment
-    search_cfg = base_config.get("hpo", {})
-    search_space = search_cfg.get("search_space", {})
-    if "tau_min" in search_space or "anneal_epochs" in search_space:
-        ta = config.training.temperature_annealing
-        if ta.tau_min >= ta.tau_max:
-            OmegaConf.update(config, "training.early_stopping.min_epochs", 1)
-        else:
-            new_min = ta.warmup_epochs + ta.anneal_epochs
-            OmegaConf.update(config, "training.early_stopping.min_epochs", new_min)
-    else:
-        config = shorten_annealing_for_hpo(config, full_max_epochs=100)
+    # Shorten the KL-annealing warmup to the trial budget (no-op when the
+    # trial uses the full max_epochs).
+    config = shorten_annealing_for_hpo(config)
 
     seed = config.experiment.get("seed", 42)
     set_seed(seed, deterministic=False, benchmark=True)
@@ -505,14 +495,6 @@ def train_fn(ray_config: dict, base_config: dict, splits: dict, metadata, preloa
     es_min_delta = train_cfg.early_stopping.get("min_delta", 0.0001)
     grad_clip_val = train_cfg.get("gradient_clip_val", None)
     use_bf16 = train_cfg.get("precision", "32-true") == "bf16-mixed"
-
-    # Temperature annealing (pure function — no Trainer needed)
-    ta_cfg = train_cfg.temperature_annealing
-    temp_annealer = TemperatureAnnealing(
-        tau_max=ta_cfg.tau_max, tau_min=ta_cfg.tau_min,
-        warmup_epochs=ta_cfg.warmup_epochs, anneal_epochs=ta_cfg.anneal_epochs,
-        schedule=ta_cfg.schedule,
-    )
 
     # KL annealing
     kl_cfg = train_cfg.get("kl_annealing", {})
@@ -709,16 +691,6 @@ def train_fn(ray_config: dict, base_config: dict, splits: dict, metadata, preloa
             # --- Swap fold to GPU ---
             module.cuda()
 
-            # Apply temperature annealing
-            tau = temp_annealer.get_temperature(epoch)
-            for gate in [
-                getattr(module.model, "hgt_gene_gate", None),
-                getattr(module.model.cell_transformer, "gene_gate", None)
-                if hasattr(module.model, "cell_transformer") else None,
-            ]:
-                if gate is not None:
-                    gate.temperature = tau
-
             # Apply KL annealing
             if kl_annealer is not None and hasattr(module, "elbo"):
                 kl_weight = kl_annealer.get_kl_weight(epoch)
@@ -795,7 +767,7 @@ def train_fn(ray_config: dict, base_config: dict, splits: dict, metadata, preloa
 # ---------------------------------------------------------------------------
 
 def main() -> None:
-    """Main HPO entry point using Ray Tune + Ax + HyperBand."""
+    """Main HPO entry point using Ray Tune + Optuna TPE + MedianStoppingRule."""
     parser = argparse.ArgumentParser(
         description="Ray Tune HPO for cognitive resilience model"
     )
@@ -971,11 +943,8 @@ def main() -> None:
             # Defaults for new search axes that weren't present in prior
             # trials. HPO8 hardcoded d_embed=64 (no axis), so loading those
             # trials into a search that adds d_embed needs this fallback.
-            # tau_min was fixed at 2.0 in HPO8; keep it loadable too in case
-            # a future search includes it.
             warm_start_defaults = {
                 "d_embed": WARM_START_BASELINE_D_EMBED,
-                "tau_min": 2.0,
             }
             points, rewards = load_warm_start_data(
                 args.warm_start,

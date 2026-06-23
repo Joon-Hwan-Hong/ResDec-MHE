@@ -7,9 +7,9 @@ Per permutation k (RNG seed = k):
   3. Re-run TabPFN-2.6 OOF + outer caches on the shuffled labels.
   4. Train ResDec-MHE on the shuffled residual targets (5 folds parallel on
      2 GPUs), using the per-permutation TabPFN cache + shuffled metadata.
-  5. Read each fold's val_predictions_best.npz (subject_ids + predictions)
-     and recompute R² against the TRUE cogn_global from the original
-     metadata.
+  5. Read each fold's val_predictions_final.npz (last-epoch predictions)
+     (subject_ids + predictions) and recompute R² against the TRUE
+     cogn_global from the original metadata.
 
 Under the null (no signal in the shuffled labels), per-fold R² should be
 near zero. Across N permutations, the empirical permutation p-value for

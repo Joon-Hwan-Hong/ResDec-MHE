@@ -2,13 +2,8 @@
 Training callbacks for cognitive resilience model.
 
 MinEpochEarlyStopping: EarlyStopping wrapper that enforces a minimum number of
-  epochs before patience counting begins. Protects LR warmup and temperature
-  annealing phases from premature termination.
-
-TemperatureAnnealing: Inert. The gene attention gate uses sigmoid gating and
-  ignores temperature, so the epoch hook is a no-op. ``get_temperature`` is
-  kept as a pure schedule function (still consumed by the HPO loop), and the
-  class is retained because training/HPO entry points still construct it.
+  epochs before patience counting begins. Protects the LR warmup phase from
+  premature termination.
 
 GradientNormLogger: Monitors per-branch gradient norms to detect training
   imbalances across the two encoder branches (HGT, cell transformer).
@@ -52,8 +47,8 @@ class MinEpochEarlyStopping(EarlyStopping):
     EarlyStopping with enforced minimum epochs before patience counting.
 
     Standard Lightning EarlyStopping starts monitoring from epoch 0. This wrapper
-    skips all early stopping logic until min_epochs is reached, protecting warmup
-    phases (LR warmup, temperature annealing) from premature termination.
+    skips all early stopping logic until min_epochs is reached, protecting the
+    LR warmup phase from premature termination.
 
     Design doc requirement:
         "Minimum 20 epochs before early stopping activates (allow warmup + initial exploration)"
@@ -93,102 +88,6 @@ class MinEpochEarlyStopping(EarlyStopping):
         # (e.g., new strict / divergence_threshold options) appear without
         # needing to update this method in lockstep.
         return f"MinEpoch{super().__repr__()}[min_epochs={self.min_epochs}]"
-
-
-class TemperatureAnnealing(pl.Callback):
-    """
-    Gene attention gate temperature schedule (inert).
-
-    The gene attention gate uses sigmoid gating and ignores temperature, so
-    this callback no longer mutates model state. ``get_temperature`` is kept as
-    a pure function of the schedule (still consumed by the HPO loop), and the
-    epoch hook is a no-op. The class is retained because training/HPO entry
-    points still construct it from ``training.temperature_annealing.*`` config.
-
-    Schedule (returned by ``get_temperature``):
-    - Epochs [0, warmup_epochs): temperature = tau_max
-    - Epochs [warmup_epochs, warmup_epochs + anneal_epochs): decay tau_max -> tau_min
-    - Epochs >= warmup_epochs + anneal_epochs: temperature = tau_min
-
-    Args:
-        tau_max: Starting temperature (soft attention)
-        tau_min: Final temperature (sharp attention)
-        warmup_epochs: Number of epochs to hold tau_max
-        anneal_epochs: Number of epochs to anneal from tau_max to tau_min
-        schedule: Annealing curve type ("exponential", "linear", "cosine")
-    """
-
-    VALID_SCHEDULES = ("exponential", "linear", "cosine")
-
-    def __init__(
-        self,
-        tau_max: float = 2.0,
-        tau_min: float = 0.1,
-        warmup_epochs: int = 5,
-        anneal_epochs: int = 50,
-        schedule: str = "exponential",
-    ):
-        super().__init__()
-        if schedule not in self.VALID_SCHEDULES:
-            raise ValueError(
-                f"Unknown schedule '{schedule}', must be one of {self.VALID_SCHEDULES}"
-            )
-        self.tau_max = tau_max
-        self.tau_min = tau_min
-        self.warmup_epochs = warmup_epochs
-        self.anneal_epochs = anneal_epochs
-        self.schedule = schedule
-
-    def get_temperature(self, epoch: int) -> float:
-        """
-        Compute temperature for a given epoch.
-
-        Args:
-            epoch: Current training epoch (0-indexed)
-
-        Returns:
-            Temperature value for this epoch
-        """
-        # Warmup: hold at tau_max
-        if epoch < self.warmup_epochs:
-            return self.tau_max
-
-        # Post-anneal: clamp at tau_min
-        anneal_epoch = epoch - self.warmup_epochs
-        if anneal_epoch >= self.anneal_epochs:
-            return self.tau_min
-
-        # Progress through annealing [0, 1]
-        progress = anneal_epoch / (self.anneal_epochs - 1) if self.anneal_epochs > 1 else 1.0
-
-        if self.schedule == "exponential":
-            # Exponential interpolation in log space
-            log_tau_max = math.log(self.tau_max)
-            log_tau_min = math.log(self.tau_min)
-            return math.exp(log_tau_max + progress * (log_tau_min - log_tau_max))
-
-        elif self.schedule == "linear":
-            return self.tau_max + progress * (self.tau_min - self.tau_max)
-
-        elif self.schedule == "cosine":
-            # Cosine interpolation: slow start and end, fast middle
-            cosine_factor = 0.5 * (1.0 + math.cos(math.pi * progress))
-            return self.tau_min + cosine_factor * (self.tau_max - self.tau_min)
-
-        # Should be unreachable due to __init__ validation
-        raise ValueError(f"Unknown schedule: {self.schedule}")
-
-    def on_train_epoch_start(self, trainer: pl.Trainer, pl_module: pl.LightningModule) -> None:
-        """No-op: the sigmoid gene gate ignores temperature, so there is
-        nothing to set per epoch. Kept to satisfy the Callback interface.
-        """
-
-    def __repr__(self) -> str:
-        return (
-            f"TemperatureAnnealing(tau_max={self.tau_max}, tau_min={self.tau_min}, "
-            f"warmup_epochs={self.warmup_epochs}, anneal_epochs={self.anneal_epochs}, "
-            f"schedule='{self.schedule}')"
-        )
 
 
 class GradientNormLogger(pl.Callback):
@@ -667,17 +566,18 @@ class SerialCompilationWarmup(pl.Callback):
         # actual shapes (batch_size, edge counts, cell counts). This prevents
         # recompilation on the first training step which would desync ranks.
         #
-        # Side effect: ``next(iter(dl))`` advances the train DataLoader's
-        # RNG by one batch. With ``shuffle=True`` and persistent workers,
-        # this means the warmup batch is consumed BEFORE training starts —
-        # the first training epoch sees a different shuffle than it would
-        # in a no-compile-warmup run. Reproducibility-conscious callers
-        # should disable this callback (only fires when
-        # use_torch_compile=True AND world_size > 1) when bit-identical
-        # epoch-1 batch order matters for cross-run comparisons.
+        # ``next(iter(dl))`` advances the train DataLoader's RNG by one batch.
+        # With ``shuffle=True`` and persistent workers, that would change the
+        # first training epoch's shuffle relative to a no-warmup run. Snapshot
+        # the RNG before pulling the warmup batch and restore it after, so the
+        # warmup is RNG-neutral and epoch-1 batch order is unaffected.
         import inspect
         dl = trainer.train_dataloader
-        real_batch = next(iter(dl))
+        rng_states = get_rng_states()
+        try:
+            real_batch = next(iter(dl))
+        finally:
+            set_rng_states(rng_states)
         # Only keep keys that match model.forward() parameters — the collate
         # function may add extra keys (e.g. cell_counts) not in the signature.
         forward_params = set(inspect.signature(pl_module.model.forward).parameters)

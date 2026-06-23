@@ -229,6 +229,21 @@ class CognitiveResilienceModel(PyroModule):
         )
 
         # Fusion Layer
+        #
+        # Ablation seam map (for component-ablation experiments):
+        #   - Fusion concat-vs-cross-attention is a pure config flip via
+        #     fusion_type (fusion.type): cross_attention/crossfuse/crossfuse_blend
+        #     route to CrossAttentionFusionLayer, concat_normalized to
+        #     NormalizedConcatFusionLayer, otherwise the plain FusionLayer.
+        #   - A no-HGT ablation (use_hgt_encoder=False) zeroes hgt_emb but does
+        #     NOT remove region_context: RegionHandler runs unconditionally in
+        #     the forward HGT-input pipeline and feeds PathologyEncoder
+        #     regardless of use_hgt_encoder. Such an ablation must therefore
+        #     supply a region_context substitute (zeros or a learned constant),
+        #     not rely on the flag alone.
+        #   - FiLM and the differential / cross-stage attention switches are
+        #     head-only (resdec_head.use_film, etc.); removing FiLM does not
+        #     touch this encoder.
         _xattn_types = {"cross_attention": "standard", "crossfuse": "reverse", "crossfuse_blend": "blend"}
         if fusion_type in _xattn_types:
             self.fusion_layer = CrossAttentionFusionLayer(
@@ -322,6 +337,18 @@ class CognitiveResilienceModel(PyroModule):
         When region_mask is provided, only encodes regions that are active in
         at least one sample (avoids wasting compute on zero-filled regions).
         For single-region subjects this means encoding B instead of B*6 samples.
+
+        Per-(region, cell_type) masking is deliberately NOT applied here. The
+        per-region pseudobulk produced upstream omits a per-region
+        cell_type_mask / cell_counts, so within an active region this path
+        cannot distinguish "no cells of this (region, type)" from "cells
+        present with zero mean expression"; both arrive as a zero gene vector
+        and are encoded identically. This is asymmetric with the global
+        single-region pseudobulk path, which does carry cell_type_mask. The
+        asymmetry is accepted because regions are pooled by presence only and
+        the canonical headline rests on the global pseudobulk path (most
+        subjects are single-region PFC). region_mask still gates whole
+        inactive regions to zero embeddings below.
 
         Returns:
             [B, n_regions, n_cell_types, d_embed]
@@ -536,6 +563,15 @@ class CognitiveResilienceModel(PyroModule):
         In training mode (non-canonical path for interpretability), the
         re-run consumes additional dropout RNG and is NOT bit-identical;
         this matches expected interpretability semantics.
+
+        Because that re-run computes the cell branch a second time (once in
+        `compute_cell_emb_only`, once here for the attention), this cached
+        path is wasteful when only PMA attention is needed. The clean fix is
+        to have `compute_cell_emb_only` optionally return the PMA attention so
+        the branch runs once. Until then, use the cached path with
+        `return_pma_attention=True` only when the cached embedding is being
+        reused across many region perturbations and the per-call attention
+        is also needed.
 
         Args:
             batch: same dict-of-tensors as forward() consumes (region_*,

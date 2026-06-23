@@ -6,6 +6,8 @@ Outputs .npz files per CV fold with:
   y_true:           [N] cognition target
   y_tabpfn_oof:     [N] TabPFN median prediction for each subject (OOF)
   sigma_tabpfn_oof: [N] TabPFN per-prediction std (derived from 0.16/0.84 quantiles)
+  sigma_is_fallback:[N] bool, True where sigma fell back to 1.0 because the
+                    quantile path raised (mean-only fallback)
 
 These residuals (y_true - y_tabpfn_oof) become the stage-1 regression target in
 the ResDec-MHE head during training. sigma_tabpfn_oof is used by aug-U to weight
@@ -153,6 +155,11 @@ def process_oof_fold(
 
     oof_mean = np.zeros_like(y_train, dtype=np.float32)
     oof_std = np.ones_like(y_train, dtype=np.float32)
+    # Per-subject flag marking positions whose sigma came from the mean-only
+    # fallback (sigma=1.0) because predict_with_sigma raised, rather than from
+    # the TabPFN quantile spread. Persisted so any degradation of the aug-U
+    # 1/sigma^2 uncertainty channel is auditable downstream.
+    sigma_is_fallback = np.zeros_like(y_train, dtype=bool)
 
     inner_kf = KFold(
         n_splits=args.n_inner_folds, shuffle=True, random_state=args.seed
@@ -188,6 +195,7 @@ def process_oof_fold(
             )
             mean = reg.predict(X_va)
             sigma = np.ones_like(mean, dtype=np.float32)
+            sigma_is_fallback[va_idx] = True
         oof_mean[va_idx] = mean.astype(np.float32)
         oof_std[va_idx] = sigma.astype(np.float32)
         logger.info("  inner %d: %d val preds done", inner_fold, len(va_idx))
@@ -196,12 +204,21 @@ def process_oof_fold(
         out_path = output_dir / f"tabpfn_oof_fold{fold_idx}.npz"
     else:
         out_path = output_dir / f"tabpfn_oof_fold{fold_idx}_{args.feature_set}.npz"
+    n_sigma_fallback = int(sigma_is_fallback.sum())
+    if n_sigma_fallback:
+        logger.warning(
+            "fold %d: sigma fell back to 1.0 for %d/%d subjects "
+            "(quantile path failed); aug-U 1/sigma^2 weights are degraded for "
+            "those subjects.",
+            fold_idx, n_sigma_fallback, len(train_ids),
+        )
     np.savez(
         out_path,
         subject_ids=np.array(train_ids, dtype=object),
         y_true=y_train,
         y_tabpfn_oof=oof_mean,
         sigma_tabpfn_oof=oof_std,
+        sigma_is_fallback=sigma_is_fallback,
     )
 
     r2 = r2_score(y_train, oof_mean)
@@ -210,7 +227,8 @@ def process_oof_fold(
         fold_idx, out_path, r2, oof_std.mean(),
     )
     return {"fold": fold_idx, "out_path": str(out_path), "r2": float(r2),
-            "n_train": len(train_ids), "mean_sigma": float(oof_std.mean())}
+            "n_train": len(train_ids), "mean_sigma": float(oof_std.mean()),
+            "n_sigma_fallback": n_sigma_fallback}
 
 
 def main(args):

@@ -236,7 +236,11 @@ def conditional_mi_per_celltype(
         KSG neighborhood (default 5).
     regressor
         ``"linear"`` (default; fast, exact under linear-Gaussian) or ``"rf"``
-        (slower; captures nonlinear Z→X).
+        (slower; captures nonlinear Z→X). The ``"rf"`` residuals are fit
+        in-sample with an unconstrained Random Forest, which overfits Z→X and
+        therefore yields a conservative (downward-biased) conditional MI. Use
+        ``"linear"`` for reported estimates; treat ``"rf"`` deltas as a lower
+        bound on the conditional dependence.
     min_samples
         Minimum finite samples per CT to compute MI; below this returns NaN.
     aggregation

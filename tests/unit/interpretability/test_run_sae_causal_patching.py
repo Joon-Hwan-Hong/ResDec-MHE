@@ -392,7 +392,7 @@ def _summary_with_random_std(
     s["summary_statistics"]["random_saturate_delta_r2_std"] = random_std
     return s
 
-def test_render_markdown_causal_branch(script_module):
+def test_render_markdown_specificity_consistent_branch(script_module):
     """All three criteria pass (Δ > 2× random AND > random SD AND ≥ 1 % R²).
     """
     # canonical R² = 0.44; 1 % = 0.0044. Splatter Δ = 0.05 > 2 × 0.005 (= 0.01)
@@ -401,7 +401,7 @@ def test_render_markdown_causal_branch(script_module):
         splatter_dr2=-0.05, random_dr2=-0.005, random_std=0.001,
     )
     md = script_module._render_markdown(summary)
-    assert "**Causal**" in md
+    assert "**Specificity-consistent (representational)**" in md
     assert "PASS" in md  # at least one criterion line says PASS
 
 def test_render_markdown_correlated_only_branch(script_module):

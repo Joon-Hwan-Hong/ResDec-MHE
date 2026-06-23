@@ -57,8 +57,19 @@ def _load_full_fold_targets(
     """Load all per-subject residualized targets for a fold (NaN-skipped).
 
     Thin wrapper around load_residualized_targets that requests every subject
-    in the NPZ — the variant builder needs the full cohort map because
+    in the NPZ. The variant builder needs the full cohort map because
     filter_usable_subjects (called inside process_*_fold) trims to fold splits.
+
+    Residualization note (variant gpath_only / multi_axis only, NOT canonical
+    raw-cogn): the loaded target was produced by compute_residual_target.py with
+    a single OLS fit (cogn ~ pathology) on the OUTER-train subjects, then applied
+    to the whole cohort. When process_oof_fold splits the outer-train rows into
+    inner folds, every inner-validation subject was therefore in the OLS fit that
+    defined its own residual, so the inner-OOF residual is NOT strictly nested
+    residualization (each inner-val subject carries ~1/n_outer_train self-leverage
+    in the regression that residualized it). This self-leverage is accepted: it
+    enters the stage-1 TRAINING residual, not a reported validation metric, and
+    the canonical raw-cogn pipeline does not residualize and is unaffected.
     """
     npz = np.load(
         cache_dir / f"residual_target_fold{fold_idx}.npz", allow_pickle=True,
@@ -155,6 +166,10 @@ def main() -> int:
         )
         fold_split = splits["folds"][fold_idx]
 
+        # targets here are residualized with an outer-train OLS fit (see
+        # _load_full_fold_targets); process_oof_fold's inner-CV therefore does
+        # NOT re-residualize per inner fold (small accepted self-leverage,
+        # variant-only, training residual not a val metric).
         process_oof_fold(
             fold_idx=fold_idx, fold_split=fold_split,
             features=features, targets=targets,

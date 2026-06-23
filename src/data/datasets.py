@@ -568,9 +568,17 @@ class CognitiveResilienceDataset(Dataset):
         pseudobulk aggregations per region. This enables the model to learn
         region-specific expression patterns.
 
-        Note: per-region cell_type_mask is not computed. RegionHandler pools
-        across regions using region_mask only (region present/absent).
-        If per-region cell-type masking is needed, add it here.
+        Note: per-region cell_type_mask is not computed, an intentional
+        asymmetry with the global _compute_pseudobulk path (which returns
+        cell_type_mask). RegionHandler pools across regions using region_mask
+        only (region present/absent), so within a present region a zero
+        pseudobulk row is indistinguishable between "no cells of this
+        (region, cell_type)" and "cells present with zero mean expression".
+        This is bounded in practice: the canonical headline rests on the
+        global pseudobulk and most subjects are single-region PFC. If a
+        per-(region, cell_type) distinction is ever needed, compute and save
+        a per-region cell_type_mask here and thread it into the consumer
+        (full_model._encode_hgt_input_per_region).
 
         Args:
             adata_subject: AnnData subset for one subject
@@ -1042,6 +1050,24 @@ class PrecomputedDataset(Dataset):
                                         f"Subject {sid} was precomputed with different cell_type_order. "
                                         f"Saved: {saved_order[:5]}... vs current: {list(effective_order)[:5]}... "
                                         f"Re-run precompute_features.py with the correct cell_type_order."
+                                    )
+
+                            # --- validate gene-axis width per file (every subject) ---
+                            # The first-file gene_names check only confirms the
+                            # sidecar width matches one subject. Assert the
+                            # pseudobulk gene-axis width on every subject so a
+                            # .pt of a different gene panel of the same length is
+                            # caught here rather than silently flattening into a
+                            # misaligned feature vector. (This checks width only;
+                            # gene identity is not persisted per .pt.)
+                            if gene_names is not None:
+                                n_genes_data = pt_data["pseudobulk"].shape[1]
+                                if n_genes_data != len(gene_names):
+                                    raise RuntimeError(
+                                        f"Subject {sid} pseudobulk has {n_genes_data} genes but "
+                                        f"gene_names.npy has {len(gene_names)}. Mixed-provenance .pt "
+                                        f"files of differing gene width. Re-run precompute_features.py "
+                                        f"to regenerate all subjects with one gene panel."
                                     )
 
                             # --- degenerate subject check (was in _validate_files) ---

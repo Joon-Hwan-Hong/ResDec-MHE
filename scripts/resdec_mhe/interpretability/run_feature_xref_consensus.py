@@ -6,7 +6,7 @@ For each interpretable SAE feature in the trained best-config run (seed=0,
 
   * Per-CT count of dominant interpretable features.
   * Splatter concentration fraction.
-  * Concentration in the §31.9 top-3 consensus (Splatter, Fibroblast, ≥6/11).
+  * Concentration in the §31.9 top-3 consensus (Splatter, Fibroblast, Upper rhombic lip).
   * The same metrics for the matched-as-close-as-possible random-encoder
     baseline (``random_encoder/topk/attended/exp8_k16_seed0``).
 
@@ -77,6 +77,8 @@ logger = logging.getLogger(__name__)
 # top-5 placement across N methods (Captum, GradShap, GS-SmoothGrad, attention
 # attribution, raw-pseudobulk CMI max+vector, CCC, counterfactuals
 # {relative,absolute}, Wasserstein-1, LOCO).
+# The three highest-frequency CTs by method count in CONSENSUS_HIGH_FREQ below
+# (the 7-count tie with Miscellaneous is broken toward Upper rhombic lip).
 CONSENSUS_TOP3: tuple[str, ...] = ("Splatter", "Fibroblast", "Upper rhombic lip")
 CONSENSUS_HIGH_FREQ: dict[str, int] = {
     "Splatter": 11,
@@ -116,7 +118,7 @@ def _relaxed_filter(reports: list[dict]) -> list[dict]:
     return out
 
 
-def _per_ct_counts(features: list[dict]) -> dict[str, int]:
+def _per_ct_counts(features: list[dict]) -> tuple[dict[str, int], int]:
     """Count top-1 CT across features. Skips features whose top_cell_types is empty."""
     counts: dict[str, int] = {ct: 0 for ct in CELL_TYPE_ORDER}
     n_no_ct = 0

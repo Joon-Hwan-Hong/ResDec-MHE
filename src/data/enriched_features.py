@@ -24,7 +24,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-from src.data.tabpfn_input import flatten_pseudobulk
+from src.data.tabpfn_input import _load_meta_df, flatten_pseudobulk
 
 logger = logging.getLogger(__name__)
 
@@ -233,7 +233,7 @@ def load_pathology(
     Returns: ``{subject_id -> np.ndarray[len(columns)] float32}``.
     """
     subject_ids = list(subject_ids)
-    df = pd.read_csv(meta_csv)
+    df = _load_meta_df(Path(meta_csv))
     wanted = set(subject_ids)
     df = df[df[id_col].isin(wanted)]
 

@@ -389,8 +389,9 @@ class CognitiveResilienceDataModule(pl.LightningDataModule):
         if len(train_ages) == 0:
             return
         self._train_age_mean = float(train_ages.mean())
-        # ddof=0 matches the default in load_metadata_vector's reference stats
-        # (population std). Using ddof=1 would subtly shift FiLM inputs.
+        # ddof=0 (population std) matches compute_age_stats_from_training
+        # (np.std) so per-fold FiLM z-scoring is consistent across the two
+        # code paths. Using ddof=1 would subtly shift FiLM inputs.
         self._train_age_std = float(train_ages.std(ddof=0))
 
     def train_dataloader(self) -> torch.utils.data.DataLoader | ThreadedPrefetcher:

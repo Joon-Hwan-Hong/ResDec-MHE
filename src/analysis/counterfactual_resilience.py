@@ -405,6 +405,12 @@ def find_counterfactual_mode_a_adaptive_batch(
                     final_x[i] = x[i]
                     final_y[i] = y_curr[i]
                     final_n_steps[i] = step + 1
+                    # Record the single converging-λ trajectory entry here, since
+                    # the end-of-λ recorder only fires for still-active subjects.
+                    if record_trajectory:
+                        trajectories[i].append(
+                            (float(lam), float(y_curr[i] - target[i]))
+                        )
                     # best-so-far is at most as far as final.
                     if abs(y_curr[i] - target[i]) < abs(best_y[i] - target[i]):
                         best_x[i] = x[i]
@@ -446,10 +452,12 @@ def find_counterfactual_mode_a_adaptive_batch(
 
         # End of inner loop for this λ.
         # For still-active subjects: record trajectory entry, update best-so-far.
+        # Subjects that converged this λ already recorded their final entry in
+        # the newly_done block, so recording only the still-active ones here
+        # avoids duplicate constant entries on every subsequent λ doubling.
         if record_trajectory:
             for i in range(B):
-                if not converged_mask[i] or len(trajectories[i]) > 0 or active[i]:
-                    # record for any subject that participated this λ
+                if active[i]:
                     trajectories[i].append((float(lam), float(y_curr[i] - target[i])))
 
         # Best-so-far update for non-converged subjects whose closest attempt

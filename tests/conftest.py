@@ -363,6 +363,24 @@ def _build_canonical_batch(
     pfc_only:
         If True, region_mask is PFC-only [True, False, ..., False]; if False,
         all regions are flagged.
+
+    Reproducibility
+    ---------------
+    The autouse `set_random_seeds` fixture reseeds Python/NumPy/torch globally
+    before EVERY test, so the global RNG state is reset between tests regardless
+    of what this factory drew. Batch content here is drawn from a private
+    `torch.Generator` keyed by `seed` (not the global RNG), so callers that need
+    reproducible batch content must pass an explicit `seed` (the default 0 is
+    already deterministic). Do not rely on the global reseed to fix batch
+    content.
+
+    Coverage note
+    -------------
+    Callers exercise only the default `pfc_only=True` (PFC-only) geometry. The
+    `pfc_only=False` multi-region region_mask path has no unit coverage yet. A
+    multi-region encoder/datamodule forward test belongs in a model/datamodule
+    test module (it compounds the collate multi-region gap), not in this shared
+    fixtures file.
     """
     if device is None:
         device = torch.device("cpu")

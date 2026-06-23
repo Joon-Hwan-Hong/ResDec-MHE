@@ -128,9 +128,6 @@ def main():
         "guide_lr": float(config.training.optimizer.guide_lr),
         "fusion_type": str(ft),
         "fusion_n_heads": int(fh),
-        "tau_min": float(config.training.temperature_annealing.tau_min),
-        "anneal_epochs": int(config.training.temperature_annealing.anneal_epochs),
-        "gene_gate_temp": float(config.model.gene_gate.initial_temperature),
     }
 
     base_config = OmegaConf.to_container(config, resolve=True)

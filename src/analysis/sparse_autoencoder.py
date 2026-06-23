@@ -49,8 +49,10 @@ Gao 2024 specifies the dead-feature window as a *fixed* 1e7 tokens absolute
 budget (independent of training duration). We instead use a *fraction* of
 total optimisation steps (``DEAD_WINDOW_FRAC = 0.125``) so the window scales
 naturally with sweep budgets that vary in length (e.g. 50 K vs 100 K steps).
-For our N=516 cohort × 50 K steps × batch 64, this corresponds to ~6.25 K
-steps ≈ 12.5 epochs — comparable to Gao 2024 in absolute terms at our scale.
+The window is therefore 12.5% of total steps regardless of which layer is
+trained. The epoch equivalent depends on the layer's row count (attended ≈
+5 × N_subj rows; fused ≈ 5 × N_subj × 31 rows), so no single
+epoch-equivalence applies across both layers.
 
 DEVIATION FROM DESIGN DOC (§8.2 criterion 3) — INPUT-GRADIENT XREF:
 
@@ -103,11 +105,12 @@ PROJECT_ROOT: Path = Path(__file__).resolve().parents[2]
 
 # Dead-feature window per Gao 2024: a feature is "dead" if its
 # fraction_active < ``DEAD_FRACTION_THRESHOLD`` over the most recent
-# ``DEAD_WINDOW_FRAC`` × n_steps optimization steps. The user-approved
-# 12.5-epoch window for our N≈80k samples corresponds to a fixed fraction of
-# total optimisation steps, capped at the value below.
+# ``DEAD_WINDOW_FRAC`` × n_steps optimization steps. The window is a fixed
+# fraction of total optimisation steps and is layer-agnostic; the epoch
+# equivalent differs by layer because row counts differ (attended ≈
+# 5 × N_subj rows; fused ≈ 5 × N_subj × 31 rows).
 DEAD_FRACTION_THRESHOLD: float = 1e-4
-DEAD_WINDOW_FRAC: float = 0.125  # 12.5% of total steps (≈12.5 epochs at 1 epoch ≈ 1% steps)
+DEAD_WINDOW_FRAC: float = 0.125  # 12.5% of total optimisation steps (layer-agnostic)
 
 
 @dataclass
@@ -416,10 +419,10 @@ def _train_sae_torch(
     dead_window = max(1, int(DEAD_WINDOW_FRAC * config.n_steps))
 
     # Running mean of the per-batch K-th largest pre-activation (used as
-    # inference threshold for Batch-TopK). Bussmann 2024 uses an EMA with
-    # heavy weight on the recent values; the threshold only matters for
-    # inference, so we want it to track the converged distribution rather
-    # than the early-training one.
+    # inference threshold for Batch-TopK). EMA with heavy weight on the
+    # running history (alpha=0.95) so the threshold tracks the converged
+    # distribution rather than reacting to each batch's K-th value. The
+    # threshold only matters for inference.
     #
     # F4: keep the EMA on-device as a 0-d float32 tensor to avoid a per-step
     # GPU→CPU sync. ``activation_stats["threshold"]`` is materialised once at

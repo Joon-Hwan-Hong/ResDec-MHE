@@ -570,7 +570,17 @@ class CognitiveResilienceLightningModule(pl.LightningModule):
 
             # DistributedSampler pads the dataset to make it evenly divisible
             # across ranks, duplicating some samples. Truncate to the real dataset
-            # size to prevent biased correlation metrics (Pearson r, Spearman, R²).
+            # size to reduce bias in correlation metrics (Pearson r, Spearman, R²).
+            #
+            # APPROXIMATION: DistributedSampler scatters the padded duplicates
+            # round-robin across ranks, so the duplicates are not all at the tail
+            # of the rank-contiguous gather. Tail-truncation can therefore drop up
+            # to (world_size - 1) genuine samples while retaining the duplicates.
+            # De-duplicating by gathered sample identity would require all_gathering
+            # subject_ids here, but the per-epoch accumulators carry only
+            # means/targets/stds, not ids. DDP correlation metrics are therefore
+            # approximate; use single-GPU validation (world_size == 1 skips this
+            # branch) for reported numbers.
             real_n = self._get_real_dataset_size(prefix)
             if real_n is not None and real_n < all_means.shape[0]:
                 all_means = all_means[:real_n]

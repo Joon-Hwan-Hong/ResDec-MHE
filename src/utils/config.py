@@ -160,6 +160,8 @@ def validate_config(config: DictConfig, required_keys: list[str]) -> None:
         "model.head.d_hidden": (int, lambda v: v > 0),
         "model.hgt.n_layers": (int, lambda v: v > 0),
         "model.hgt.n_heads": (int, lambda v: v > 0),
+        "model.set_transformer.n_inducing_points": (int, lambda v: v > 0),
+        "model.fusion.n_heads": (int, lambda v: v > 0),
         "data.dataloader.batch_size": (int, lambda v: v > 0),
         "data.dataloader.num_workers": (int, lambda v: v >= 0),
         # Logging
@@ -168,10 +170,15 @@ def validate_config(config: DictConfig, required_keys: list[str]) -> None:
         "training.scheduler.type": (str, lambda v: v in ("cosine",)),
         "training.scheduler.warmup_epochs": (int, lambda v: v >= 0),
         "training.scheduler.eta_min": ((int, float), lambda v: v >= 0),
+        "training.scheduler.T_max": (int, lambda v: v > 0),
         # Optimizer type
         "training.optimizer.type": (str, lambda v: v in ("adamw", "adam")),
         # Per-step LR decay for Bayesian SVI (ignored in deterministic mode)
         "training.optimizer.lrd": ((int, float), lambda v: 0 < v <= 1),
+        # Separate LR for the Bayesian SVI guide parameters.
+        # null is a documented sentinel meaning "reuse the encoder LR", so None
+        # is accepted; any concrete value must be a positive number.
+        "training.optimizer.guide_lr": ((int, float, type(None)), lambda v: v is None or v > 0),
         # Sampling
         "data.cell_sampling.sampling_strategy": (str, lambda v: v in ("random", "stratified", "importance")),
         "data.cell_sampling.max_cells_per_type": (int, lambda v: v > 0),
@@ -179,10 +186,6 @@ def validate_config(config: DictConfig, required_keys: list[str]) -> None:
         # Splits
         "data.splits.test_frac": ((int, float), lambda v: 0 <= v < 1),  # 0 = no holdout (all subjects in CV)
         "data.splits.n_folds": (int, lambda v: v >= 2),
-        # Temperature annealing
-        "training.temperature_annealing.tau_max": ((int, float), lambda v: v > 0),
-        "training.temperature_annealing.tau_min": ((int, float), lambda v: v > 0),
-        "training.temperature_annealing.schedule": (str, lambda v: v in ("exponential", "linear", "cosine")),
         # Inference
         "inference.num_posterior_samples": (int, lambda v: v > 0),
         "inference.batch_size": (int, lambda v: v > 0),
@@ -210,19 +213,7 @@ def validate_config(config: DictConfig, required_keys: list[str]) -> None:
             errors.append(f"{dotpath}: invalid value {value!r}")
 
     # Cross-field validation
-    # 1. tau_min <= tau_max (equality allowed: tau_min == tau_max disables annealing)
-    try:
-        tau_max = config.training.temperature_annealing.tau_max
-        tau_min = config.training.temperature_annealing.tau_min
-        if tau_min > tau_max:
-            errors.append(
-                f"Temperature annealing: tau_min ({tau_min}) must be <= tau_max ({tau_max})"
-            )
-    except (KeyError, TypeError, ConfigKeyError, ConfigAttributeError,
-            MissingMandatoryValue, InterpolationKeyError, InterpolationResolutionError):
-        pass
-
-    # 2. LR > eta_min
+    # 1. LR > eta_min
     try:
         lr = config.training.optimizer.lr
         eta_min = config.training.scheduler.eta_min
@@ -234,7 +225,31 @@ def validate_config(config: DictConfig, required_keys: list[str]) -> None:
             MissingMandatoryValue, InterpolationKeyError, InterpolationResolutionError):
         pass
 
-    # 3. Bayesian SVI uses Adam + ExponentialLR (Pyro convention).
+    # 1b. AdamW betas: a length-2 sequence of floats, each in the open (0, 1).
+    #     A (type, validator) rule cannot capture sequence structure, so betas
+    #     gets a bespoke check here. Absent key is fine (validation is opt-in).
+    if _safe_get(config, "training.optimizer.betas", None) is not None:
+        betas = config.training.optimizer.betas
+        if isinstance(betas, DictConfig):
+            valid_betas = False
+        else:
+            try:
+                betas_seq = list(betas)
+            except TypeError:
+                betas_seq = None
+            valid_betas = (
+                betas_seq is not None
+                and len(betas_seq) == 2
+                and all(isinstance(b, (int, float)) for b in betas_seq)
+                and all(0 < float(b) < 1 for b in betas_seq)
+            )
+        if not valid_betas:
+            errors.append(
+                f"training.optimizer.betas must be a length-2 sequence of "
+                f"floats in (0, 1), got {betas!r}"
+            )
+
+    # 2. Bayesian SVI uses Adam + ExponentialLR (Pyro convention).
     #    Warn if user configured non-default scheduler/optimizer, since those
     #    settings are silently ignored in Bayesian mode.
     try:
@@ -271,7 +286,7 @@ def validate_config(config: DictConfig, required_keys: list[str]) -> None:
             MissingMandatoryValue, InterpolationKeyError, InterpolationResolutionError):
         pass
 
-    # 4. n_pathology_features must match len(pathology_columns)
+    # 3. n_pathology_features must match len(pathology_columns)
     try:
         n_path_cols = len(config.data.pathology_columns)
         n_path_model = config.model.pathology_attention.n_pathology_features
@@ -285,7 +300,7 @@ def validate_config(config: DictConfig, required_keys: list[str]) -> None:
             MissingMandatoryValue, InterpolationKeyError, InterpolationResolutionError):
         pass
 
-    # 5. n_regions must match dataset constant if specified
+    # 4. n_regions must match dataset constant if specified
     try:
         from src.data.constants import N_REGIONS
         cfg_n_regions = config.model.n_regions
@@ -298,12 +313,12 @@ def validate_config(config: DictConfig, required_keys: list[str]) -> None:
             MissingMandatoryValue, InterpolationKeyError, InterpolationResolutionError):
         pass  # n_regions not in config — correct behavior
 
-    # 6. (Removed) Old warning about find_unused_parameters for HGT.
+    # 5. (Removed) Old warning about find_unused_parameters for HGT.
     # The tensorized HGTConvTensor uses single w_att/w_msg parameter tensors
     # via einsum — all parameters participate in every forward pass regardless
     # of which edge types appear in a batch. find_unused_parameters is not needed.
 
-    # 7. n_cell_types must match dataset constant if specified
+    # 6. n_cell_types must match dataset constant if specified
     try:
         from src.data.constants import N_CELL_TYPES
         cfg_n_ct = config.model.n_cell_types

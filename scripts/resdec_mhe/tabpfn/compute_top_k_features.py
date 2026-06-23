@@ -98,18 +98,33 @@ def main(args):
         imp = reg.feature_importances_
         top_k_idx = np.argsort(imp)[::-1][: args.top_k].tolist()
 
+        # Count features XGBoost assigned nonzero importance. When this is
+        # below top_k, the selection pads with zero-importance features whose
+        # rank order is arbitrary; surface the count so a degenerate fit is
+        # visible rather than silently padded.
+        n_nonzero_importance = int((imp > 0).sum())
+        if n_nonzero_importance < args.top_k:
+            logger.warning(
+                "fold %d: only %d/%d selected features have nonzero importance; "
+                "the remaining %d are zero-importance pad with arbitrary rank order",
+                fold_idx, n_nonzero_importance, args.top_k,
+                args.top_k - n_nonzero_importance,
+            )
+
         out_path = top_k_filename(output_dir, args.top_k, fold_idx, args.feature_set)
         out_path.write_text(json.dumps({
             "fold": fold_idx,
             "top_k": args.top_k,
             "feature_set": args.feature_set,
             "n_features_total": int(X_train.shape[1]),
+            "n_nonzero_importance": n_nonzero_importance,
             "indices": top_k_idx,
             "seed": args.seed,
         }))
         logger.info(
-            "fold %d: wrote %s (top %d of %d, feature_set=%s)",
+            "fold %d: wrote %s (top %d of %d, feature_set=%s, nonzero_importance=%d)",
             fold_idx, out_path, args.top_k, X_train.shape[1], args.feature_set,
+            n_nonzero_importance,
         )
 
 

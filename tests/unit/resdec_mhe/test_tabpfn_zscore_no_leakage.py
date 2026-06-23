@@ -205,7 +205,7 @@ def test_main_oof_zscore_behavior(monkeypatch, tmp_path, zscore_on):
     top_k_dir = tmp_path / "topk"
     top_k_dir.mkdir()
     (top_k_dir / f"top_{top_k}_features_fold0.json").write_text(
-        json.dumps({"indices": list(range(top_k))})
+        json.dumps({"indices": list(range(top_k)), "n_features_total": n_feats_total, "feature_set": "A"})
     )
     output_dir = tmp_path / "out"
 
@@ -315,7 +315,7 @@ def test_main_outer_zscore_behavior(monkeypatch, tmp_path, zscore_on):
     top_k_dir = tmp_path / "topk"
     top_k_dir.mkdir()
     (top_k_dir / f"top_{top_k}_features_fold0.json").write_text(
-        json.dumps({"indices": list(range(top_k))})
+        json.dumps({"indices": list(range(top_k)), "n_features_total": n_feats_total, "feature_set": "A"})
     )
     output_dir = tmp_path / "out"
 
@@ -430,7 +430,7 @@ def test_oof_flags_coexist(monkeypatch, tmp_path, zscore_on, ignore_on):
     top_k_dir = tmp_path / "topk"
     top_k_dir.mkdir()
     (top_k_dir / f"top_{top_k}_features_fold0.json").write_text(
-        json.dumps({"indices": list(range(top_k))})
+        json.dumps({"indices": list(range(top_k)), "n_features_total": n_feats_total, "feature_set": "A"})
     )
     output_dir = tmp_path / "out"
 
@@ -537,7 +537,7 @@ def test_outer_flags_coexist(monkeypatch, tmp_path, zscore_on, ignore_on):
     top_k_dir = tmp_path / "topk"
     top_k_dir.mkdir()
     (top_k_dir / f"top_{top_k}_features_fold0.json").write_text(
-        json.dumps({"indices": list(range(top_k))})
+        json.dumps({"indices": list(range(top_k)), "n_features_total": n_feats_total, "feature_set": "A"})
     )
     output_dir = tmp_path / "out"
 

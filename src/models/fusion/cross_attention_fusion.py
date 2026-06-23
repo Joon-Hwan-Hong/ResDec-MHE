@@ -97,6 +97,10 @@ class PairwiseCrossAttention(nn.Module):
 
         drop_p = self.dropout if self.training else 0.0
 
+        # Pre-dropout softmax weights captured for return_attention in the
+        # reverse/blend modes (standard mode uses SDPA, which exposes none).
+        attn_for_return = None
+
         if self.mode == "standard":
             # Standard softmax attention via SDPA
             attended = F.scaled_dot_product_attention(
@@ -107,6 +111,8 @@ class PairwiseCrossAttention(nn.Module):
             # SDPA doesn't support negated scores directly, so compute manually
             scores = torch.einsum("bhqd,bhkd->bhqk", q, k) / (self.d_head ** 0.5)
             attn_weights_r = F.softmax(-scores, dim=-1)
+            if return_attention:
+                attn_for_return = attn_weights_r.float().detach()
             if drop_p > 0 and self.training:
                 attn_weights_r = F.dropout(attn_weights_r, p=drop_p)
             attended = torch.einsum("bhqk,bhkd->bhqd", attn_weights_r, v)
@@ -118,6 +124,8 @@ class PairwiseCrossAttention(nn.Module):
             # α per head: sigmoid(blend_logits) ∈ (0, 1)
             alpha = torch.sigmoid(self.blend_logits).view(1, self.n_heads, 1, 1)
             attn_blended = alpha * attn_standard + (1 - alpha) * attn_reverse
+            if return_attention:
+                attn_for_return = attn_blended.float().detach()
             if drop_p > 0 and self.training:
                 attn_blended = F.dropout(attn_blended, p=drop_p)
             attended = torch.einsum("bhqk,bhkd->bhqd", attn_blended, v)
@@ -127,18 +135,14 @@ class PairwiseCrossAttention(nn.Module):
         attended = self.out_proj(attended)
 
         if return_attention:
-            with torch.no_grad():
-                scores = torch.einsum("bhqd,bhkd->bhqk", q, k) / (self.d_head ** 0.5)
-                if self.mode == "standard":
+            if self.mode == "standard":
+                # SDPA exposes no weights, so recompute the softmax here.
+                with torch.no_grad():
+                    scores = torch.einsum("bhqd,bhkd->bhqk", q, k) / (self.d_head ** 0.5)
                     attn_weights = F.softmax(scores.float(), dim=-1)
-                elif self.mode == "reverse":
-                    attn_weights = F.softmax(-scores.float(), dim=-1)
-                else:  # blend
-                    alpha = torch.sigmoid(self.blend_logits).view(1, self.n_heads, 1, 1)
-                    attn_weights = (
-                        alpha * F.softmax(scores.float(), dim=-1)
-                        + (1 - alpha) * F.softmax(-scores.float(), dim=-1)
-                    )
+            else:
+                # Reverse/blend already materialized the pre-dropout softmax.
+                attn_weights = attn_for_return
             return attended, attn_weights
 
         return attended

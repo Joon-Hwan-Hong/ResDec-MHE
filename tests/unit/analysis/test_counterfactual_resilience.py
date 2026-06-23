@@ -380,6 +380,40 @@ def test_batch_api_records_trajectory_per_subject_when_requested():
         assert lam0 == pytest.approx(1e-3)
         assert isinstance(res0, float)
 
+def test_batch_api_trajectory_no_duplicate_entries_after_convergence():
+    """An early-converging subject records one entry per λ it actually searched,
+    not a constant entry on every later λ doubling.
+
+    Subject 0 converges quickly (strong gradient) and subject 1 needs many more
+    λ doublings (weak gradient). After subject 0 freezes, the batched search keeps
+    doubling λ for subject 1, so the end-of-λ recorder must not keep appending
+    constant entries for the already-converged subject 0.
+    """
+    W = np.array([[1.0], [1e-3]])  # subject 0 easy, subject 1 weak
+    X_init = np.array([[0.0], [0.0]])
+    target_y = np.array([0.5, 10.0])
+    f_and_grad_batch = _linear_batch_model(W)
+    results = find_counterfactual_mode_a_adaptive_batch(
+        f_and_grad_batch, X_init, target_y,
+        lr=0.05, max_steps=500, tol=1e-3,
+        lambda_start=1e-3, lambda_max=1e3, lambda_mult=2.0,
+        record_trajectory=True,
+    )
+    # Subject 0 converges; subject 1 does not (so the search runs to lambda_max).
+    assert results[0].success is True
+    assert results[1].success is False
+    # The converged subject's trajectory must be strictly shorter than the
+    # still-searching subject's: it recorded only the λ values it searched
+    # through convergence, with no spurious constant tail.
+    assert len(results[0].trajectory) < len(results[1].trajectory)
+    # The converged subject's final recorded entry is its converging λ, whose
+    # residual is within tolerance (not a duplicate far-from-target entry).
+    _, last_residual = results[0].trajectory[-1]
+    assert abs(last_residual) <= 1e-3
+    # No two consecutive entries share the same λ (no per-λ duplicate records).
+    lams0 = [lam for lam, _ in results[0].trajectory]
+    assert len(lams0) == len(set(lams0))
+
 def test_batch_api_input_shape_validation():
     """Mismatched batch dims raise."""
     W = np.array([[1.0, 1.0], [1.0, 1.0]])
@@ -391,3 +425,130 @@ def test_batch_api_input_shape_validation():
             f_and_grad_batch, X_init, target_y,
             lr=0.05, max_steps=10, tol=1e-3,
         )
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Distance metric and Mode-A gradient/clipping (pin the published quantities)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _unit_clip(g: np.ndarray) -> np.ndarray:
+    """Reference unit-norm clip: scale g to unit norm only if ||g|| > 1."""
+    norm = float(np.linalg.norm(g))
+    return g / norm if norm > 1.0 else g
+
+def test_result_l2_distance_equals_norm_of_perturbation():
+    """``l2_distance`` is exactly ‖x_cf - x_init‖_2 for both APIs."""
+    rng = np.random.default_rng(7)
+    n = 5
+    w = rng.normal(size=n)
+    f, grad_f = _linear_model(w, b=0.0)
+    x_init = rng.normal(size=n)
+    target = f(x_init) + 1.0
+    result = find_counterfactual_mode_a_adaptive(
+        f, grad_f, x_init, target,
+        lr=0.05, max_steps=500, tol=1e-2,
+        lambda_start=1e-3, lambda_max=1e3,
+    )
+    assert result.l2_distance == pytest.approx(
+        float(np.linalg.norm(result.x_cf - result.x_init)), abs=1e-12
+    )
+
+    # Batched API: same invariant per subject.
+    W = rng.normal(size=(2, n))
+    X_init = rng.normal(size=(2, n))
+    target_y = np.einsum("bi,bi->b", W, X_init) + 0.5
+    f_and_grad_batch = _linear_batch_model(W)
+    batch_results = find_counterfactual_mode_a_adaptive_batch(
+        f_and_grad_batch, X_init, target_y,
+        lr=0.05, max_steps=300, tol=1e-3,
+        lambda_start=1e-3, lambda_max=1e3, lambda_mult=2.0,
+    )
+    for r in batch_results:
+        assert r.l2_distance == pytest.approx(
+            float(np.linalg.norm(r.x_cf - r.x_init)), abs=1e-12
+        )
+
+def test_to_dict_perturbation_and_compact_top_k():
+    """``to_dict`` serialises the full perturbation, and compact mode emits the
+    top-K entries by absolute magnitude with the correct indices."""
+    rng = np.random.default_rng(11)
+    n = 6
+    w = rng.normal(size=n)
+    f, grad_f = _linear_model(w, b=0.0)
+    x_init = rng.normal(size=n)
+    target = f(x_init) + 1.0
+    result = find_counterfactual_mode_a_adaptive(
+        f, grad_f, x_init, target,
+        lr=0.05, max_steps=500, tol=1e-2,
+        lambda_start=1e-3, lambda_max=1e3,
+    )
+    perturbation = result.x_cf - result.x_init
+
+    full = result.to_dict()
+    assert full["perturbation"] == perturbation.tolist()
+    assert "perturbation_top_k" not in full
+
+    k = 3
+    compact = result.to_dict(compact=True, top_k=k)
+    assert "perturbation" not in compact
+    top = compact["perturbation_top_k"]
+    assert len(top) == k
+    # Indices are the k largest by absolute magnitude.
+    expected_order = np.argsort(-np.abs(perturbation))[:k]
+    assert [e["index"] for e in top] == [int(i) for i in expected_order]
+    # Deltas are the signed perturbation at those indices, in non-increasing |·|.
+    for e in top:
+        assert e["delta"] == pytest.approx(float(perturbation[e["index"]]), abs=1e-12)
+    abs_deltas = [abs(e["delta"]) for e in top]
+    assert abs_deltas == sorted(abs_deltas, reverse=True)
+
+def test_mode_a_single_step_matches_clipped_gradient_formula():
+    """One GD step at x_init reproduces the literal Mode-A update.
+
+    With ``lambda_start == lambda_max`` only one λ is tried, and ``max_steps=1``
+    takes exactly one step from x_init. Since x == x_init at that step the
+    distance term is zero, so the step is purely the prediction-term gradient
+    ``2*λ*(f(x_init) - target)*w`` after unit-norm clipping. This pins both the
+    sign of the prediction gradient term and the clip threshold.
+    """
+    w = np.array([2.0, -1.0])
+    f, grad_f = _linear_model(w, b=0.0)
+    x_init = np.array([0.5, -0.3])
+    lr = 0.05
+    lam = 1.0
+    target = f(x_init) + 1.0  # residual = f(x_init) - target = -1.0
+
+    result = find_counterfactual_mode_a_adaptive(
+        f, grad_f, x_init, target,
+        lr=lr, max_steps=1, tol=1e-9,
+        lambda_start=lam, lambda_max=lam, lambda_mult=2.0,
+    )
+
+    residual = f(x_init) - target
+    grad_L = 2.0 * (x_init - x_init) + 2.0 * lam * residual * w
+    expected_x = x_init - lr * _unit_clip(grad_L)
+    np.testing.assert_allclose(result.x_cf, expected_x, rtol=1e-12, atol=1e-12)
+    assert result.n_steps_used == 1
+
+def test_mode_a_single_step_distance_term_sign_when_displaced():
+    """When the step starts away from x_init the distance term pulls back toward
+    x_init with the correct sign (``+2*(x - x_init)`` inside the gradient).
+
+    Using a tiny λ makes the prediction term negligible so the update is
+    dominated by the distance gradient ``2*(x - x_init)``; the clipped step
+    must move x back toward x_init.
+    """
+    w = np.array([1.0, 1.0])
+    f, grad_f = _linear_model(w, b=0.0)
+    x_init = np.array([0.0, 0.0])
+    x_start = np.array([1.0, -2.0])  # displaced from x_init
+    lr = 0.1
+    lam = 1e-12  # prediction term ~0 → distance term dominates
+    residual = f(x_start) - 0.0
+
+    grad_L = 2.0 * (x_start - x_init) + 2.0 * lam * residual * w
+    expected_step = x_start - lr * _unit_clip(grad_L)
+    # The distance gradient points away from x_init, so subtracting it moves
+    # x_start strictly closer to x_init.
+    assert np.linalg.norm(expected_step - x_init) < np.linalg.norm(x_start - x_init)
+    # The clipped gradient here is unit-norm (raw norm exceeds 1).
+    assert np.linalg.norm(_unit_clip(grad_L)) == pytest.approx(1.0, abs=1e-12)
