@@ -58,6 +58,7 @@ class CellTransformer(nn.Module):
         dropout: float = 0.1,
         use_gradient_checkpointing: bool = False,
         condition_on_cell_type: bool = True,
+        gene_gate_enabled: bool = True,
     ):
         super().__init__()
 
@@ -76,6 +77,7 @@ class CellTransformer(nn.Module):
         self.gene_gate = GeneAttentionGate(
             n_cell_types=n_cell_types,
             n_genes=n_genes,
+            enabled=gene_gate_enabled,
         )
 
         # Input projection: applied to flat cell data BEFORE padding.

@@ -39,6 +39,8 @@ data:
 model:
   n_genes: null  # auto-detect from precomputed .pt files at runtime
   n_cell_types: 31
+  gene_gate:
+    enabled: false  # no-gene-gate ablation: both gene gates pass through
   d_embed: 64
   d_fused: 64
   dropout: 0.23364921626695692
@@ -197,5 +199,5 @@ _hpo_provenance:
   rank: 3
 _ablation:
   name: ablation_no_gene_gate
-  description: Disable gene gate via very high temperature (uniform weights)
+  description: Disable both gene attention gates (pass-through)
   base_config: rank03_trial_b67416f2 (HPO7)

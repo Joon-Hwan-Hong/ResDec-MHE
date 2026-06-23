@@ -43,7 +43,7 @@ ABLATION_OVERRIDES: dict[str, list[tuple[str, object]]] = {
         ("model.use_cell_transformer", False),
     ],
     "ablation_no_gene_gate": [
-        ("model.gene_gate.initial_temperature", 100.0),
+        ("model.gene_gate.enabled", False),
     ],
     "ablation_no_pathology_attention": [
         ("model.use_pathology_attention", False),

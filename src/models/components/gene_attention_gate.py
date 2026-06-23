@@ -35,6 +35,9 @@ class GeneAttentionGate(nn.Module):
         n_genes: Number of genes in input
         temperature: Unused (kept for config backward compatibility). Ignored.
         init_uniform: If True (default), initialize logits to 0 (sigmoid=0.5).
+        enabled: If True (default), apply gating. If False, the gate is a
+            pass-through that returns its input unchanged (the no-gene-gate
+            ablation).
 
     Shape:
         - Input: (batch, n_cell_types, n_genes)
@@ -45,8 +48,9 @@ class GeneAttentionGate(nn.Module):
         self,
         n_cell_types: int,
         n_genes: int,
-        temperature: float = 1.0,  # Ignored — kept for config compatibility
+        temperature: float = 1.0,  # Ignored, kept for config compatibility
         init_uniform: bool = True,
+        enabled: bool = True,
     ):
         super().__init__()
 
@@ -66,6 +70,7 @@ class GeneAttentionGate(nn.Module):
 
         self.n_cell_types = n_cell_types
         self.n_genes = n_genes
+        self.enabled = bool(enabled)
 
         # Gate logits: learned parameter for each (cell_type, gene) pair
         # Zero init: sigmoid(0) = 0.5 = maximum gradient point
@@ -117,6 +122,10 @@ class GeneAttentionGate(nn.Module):
                 f"Input shape mismatch: expected (*, {self.n_cell_types}, {self.n_genes}), "
                 f"got {x.shape}"
             )
+
+        if not self.enabled:
+            # Gate disabled (no-gene-gate ablation): pass expression through.
+            return x
 
         # Sigmoid gate: each gene independently gated in [0, 1]
         gate = self.get_gate_weights()

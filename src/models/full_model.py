@@ -132,6 +132,7 @@ class CognitiveResilienceModel(PyroModule):
         fusion_type: str = "concat",
         fusion_n_heads: int = 4,
         return_attention_in_training: bool = False,
+        gene_gate_enabled: bool = True,
     ):
         super().__init__("cognitive_resilience_model")
 
@@ -188,6 +189,7 @@ class CognitiveResilienceModel(PyroModule):
         self.hgt_gene_gate = GeneAttentionGate(
             n_cell_types=n_cell_types,
             n_genes=n_genes,
+            enabled=gene_gate_enabled,
         )
         self.hgt_input_proj = nn.Linear(n_genes, d_embed)
 
@@ -226,6 +228,7 @@ class CognitiveResilienceModel(PyroModule):
             dropout=dropout,
             use_gradient_checkpointing=use_gradient_checkpointing,
             condition_on_cell_type=condition_on_cell_type,
+            gene_gate_enabled=gene_gate_enabled,
         )
 
         # Fusion Layer
@@ -965,4 +968,5 @@ def build_model_from_config(model_cfg) -> CognitiveResilienceModel:
         fusion_type=fusion_cfg.get("type", "concat"),
         fusion_n_heads=fusion_cfg.get("n_heads", 4),
         return_attention_in_training=model_cfg.get("return_attention_in_training", False),
+        gene_gate_enabled=model_cfg.get("gene_gate", {}).get("enabled", True),
     )
