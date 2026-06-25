@@ -69,7 +69,6 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import pandas as pd
 import torch
 
 _WORKTREE_ROOT = Path(__file__).resolve().parents[3]
@@ -88,13 +87,15 @@ from src.analysis.extract_helpers import (  # noqa: E402
     write_provenance,
 )
 from src.analysis.manifest import config_hash_of, is_stale  # noqa: E402
-from src.data.datamodule import CognitiveResilienceDataModule  # noqa: E402
-from src.data.splits import load_splits  # noqa: E402
 from src.models.fusion.cross_attention_fusion import (  # noqa: E402
     CrossAttentionFusionLayer,
 )
-from src.training.resdec_lightning_module import ResDecLightningModule  # noqa: E402
 from src.utils.provenance import pick_max_r2_ckpt  # noqa: E402
+
+from scripts.resdec_mhe.interpretability._fold_loader import (  # noqa: E402
+    load_fold_model_and_val_batches,
+    move_batch_to_device,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -303,19 +304,10 @@ def extract_one_fold(args: argparse.Namespace, fold: int,
     ckpt_path = pick_max_r2_ckpt(fold_dir / "checkpoints")
     logger.info("fold %d: loading %s", fold, ckpt_path.name)
 
-    splits = load_splits(str(args.splits_path))
-    metadata = pd.read_csv(Path(cfg.data.metadata_path) / "metadata.csv")
-    dm = CognitiveResilienceDataModule(
-        config=cfg, metadata=metadata, splits=splits,
-        fold_idx=fold,
-        precomputed_dir=cfg.data.precomputed_dir,
-        adata=None,
+    module, dm, _ = load_fold_model_and_val_batches(
+        cfg, ckpt_path, args.splits_path, fold, device,
+        collect_val_batches=False,
     )
-    dm.setup(stage="fit")  # creates _val_ds (validate stage alone won't)
-
-    module = ResDecLightningModule.load_from_checkpoint(
-        str(ckpt_path), config=cfg, map_location="cpu",
-    ).to(device).eval()
     model = module.encoder
 
     # Hard typecheck — abort with a clear error if a non-canonical ckpt
@@ -328,10 +320,7 @@ def extract_one_fold(args: argparse.Namespace, fold: int,
     with torch.no_grad():
         for batch in dm.val_dataloader():
             sids = list(batch["subject_ids"])
-            batch_d = {
-                k: v.to(device) if torch.is_tensor(v) else v
-                for k, v in batch.items()
-            }
+            batch_d = move_batch_to_device(batch, device)
             hgt_emb, cell_emb = _compute_branch_embeddings(model, batch_d)
             _, attn_info = model.fusion_layer(
                 hgt_emb, cell_emb, return_attention=True,

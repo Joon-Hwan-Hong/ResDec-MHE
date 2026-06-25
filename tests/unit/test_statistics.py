@@ -3,7 +3,40 @@
 import numpy as np
 import pytest
 
-from src.utils.statistics import derive_resilience_groups
+from src.utils.statistics import derive_resilience_groups, rank_biserial_correlation
+
+
+class TestRankBiserialCorrelation:
+    """Pinning tests for the shared rank_biserial_correlation helper.
+
+    This function was consolidated from byte-identical copies in
+    de_resilience and resilience_distributional. The pins below fix the
+    closed-form value so any future edit that changes the math fails here.
+    """
+
+    def test_perfect_negative_separation(self):
+        # x fully below y: rank-biserial is exactly -1.
+        x = np.array([1.0, 2.0, 3.0])
+        y = np.array([4.0, 5.0, 6.0])
+        assert rank_biserial_correlation(x, y) == pytest.approx(-1.0)
+
+    def test_known_closed_form_value(self):
+        # x=[1,3], y=[2,4]: pooled ranks 1,3 for x -> U=1 ->
+        # 2*U/(n_x*n_y)-1 = 2*1/4 - 1 = -0.5.
+        x = np.array([1.0, 3.0])
+        y = np.array([2.0, 4.0])
+        assert rank_biserial_correlation(x, y) == pytest.approx(-0.5)
+
+    def test_nonfinite_values_dropped_before_ranking(self):
+        # NaN/inf are filtered from each group, so this matches the
+        # finite-only [1,3] vs [2,4] case above.
+        x = np.array([1.0, 3.0, np.nan])
+        y = np.array([2.0, 4.0, np.inf])
+        assert rank_biserial_correlation(x, y) == pytest.approx(-0.5)
+
+    def test_empty_group_returns_nan(self):
+        rb = rank_biserial_correlation(np.array([np.nan]), np.array([1.0, 2.0]))
+        assert np.isnan(rb)
 
 class TestDeriveResilienceGroups:
     """Tests for derive_resilience_groups utility."""

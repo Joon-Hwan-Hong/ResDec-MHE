@@ -46,6 +46,7 @@ from joblib import Parallel, delayed
 from numpy.typing import NDArray
 from scipy.stats import norm
 
+from src.analysis.cohort_inference._helpers import consensus_sign
 from src.analysis.cohort_inference._parallel import resolve_inner_n_jobs
 from src.analysis.cohort_inference.fdr import bh_fdr, storey_q_value
 
@@ -159,12 +160,7 @@ def _process_one_ct(
 
     z = ate / ate_se
     p = float(2.0 * (1.0 - norm.cdf(abs(z))))
-    sign = float(np.sign(ate))
-    # np.sign returns 0 for exact 0; coerce to +1 to keep the sign column
-    # non-zero for the consensus-aggregator contract: downstream multiplies by
-    # sign and treats 0 as missing.
-    if sign == 0.0:
-        sign = 1.0
+    sign = consensus_sign(ate)
 
     # Rank effect-modifier genes by feature importance, descending.
     if importances.ndim != 1 or importances.size != len(gene_names):

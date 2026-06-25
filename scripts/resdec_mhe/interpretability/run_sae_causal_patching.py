@@ -87,11 +87,13 @@ from src.analysis.sparse_autoencoder import (  # noqa: E402
     _encode_numpy,
 )
 from src.data.constants import CELL_TYPE_ORDER  # noqa: E402
-from src.data.datamodule import CognitiveResilienceDataModule  # noqa: E402
-from src.data.splits import load_splits  # noqa: E402
-from src.models.resdec_head.npt_stage import assert_canonical_npt_inference_batching  # noqa: E402
 from src.training.resdec_lightning_module import ResDecLightningModule  # noqa: E402
 from src.utils.provenance import git_sha, pick_max_r2_ckpt  # noqa: E402
+
+from scripts.resdec_mhe.interpretability._fold_loader import (  # noqa: E402
+    load_fold_model_and_val_batches,
+    move_batch_to_device,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -471,10 +473,7 @@ def precompute_batch_caches(
     )
     with torch.no_grad():
         for batch in val_batches:
-            batch_d = {
-                k: (v.to(device) if torch.is_tensor(v) else v)
-                for k, v in batch.items()
-            }
+            batch_d = move_batch_to_device(batch, device)
             enc_out = model.encoder(
                 **{k: batch_d.get(k) for k in enc_keys},
                 return_embeddings=True,
@@ -678,26 +677,15 @@ def main(argv: list[str] | None = None) -> int:
         ckpt_path = pick_max_r2_ckpt(fold_dir / "checkpoints")
         logger.info("fold %d: loading %s", fold, ckpt_path.name)
 
-        splits = load_splits(str(args.splits_path))
         meta_path = Path(fold_cfg.data.metadata_path) / "metadata.csv"
         if not meta_path.is_absolute():
             meta_path = _WORKTREE_ROOT / meta_path
         metadata_df = pd.read_csv(meta_path)
-        dm = CognitiveResilienceDataModule(
-            config=fold_cfg, metadata=metadata_df, splits=splits,
-            fold_idx=int(fold),
-            precomputed_dir=fold_cfg.data.precomputed_dir,
-            adata=None,
+        model, dm, val_batches = load_fold_model_and_val_batches(
+            fold_cfg, ckpt_path, args.splits_path, int(fold), device,
+            metadata=metadata_df,
+            assert_canonical_batching=True,
         )
-        dm.setup(stage="fit")
-        # Reported metrics assume the as-trained full-cohort NPT batching.
-        assert_canonical_npt_inference_batching(dm.batch_size, shuffle=False)
-
-        model = ResDecLightningModule.load_from_checkpoint(
-            str(ckpt_path), config=fold_cfg, map_location="cpu",
-        ).to(device).eval()
-
-        val_batches: list[dict] = list(dm.val_dataloader())
         tabpfn_map = _load_tabpfn_outer_map(
             Path(args.tabpfn_dir), int(fold),
         )

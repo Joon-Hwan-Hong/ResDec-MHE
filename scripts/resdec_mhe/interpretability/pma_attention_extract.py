@@ -86,7 +86,6 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import pandas as pd
 import torch
 
 _WORKTREE_ROOT = Path(__file__).resolve().parents[3]
@@ -105,10 +104,12 @@ from src.analysis.extract_helpers import (  # noqa: E402
     write_provenance,
 )
 from src.analysis.manifest import config_hash_of, is_stale  # noqa: E402
-from src.data.datamodule import CognitiveResilienceDataModule  # noqa: E402
-from src.data.splits import load_splits  # noqa: E402
-from src.training.resdec_lightning_module import ResDecLightningModule  # noqa: E402
 from src.utils.provenance import pick_max_r2_ckpt  # noqa: E402
+
+from scripts.resdec_mhe.interpretability._fold_loader import (  # noqa: E402
+    load_fold_model_and_val_batches,
+    move_batch_to_device,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -303,19 +304,10 @@ def extract_one_fold(args: argparse.Namespace, fold: int,
     ckpt_path = pick_max_r2_ckpt(fold_dir / "checkpoints")
     logger.info("fold %d: loading %s", fold, ckpt_path.name)
 
-    splits = load_splits(str(args.splits_path))
-    metadata = pd.read_csv(Path(cfg.data.metadata_path) / "metadata.csv")
-    dm = CognitiveResilienceDataModule(
-        config=cfg, metadata=metadata, splits=splits,
-        fold_idx=fold,
-        precomputed_dir=cfg.data.precomputed_dir,
-        adata=None,
+    model, dm, _ = load_fold_model_and_val_batches(
+        cfg, ckpt_path, args.splits_path, fold, device,
+        collect_val_batches=False,
     )
-    dm.setup(stage="fit")  # creates _val_ds (validate stage alone won't)
-
-    model = ResDecLightningModule.load_from_checkpoint(
-        str(ckpt_path), config=cfg, map_location="cpu",
-    ).to(device).eval()
 
     cell_transformer = model.encoder.cell_transformer
     set_encoder = cell_transformer.set_encoder
@@ -333,10 +325,7 @@ def extract_one_fold(args: argparse.Namespace, fold: int,
         with torch.no_grad():
             for batch in dm.val_dataloader():
                 sids = list(batch["subject_ids"])
-                batch_d = {
-                    k: v.to(device) if torch.is_tensor(v) else v
-                    for k, v in batch.items()
-                }
+                batch_d = move_batch_to_device(batch, device)
                 # Reset captured inputs for this batch.
                 captured_inputs.clear()
 

@@ -28,6 +28,51 @@ def test_bh_fdr_alldistinct_simple_case():
     assert adj[0] == pytest.approx(0.05, abs=0.01)
     assert (adj <= 1.0).all()
 
+def test_bh_fdr_nan_vector_pins_canonical_equivalence():
+    """Pin the de_resilience BH-FDR to the canonical cohort_inference.fdr.bh_fdr
+    on a NaN-containing vector.
+
+    de_resilience._bh_fdr was deduplicated to alias the canonical
+    ``bh_fdr``. This pins (a) NaN passthrough at the original positions and
+    (b) equality with an independent BH computation on the finite subset.
+    The tolerance is fp64 machine epsilon, not bit-exact: the two
+    implementations multiply ``n * p / rank`` in different operation order,
+    so they can differ by one ULP without changing any FDR decision.
+    """
+    from src.analysis.cohort_inference.fdr import bh_fdr
+
+    p = np.array([0.001, np.nan, 0.01, 0.05, np.nan, 0.1, 0.5])
+
+    # Independent reference: BH on the finite subset, NaN re-inserted.
+    finite_mask = np.isfinite(p)
+    p_finite = p[finite_mask]
+    n = p_finite.size
+    order = np.argsort(p_finite)
+    ranked = p_finite[order]
+    raw = n * ranked / np.arange(1, n + 1, dtype=np.float64)
+    adj_sorted = np.minimum(np.minimum.accumulate(raw[::-1])[::-1], 1.0)
+    adj = np.empty(n, dtype=np.float64)
+    adj[order] = adj_sorted
+    expected = np.full(p.size, np.nan, dtype=np.float64)
+    expected[finite_mask] = adj
+
+    got = _bh_fdr(p)
+
+    # NaN positions preserved exactly.
+    assert np.array_equal(np.isnan(got), np.isnan(p))
+    # Finite values match the reference and the canonical fn to fp64 epsilon.
+    np.testing.assert_allclose(
+        got[finite_mask], expected[finite_mask], rtol=0, atol=1e-12,
+    )
+    np.testing.assert_allclose(
+        got, bh_fdr(p), rtol=0, atol=1e-12, equal_nan=True,
+    )
+
+def test_bh_fdr_all_nan_returns_all_nan():
+    got = _bh_fdr(np.array([np.nan, np.nan, np.nan]))
+    assert np.isnan(got).all()
+    assert got.size == 3
+
 # ---------- wilcoxon_de --------------------------------------------------
 
 def test_wilcoxon_de_recovers_planted_signal():

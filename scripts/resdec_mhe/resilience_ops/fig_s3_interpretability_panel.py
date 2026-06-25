@@ -503,9 +503,8 @@ def render_figure(
 ) -> list[Path]:
     """Render the two-panel S3 figure and write PNG + PDF.
 
-    ``save_fig`` (PNG only, 600 DPI) is used for the PNG so the figure
-    inherits the project paper-axes pass; the PDF is written directly via
-    ``fig.savefig`` because ``save_fig`` strips the ``pdf`` format.
+    ``save_fig(..., include_pdf=True)`` (600 DPI) writes both the PNG and the
+    PDF so the figure inherits the project paper-axes pass.
     """
     n_cts = len(cell_type_order)
     fig = plt.figure(figsize=(max(9.5, 0.34 * n_cts + 3.0), 9.5), dpi=dpi)
@@ -552,10 +551,7 @@ def render_figure(
 
     out_dir.mkdir(parents=True, exist_ok=True)
     stem = out_dir / "figS3_interpretability"
-    written = list(save_fig(fig, stem, dpi=dpi, formats=("png",)))
-    pdf_path = stem.with_suffix(".pdf")
-    fig.savefig(pdf_path, dpi=dpi, bbox_inches="tight")
-    written.append(pdf_path)
+    written = list(save_fig(fig, stem, dpi=dpi, formats=("png",), include_pdf=True))
     plt.close(fig)
     return written
 

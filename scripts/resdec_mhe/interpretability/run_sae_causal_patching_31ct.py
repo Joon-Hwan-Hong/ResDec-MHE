@@ -77,10 +77,11 @@ if str(_WORKTREE_ROOT) not in sys.path:
 
 from src.analysis.sparse_autoencoder import SAEModel  # noqa: E402
 from src.data.constants import CELL_TYPE_ORDER, N_CELL_TYPES  # noqa: E402
-from src.data.datamodule import CognitiveResilienceDataModule  # noqa: E402
-from src.data.splits import load_splits  # noqa: E402
-from src.training.resdec_lightning_module import ResDecLightningModule  # noqa: E402
 from src.utils.provenance import git_sha, pick_max_r2_ckpt  # noqa: E402
+
+from scripts.resdec_mhe.interpretability._fold_loader import (  # noqa: E402
+    load_fold_model_and_val_batches,
+)
 
 # Reuse existing patching infrastructure verbatim. Only the outer loop changes.
 # select_random_controls is reused with target_feature_idx=572 (the existing
@@ -459,24 +460,14 @@ def main(argv: list[str] | None = None) -> int:
         fold_ckpt_paths.append(str(ckpt_path))
         logger.info("fold %d: loading %s", fold, ckpt_path.name)
 
-        splits = load_splits(str(args.splits_path))
         meta_path = Path(fold_cfg.data.metadata_path) / "metadata.csv"
         if not meta_path.is_absolute():
             meta_path = _WORKTREE_ROOT / meta_path
         metadata_df = pd.read_csv(meta_path)
-        dm = CognitiveResilienceDataModule(
-            config=fold_cfg, metadata=metadata_df, splits=splits,
-            fold_idx=int(fold),
-            precomputed_dir=fold_cfg.data.precomputed_dir,
-            adata=None,
+        model, dm, val_batches = load_fold_model_and_val_batches(
+            fold_cfg, ckpt_path, args.splits_path, int(fold), device,
+            metadata=metadata_df,
         )
-        dm.setup(stage="fit")
-
-        model = ResDecLightningModule.load_from_checkpoint(
-            str(ckpt_path), config=fold_cfg, map_location="cpu",
-        ).to(device).eval()
-
-        val_batches: list[dict] = list(dm.val_dataloader())
         tabpfn_map = _load_tabpfn_outer_map(Path(args.tabpfn_dir), int(fold))
 
         # Precompute fused + path_emb once per batch (single encoder forward

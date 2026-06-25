@@ -41,7 +41,7 @@ sys.path.insert(0, str(_ROOT))
 
 from src.baselines.rf_defaults import INNER_OOF_KFOLDS, RF_KWARGS, TOP_K  # noqa: E402
 from src.data.feature_loaders import load_flat_features, load_residualized_targets  # noqa: E402
-from src.data.splits import load_splits  # noqa: E402
+from src.data.splits import all_subject_ids, load_splits  # noqa: E402
 
 from scripts.resdec_mhe.tabpfn._helpers import (  # noqa: E402
     filter_usable_subjects,
@@ -183,7 +183,7 @@ def main() -> int:
     args.out_dir.mkdir(parents=True, exist_ok=True)
 
     splits = load_splits(str(args.splits_path))
-    all_ids = sorted({sid for fold in splits["folds"] for sid in fold["train"] + fold["val"]})
+    all_ids = all_subject_ids(splits)
     logger.info("loading flat features for %d subjects", len(all_ids))
     features = load_flat_features(args.precomputed_dir, all_ids)
 

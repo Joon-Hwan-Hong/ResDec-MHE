@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 import torch
 
+from src.data.enriched_features import load_enriched_features, load_pathology
 from src.data.tabpfn_input import _load_meta_df, flatten_pseudobulk
 
 logger = logging.getLogger(__name__)
@@ -51,6 +52,32 @@ def load_flat_features(
             len(missing), missing[:10],
         )
     return out
+
+
+def load_features_by_set(
+    precomputed_dir: Path,
+    meta_csv: Path,
+    subject_ids: Iterable[str],
+    feature_set: str,
+) -> dict[str, np.ndarray]:
+    """Dispatch feature loading on ``feature_set``.
+
+    For ``feature_set="A"`` this returns flat pseudobulk vectors via
+    :func:`load_flat_features`. For any other set it loads the enriched vector
+    via :func:`src.data.enriched_features.load_enriched_features`, first loading
+    pathology vectors when ``feature_set="A+C+E+P+R"`` (the only set that needs
+    them).
+
+    Returns ``{subject_id -> np.ndarray}``.
+    """
+    if feature_set == "A":
+        return load_flat_features(precomputed_dir, subject_ids)
+    pathology = None
+    if feature_set == "A+C+E+P+R":
+        pathology = load_pathology(meta_csv, subject_ids)
+    return load_enriched_features(
+        precomputed_dir, subject_ids, feature_set, pathology=pathology,
+    )
 
 
 def load_targets(

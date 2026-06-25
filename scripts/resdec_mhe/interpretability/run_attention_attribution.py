@@ -41,7 +41,6 @@ import types
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 import torch
 import torch.nn.functional as F
 from omegaconf import OmegaConf
@@ -59,9 +58,11 @@ from src.analysis.attention_attribution import attnlrp_softmax
 from src.utils.cell_types import pad_cell_type_names
 from src.utils.provenance import git_sha, pick_max_r2_ckpt
 from src.data.constants import CELL_TYPE_ORDER, N_REGIONS, PFC_REGION_IDX
-from src.data.datamodule import CognitiveResilienceDataModule
-from src.data.splits import load_splits
-from src.training.resdec_lightning_module import ResDecLightningModule
+
+from scripts.resdec_mhe.interpretability._fold_loader import (
+    load_fold_model_and_val_batches,
+    move_batch_to_device,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -213,20 +214,10 @@ def attribute_one_fold(args: argparse.Namespace, fold: int,
     ckpt_path = pick_max_r2_ckpt(fold_dir / "checkpoints")
     logger.info("fold %d: loading %s", fold, ckpt_path.name)
 
-    splits = load_splits(str(args.splits_path))
-    metadata_csv = pd.read_csv(Path(cfg.data.metadata_path) / "metadata.csv")
-    dm = CognitiveResilienceDataModule(
-        config=cfg, metadata=metadata_csv, splits=splits,
-        fold_idx=fold,
-        precomputed_dir=cfg.data.precomputed_dir,
-        adata=None,
+    model, dm, _ = load_fold_model_and_val_batches(
+        cfg, ckpt_path, args.splits_path, fold, device,
+        to_float=True, collect_val_batches=False,
     )
-    dm.setup(stage="fit")
-
-    model = ResDecLightningModule.load_from_checkpoint(
-        str(ckpt_path), config=cfg, map_location="cpu",
-    ).to(device).eval()
-    model = model.float()
 
     _patch_pathology_attention_for_grad(model.encoder.pathology_attention)
 
@@ -239,12 +230,7 @@ def attribute_one_fold(args: argparse.Namespace, fold: int,
     for batch in tqdm(val_loader, desc=f"fold {fold} attn-attr", unit="batch"):
         sids = list(batch["subject_ids"])
         sids_all.extend(sids)
-        batch_d = {
-            k: (v.to(device).float()
-                if (torch.is_tensor(v) and v.is_floating_point())
-                else v.to(device) if torch.is_tensor(v) else v)
-            for k, v in batch.items()
-        }
+        batch_d = move_batch_to_device(batch, device, cast_float=True)
         pseudobulk = batch_d["pseudobulk"]
         B, n_ct, n_genes = pseudobulk.shape
         region_pseudobulk = torch.zeros(

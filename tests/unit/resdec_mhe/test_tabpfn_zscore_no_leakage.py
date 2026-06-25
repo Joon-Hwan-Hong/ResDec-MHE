@@ -168,7 +168,8 @@ def test_main_oof_zscore_behavior(monkeypatch, tmp_path, zscore_on):
     targets = {s: float(rng.standard_normal()) for s in subject_ids}
 
     monkeypatch.setattr(
-        compute_tabpfn_oof, "load_flat_features", lambda d, ids: features
+        compute_tabpfn_oof, "load_features_by_set",
+        lambda precomputed_dir, meta_csv, ids, feature_set: features,
     )
     monkeypatch.setattr(
         compute_tabpfn_oof, "load_targets", lambda csv, ids: targets
@@ -278,7 +279,8 @@ def test_main_outer_zscore_behavior(monkeypatch, tmp_path, zscore_on):
     }
 
     monkeypatch.setattr(
-        compute_tabpfn_outer, "load_flat_features", lambda d, ids: features
+        compute_tabpfn_outer, "load_features_by_set",
+        lambda precomputed_dir, meta_csv, ids, feature_set: features,
     )
     monkeypatch.setattr(
         compute_tabpfn_outer, "load_targets", lambda csv, ids: targets
@@ -395,7 +397,8 @@ def test_oof_flags_coexist(monkeypatch, tmp_path, zscore_on, ignore_on):
     targets = {s: float(rng.standard_normal()) for s in subject_ids}
 
     monkeypatch.setattr(
-        compute_tabpfn_oof, "load_flat_features", lambda d, ids: features
+        compute_tabpfn_oof, "load_features_by_set",
+        lambda precomputed_dir, meta_csv, ids, feature_set: features,
     )
     monkeypatch.setattr(
         compute_tabpfn_oof, "load_targets", lambda csv, ids: targets
@@ -502,7 +505,8 @@ def test_outer_flags_coexist(monkeypatch, tmp_path, zscore_on, ignore_on):
     targets = {s: float(rng.standard_normal()) for s in all_ids}
 
     monkeypatch.setattr(
-        compute_tabpfn_outer, "load_flat_features", lambda d, ids: features
+        compute_tabpfn_outer, "load_features_by_set",
+        lambda precomputed_dir, meta_csv, ids, feature_set: features,
     )
     monkeypatch.setattr(
         compute_tabpfn_outer, "load_targets", lambda csv, ids: targets

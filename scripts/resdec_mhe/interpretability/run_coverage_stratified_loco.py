@@ -45,7 +45,6 @@ import matplotlib
 matplotlib.use("Agg")  # must precede pyplot import
 import matplotlib.pyplot as plt
 import numpy as np
-import pandas as pd
 import torch
 from omegaconf import OmegaConf
 from sklearn.metrics import r2_score
@@ -55,11 +54,14 @@ if str(_WORKTREE_ROOT) not in sys.path:
     sys.path.insert(0, str(_WORKTREE_ROOT))
 
 from src.data.constants import CELL_TYPE_ORDER  # noqa: E402
-from src.data.datamodule import CognitiveResilienceDataModule  # noqa: E402
-from src.data.splits import load_splits  # noqa: E402
 from src.training.resdec_lightning_module import ResDecLightningModule  # noqa: E402
 from src.utils.provenance import git_sha, pick_max_r2_ckpt  # noqa: E402
 from src.visualization.theme import apply_theme  # noqa: E402
+
+from scripts.resdec_mhe.interpretability._fold_loader import (  # noqa: E402
+    load_fold_model_and_val_batches,
+    move_batch_to_device,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -88,10 +90,7 @@ def _zero_out_and_predict(
     true_all: list[float] = []
     with torch.no_grad():
         for batch in val_batches:
-            batch_d = {
-                k: v.to(device) if torch.is_tensor(v) else v
-                for k, v in batch.items()
-            }
+            batch_d = move_batch_to_device(batch, device)
             if ct_to_zero is not None:
                 for key in ("pseudobulk", "region_pseudobulk"):
                     v = batch_d.get(key)
@@ -194,21 +193,9 @@ def _run_fold(
     ckpt_path = pick_max_r2_ckpt(fold_dir / "checkpoints")
     logger.info("fold %d: loading %s", fold, ckpt_path.name)
 
-    splits = load_splits(str(splits_path))
-    metadata = pd.read_csv(Path(fold_cfg.data.metadata_path) / "metadata.csv")
-    dm = CognitiveResilienceDataModule(
-        config=fold_cfg, metadata=metadata, splits=splits,
-        fold_idx=fold,
-        precomputed_dir=fold_cfg.data.precomputed_dir,
-        adata=None,
+    model, dm, val_batches = load_fold_model_and_val_batches(
+        fold_cfg, ckpt_path, splits_path, fold, device,
     )
-    dm.setup(stage="fit")
-
-    model = ResDecLightningModule.load_from_checkpoint(
-        str(ckpt_path), config=fold_cfg, map_location="cpu",
-    ).to(device).eval()
-
-    val_batches: list[dict] = list(dm.val_dataloader())
     tabpfn_map = _load_tabpfn_outer_map(tabpfn_dir, fold)
 
     # Canonical (no zero) — gives subject ordering and true_y.

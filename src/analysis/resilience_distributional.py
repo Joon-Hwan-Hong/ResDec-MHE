@@ -31,6 +31,11 @@ import pandas as pd
 from scipy.stats import wasserstein_distance, rankdata
 from sklearn.mixture import GaussianMixture
 
+from src.utils.statistics import rank_biserial_correlation
+
+# Backward-compat alias: pre-existing tests import the underscored name.
+_rank_biserial_correlation = rank_biserial_correlation
+
 
 def wasserstein_per_celltype(
     expression_per_subject: np.ndarray,
@@ -114,26 +119,6 @@ def wasserstein_per_celltype(
         "n_vulnerable": int((~is_res).sum()),
         "per_cell_type": per_ct,
     }
-
-
-def _rank_biserial_correlation(x: np.ndarray, y: np.ndarray) -> float:
-    """Rank-biserial correlation between two groups (Wilcoxon effect size).
-
-    Equivalent to (2*U / (n_x * n_y)) - 1 where U is Mann-Whitney U.
-    Bounded in [-1, +1].
-
-    Note: kept private here for backward compatibility with existing tests;
-    public alias lives at ``de_resilience.rank_biserial_correlation``.
-    """
-    x = x[np.isfinite(x)]
-    y = y[np.isfinite(y)]
-    if x.size < 1 or y.size < 1:
-        return float("nan")
-    pooled = np.concatenate([x, y])
-    ranks = rankdata(pooled)
-    rank_x = ranks[: x.size]
-    U = float(rank_x.sum() - x.size * (x.size + 1) / 2.0)
-    return float(2.0 * U / (x.size * y.size) - 1.0)
 
 
 def _vectorized_rank_biserial(

@@ -23,11 +23,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from src.data.enriched_features import (
     FEATURE_SETS,
     FEATURE_SET_SIZES,
-    load_enriched_features,
-    load_pathology,
 )
-from src.data.feature_loaders import load_flat_features, load_targets
-from src.data.splits import load_splits
+from src.data.feature_loaders import load_features_by_set, load_targets
+from src.data.splits import all_subject_ids, load_splits
 
 # Shared helpers for TabPFN compute scripts (CC4: previously duplicated across
 # compute_top_k_features.py / compute_oof.py / compute_outer.py).
@@ -55,22 +53,14 @@ def main(args):
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    all_ids = sorted(
-        {sid for fold in splits["folds"] for sid in fold["train"] + fold["val"]}
-    )
+    all_ids = all_subject_ids(splits)
     logger.info(
         "Union of all split subjects: %d | feature_set=%s (dim=%d)",
         len(all_ids), args.feature_set, FEATURE_SET_SIZES[args.feature_set],
     )
-    if args.feature_set == "A":
-        features = load_flat_features(precomputed_dir, all_ids)
-    else:
-        pathology = None
-        if args.feature_set == "A+C+E+P+R":
-            pathology = load_pathology(meta_csv, all_ids)
-        features = load_enriched_features(
-            precomputed_dir, all_ids, args.feature_set, pathology=pathology,
-        )
+    features = load_features_by_set(
+        precomputed_dir, meta_csv, all_ids, args.feature_set,
+    )
     targets = load_targets(meta_csv, all_ids)
 
     for fold_idx, fold_split in enumerate(splits["folds"]):

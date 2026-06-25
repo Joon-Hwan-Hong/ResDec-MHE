@@ -23,53 +23,13 @@ import numpy as np
 import pandas as pd
 from scipy.stats import mannwhitneyu
 
+from src.analysis.cohort_inference.fdr import bh_fdr
+from src.utils.statistics import rank_biserial_correlation
+
 logger = logging.getLogger(__name__)
 
-
-def rank_biserial_correlation(x: np.ndarray, y: np.ndarray) -> float:
-    """Rank-biserial correlation between two groups (Wilcoxon effect size).
-
-    Equivalent to ``2*U / (n_x * n_y) - 1`` where U is the Mann-Whitney U
-    statistic. Bounded in [-1, +1]; sign indicates direction of stochastic
-    dominance (+ means group ``x`` tends to exceed group ``y``).
-
-    Public function — preferred over the underscore-prefixed alias in
-    ``resilience_distributional.py`` for cross-module use.
-    """
-    from scipy.stats import rankdata
-    x = x[np.isfinite(x)]
-    y = y[np.isfinite(y)]
-    if x.size < 1 or y.size < 1:
-        return float("nan")
-    pooled = np.concatenate([x, y])
-    ranks = rankdata(pooled)
-    rank_x = ranks[: x.size]
-    U = float(rank_x.sum() - x.size * (x.size + 1) / 2.0)
-    return float(2.0 * U / (x.size * y.size) - 1.0)
-
-
-def _bh_fdr(pvals: np.ndarray) -> np.ndarray:
-    """Benjamini-Hochberg FDR-adjusted p-values; NaN-safe.
-
-    NaN input p-values pass through as NaN in the output.
-    """
-    p = np.asarray(pvals, dtype=np.float64)
-    n_total = p.size
-    finite_mask = np.isfinite(p)
-    n = int(finite_mask.sum())
-    out = np.full(n_total, np.nan, dtype=np.float64)
-    if n == 0:
-        return out
-    p_finite = p[finite_mask]
-    order = np.argsort(p_finite)
-    ranked = p_finite[order]
-    factors = n / (np.arange(n) + 1.0)
-    adj_sorted = np.minimum.accumulate((ranked * factors)[::-1])[::-1]
-    adj_sorted = np.minimum(adj_sorted, 1.0)
-    adj = np.empty(n, dtype=np.float64)
-    adj[order] = adj_sorted
-    out[finite_mask] = adj
-    return out
+# Backward-compat alias: pre-existing tests import the underscored name.
+_bh_fdr = bh_fdr
 
 
 def _compute_lfc(
@@ -212,7 +172,7 @@ def wilcoxon_de(
                 x, y, input_scale, n_boot=int(bootstrap_ci),
                 conf=float(bootstrap_conf), rng=rng,
             )
-    padj = _bh_fdr(pvals)
+    padj = bh_fdr(pvals)
 
     return pd.DataFrame({
         "gene": list(gene_names),

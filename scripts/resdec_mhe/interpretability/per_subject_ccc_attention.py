@@ -58,19 +58,15 @@ from src.data.constants import (
     CELL_TYPE_ORDER,
     N_EDGE_TYPES,
 )
-from src.data.datamodule import CognitiveResilienceDataModule
-from src.data.splits import load_splits
-from src.training.resdec_lightning_module import (
-    ENCODER_KWARG_KEYS,
-    ResDecLightningModule,
-)
+from src.training.resdec_lightning_module import ENCODER_KWARG_KEYS
 from src.utils.provenance import pick_max_r2_ckpt
 
+from scripts.resdec_mhe.interpretability._fold_loader import (
+    load_fold_model_and_val_batches,
+    move_batch_to_device,
+)
+
 logger = logging.getLogger(__name__)
-
-
-def _move_batch(b: dict, device: torch.device) -> dict:
-    return {k: (v.to(device) if torch.is_tensor(v) else v) for k, v in b.items()}
 
 
 def _per_subject_attention_for_batch(
@@ -148,22 +144,13 @@ def extract_per_subject_attention(args: argparse.Namespace, device: torch.device
         ckpt_path = pick_max_r2_ckpt(fold_dir / "checkpoints")
         logger.info("fold %d: loading %s", fold, ckpt_path.name)
 
-        splits = load_splits(str(args.splits_path))
-        metadata = pd.read_csv(Path(cfg.data.metadata_path) / "metadata.csv")
-        dm = CognitiveResilienceDataModule(
-            config=cfg, metadata=metadata, splits=splits,
-            fold_idx=fold,
-            precomputed_dir=cfg.data.precomputed_dir,
-            adata=None,
+        lit, dm, _ = load_fold_model_and_val_batches(
+            cfg, ckpt_path, args.splits_path, fold, device,
+            to_float=True, collect_val_batches=False,
         )
-        dm.setup(stage="fit")
-
-        lit = ResDecLightningModule.load_from_checkpoint(
-            str(ckpt_path), config=cfg, map_location="cpu",
-        ).to(device).eval().float()
 
         for batch in tqdm(dm.val_dataloader(), desc=f"fold {fold}", unit="batch"):
-            b = _move_batch(batch, device)
+            b = move_batch_to_device(batch, device)
             mean_attn, sids = _per_subject_attention_for_batch(
                 lit.encoder, b, device, n_edge_types, n_nodes_per_graph,
             )

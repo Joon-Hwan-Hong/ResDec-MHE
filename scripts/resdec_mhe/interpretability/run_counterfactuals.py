@@ -73,11 +73,13 @@ from src.analysis.counterfactual_resilience import (  # noqa: E402
     find_counterfactual_mode_a_adaptive_batch,
 )
 from src.data.constants import PFC_REGION_IDX  # noqa: E402
-from src.data.datamodule import CognitiveResilienceDataModule  # noqa: E402
-from src.data.splits import load_splits  # noqa: E402
 from src.models.heads import DeterministicPredictionHead  # noqa: E402
-from src.training.resdec_lightning_module import ResDecLightningModule  # noqa: E402
 from src.utils.provenance import git_sha, pick_max_r2_ckpt  # noqa: E402
+
+from scripts.resdec_mhe.interpretability._fold_loader import (  # noqa: E402
+    load_fold_model_and_val_batches,
+    move_batch_to_device,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -569,20 +571,11 @@ def main():
     ckpt_path = pick_max_r2_ckpt(fold_dir / "checkpoints")
     logger.info("fold %d: loading %s", args.fold, ckpt_path.name)
 
-    splits = load_splits(str(args.splits_path))
-    metadata = pd.read_csv(Path(cfg.data.metadata_path) / "metadata.csv")
-    dm = CognitiveResilienceDataModule(
-        config=cfg, metadata=metadata, splits=splits,
-        fold_idx=args.fold,
-        precomputed_dir=cfg.data.precomputed_dir,
-        adata=None,
+    model, dm, _ = load_fold_model_and_val_batches(
+        cfg, ckpt_path, args.splits_path, args.fold, device,
+        collect_val_batches=False,
     )
-    dm.setup(stage="fit")
     dm.batch_size = 1  # per-subject perturbation; avoids flattened-edge-tensor slicing issues.
-
-    model = ResDecLightningModule.load_from_checkpoint(
-        str(ckpt_path), config=cfg, map_location="cpu",
-    ).to(device).eval()
 
     # P1.3b: assert deterministic head — Bayesian heads use pyro.sample which
     # is incompatible with the gradient flow this orchestrator relies on.
@@ -633,10 +626,7 @@ def main():
         sid_str = str(sids[0])
         if sid_str not in regime_map:
             continue
-        per = {
-            k: (v.to(device) if torch.is_tensor(v) else v)
-            for k, v in batch.items()
-        }
+        per = move_batch_to_device(batch, device)
         subject_batches.append((sid_str, per))
 
     # Preserve a stable order keyed by selection order in `regime_map` so the

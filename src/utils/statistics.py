@@ -162,6 +162,28 @@ def calibration_error(
     ).mean_error
 
 
+def rank_biserial_correlation(x: np.ndarray, y: np.ndarray) -> float:
+    """Rank-biserial correlation between two groups (Wilcoxon effect size).
+
+    Equivalent to ``2*U / (n_x * n_y) - 1`` where U is the Mann-Whitney U
+    statistic. Bounded in [-1, +1]; sign indicates direction of stochastic
+    dominance (+ means group ``x`` tends to exceed group ``y``).
+
+    Non-finite values are dropped from each group before ranking. Returns NaN
+    if either group is empty after that filter.
+    """
+    from scipy.stats import rankdata
+    x = x[np.isfinite(x)]
+    y = y[np.isfinite(y)]
+    if x.size < 1 or y.size < 1:
+        return float("nan")
+    pooled = np.concatenate([x, y])
+    ranks = rankdata(pooled)
+    rank_x = ranks[: x.size]
+    U = float(rank_x.sum() - x.size * (x.size + 1) / 2.0)
+    return float(2.0 * U / (x.size * y.size) - 1.0)
+
+
 def gini_coefficient(values: np.ndarray) -> float:
     """
     Compute Gini coefficient (measure of inequality/concentration).

@@ -68,12 +68,15 @@ if not (_WORKTREE_ROOT / "src").is_dir():
 sys.path.insert(0, str(_WORKTREE_ROOT))
 
 from src.data.constants import CELL_TYPE_ORDER, N_REGIONS, PFC_REGION_IDX
-from src.data.datamodule import CognitiveResilienceDataModule
-from src.data.splits import load_splits
 from src.training.resdec_lightning_module import ResDecLightningModule
 from src.utils.cell_types import pad_cell_type_names
 from src.utils.gene_names import load_gene_names as _load_gene_names_util
 from src.utils.provenance import pick_max_r2_ckpt
+
+from scripts.resdec_mhe.interpretability._fold_loader import (
+    load_fold_model_and_val_batches,
+    move_batch_to_device,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -160,22 +163,11 @@ def attribute_one_fold(args: argparse.Namespace, fold: int,
     ckpt_path = pick_max_r2_ckpt(fold_dir / "checkpoints")
     logger.info("fold %d: loading %s", fold, ckpt_path.name)
 
-    splits = load_splits(str(args.splits_path))
-    metadata_csv = pd.read_csv(Path(cfg.data.metadata_path) / "metadata.csv")
-    dm = CognitiveResilienceDataModule(
-        config=cfg, metadata=metadata_csv, splits=splits,
-        fold_idx=fold,
-        precomputed_dir=cfg.data.precomputed_dir,
-        adata=None,
-    )
-    dm.setup(stage="fit")
-
-    model = ResDecLightningModule.load_from_checkpoint(
-        str(ckpt_path), config=cfg, map_location="cpu",
-    ).to(device).eval()
-
     # IG requires fp32 for stable gradients (bf16 mantissa is too short).
-    model = model.float()
+    model, dm, _ = load_fold_model_and_val_batches(
+        cfg, ckpt_path, args.splits_path, fold, device,
+        to_float=True, collect_val_batches=False,
+    )
 
     wrapper = _ResDecCompositeWrapper(model).to(device)
     ig = IntegratedGradients(wrapper)
@@ -187,11 +179,7 @@ def attribute_one_fold(args: argparse.Namespace, fold: int,
     val_loader = dm.val_dataloader()
     for batch in tqdm(val_loader, desc=f"fold {fold} IG", unit="batch"):
         sids = list(batch["subject_ids"])
-        batch_d = {
-            k: (v.to(device).float() if (torch.is_tensor(v) and v.is_floating_point())
-                else v.to(device) if torch.is_tensor(v) else v)
-            for k, v in batch.items()
-        }
+        batch_d = move_batch_to_device(batch, device, cast_float=True)
         wrapper.set_fixed_inputs(batch_d)
         pseudobulk = batch_d["pseudobulk"]  # [B, n_ct, n_genes]
 

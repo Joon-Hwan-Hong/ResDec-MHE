@@ -55,6 +55,7 @@ from numpy.typing import NDArray
 from numpyro.diagnostics import summary as numpyro_summary
 from numpyro.infer import MCMC, NUTS
 
+from src.analysis.cohort_inference._helpers import consensus_sign
 from src.analysis.cohort_inference.fdr import bh_fdr, storey_q_value
 
 __all__ = ["fit_bayesian_hierarchical"]
@@ -166,11 +167,7 @@ def _summarize_beta_posterior(
             # prob_direction = 1.0); downstream Storey q-value handles this
             # by mapping 0 to a finite q via the cumulative-min adjustment.
             p_two_sided = 2.0 * (1.0 - prob_dir)
-            sign = float(np.sign(mean))
-            if sign == 0.0:
-                # Coerce 0 to +1 for the consensus-aggregator contract:
-                # downstream multiplies by sign and treats 0 as missing.
-                sign = 1.0
+            sign = consensus_sign(mean)
             rows.append(
                 {
                     "cell_type": cell_type_names[c],

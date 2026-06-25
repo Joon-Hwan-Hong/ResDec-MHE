@@ -32,14 +32,12 @@ sys.path.insert(0, str(_ROOT))
 from src.data.enriched_features import (  # noqa: E402
     FEATURE_SETS,
     FEATURE_SET_SIZES,
-    load_enriched_features,
-    load_pathology,
 )
 from src.data.feature_loaders import (  # noqa: E402
-    load_flat_features,
+    load_features_by_set,
     load_residualized_targets,
 )
-from src.data.splits import load_splits  # noqa: E402
+from src.data.splits import all_subject_ids, load_splits  # noqa: E402
 
 from scripts.resdec_mhe.tabpfn._helpers import (  # noqa: E402
     TabPFNFoldArgs,
@@ -128,24 +126,16 @@ def main() -> int:
     )
 
     splits = load_splits(str(args.splits_path))
-    all_ids = sorted(
-        {sid for fold in splits["folds"] for sid in fold["train"] + fold["val"]}
-    )
+    all_ids = all_subject_ids(splits)
     logger.info(
         "variant=%s: loading features for %d subjects (feature_set=%s, dim=%d)",
         args.variant_name, len(all_ids),
         args.feature_set, FEATURE_SET_SIZES[args.feature_set],
     )
 
-    if args.feature_set == "A":
-        features = load_flat_features(args.precomputed_dir, all_ids)
-    else:
-        pathology = None
-        if args.feature_set == "A+C+E+P+R":
-            pathology = load_pathology(args.metadata_csv, all_ids)
-        features = load_enriched_features(
-            args.precomputed_dir, all_ids, args.feature_set, pathology=pathology,
-        )
+    features = load_features_by_set(
+        args.precomputed_dir, args.metadata_csv, all_ids, args.feature_set,
+    )
     logger.info(
         "variant=%s: features ready: %d subjects",
         args.variant_name, len(features),

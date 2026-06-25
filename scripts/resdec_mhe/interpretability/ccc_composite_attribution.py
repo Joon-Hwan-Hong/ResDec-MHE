@@ -80,10 +80,12 @@ from src.data.constants import (
     EDGE_TYPE_DISPLAY_NAMES,
     N_EDGE_TYPES,
 )
-from src.data.datamodule import CognitiveResilienceDataModule
-from src.data.splits import load_splits
-from src.training.resdec_lightning_module import ResDecLightningModule
 from src.utils.provenance import pick_max_r2_ckpt
+
+from scripts.resdec_mhe.interpretability._fold_loader import (
+    load_fold_model_and_val_batches,
+    move_batch_to_device,
+)
 
 # LIANA columns where "higher = more important" (no sign flip needed for
 # correlation). Rank-percentile columns (magnitude_rank / specificity_rank) are
@@ -106,16 +108,6 @@ def _idx_to_name(idx: int, names: tuple[str, ...] | list[str], prefix: str) -> s
     return f"{prefix}_{i}"
 
 
-def _move_batch(b: dict, device: torch.device) -> dict:
-    out: dict = {}
-    for k, v in b.items():
-        if torch.is_tensor(v):
-            out[k] = v.to(device)
-        else:
-            out[k] = v
-    return out
-
-
 def analyze_one_fold(
     args: argparse.Namespace,
     fold: int,
@@ -134,22 +126,12 @@ def analyze_one_fold(
     ckpt_path = pick_max_r2_ckpt(fold_dir / "checkpoints")
     logger.info("fold %d: loading %s", fold, ckpt_path.name)
 
-    splits = load_splits(str(args.splits_path))
-    metadata_csv = pd.read_csv(Path(cfg.data.metadata_path) / "metadata.csv")
-    dm = CognitiveResilienceDataModule(
-        config=cfg, metadata=metadata_csv, splits=splits,
-        fold_idx=fold,
-        precomputed_dir=cfg.data.precomputed_dir,
-        adata=None,
-    )
-    dm.setup(stage="fit")
-
-    lit_module = ResDecLightningModule.load_from_checkpoint(
-        str(ckpt_path), config=cfg, map_location="cpu",
-    ).to(device).eval()
     # Cast to fp32: attention accumulation in bf16 is too lossy for per-edge-type
     # means (attention weights ~1/n_edges; bf16 mantissa = 7 bits).
-    lit_module = lit_module.float()
+    lit_module, dm, _ = load_fold_model_and_val_batches(
+        cfg, ckpt_path, args.splits_path, fold, device,
+        to_float=True, collect_val_batches=False,
+    )
 
     val_loader = dm.val_dataloader()
     n_edge_types = N_EDGE_TYPES  # 5
@@ -171,7 +153,7 @@ def analyze_one_fold(
 
     logger.info("fold %d: extracting HGT edge attention from val set", fold)
     for batch in tqdm(val_loader, desc=f"fold {fold} attention", unit="batch"):
-        batch = _move_batch(batch, device)
+        batch = move_batch_to_device(batch, device)
         attn_out = extract_hgt_edge_attention(
             lit_module.encoder,
             batch,

@@ -40,12 +40,19 @@ value disagrees with the anchor numbers.
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pandas as pd
-from openpyxl.utils import get_column_letter
 
 _ROOT = Path(__file__).resolve().parents[3]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from scripts.resdec_mhe.resilience_ops._supp_table_helpers import (  # noqa: E402
+    write_supp_workbook,
+)
+
 _SRC = (
     _ROOT
     / "outputs"
@@ -459,18 +466,7 @@ def _check_sheet_text(name: str, df: pd.DataFrame) -> None:
 
 def _write_workbook(sheets: dict[str, pd.DataFrame]) -> None:
     """Write all sheets to one workbook, freeze the header row, autosize columns."""
-    _OUT_DIR.mkdir(parents=True, exist_ok=True)
-    with pd.ExcelWriter(_OUT_PATH, engine="openpyxl") as writer:
-        for name, df in sheets.items():
-            df.to_excel(writer, sheet_name=name, index=False)
-            ws = writer.sheets[name]
-            ws.freeze_panes = "A2"
-            for idx, col in enumerate(df.columns, start=1):
-                header_len = len(str(col))
-                body = df[col].dropna().astype(str)
-                body_len = int(body.map(len).max()) if not body.empty else 0
-                width = min(max(header_len, body_len) + 2, 80)
-                ws.column_dimensions[get_column_letter(idx)].width = width
+    write_supp_workbook(sheets, _OUT_PATH, autosize=True, max_width=80)
 
 
 def _smoke_check(sheets: dict[str, pd.DataFrame]) -> None:

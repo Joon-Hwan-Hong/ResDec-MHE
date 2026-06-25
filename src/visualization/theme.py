@@ -26,9 +26,14 @@ Public API:
              grid_major=True, grid_minor=False) -> None
         Per-axes styling.
 
-    save_fig(fig, path_stem, *, dpi=600, formats=("png", "pdf"),
-             bbox_inches="tight") -> list[Path]
+    add_panel_letter(ax, letter, *, x=-0.02, y=1.04, fontsize=11,
+                     fontweight="bold", ha="right", va="bottom", **kwargs)
+        Place a panel-letter tag in axes-fraction coordinates.
+
+    save_fig(fig, path_stem, *, dpi=600, formats=("png",),
+             bbox_inches="tight", include_pdf=False) -> list[Path]
         Save fig as <path_stem>.<ext> for each ext; returns list of paths.
+        With include_pdf=True also writes <path_stem>.pdf.
 
     errorbar_caps(ax, x, y, yerr, *, color=None, label=None, **kwargs)
         Caps-style errorbar (bars / points).
@@ -215,6 +220,38 @@ def fmt_axes(
     ax.set_axisbelow(True)
 
 
+def add_panel_letter(
+    ax,
+    letter: str,
+    *,
+    x: float = -0.02,
+    y: float = 1.04,
+    fontsize: float = 11,
+    fontweight: str = "bold",
+    ha: str = "right",
+    va: str = "bottom",
+    **kwargs,
+):
+    """Place a panel-letter tag in axes-fraction coordinates.
+
+    Writes ``letter`` at ``(x, y)`` of ``ax.transAxes`` with the bold,
+    bottom-aligned styling the manuscript figures use. The position, size,
+    and horizontal alignment vary per figure, so each is a keyword with a
+    default matching the most common call; callers override as needed.
+    """
+    return ax.text(
+        x,
+        y,
+        letter,
+        transform=ax.transAxes,
+        fontsize=fontsize,
+        fontweight=fontweight,
+        ha=ha,
+        va=va,
+        **kwargs,
+    )
+
+
 def save_fig(
     fig,
     path_stem: str | Path,
@@ -222,11 +259,15 @@ def save_fig(
     dpi: int = 600,
     formats: Iterable[str] = ("png",),
     bbox_inches: str | None = "tight",
+    include_pdf: bool = False,
 ) -> list[Path]:
     """Save fig as <stem>.<ext> for each ext; return list of written paths.
 
     Default formats changed from ``("png", "pdf")`` to PNG-only at the user's
-    request for the lab-meeting deliverable — PDFs are not used.
+    request for the lab-meeting deliverable. Manuscript figures that need a
+    vector copy pass ``include_pdf=True`` to additionally write ``<stem>.pdf``
+    at the same DPI and bounding box, which keeps the PNG-only default for
+    every other caller.
     """
     stem = Path(path_stem)
     stem.parent.mkdir(parents=True, exist_ok=True)
@@ -244,6 +285,10 @@ def save_fig(
         out = stem.with_suffix(f".{ext}")
         fig.savefig(out, dpi=dpi, bbox_inches=bbox_inches)
         written.append(out)
+    if include_pdf:
+        pdf_path = stem.with_suffix(".pdf")
+        fig.savefig(pdf_path, dpi=dpi, bbox_inches=bbox_inches)
+        written.append(pdf_path)
     return written
 
 

@@ -137,7 +137,9 @@ from scipy.stats import norm
 from statsmodels.regression.quantile_regression import QuantReg
 from statsmodels.tools.sm_exceptions import IterationLimitWarning
 
+from src.analysis.cohort_inference._bootstrap import empirical_two_sided_p
 from src.analysis.cohort_inference._design import is_ill_conditioned
+from src.analysis.cohort_inference._helpers import consensus_sign
 from src.analysis.cohort_inference._parallel import resolve_inner_n_jobs
 from src.analysis.cohort_inference.fdr import bh_fdr, storey_q_value
 
@@ -376,42 +378,6 @@ def _bootstrap_delta_diff_with_se(
     return np.asarray(deltas, dtype=np.float64), np.asarray(ses, dtype=np.float64)
 
 
-def _empirical_p_two_sided(boot_delta: NDArray) -> float:
-    """Doubled minimum tail probability around zero with add-one floor.
-
-    p = ``min(2 * (min(p_lo_count, p_hi_count) + 1) / (n + 1), 1.0)``, where
-    ``p_lo_count = sum(boot_delta < 0)`` and ``p_hi_count = sum(boot_delta > 0)``.
-    The add-one floor in numerator and denominator prevents an exact zero
-    p-value when no bootstrap draws fall on the smaller-tail side, matching
-    the standard permutation-test convention. NaN if no finite bootstrap
-    draws.
-    """
-    n = boot_delta.size
-    if n == 0:
-        return float("nan")
-    p_lo_count = int((boot_delta < 0).sum())
-    p_hi_count = int((boot_delta > 0).sum())
-    return float(
-        min(2.0 * (min(p_lo_count, p_hi_count) + 1) / (n + 1), 1.0)
-    )
-
-
-def _consensus_sign(delta: float) -> float:
-    """Sign of ``delta`` coerced to +1 at exact 0 for the consensus contract.
-
-    ``np.sign`` returns 0 for an exact-0 effect; the cross-method consensus
-    aggregator multiplies by this sign and treats 0 as missing, so we coerce 0
-    to +1. The +1 default is immaterial under H0: the consensus z is
-    z = sign * Phi^-1(1 - p/2) (see p_to_z.signed_normal_quantile), and at an
-    exact-0 effect p ~= 1 so 1 - p/2 ~= 0.5 and Phi^-1(0.5) = 0 => z ~= 0
-    regardless of which sign is chosen.
-    """
-    sign = float(np.sign(delta))
-    if sign == 0.0:
-        sign = 1.0
-    return sign
-
-
 def _process_one_pair(
     *,
     ct_name: str,
@@ -507,7 +473,7 @@ def _process_one_pair(
         if boot.size > 0:
             ci_lo = float(np.percentile(boot, 2.5))
             ci_hi = float(np.percentile(boot, 97.5))
-            p_diff = _empirical_p_two_sided(boot)
+            p_diff = empirical_two_sided_p(boot)
         else:
             ci_lo = ci_hi = p_diff = nan
 
@@ -519,7 +485,7 @@ def _process_one_pair(
         delta_beta_ci_hi_95=ci_hi,
         p_diff=p_diff,
         effect_size=abs(delta),
-        effect_sign=_consensus_sign(delta),
+        effect_sign=consensus_sign(delta),
         p=p_diff,
         n_boot_used=n_boot_used,
     )

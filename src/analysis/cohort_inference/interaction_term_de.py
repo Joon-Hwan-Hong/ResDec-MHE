@@ -22,6 +22,7 @@ from joblib import Parallel, delayed
 from numpy.typing import NDArray
 
 from src.analysis.cohort_inference._design import is_ill_conditioned
+from src.analysis.cohort_inference._helpers import consensus_sign
 from src.analysis.cohort_inference._parallel import resolve_inner_n_jobs
 from src.analysis.cohort_inference.fdr import (
     _bh_style_adjust,
@@ -133,11 +134,7 @@ def _fit_one_pair(
     row["t_stat"] = t
     row["p"] = p
     row["effect_size"] = abs(beta)
-    # np.sign returns 0 for exact 0; coerce to +1 to keep the sign column
-    # non-zero for the consensus-aggregator contract: downstream multiplies
-    # by sign and treats 0 as missing.
-    sign = float(np.sign(beta))
-    row["effect_sign"] = sign if sign != 0.0 else 1.0
+    row["effect_sign"] = consensus_sign(beta)
     return row
 
 

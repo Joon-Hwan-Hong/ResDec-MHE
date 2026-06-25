@@ -26,6 +26,7 @@ require loading the raw cognition labels, a recompute outside these caches).
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -35,6 +36,13 @@ import pandas as pd
 # Paths
 # ---------------------------------------------------------------------------
 ROOT = Path(__file__).resolve().parents[3]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.resdec_mhe.resilience_ops._supp_table_helpers import (  # noqa: E402
+    write_supp_workbook,
+)
+
 COGN = ROOT / "outputs" / "canonical" / "cogn_residual"
 GP = COGN / "gpath_only"
 MA = COGN / "multi_axis"
@@ -300,10 +308,7 @@ def main() -> None:
     for name, df in sheets.items():
         _check_sheet_text(name, df)
 
-    with pd.ExcelWriter(OUT_PATH, engine="openpyxl") as writer:
-        for name, df in sheets.items():
-            df.to_excel(writer, sheet_name=name, index=False)
-            writer.sheets[name].freeze_panes = "A2"
+    write_supp_workbook(sheets, OUT_PATH, autosize=False)
 
     # ---- Smoke check: reopen and assert sheets present, non-empty, anchors hold.
     reopened = pd.read_excel(OUT_PATH, sheet_name=None)

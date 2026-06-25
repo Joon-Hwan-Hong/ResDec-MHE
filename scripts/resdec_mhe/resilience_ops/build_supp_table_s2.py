@@ -59,11 +59,18 @@ from __future__ import annotations
 
 import json
 import math
+import sys
 from pathlib import Path
 
 import pandas as pd
 
 _ROOT = Path(__file__).resolve().parents[3]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from scripts.resdec_mhe.resilience_ops._supp_table_helpers import (  # noqa: E402
+    write_supp_workbook,
+)
 
 # ---------------------------------------------------------------------------
 # Paths (read-only inputs; one output workbook)
@@ -464,10 +471,7 @@ def _write_workbook() -> dict[str, pd.DataFrame]:
     }
     for name in sheets:
         assert len(name) <= 31, f"sheet name too long: {name!r}"
-    with pd.ExcelWriter(_OUT_XLSX, engine="openpyxl") as writer:
-        for name, df in sheets.items():
-            df.to_excel(writer, sheet_name=name, index=False)
-            writer.sheets[name].freeze_panes = "A2"
+    write_supp_workbook(sheets, _OUT_XLSX, autosize=False)
     return sheets
 
 

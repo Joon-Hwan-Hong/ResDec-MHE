@@ -35,7 +35,6 @@ import sys
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 import torch
 from omegaconf import OmegaConf
 
@@ -48,11 +47,13 @@ if not (_WORKTREE_ROOT / "src").is_dir():
 sys.path.insert(0, str(_WORKTREE_ROOT))
 
 from src.data.constants import CELL_TYPE_ORDER
-from src.data.datamodule import CognitiveResilienceDataModule
-from src.data.splits import load_splits
-from src.training.resdec_lightning_module import ResDecLightningModule
 from src.utils.cell_types import pad_cell_type_names
 from src.utils.provenance import pick_max_r2_ckpt
+
+from scripts.resdec_mhe.interpretability._fold_loader import (
+    load_fold_model_and_val_batches,
+    move_batch_to_device,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -72,29 +73,17 @@ def extract_one_fold(args: argparse.Namespace, fold: int,
     ckpt_path = pick_max_r2_ckpt(fold_dir / "checkpoints")
     logger.info("fold %d: loading %s", fold, ckpt_path.name)
 
-    splits = load_splits(str(args.splits_path))
-    metadata = pd.read_csv(Path(cfg.data.metadata_path) / "metadata.csv")
-    dm = CognitiveResilienceDataModule(
-        config=cfg, metadata=metadata, splits=splits,
-        fold_idx=fold,
-        precomputed_dir=cfg.data.precomputed_dir,
-        adata=None,
+    model, dm, _ = load_fold_model_and_val_batches(
+        cfg, ckpt_path, args.splits_path, fold, device,
+        collect_val_batches=False,
     )
-    dm.setup(stage="fit")  # creates _val_ds (validate stage alone won't)
-
-    model = ResDecLightningModule.load_from_checkpoint(
-        str(ckpt_path), config=cfg, map_location="cpu",
-    ).to(device).eval()
 
     sids_all: list[str] = []
     attn_chunks: list[torch.Tensor] = []
     with torch.no_grad():
         for batch in dm.val_dataloader():
             sids = list(batch["subject_ids"])
-            batch_d = {
-                k: v.to(device) if torch.is_tensor(v) else v
-                for k, v in batch.items()
-            }
+            batch_d = move_batch_to_device(batch, device)
             # Use ``model(batch_d)`` rather than ``model.forward(batch_d)``
             # so nn.Module hooks fire (canonical __call__ semantics).
             out = model(batch_d)

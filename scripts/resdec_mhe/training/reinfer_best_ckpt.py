@@ -38,10 +38,9 @@ import pandas as pd
 import torch
 from omegaconf import OmegaConf
 
-from src.data.datamodule import CognitiveResilienceDataModule
-from src.data.splits import load_splits
-from src.models.resdec_head.npt_stage import assert_canonical_npt_inference_batching
-from src.training.resdec_lightning_module import ResDecLightningModule
+from scripts.resdec_mhe.interpretability._fold_loader import (
+    load_fold_model_and_val_batches,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -100,9 +99,7 @@ def main(args: argparse.Namespace) -> None:
         args.fold, ckpt_path.name, best_epoch, ckpt_r2,
     )
 
-    splits_path = Path(args.splits_path)
     metadata_csv = Path(cfg.data.metadata_path) / "metadata.csv"
-    splits = load_splits(str(splits_path))
     metadata = pd.read_csv(metadata_csv)
 
     precomputed_dir = args.precomputed_dir or cfg.data.get("precomputed_dir", None)
@@ -111,26 +108,19 @@ def main(args: argparse.Namespace) -> None:
             "No precomputed_dir. Pass --precomputed-dir or set data.precomputed_dir."
         )
 
-    dm = CognitiveResilienceDataModule(
-        config=cfg,
-        metadata=metadata,
-        splits=splits,
-        fold_idx=args.fold,
-        precomputed_dir=precomputed_dir,
-        adata=None,
-    )
     # CognitiveResilienceDataModule.setup only creates _val_ds under
     # stage="fit" / stage is None — trainer.validate() passes stage="validate"
-    # which hits neither branch, leaving _val_ds=None. Call setup("fit")
-    # explicitly to materialise val_dataloader (train is cheap: index-only).
-    # TODO: upstream into CognitiveResilienceDataModule.setup so future
-    # callers don't need to know this gotcha.
-    dm.setup(stage="fit")
-    # Reported metrics assume the as-trained full-cohort NPT batching.
-    assert_canonical_npt_inference_batching(dm.batch_size, shuffle=False)
-
-    model = ResDecLightningModule.load_from_checkpoint(
-        str(ckpt_path), config=cfg, map_location="cpu"
+    # which hits neither branch, leaving _val_ds=None. The helper calls
+    # setup("fit") explicitly to materialise val_dataloader (train is cheap:
+    # index-only). The Lightning trainer (not this helper) places the model on
+    # device, so move_eval is left off.
+    model, dm, _ = load_fold_model_and_val_batches(
+        cfg, ckpt_path, args.splits_path, args.fold, torch.device("cpu"),
+        metadata=metadata,
+        precomputed_dir=precomputed_dir,
+        assert_canonical_batching=True,
+        move_eval=False,
+        collect_val_batches=False,
     )
 
     tmp_dir = fold_dir / "reinfer_tmp"

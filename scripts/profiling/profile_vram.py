@@ -125,7 +125,10 @@ def main():
         "dropout": float(config.model.dropout),
         "weight_decay": float(config.training.optimizer.weight_decay),
         "beta": float(config.training.loss.beta),
-        "guide_lr": float(config.training.optimizer.guide_lr),
+        "guide_lr": (
+            None if config.training.optimizer.guide_lr is None
+            else float(config.training.optimizer.guide_lr)
+        ),
         "fusion_type": str(ft),
         "fusion_n_heads": int(fh),
     }

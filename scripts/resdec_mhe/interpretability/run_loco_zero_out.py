@@ -33,11 +33,13 @@ _WORKTREE_ROOT = Path(__file__).resolve().parents[3]
 if str(_WORKTREE_ROOT) not in sys.path:
     sys.path.insert(0, str(_WORKTREE_ROOT))
 
-from src.data.datamodule import CognitiveResilienceDataModule
-from src.data.splits import load_splits
-from src.models.resdec_head.npt_stage import assert_canonical_npt_inference_batching
 from src.training.resdec_lightning_module import ResDecLightningModule
 from src.utils.provenance import git_sha, pick_max_r2_ckpt
+
+from scripts.resdec_mhe.interpretability._fold_loader import (
+    load_fold_model_and_val_batches,
+    move_batch_to_device,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -59,10 +61,7 @@ def _zero_out_and_predict(
     true_all: list[float] = []
     with torch.no_grad():
         for batch in val_batches:
-            batch_d = {
-                k: v.to(device) if torch.is_tensor(v) else v
-                for k, v in batch.items()
-            }
+            batch_d = move_batch_to_device(batch, device)
             if ct_to_zero is not None:
                 for key in ("pseudobulk", "region_pseudobulk"):
                     v = batch_d.get(key)
@@ -175,26 +174,11 @@ def main():
         ckpt_path = pick_max_r2_ckpt(fold_dir / "checkpoints")
         logger.info("fold %d: loading %s", fold, ckpt_path.name)
 
-        splits = load_splits(str(args.splits_path))
-        metadata = pd.read_csv(Path(fold_cfg.data.metadata_path) / "metadata.csv")
-        dm = CognitiveResilienceDataModule(
-            config=fold_cfg, metadata=metadata, splits=splits,
-            fold_idx=fold,
-            precomputed_dir=fold_cfg.data.precomputed_dir,
-            adata=None,
-        )
-        dm.setup(stage="fit")
-        # Reported metrics assume the as-trained full-cohort NPT batching.
-        assert_canonical_npt_inference_batching(dm.batch_size, shuffle=False)
-
-        model = ResDecLightningModule.load_from_checkpoint(
-            str(ckpt_path), config=fold_cfg, map_location="cpu",
-        ).to(device).eval()
-
         # Collect val batches once (avoid re-loading per CT).
-        val_batches: list[dict] = []
-        for batch in dm.val_dataloader():
-            val_batches.append(batch)
+        model, dm, val_batches = load_fold_model_and_val_batches(
+            fold_cfg, ckpt_path, args.splits_path, fold, device,
+            assert_canonical_batching=True,
+        )
         tabpfn_map = _load_tabpfn_outer_map(
             Path(args.tabpfn_dir), fold,
         )

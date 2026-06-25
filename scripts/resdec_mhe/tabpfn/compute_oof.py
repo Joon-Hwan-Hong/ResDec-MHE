@@ -33,11 +33,9 @@ from src.analysis.tabpfn_preprocessing import apply_zscore_train_only
 from src.data.enriched_features import (
     FEATURE_SETS,
     FEATURE_SET_SIZES,
-    load_enriched_features,
-    load_pathology,
 )
-from src.data.feature_loaders import load_flat_features, load_targets
-from src.data.splits import load_splits
+from src.data.feature_loaders import load_features_by_set, load_targets
+from src.data.splits import all_subject_ids, load_splits
 
 # Shared TabPFN helpers (CC4: ``predict_with_sigma`` / ``build_regressor`` /
 # ``filter_usable_subjects`` / ``top_k_filename`` / ``resolve_tabpfn_cache_dir``
@@ -254,22 +252,14 @@ def main(args):
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    all_ids = sorted(
-        {sid for fold in splits["folds"] for sid in fold["train"] + fold["val"]}
-    )
+    all_ids = all_subject_ids(splits)
     logger.info(
         "Loading features for %d subjects... feature_set=%s (dim=%d)",
         len(all_ids), args.feature_set, FEATURE_SET_SIZES[args.feature_set],
     )
-    if args.feature_set == "A":
-        features = load_flat_features(precomputed_dir, all_ids)
-    else:
-        pathology = None
-        if args.feature_set == "A+C+E+P+R":
-            pathology = load_pathology(meta_csv, all_ids)
-        features = load_enriched_features(
-            precomputed_dir, all_ids, args.feature_set, pathology=pathology,
-        )
+    features = load_features_by_set(
+        precomputed_dir, meta_csv, all_ids, args.feature_set,
+    )
     targets = load_targets(meta_csv, all_ids)
     logger.info(
         "Features ready: %d with pseudobulk; %d with cogn_global.",

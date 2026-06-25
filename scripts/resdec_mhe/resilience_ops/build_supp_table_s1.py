@@ -50,11 +50,18 @@ anchor mismatch (raise with a clear message rather than substituting a field).
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pandas as pd
 
 _ROOT = Path("/host/milan/tank/Joon/proj_ml_snrna")
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from scripts.resdec_mhe.resilience_ops._supp_table_helpers import (  # noqa: E402
+    write_supp_workbook,
+)
 _INTERP = _ROOT / "outputs" / "canonical" / "interpretability"
 _OUT_DIR = _ROOT / "outputs" / "canonical" / "manuscript_figures" / "tables"
 _OUT_PATH = _OUT_DIR / "Table_S1.xlsx"
@@ -526,11 +533,7 @@ def main() -> None:
         _check_sheet_text(name, sheets[name])
         _require(not sheets[name].empty, f"sheet '{name}' is empty")
 
-    with pd.ExcelWriter(_OUT_PATH, engine="openpyxl") as writer:
-        for name, frame in sheets.items():
-            frame.to_excel(writer, sheet_name=name, index=False)
-            worksheet = writer.sheets[name]
-            worksheet.freeze_panes = "A2"
+    write_supp_workbook(sheets, _OUT_PATH, autosize=False)
 
     _smoke_check(sheets)
 

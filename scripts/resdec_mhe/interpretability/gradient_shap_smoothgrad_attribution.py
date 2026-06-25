@@ -60,7 +60,6 @@ import time
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 import torch
 from captum.attr import GradientShap, IntegratedGradients, NoiseTunnel
 from omegaconf import OmegaConf
@@ -77,11 +76,13 @@ sys.path.insert(0, str(_WORKTREE_ROOT))
 
 import captum  # noqa: E402  - for provenance version stamp
 from src.data.constants import CELL_TYPE_ORDER  # noqa: E402
-from src.data.datamodule import CognitiveResilienceDataModule  # noqa: E402
-from src.data.splits import load_splits  # noqa: E402
-from src.training.resdec_lightning_module import ResDecLightningModule  # noqa: E402
 from src.utils.cell_types import pad_cell_type_names  # noqa: E402
 from src.utils.provenance import git_sha, pick_max_r2_ckpt  # noqa: E402
+
+from scripts.resdec_mhe.interpretability._fold_loader import (  # noqa: E402
+    load_fold_model_and_val_batches,
+    move_batch_to_device,
+)
 
 # Reuse the wrapper + summary helpers from the canonical IG orchestrator —
 # same input contract (pseudobulk [B, C, G] → residual scalar) so the only
@@ -310,21 +311,11 @@ def attribute_one_fold(
     ckpt_path = pick_max_r2_ckpt(fold_dir / "checkpoints")
     logger.info("fold %d: loading %s", fold, ckpt_path.name)
 
-    splits = load_splits(str(args.splits_path))
-    metadata_csv = pd.read_csv(Path(cfg.data.metadata_path) / "metadata.csv")
-    dm = CognitiveResilienceDataModule(
-        config=cfg, metadata=metadata_csv, splits=splits,
-        fold_idx=fold,
-        precomputed_dir=cfg.data.precomputed_dir,
-        adata=None,
-    )
-    dm.setup(stage="fit")
-
-    model = ResDecLightningModule.load_from_checkpoint(
-        str(ckpt_path), config=cfg, map_location="cpu",
-    ).to(device).eval()
     # Captum requires fp32 for stable gradients (bf16 mantissa too short).
-    model = model.float()
+    model, dm, _ = load_fold_model_and_val_batches(
+        cfg, ckpt_path, args.splits_path, fold, device,
+        to_float=True, collect_val_batches=False,
+    )
 
     base_wrapper = _ResDecCompositeWrapper(model).to(device)
     wrapper = _BatchTilingWrapper(base_wrapper).to(device)
@@ -342,11 +333,7 @@ def attribute_one_fold(
     val_loader = dm.val_dataloader()
     for batch in tqdm(val_loader, desc=f"fold {fold} GS+SG", unit="batch"):
         sids = list(batch["subject_ids"])
-        batch_d = {
-            k: (v.to(device).float() if (torch.is_tensor(v) and v.is_floating_point())
-                else v.to(device) if torch.is_tensor(v) else v)
-            for k, v in batch.items()
-        }
+        batch_d = move_batch_to_device(batch, device, cast_float=True)
         wrapper.set_fixed_inputs(batch_d)
         pseudobulk = batch_d["pseudobulk"]  # [B, C, G]
 

@@ -49,7 +49,12 @@ _ROOT = Path(__file__).resolve().parents[3]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from src.visualization.theme import apply_theme, fmt_axes, save_fig  # noqa: E402
+from src.visualization.theme import (  # noqa: E402
+    add_panel_letter,
+    apply_theme,
+    fmt_axes,
+    save_fig,
+)
 from scripts.resdec_mhe.resilience_ops.run_moderation_only_consensus import (  # noqa: E402
     load_moderation_p_matrix,
     rra,
@@ -312,10 +317,7 @@ def build_figure(per_ct: pd.DataFrame, null: dict, summary: dict):
     _render_panel_b(ax_b, null, summary)
     # Panel tags.
     for ax, tag in ((ax_a, "A"), (ax_b, "B")):
-        ax.text(
-            -0.02, 1.04, tag, transform=ax.transAxes, fontsize=11,
-            fontweight="bold", va="bottom", ha="right",
-        )
+        add_panel_letter(ax, tag)
     return fig
 
 
@@ -359,13 +361,9 @@ def main() -> int:
 
     fig = build_figure(per_ct, null, summary)
     # save_fig applies the centralized paper-axes pass and writes the PNG at
-    # 600 DPI. It intentionally strips "pdf" from its formats (PNG-only by
-    # project default), so the .pdf the manuscript expects is written here
-    # directly AFTER save_fig has styled the axes, at the same DPI.
-    written = save_fig(fig, _OUT_STEM, dpi=600, formats=("png",))
-    pdf_path = _OUT_STEM.with_suffix(".pdf")
-    fig.savefig(pdf_path, dpi=600, bbox_inches="tight")
-    written.append(pdf_path)
+    # 600 DPI, then writes the manuscript PDF copy at the same DPI when
+    # include_pdf=True (the default formats stay PNG-only for other callers).
+    written = save_fig(fig, _OUT_STEM, dpi=600, formats=("png",), include_pdf=True)
     plt.close(fig)
     for path in written:
         print(f"wrote {path}", flush=True)

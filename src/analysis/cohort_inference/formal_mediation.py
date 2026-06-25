@@ -23,6 +23,8 @@ from joblib import Parallel, delayed
 from numpy.typing import NDArray
 from scipy.stats import norm
 
+from src.analysis.cohort_inference._bootstrap import empirical_two_sided_p
+from src.analysis.cohort_inference._helpers import consensus_sign
 from src.analysis.cohort_inference._parallel import resolve_inner_n_jobs
 from src.analysis.cohort_inference.fdr import bh_fdr, storey_q_value
 
@@ -128,26 +130,6 @@ def _sobel_p(a: float, b: float, se_a: float, se_b: float) -> float:
     if not np.isfinite(z):
         return float("nan")
     return float(2.0 * (1.0 - norm.cdf(abs(z))))
-
-
-def _empirical_p_two_sided(boot_acme: NDArray) -> float:
-    """Doubled minimum tail probability around zero with add-one floor.
-
-    p = ``min(2 * (min(p_lo_count, p_hi_count) + 1) / (n + 1), 1.0)``, where
-    ``p_lo_count = sum(boot_acme < 0)`` and ``p_hi_count = sum(boot_acme > 0)``.
-    The add-one floor in numerator and denominator prevents an exact zero
-    p-value when no bootstrap draws fall on the smaller-tail side, matching
-    the standard permutation-test convention. NaN if no finite bootstrap
-    draws.
-    """
-    n = boot_acme.size
-    if n == 0:
-        return float("nan")
-    p_lo_count = int((boot_acme < 0).sum())
-    p_hi_count = int((boot_acme > 0).sum())
-    return float(
-        min(2.0 * (min(p_lo_count, p_hi_count) + 1) / (n + 1), 1.0)
-    )
 
 
 def _bca_interval(
@@ -289,18 +271,13 @@ def _process_one_pair(
         ci_pct_hi = float(np.percentile(boot_acme, 97.5))
         jack = _jackknife_acme(cogn_v, path_v, gene_v)
         ci_lo, ci_hi = _bca_interval(boot_acme, theta_hat=acme, jack=jack)
-        acme_p = _empirical_p_two_sided(boot_acme)
+        acme_p = empirical_two_sided_p(boot_acme)
     else:
         ci_lo = ci_hi = ci_pct_lo = ci_pct_hi = acme_p = float("nan")
 
     sobel_p = _sobel_p(a, b, se_a, se_b)
 
-    sign = float(np.sign(acme))
-    # np.sign returns 0 for exact 0; coerce to +1 to keep the sign column
-    # non-zero for the consensus-aggregator contract: downstream multiplies by
-    # sign and treats 0 as missing.
-    if sign == 0.0:
-        sign = 1.0
+    sign = consensus_sign(acme)
 
     row.update(
         acme=acme,

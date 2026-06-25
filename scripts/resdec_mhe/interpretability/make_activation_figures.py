@@ -25,7 +25,6 @@ matplotlib.use("Agg")  # must precede pyplot import
 
 import matplotlib.pyplot as plt
 import numpy as np
-import pandas as pd
 import torch
 from omegaconf import OmegaConf
 
@@ -33,10 +32,12 @@ _WORKTREE_ROOT = Path(__file__).resolve().parents[3]
 if str(_WORKTREE_ROOT) not in sys.path:
     sys.path.insert(0, str(_WORKTREE_ROOT))
 
-from src.data.datamodule import CognitiveResilienceDataModule
-from src.data.splits import load_splits
-from src.training.resdec_lightning_module import ResDecLightningModule
 from src.utils.provenance import pick_max_r2_ckpt
+
+from scripts.resdec_mhe.interpretability._fold_loader import (
+    load_fold_model_and_val_batches,
+    move_batch_to_device,
+)
 from src.visualization.activation_plots import (
     plot_per_stage_activation_cascade,
 )
@@ -115,19 +116,10 @@ def main():
     ckpt_path = pick_max_r2_ckpt(fold_dir / "checkpoints")
     logger.info("fold %d: loading %s", args.fold, ckpt_path.name)
 
-    splits = load_splits(str(args.splits_path))
-    metadata = pd.read_csv(Path(cfg.data.metadata_path) / "metadata.csv")
-    dm = CognitiveResilienceDataModule(
-        config=cfg, metadata=metadata, splits=splits,
-        fold_idx=args.fold,
-        precomputed_dir=cfg.data.precomputed_dir,
-        adata=None,
+    model, dm, _ = load_fold_model_and_val_batches(
+        cfg, ckpt_path, args.splits_path, args.fold, device,
+        collect_val_batches=False,
     )
-    dm.setup(stage="fit")
-
-    model = ResDecLightningModule.load_from_checkpoint(
-        str(ckpt_path), config=cfg, map_location="cpu",
-    ).to(device).eval()
 
     # Register hooks on the encoder's top-level named children + head.
     stage_outputs: dict[str, torch.Tensor] = {}
@@ -162,10 +154,7 @@ def main():
             if seen_subjects >= args.max_val_subjects:
                 break
             stage_outputs.clear()
-            batch_d = {
-                k: v.to(device) if torch.is_tensor(v) else v
-                for k, v in batch.items()
-            }
+            batch_d = move_batch_to_device(batch, device)
             _ = model.forward(batch_d)
             B = next(
                 (v.size(0) for v in batch_d.values() if torch.is_tensor(v)),

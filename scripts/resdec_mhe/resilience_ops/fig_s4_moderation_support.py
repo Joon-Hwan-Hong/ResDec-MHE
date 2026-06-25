@@ -57,6 +57,7 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from src.visualization.theme import (  # noqa: E402
+    add_panel_letter,
     apply_theme,
     fmt_axes,
     save_fig,
@@ -487,10 +488,7 @@ def build_figure() -> "plt.Figure":
     _render_coverage_panel(ax_b, localization)
 
     for ax, letter in ((ax_a, "A"), (ax_b, "B")):
-        ax.text(
-            -0.13, 1.04, letter, transform=ax.transAxes,
-            fontsize=13, fontweight="bold", va="bottom", ha="left",
-        )
+        add_panel_letter(ax, letter, x=-0.13, fontsize=13, ha="left")
 
     fig.tight_layout()
     return fig
@@ -499,12 +497,9 @@ def build_figure() -> "plt.Figure":
 def render_figure(out_stem: Path) -> list[Path]:
     """Build Figure S4 and write png plus pdf at 600 DPI."""
     fig = build_figure()
-    # save_fig writes PNG at 600 DPI (it strips "pdf" from formats by design).
-    written = save_fig(fig, out_stem, dpi=600, formats=("png",))
-    # Write the PDF explicitly so the manuscript has a vector copy.
-    pdf_path = Path(out_stem).with_suffix(".pdf")
-    fig.savefig(pdf_path, dpi=600, bbox_inches="tight")
-    written.append(pdf_path)
+    # save_fig writes PNG at 600 DPI and the manuscript PDF copy at the same
+    # DPI when include_pdf=True.
+    written = save_fig(fig, out_stem, dpi=600, formats=("png",), include_pdf=True)
     plt.close(fig)
     return written
 

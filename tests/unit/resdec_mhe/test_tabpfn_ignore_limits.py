@@ -93,7 +93,8 @@ def test_main_oof_threads_flag_to_every_regressor_call(monkeypatch, tmp_path, fl
     targets = {s: float(rng.standard_normal()) for s in subject_ids}
 
     monkeypatch.setattr(
-        compute_tabpfn_oof, "load_flat_features", lambda d, ids: features
+        compute_tabpfn_oof, "load_features_by_set",
+        lambda precomputed_dir, meta_csv, ids, feature_set: features,
     )
     monkeypatch.setattr(
         compute_tabpfn_oof, "load_targets", lambda csv, ids: targets
@@ -188,7 +189,8 @@ def test_main_outer_threads_flag_to_every_regressor_call(monkeypatch, tmp_path, 
     targets = {s: float(rng.standard_normal()) for s in all_ids}
 
     monkeypatch.setattr(
-        compute_tabpfn_outer, "load_flat_features", lambda d, ids: features
+        compute_tabpfn_outer, "load_features_by_set",
+        lambda precomputed_dir, meta_csv, ids, feature_set: features,
     )
     monkeypatch.setattr(
         compute_tabpfn_outer, "load_targets", lambda csv, ids: targets

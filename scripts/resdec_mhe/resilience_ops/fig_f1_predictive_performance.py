@@ -50,6 +50,7 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from src.visualization.theme import (  # noqa: E402
+    add_panel_letter,
     apply_theme,
     baseline_color,
     fmt_axes,
@@ -449,14 +450,8 @@ def build_figure() -> "plt.Figure":
     render_predictor_compare(ax_compare, summ)
 
     # Panel tags.
-    ax_forest.text(
-        -0.10, 1.02, "A", transform=ax_forest.transAxes,
-        fontsize=13, fontweight="bold", va="bottom", ha="right",
-    )
-    ax_compare.text(
-        -0.16, 1.02, "B", transform=ax_compare.transAxes,
-        fontsize=13, fontweight="bold", va="bottom", ha="right",
-    )
+    add_panel_letter(ax_forest, "A", x=-0.10, y=1.02, fontsize=13)
+    add_panel_letter(ax_compare, "B", x=-0.16, y=1.02, fontsize=13)
     return fig
 
 
@@ -465,13 +460,9 @@ def main() -> int:
     out_dir = _OUT_STEM.parent
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # save_fig (theme) writes PNG at 600 DPI and applies paper-axes cleanup.
-    written = save_fig(fig, _OUT_STEM, dpi=600, formats=("png",))
-    # The theme helper strips "pdf" from formats, so write the PDF explicitly
-    # (Task 1 requires both png and pdf) at the same DPI.
-    pdf_path = _OUT_STEM.with_suffix(".pdf")
-    fig.savefig(pdf_path, dpi=600, bbox_inches="tight")
-    written.append(pdf_path)
+    # save_fig (theme) writes PNG at 600 DPI, applies paper-axes cleanup, and
+    # writes the manuscript PDF copy at the same DPI when include_pdf=True.
+    written = save_fig(fig, _OUT_STEM, dpi=600, formats=("png",), include_pdf=True)
     plt.close(fig)
 
     for p in written:

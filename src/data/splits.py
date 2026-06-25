@@ -435,6 +435,24 @@ def get_final_train_subjects(splits: dict) -> list[str]:
     return splits["train_val_pool"]
 
 
+def all_subject_ids(splits: dict) -> list[str]:
+    """
+    Return the sorted union of every train and val subject across all folds.
+
+    This is the deduplicated set of subjects that appear in any fold's train or
+    val list. It excludes the holdout test set (which never appears in folds).
+
+    Args:
+        splits: Split dictionary
+
+    Returns:
+        Sorted list of unique subject IDs across all folds
+    """
+    return sorted(
+        {sid for fold in splits["folds"] for sid in fold["train"] + fold["val"]}
+    )
+
+
 def validate_no_leakage(splits: dict) -> bool:
     """
     Validate that there's no data leakage between splits.
