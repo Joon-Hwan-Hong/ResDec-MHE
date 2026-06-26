@@ -6,7 +6,13 @@ used for top-k > 2000 ablations. It MUST default to False and MUST reach every
 TabPFNRegressor construction site when enabled; silently dropping it would
 reintroduce a TabPFNValidationError whenever the feature count exceeds 2000.
 
-Tests mock TabPFNRegressor so no weights are actually loaded.
+Two layers of coverage:
+- Mock-level (no weights): the flag is threaded from each producer's CLI into
+  every TabPFNRegressor construction.
+- Real-weights ``@pytest.mark.slow`` (loads cached ckpts, CPU): the override
+  actually SUPPRESSES the >2000-feature TabPFNValidationError at FIT for both
+  V2_6 and V3, plus a harness-wiring test that run_ab_arm.sh forwards the flag
+  to the producers for the k4000 corner.
 """
 from __future__ import annotations
 
@@ -284,3 +290,127 @@ def test_main_outer_threads_flag_to_every_regressor_call(monkeypatch, tmp_path, 
             f"regressor construction; saw kwargs={call.kwargs}"
         )
         assert call.args[0] is _helpers.ModelVersion.V2_6
+
+
+# ---------------------------------------------------------------------------
+# Real-weights FIT regression: the construction-only tests above never proved
+# that ignore_pretraining_limits=True actually SUPPRESSES the >2000-feature
+# TabPFNValidationError at fit. Under tabpfn package v8 the validation runs
+# inside ``reg.fit`` (not the constructor), so a mock-only test cannot catch a
+# factory that silently drops the override. These tests load real weights and
+# fit a >2000-feature dataset to assert fit succeeds for BOTH V2_6 and V3.
+# ---------------------------------------------------------------------------
+_TABPFN_CACHE_DIR = Path("/host/milan/tank/Joon/__external_programs/tabpfn")
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("model_version", ["V2_6", "V3"])
+def test_build_regressor_fit_above_2000_features_succeeds(model_version):
+    """build_regressor(ignore_pretraining_limits=True).fit honors the override
+    at FIT on a >2000-feature dataset for both model versions.
+
+    Loads real cached weights (CPU). The >2000-feature safety check fires inside
+    ``TabPFNRegressor.fit``; this is the regression the construction-only tests
+    missed. A factory that dropped the override would raise
+    ``tabpfn.errors.TabPFNValidationError`` here.
+    """
+    import os
+
+    ckpt = {
+        "V2_6": "tabpfn-v2.6-regressor-v2.6_default.ckpt",
+        "V3": "tabpfn-v3-regressor-v3_default.ckpt",
+    }[model_version]
+    if not (_TABPFN_CACHE_DIR / ckpt).is_file():
+        pytest.skip(f"cached weights {ckpt} not present at {_TABPFN_CACHE_DIR}")
+    os.environ.setdefault("TABPFN_MODEL_CACHE_DIR", str(_TABPFN_CACHE_DIR))
+
+    from scripts.resdec_mhe.tabpfn._helpers import build_regressor
+
+    rng = np.random.default_rng(0)
+    n_samples, n_features = 40, 2500  # 2500 > the 2000 official limit
+    X = rng.standard_normal((n_samples, n_features)).astype(np.float32)
+    y = rng.standard_normal(n_samples).astype(np.float32)
+
+    reg = build_regressor(
+        device="cpu",
+        seed=42,
+        ignore_pretraining_limits=True,
+        model_version=model_version,
+    )
+    # The override must survive the factory all the way onto the estimator.
+    assert reg.get_params().get("ignore_pretraining_limits") is True
+    # fit MUST NOT raise TabPFNValidationError on 2500 features.
+    reg.fit(X, y)
+    preds = np.asarray(reg.predict(X[:5]))
+    assert preds.shape == (5,)
+    assert np.isfinite(preds).all()
+
+
+@pytest.mark.slow
+def test_build_regressor_fit_above_2000_without_override_raises():
+    """Control: WITHOUT the override, fitting >2000 features raises the
+    TabPFNValidationError. This pins the override as the load-bearing knob and
+    proves the test above is not vacuously passing.
+    """
+    import os
+
+    ckpt = "tabpfn-v2.6-regressor-v2.6_default.ckpt"
+    if not (_TABPFN_CACHE_DIR / ckpt).is_file():
+        pytest.skip(f"cached weights {ckpt} not present at {_TABPFN_CACHE_DIR}")
+    os.environ.setdefault("TABPFN_MODEL_CACHE_DIR", str(_TABPFN_CACHE_DIR))
+
+    from tabpfn.errors import TabPFNValidationError
+
+    from scripts.resdec_mhe.tabpfn._helpers import build_regressor
+
+    rng = np.random.default_rng(0)
+    X = rng.standard_normal((40, 2500)).astype(np.float32)
+    y = rng.standard_normal(40).astype(np.float32)
+
+    reg = build_regressor(
+        device="cpu",
+        seed=42,
+        ignore_pretraining_limits=False,
+        model_version="V2_6",
+    )
+    with pytest.raises(TabPFNValidationError):
+        reg.fit(X, y)
+
+
+# ---------------------------------------------------------------------------
+# A/B harness wiring: the actual k4000 crash. run_ab_arm.sh holds the TabPFN
+# producers' --ignore-pretraining-limits at its default False, so the k4000
+# corner (top_k=4000 > 2000) fits without the override and raises the
+# TabPFNValidationError. The producers thread the flag correctly; the harness
+# simply never enables it. This test asserts Stage 1 passes the flag so the
+# >2000-feature corner is covered.
+# ---------------------------------------------------------------------------
+_RUN_AB_ARM = (
+    Path(__file__).resolve().parents[3]
+    / "scripts" / "resdec_mhe" / "tabpfn" / "run_ab_arm.sh"
+)
+
+
+def test_run_ab_arm_threads_ignore_pretraining_limits_to_producers():
+    """run_ab_arm.sh must forward --ignore-pretraining-limits to BOTH TabPFN
+    producers when the feature corner exceeds 2000 (the k4000 arm).
+
+    Without this, the producers default the flag to False and the k4000 fit
+    raises TabPFNValidationError ("Number of features 4000 is greater than the
+    maximum 2000 ..."), which is exactly how the k4000 A/B arms crashed.
+    """
+    script = _RUN_AB_ARM.read_text()
+    # The producer invocations live in Stage 1.
+    assert "compute_oof.py" in script and "compute_outer.py" in script
+    # The flag must be threaded into the producer command lines (gated on the
+    # >2000 corner). Assert the override reaches the producers at all ...
+    assert "ignore-pretraining-limits" in script, (
+        "run_ab_arm.sh never passes --ignore-pretraining-limits to the TabPFN "
+        "producers; the k4000 arm fits 4000 features with the 2000-feature "
+        "safety check still enabled and raises TabPFNValidationError."
+    )
+    # ... and that it reaches BOTH producers (compute_oof and compute_outer).
+    assert script.count("ignore-pretraining-limits") >= 2, (
+        "the override must be threaded into BOTH producers (compute_oof and "
+        "compute_outer); a single occurrence leaves one fit unguarded."
+    )

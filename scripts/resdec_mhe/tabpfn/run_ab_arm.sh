@@ -137,6 +137,18 @@ else
     TOP_K_DIR="$TOP_K_DIR_4000"
 fi
 
+# ---- TabPFN >2000-feature override (k4000 corner ONLY) --------------------- #
+# TabPFN's prior was trained on <=2000 features and fit() raises a
+# TabPFNValidationError above that, unless ignore_pretraining_limits=True. The
+# k4000 corner feeds 4000 features, so it MUST pass --ignore-pretraining-limits
+# to both producers; the k2000 corner stays exactly as-is (flag absent ->
+# producer default False), preserving the canonical 2000-feature path. Build an
+# array so the empty-string case adds NO argument to the k2000 command line.
+IGNORE_LIMITS_ARGS=()
+if (( TOP_K > 2000 )); then
+    IGNORE_LIMITS_ARGS=(--ignore-pretraining-limits)
+fi
+
 # ---- Scratch output tree (the ONLY writable destinations) ------------------ #
 SCRATCH_CACHES="${OUT_ROOT}/caches"     # regenerated TabPFN npz caches
 SCRATCH_RUN="${OUT_ROOT}/run"           # deep-model train+reinfer outputs
@@ -176,6 +188,11 @@ echo "[safety] all write targets confirmed strictly inside outputs/tabpfn3_ab/"
 echo "[safety] frozen top-k dir (READ-ONLY): $TOP_K_DIR  (top_${TOP_K}_features_fold{0..4}.json present)"
 echo "[safety] input data (READ-ONLY): $PRECOMPUTED_DIR | $METADATA_CSV | $SPLITS"
 echo "[arm] model_version=$MODEL_VERSION  top_k=$TOP_K  feature_set=$FEATURE_SET  seed=$SEED"
+if (( ${#IGNORE_LIMITS_ARGS[@]} > 0 )); then
+    echo "[arm] top_k>2000: passing --ignore-pretraining-limits to the TabPFN producers (>2000-feature override)."
+else
+    echo "[arm] top_k<=2000: TabPFN 2000-feature safety check left ENABLED (no override)."
+fi
 echo "[env] TABPFN_MODEL_CACHE_DIR=$TABPFN_MODEL_CACHE_DIR"
 echo "[env] GPU_LIST=$GPU_LIST  STAGE1_GPU=$STAGE1_GPU  PYTHONPATH=$PYTHONPATH"
 nvidia-smi -L || true
@@ -205,6 +222,7 @@ if [ "${SKIP_STAGE1:-0}" != "1" ]; then
         --model-version "$MODEL_VERSION" \
         --n-inner-folds 5 \
         --seed "$SEED" \
+        "${IGNORE_LIMITS_ARGS[@]}" \
         2>&1 | tee "$OUT_ROOT/stage1a_oof.log"
 
     echo "[1b] compute_outer -> $SCRATCH_CACHES (npz) + $SCRATCH_CSV (baseline CSV)"
@@ -220,6 +238,7 @@ if [ "${SKIP_STAGE1:-0}" != "1" ]; then
         --top-k "$TOP_K" \
         --model-version "$MODEL_VERSION" \
         --seed "$SEED" \
+        "${IGNORE_LIMITS_ARGS[@]}" \
         2>&1 | tee "$OUT_ROOT/stage1b_outer.log"
 
     echo "=== STAGE 1 done ==="
