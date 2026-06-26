@@ -16,8 +16,19 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from tabpfn.constants import ModelVersion
 
 from scripts.resdec_mhe.tabpfn._helpers import build_regressor
+
+# V3 lives only in the tabpfn v8 ModelVersion enum. The deployed venv is tabpfn
+# 7.1.1 (V2_6-only), so constructing V3 raises KeyError there. V3 tests skip when
+# V3 is unavailable and run in the v8 worktree (or any future v8 adoption); the
+# V2_6 path runs everywhere. The A/B verdict (REVERT v3) does not depend on them.
+_HAS_V3 = "V3" in ModelVersion.__members__
+requires_v3 = pytest.mark.skipif(
+    not _HAS_V3,
+    reason="TabPFN V3 requires tabpfn package v8 (this venv's ModelVersion has no V3)",
+)
 
 # The external cache holds both the v2.6 and v3 checkpoints (the default
 # ~/.cache/tabpfn holds only v2.6). Point fit/predict at it when present so the
@@ -44,6 +55,7 @@ def test_build_regressor_default_is_v2_6():
     )
 
 
+@requires_v3
 def test_build_regressor_selects_requested_version():
     """model_version='V2_6' vs 'V3' construct distinct model versions."""
     reg26 = build_regressor(
@@ -61,6 +73,7 @@ def test_build_regressor_selects_requested_version():
     assert mp26 != mp3, "V2_6 and V3 must resolve to different checkpoints"
 
 
+@requires_v3
 def test_build_regressor_threads_seed_and_override():
     """seed maps to random_state=42 (fixed for both arms, not v3's default 0).
 
@@ -90,7 +103,9 @@ def _cache_available() -> bool:
     return have_v26 and have_v3
 
 
-@pytest.mark.parametrize("model_version", ["V2_6", "V3"])
+@pytest.mark.parametrize(
+    "model_version", ["V2_6", pytest.param("V3", marks=requires_v3)]
+)
 def test_build_regressor_fit_predict_finite_cpu(monkeypatch, model_version):
     """Both versions fit + predict finite values on tiny CPU data (40x20)."""
     if not _cache_available():

@@ -22,6 +22,17 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
+from tabpfn.constants import ModelVersion
+
+# V3 lives only in the tabpfn v8 ModelVersion enum. The deployed venv is tabpfn
+# 7.1.1 (V2_6-only), so constructing V3 raises KeyError there. The V3 real-weights
+# parametrization skips when V3 is unavailable and runs in the v8 worktree; the
+# V2_6 path and the mock-level threading tests run everywhere.
+_HAS_V3 = "V3" in ModelVersion.__members__
+requires_v3 = pytest.mark.skipif(
+    not _HAS_V3,
+    reason="TabPFN V3 requires tabpfn package v8 (this venv's ModelVersion has no V3)",
+)
 
 # Paths used by the scripts when run in this worktree. We write minimal stubs
 # into tmp_path to keep the tests self-contained.
@@ -304,7 +315,9 @@ _TABPFN_CACHE_DIR = Path("/host/milan/tank/Joon/__external_programs/tabpfn")
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("model_version", ["V2_6", "V3"])
+@pytest.mark.parametrize(
+    "model_version", ["V2_6", pytest.param("V3", marks=requires_v3)]
+)
 def test_build_regressor_fit_above_2000_features_succeeds(model_version):
     """build_regressor(ignore_pretraining_limits=True).fit honors the override
     at FIT on a >2000-feature dataset for both model versions.

@@ -94,8 +94,11 @@ def test_attribute_tabpfn_fold_mocked_shapes(monkeypatch, tmp_path):
     class _DummyReg:
         pass
 
-    def _fake_fit_tabpfn(X_train, y_train, device="cpu", seed=42):
+    def _fake_fit_tabpfn(
+        X_train, y_train, device="cpu", seed=42, model_version="V2_6"
+    ):
         assert X_train.shape == (n_train, top_k)
+        assert model_version == "V2_6"  # canonical default threaded through
         return _DummyReg()
 
     # Deterministic attributions: attr[i, j] = i - j so np.abs(...).mean(axis=0)
