@@ -9,6 +9,9 @@
 #                   (default: outputs/canonical/p5_phase2_residual)
 #   TABPFN_DIR      directory holding tabpfn_outer_fold{N}*.npz files for
 #                   the comparison summary (default: data/canonical)
+#   SPLITS_PATH     override the CV splits JSON passed to reinfer_best_ckpt.py
+#                   (default: unset, so reinfer falls back to its own
+#                   relative outputs/splits.json default)
 #   METADATA_PATH   override cfg.data.metadata_path (e.g. data/metadata_ROSMAP)
 #   PRECOMPUTED_DIR override cfg.data.precomputed_dir (e.g. data/precomputed)
 #   TABPFN_OOF_DIR  override cfg.data.tabpfn_oof_dir (variant TabPFN cache)
@@ -30,6 +33,7 @@ ROOT="${ROOT:-$(cd "$SCRIPT_DIR/../../.." && pwd)}"
 CONFIG="${CONFIG:-configs/resdec_mhe/canonical.yaml}"
 OUTROOT="${OUTROOT:-outputs/canonical/p5_phase2_residual}"
 TABPFN_DIR="${TABPFN_DIR:-data/canonical}"
+SPLITS_PATH="${SPLITS_PATH:-}"
 METADATA_PATH="${METADATA_PATH:-}"
 PRECOMPUTED_DIR="${PRECOMPUTED_DIR:-}"
 TABPFN_OOF_DIR="${TABPFN_OOF_DIR:-}"
@@ -48,6 +52,7 @@ fi
 N_GPUS_EFF=${#GPUS[@]}
 echo "Using GPUs: ${GPUS[*]} (N=$N_GPUS_EFF)"
 
+N_FAILED=0
 idx=0
 while (( idx < ${#FOLDS[@]} )); do
     PIDS=()
@@ -59,6 +64,9 @@ while (( idx < ${#FOLDS[@]} )); do
         out="$OUTROOT/fold${fold}"
         echo "[$(date '+%H:%M:%S')] fold $fold -> GPU $gpu"
         EXTRA_ARGS=()
+        if [[ -n "$SPLITS_PATH" ]]; then
+            EXTRA_ARGS+=(--splits-path "$SPLITS_PATH")
+        fi
         if [[ -n "$METADATA_PATH" ]]; then
             EXTRA_ARGS+=(--metadata-path "$METADATA_PATH")
         fi
@@ -101,9 +109,15 @@ while (( idx < ${#FOLDS[@]} )); do
             echo "[$(date '+%H:%M:%S')] done ${DESCR[$i]}"
         else
             echo "[$(date '+%H:%M:%S')] FAILED ${DESCR[$i]}"
+            N_FAILED=$((N_FAILED + 1))
         fi
     done
 done
+
+if (( N_FAILED > 0 )); then
+    echo "FATAL: $N_FAILED reinfer fold(s) failed; see $OUTROOT/fold*/fold*_reinfer.log" >&2
+    exit 1
+fi
 
 echo ""
 echo "=== Reinfer done. Summarizing best-epoch metrics + TabPFN comparison... ==="
