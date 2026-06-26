@@ -104,6 +104,18 @@ def main() -> int:
     p.add_argument("--n-inner-folds", type=int, default=5)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--feature-set", default="A", choices=list(FEATURE_SETS))
+    p.add_argument(
+        "--model-version",
+        default="V2_6",
+        choices=["V2_6", "V3"],
+        help=(
+            "TabPFN model version forwarded to process_*_fold via "
+            "TabPFNFoldArgs.model_version. V2_6 (default) is the canonical "
+            "paper baseline; V3 is the migration A/B arm. Under tabpfn package "
+            "v8 a bare TabPFNRegressor() loads V3, so V2_6 is selected "
+            "explicitly."
+        ),
+    )
     p.add_argument("--ignore-pretraining-limits",
                    action="store_true", default=False)
     p.add_argument("--zscore", action="store_true", default=False)
