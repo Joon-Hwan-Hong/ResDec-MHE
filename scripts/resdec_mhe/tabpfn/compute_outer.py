@@ -124,6 +124,7 @@ def process_outer_fold(
         device=device,
         seed=args.seed,
         ignore_pretraining_limits=args.ignore_pretraining_limits,
+        model_version=getattr(args, "model_version", "V2_6"),
     )
     reg.fit(X_train, y_train)
     mean, sigma = predict_with_sigma(reg, X_val)
@@ -178,7 +179,10 @@ def main(args):
     )
     targets = load_targets(meta_csv, all_ids)
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    logger.info("Device: %s  (TabPFN model_version=ModelVersion.V2_6)", device)
+    logger.info(
+        "Device: %s  (TabPFN model_version=%s)",
+        device, getattr(args, "model_version", "V2_6"),
+    )
     if args.ignore_pretraining_limits:
         logger.warning(
             "ignore_pretraining_limits=True: TabPFN-2.6's 2000-feature safety "
@@ -204,7 +208,10 @@ def main(args):
     # Summary
     r2s = [r["r2"] for r in results]
     logger.info("==============================")
-    logger.info("TabPFN-2.6 OUTER-fold standalone baseline:")
+    logger.info(
+        "TabPFN (%s) OUTER-fold standalone baseline:",
+        getattr(args, "model_version", "V2_6"),
+    )
     logger.info(
         "  mean R² = %+.4f ± %.4f", np.mean(r2s), np.std(r2s)
     )
@@ -255,6 +262,16 @@ if __name__ == "__main__":
         ),
     )
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument(
+        "--model-version",
+        default="V2_6",
+        choices=["V2_6", "V3"],
+        help=(
+            "TabPFN model version. V2_6 (default) is the canonical paper "
+            "baseline; V3 is the migration A/B arm. Under tabpfn package v8 a "
+            "bare TabPFNRegressor() loads V3, so V2_6 is selected explicitly."
+        ),
+    )
     p.add_argument(
         "--ignore-pretraining-limits",
         action="store_true",

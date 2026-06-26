@@ -2,7 +2,8 @@
 
 Single source of truth for:
 - ``predict_with_sigma`` — TabPFN-2.6 quantile-based (median, std) extraction.
-- ``build_regressor`` — TabPFNRegressor constructor with safety-override flag.
+- ``build_regressor``: version-selectable TabPFNRegressor construction
+  (V2_6 canonical default, V3 for the A/B) with the safety-override flag.
 - ``filter_usable_subjects`` — drop subjects missing features or targets.
 - ``top_k_filename`` — feature-set-aware top-K JSON filename.
 - ``outer_output_filename`` — feature-set-aware outer-fold NPZ filename.
@@ -22,10 +23,14 @@ import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
-import xgboost as xgb
 from tabpfn import TabPFNRegressor
+from tabpfn.constants import ModelVersion
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    import xgboost as xgb
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +61,9 @@ class TabPFNFoldArgs:
         testing >2000-feature behavior; distributional extrapolation risk).
     n_inner_folds : int
         Inner-OOF fold count for compute_oof's KFold (default 5).
+    model_version : str
+        TabPFN model version to construct ("V2_6" canonical, "V3" for the A/B).
+        Default "V2_6" preserves the 2.6 baseline under tabpfn package v8.
     """
     top_k: int = 2000
     feature_set: str = "A"
@@ -63,6 +71,7 @@ class TabPFNFoldArgs:
     zscore: bool = False
     ignore_pretraining_limits: bool = False
     n_inner_folds: int = 5
+    model_version: str = "V2_6"
 
     @classmethod
     def from_argparse(cls, args) -> "TabPFNFoldArgs":
@@ -76,6 +85,7 @@ class TabPFNFoldArgs:
                 getattr(args, "ignore_pretraining_limits", False)
             ),
             n_inner_folds=int(getattr(args, "n_inner_folds", 5)),
+            model_version=str(getattr(args, "model_version", "V2_6")),
         )
 
 
@@ -120,21 +130,35 @@ def predict_with_sigma(
 
 
 def build_regressor(
-    device: str, seed: int, ignore_pretraining_limits: bool
+    device: str,
+    seed: int,
+    ignore_pretraining_limits: bool,
+    model_version: str = "V2_6",
 ) -> TabPFNRegressor:
-    """Construct a TabPFNRegressor with the ablation safety-override flag.
+    """Construct a version-selectable TabPFNRegressor with the safety-override.
 
-    ``ignore_pretraining_limits=True`` is a DELIBERATE override of TabPFN-2.6's
-    2000-feature safety check. Use ONLY when deliberately testing
-    >2000-feature behavior (e.g., top-k > 2000 ablations). Accepts the
+    ``model_version`` selects which TabPFN model the regressor loads, via
+    ``TabPFNRegressor.create_default_for_version(ModelVersion[model_version],
+    ...)``. This is REQUIRED under tabpfn package v8: a bare
+    ``TabPFNRegressor()`` loads V3 by default, so the canonical 2.6 baseline
+    MUST explicitly request ``"V2_6"`` (the default here). The A/B swaps only
+    this argument (``"V2_6"`` vs ``"V3"``) under the single v8 package.
+
+    The factory sets the version-specific defaults (``model_path``,
+    ``n_estimators``, ``softmax_temperature``) and forwards the remaining kwargs
+    (``device``, ``random_state``, ``ignore_pretraining_limits``) to the
+    constructor as overrides. ``random_state`` is pinned to ``seed`` (the
+    seed-42 behavior, fixed for BOTH arms) rather than v3's constructor default
+    of 0.
+
+    ``ignore_pretraining_limits=True`` is a DELIBERATE override of TabPFN's
+    2000-feature safety check, needed for our 2000-4000 feature regime. Use ONLY
+    when deliberately testing >2000-feature behavior. Accepts the
     distributional-extrapolation risk; TabPFN's prior was trained on ≤2000
     features. Default MUST be False everywhere upstream.
-
-    model_version is NOT a TabPFNRegressor constructor kwarg — it's set via
-    tabpfn.settings (env var TABPFN_MODEL_VERSION or the settings default,
-    which is ``ModelVersion.V2_6`` per ``tabpfn/settings.py:36``).
     """
-    return TabPFNRegressor(
+    return TabPFNRegressor.create_default_for_version(
+        ModelVersion[model_version],
         device=device,
         random_state=seed,
         ignore_pretraining_limits=ignore_pretraining_limits,
@@ -148,13 +172,19 @@ def build_xgb_regressor(
     learning_rate: float = DEFAULT_XGB_LEARNING_RATE,
     n_jobs: int = -1,
     seed: int = 42,
-) -> xgb.XGBRegressor:
+) -> "xgb.XGBRegressor":
     """Construct the XGBoost regressor used by compute_top_k_features.
 
     Hyperparameters mirror the canonical paper baseline; pass overrides via
     CLI flags (compute_top_k_features.py --xgb-n-estimators / --xgb-max-depth /
     --xgb-learning-rate).
+
+    ``xgboost`` is imported lazily so the TabPFN construction path
+    (``build_regressor``) stays importable in environments that install only
+    the TabPFN stack (e.g. the v3-migration worktree venv).
     """
+    import xgboost as xgb
+
     return xgb.XGBRegressor(
         n_estimators=n_estimators,
         max_depth=max_depth,

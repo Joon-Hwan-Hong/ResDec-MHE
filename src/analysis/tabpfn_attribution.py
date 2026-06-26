@@ -91,16 +91,19 @@ def _fit_tabpfn(
     y_train: np.ndarray,
     device: str = "cuda",
     seed: int = 42,
+    model_version: str = "V2_6",
 ) -> TabPFNRegressor:
-    """Fit TabPFN-2.6 on outer-train set for a given fold.
+    """Fit a version-selectable TabPFN on the outer-train set for a given fold.
 
     Uses the model-version-specific factory so defaults (model_path,
-    n_estimators, softmax_temperature) match the V2.6 preset — matches
-    ``scripts/resdec_mhe/tabpfn/compute_outer.py`` which intentionally
-    targets V2.6 for the paper's standalone baseline.
+    n_estimators, softmax_temperature) match the selected preset. ``"V2_6"``
+    (the default) matches ``scripts/resdec_mhe/tabpfn/compute_outer.py``, which
+    intentionally targets V2.6 for the paper's standalone baseline. Pass
+    ``"V3"`` to attribute the v3 model in the A/B. Under tabpfn package v8 the
+    version must be selected explicitly (a bare ``TabPFNRegressor()`` loads V3).
     """
     reg = TabPFNRegressor.create_default_for_version(
-        ModelVersion.V2_6,
+        ModelVersion[model_version],
         device=device,
         random_state=seed,
     )
@@ -174,6 +177,7 @@ def attribute_tabpfn_fold(
     device: str = "cuda",
     method: str = "feature_ablation",
     seed: int = 42,
+    model_version: str = "V2_6",
     tabpfn_model_cache_dir: Path | str | None = None,
 ) -> dict:
     """Run TabPFN attribution for a single fold.
@@ -195,6 +199,9 @@ def attribute_tabpfn_fold(
         method: Attribution method. Only ``"feature_ablation"`` is currently
             implemented — see module docstring for rationale.
         seed: TabPFN ``random_state``.
+        model_version: TabPFN model version to fit and attribute. ``"V2_6"``
+            (default) is the canonical paper baseline; pass ``"V3"`` to run the
+            A/B against the v3 model under the v8 package.
         tabpfn_model_cache_dir: Override for the TabPFN model cache. If
             ``None``, the existing ``TABPFN_MODEL_CACHE_DIR`` env var is
             used; if neither is set, an explicit error is raised. No
@@ -249,7 +256,9 @@ def attribute_tabpfn_fold(
         "fold %d: fitting TabPFN on %d train, attributing %d val (top-2K features)",
         fold_idx, X_train.shape[0], X_val.shape[0],
     )
-    reg = _fit_tabpfn(X_train, y_train, device=device, seed=seed)
+    reg = _fit_tabpfn(
+        X_train, y_train, device=device, seed=seed, model_version=model_version,
+    )
 
     # Baseline: cohort mean of training features in the top-2K subspace.
     # This corresponds to "replace with cohort average" — the standard

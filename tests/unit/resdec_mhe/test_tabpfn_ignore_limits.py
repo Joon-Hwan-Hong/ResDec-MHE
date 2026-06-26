@@ -26,18 +26,25 @@ import pytest
 # After CC4: the previously duplicated ``_build_regressor`` is now the shared
 # ``build_regressor`` in scripts.resdec_mhe.tabpfn._helpers. The flag-threading
 # contract is identical; the patch target moved from each consumer module to
-# the helper.
+# the helper. Under tabpfn package v8 the helper constructs via the
+# version-specific factory ``TabPFNRegressor.create_default_for_version``, so
+# the flag is forwarded as one of that factory's overrides.
 @pytest.mark.parametrize("flag_value", [True, False])
 def test_build_regressor_threads_ignore_pretraining_limits(flag_value):
-    """Shared build_regressor forwards the flag verbatim into TabPFNRegressor."""
+    """Shared build_regressor forwards the flag into the version factory."""
     from scripts.resdec_mhe.tabpfn import _helpers
 
-    with patch.object(_helpers, "TabPFNRegressor") as mock_cls:
+    with patch.object(
+        _helpers.TabPFNRegressor, "create_default_for_version"
+    ) as mock_factory:
         _helpers.build_regressor(
             device="cpu", seed=42, ignore_pretraining_limits=flag_value,
         )
-        mock_cls.assert_called_once()
-        kwargs = mock_cls.call_args.kwargs
+        mock_factory.assert_called_once()
+        # version is passed positionally; V2_6 is the canonical default.
+        version_arg = mock_factory.call_args.args[0]
+        assert version_arg is _helpers.ModelVersion.V2_6
+        kwargs = mock_factory.call_args.kwargs
         assert kwargs["ignore_pretraining_limits"] is flag_value
         assert kwargs["device"] == "cpu"
         assert kwargs["random_state"] == 42
@@ -120,7 +127,10 @@ def test_main_oof_threads_flag_to_every_regressor_call(monkeypatch, tmp_path, fl
 
     mock_instance.predict.side_effect = predict_full
     mock_instance.fit.return_value = None
-    mock_cls.return_value = mock_instance
+    # build_regressor constructs via TabPFNRegressor.create_default_for_version
+    # under tabpfn package v8, so the factory (not the class call) returns the
+    # fitted regressor mock.
+    mock_cls.create_default_for_version.return_value = mock_instance
     monkeypatch.setattr(_helpers, "TabPFNRegressor", mock_cls)
 
     # Provide top-k JSON file
@@ -151,22 +161,26 @@ def test_main_oof_threads_flag_to_every_regressor_call(monkeypatch, tmp_path, fl
     a.feature_set = "A"  # default OOF feature-set (post-CC6 parity with outer)
     a.ignore_pretraining_limits = flag_value
     a.zscore = False  # unrelated to this test; default backward-compat path
+    a.model_version = "V2_6"  # canonical default under tabpfn package v8
 
     # Avoid cuda probe
     monkeypatch.setattr(compute_tabpfn_oof.torch.cuda, "is_available", lambda: False)
 
     compute_tabpfn_oof.main(a)
 
-    # Each inner fold (n_inner_folds=2) should have built one regressor
-    assert mock_cls.call_count == 2, (
-        f"expected 2 TabPFNRegressor constructions (2 inner folds), "
-        f"got {mock_cls.call_count}"
+    # Each inner fold (n_inner_folds=2) should have built one regressor via the
+    # version factory.
+    factory = mock_cls.create_default_for_version
+    assert factory.call_count == 2, (
+        f"expected 2 create_default_for_version constructions (2 inner folds), "
+        f"got {factory.call_count}"
     )
-    for call in mock_cls.call_args_list:
+    for call in factory.call_args_list:
         assert call.kwargs["ignore_pretraining_limits"] is flag_value, (
             f"ignore_pretraining_limits={flag_value} must be threaded to EVERY "
-            f"TabPFNRegressor(...) call; saw kwargs={call.kwargs}"
+            f"regressor construction; saw kwargs={call.kwargs}"
         )
+        assert call.args[0] is _helpers.ModelVersion.V2_6
 
 @pytest.mark.parametrize("flag_value", [True, False])
 def test_main_outer_threads_flag_to_every_regressor_call(monkeypatch, tmp_path, flag_value):
@@ -218,7 +232,8 @@ def test_main_outer_threads_flag_to_every_regressor_call(monkeypatch, tmp_path, 
 
     mock_instance.predict.side_effect = predict_full
     mock_instance.fit.return_value = None
-    mock_cls.return_value = mock_instance
+    # build_regressor constructs via the version factory under tabpfn v8.
+    mock_cls.create_default_for_version.return_value = mock_instance
     monkeypatch.setattr(_helpers, "TabPFNRegressor", mock_cls)
 
     # Provide top-k JSON files for both folds
@@ -249,6 +264,7 @@ def test_main_outer_threads_flag_to_every_regressor_call(monkeypatch, tmp_path, 
     a.seed = 42
     a.ignore_pretraining_limits = flag_value
     a.zscore = False  # unrelated to this test; default backward-compat path
+    a.model_version = "V2_6"  # canonical default under tabpfn package v8
 
     monkeypatch.setattr(
         compute_tabpfn_outer.torch.cuda, "is_available", lambda: False
@@ -256,13 +272,15 @@ def test_main_outer_threads_flag_to_every_regressor_call(monkeypatch, tmp_path, 
 
     compute_tabpfn_outer.main(a)
 
-    # Two outer folds => two regressor constructions
-    assert mock_cls.call_count == 2, (
-        f"expected 2 TabPFNRegressor constructions (2 outer folds), "
-        f"got {mock_cls.call_count}"
+    # Two outer folds => two regressor constructions via the version factory.
+    factory = mock_cls.create_default_for_version
+    assert factory.call_count == 2, (
+        f"expected 2 create_default_for_version constructions (2 outer folds), "
+        f"got {factory.call_count}"
     )
-    for call in mock_cls.call_args_list:
+    for call in factory.call_args_list:
         assert call.kwargs["ignore_pretraining_limits"] is flag_value, (
             f"ignore_pretraining_limits={flag_value} must be threaded to EVERY "
-            f"TabPFNRegressor(...) call; saw kwargs={call.kwargs}"
+            f"regressor construction; saw kwargs={call.kwargs}"
         )
+        assert call.args[0] is _helpers.ModelVersion.V2_6

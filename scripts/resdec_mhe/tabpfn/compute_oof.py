@@ -13,7 +13,10 @@ These residuals (y_true - y_tabpfn_oof) become the stage-1 regression target in
 the ResDec-MHE head during training. sigma_tabpfn_oof is used by aug-U to weight
 the stage-k auxiliary loss by 1/σ².
 
-Model version: TabPFN-2.6 (pinned explicitly via ModelVersion.V2_6).
+Model version: TabPFN-2.6 by default (``--model-version V2_6``), explicitly
+selected so the canonical baseline is unchanged under tabpfn package v8 (where a
+bare ``TabPFNRegressor()`` would load V3). Pass ``--model-version V3`` for the
+migration A/B arm.
 Weights cache: set via TABPFN_MODEL_CACHE_DIR env var (resolved by
 ``scripts.resdec_mhe.tabpfn._helpers.resolve_tabpfn_cache_dir``).
 """
@@ -174,6 +177,7 @@ def process_oof_fold(
             device=device,
             seed=args.seed,
             ignore_pretraining_limits=args.ignore_pretraining_limits,
+            model_version=getattr(args, "model_version", "V2_6"),
         )
         reg.fit(X_tr, y_train[tr_idx])
         try:
@@ -267,7 +271,10 @@ def main(args):
     )
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    logger.info("Device: %s  (TabPFN model_version=ModelVersion.V2_6)", device)
+    logger.info(
+        "Device: %s  (TabPFN model_version=%s)",
+        device, getattr(args, "model_version", "V2_6"),
+    )
     if args.ignore_pretraining_limits:
         logger.warning(
             "ignore_pretraining_limits=True: TabPFN-2.6's 2000-feature safety "
@@ -301,6 +308,16 @@ if __name__ == "__main__":
     p.add_argument("--top-k", type=int, default=2000)
     p.add_argument("--n-inner-folds", type=int, default=5)
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument(
+        "--model-version",
+        default="V2_6",
+        choices=["V2_6", "V3"],
+        help=(
+            "TabPFN model version. V2_6 (default) is the canonical paper "
+            "baseline; V3 is the migration A/B arm. Under tabpfn package v8 a "
+            "bare TabPFNRegressor() loads V3, so V2_6 is selected explicitly."
+        ),
+    )
     p.add_argument(
         "--feature-set",
         default="A",
