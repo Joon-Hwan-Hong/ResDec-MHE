@@ -56,6 +56,9 @@ def _mock_regressor(monkeypatch, captured_X: list | None = None):
     mock_instance.predict.side_effect = _predict
     mock_instance.fit.return_value = None
     mock_cls = MagicMock(return_value=mock_instance)
+    # build_regressor constructs via the create_default_for_version factory under
+    # tabpfn v8, so the factory must yield the same instance as the constructor.
+    mock_cls.create_default_for_version.return_value = mock_instance
     monkeypatch.setattr(_helpers, "TabPFNRegressor", mock_cls)
     return mock_cls
 

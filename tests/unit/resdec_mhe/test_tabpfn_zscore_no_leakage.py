@@ -200,6 +200,9 @@ def test_main_oof_zscore_behavior(monkeypatch, tmp_path, zscore_on):
     mock_instance.fit.side_effect = fit_capture
     mock_instance.predict.side_effect = predict_full
     mock_cls.return_value = mock_instance
+    # build_regressor constructs via the create_default_for_version factory under
+    # tabpfn v8, so the factory must yield the same instance as the constructor.
+    mock_cls.create_default_for_version.return_value = mock_instance
     monkeypatch.setattr(_helpers, "TabPFNRegressor", mock_cls)
 
     # Provide top-k JSON
@@ -312,6 +315,9 @@ def test_main_outer_zscore_behavior(monkeypatch, tmp_path, zscore_on):
     mock_instance.fit.side_effect = fit_capture
     mock_instance.predict.side_effect = predict_full
     mock_cls.return_value = mock_instance
+    # build_regressor constructs via the create_default_for_version factory under
+    # tabpfn v8, so the factory must yield the same instance as the constructor.
+    mock_cls.create_default_for_version.return_value = mock_instance
     monkeypatch.setattr(_helpers, "TabPFNRegressor", mock_cls)
 
     top_k_dir = tmp_path / "topk"
@@ -428,6 +434,9 @@ def test_oof_flags_coexist(monkeypatch, tmp_path, zscore_on, ignore_on):
     mock_instance.fit.side_effect = fit_capture
     mock_instance.predict.side_effect = predict_full
     mock_cls.return_value = mock_instance
+    # build_regressor constructs via the create_default_for_version factory under
+    # tabpfn v8, so the factory must yield the same instance as the constructor.
+    mock_cls.create_default_for_version.return_value = mock_instance
     monkeypatch.setattr(_helpers, "TabPFNRegressor", mock_cls)
 
     top_k_dir = tmp_path / "topk"
@@ -473,11 +482,14 @@ def test_oof_flags_coexist(monkeypatch, tmp_path, zscore_on, ignore_on):
                 f"mean={X_fit.mean():.3f} (expected ~100, raw features)"
             )
 
-    # ignore sink: every TabPFNRegressor ctor must see the flag value
-    assert mock_cls.call_count == 2
-    for call in mock_cls.call_args_list:
+    # ignore sink: every regressor construction must see the flag value. Under
+    # tabpfn v8 build_regressor forwards it through create_default_for_version,
+    # so inspect the factory's calls rather than the bare constructor's.
+    factory = mock_cls.create_default_for_version
+    assert factory.call_count == 2
+    for call in factory.call_args_list:
         assert call.kwargs["ignore_pretraining_limits"] is ignore_on, (
-            f"zscore_on={zscore_on}, ignore_on={ignore_on}: ctor kwargs="
+            f"zscore_on={zscore_on}, ignore_on={ignore_on}: factory kwargs="
             f"{call.kwargs}"
         )
 
@@ -536,6 +548,9 @@ def test_outer_flags_coexist(monkeypatch, tmp_path, zscore_on, ignore_on):
     mock_instance.fit.side_effect = fit_capture
     mock_instance.predict.side_effect = predict_full
     mock_cls.return_value = mock_instance
+    # build_regressor constructs via the create_default_for_version factory under
+    # tabpfn v8, so the factory must yield the same instance as the constructor.
+    mock_cls.create_default_for_version.return_value = mock_instance
     monkeypatch.setattr(_helpers, "TabPFNRegressor", mock_cls)
 
     top_k_dir = tmp_path / "topk"
@@ -580,9 +595,12 @@ def test_outer_flags_coexist(monkeypatch, tmp_path, zscore_on, ignore_on):
             f"mean={X_fit.mean():.3f} (expected ~100, raw features)"
         )
 
-    assert mock_cls.call_count == 1
-    for call in mock_cls.call_args_list:
+    # Under tabpfn v8 build_regressor forwards the flag through
+    # create_default_for_version, so inspect the factory's calls.
+    factory = mock_cls.create_default_for_version
+    assert factory.call_count == 1
+    for call in factory.call_args_list:
         assert call.kwargs["ignore_pretraining_limits"] is ignore_on, (
-            f"zscore_on={zscore_on}, ignore_on={ignore_on}: ctor kwargs="
+            f"zscore_on={zscore_on}, ignore_on={ignore_on}: factory kwargs="
             f"{call.kwargs}"
         )

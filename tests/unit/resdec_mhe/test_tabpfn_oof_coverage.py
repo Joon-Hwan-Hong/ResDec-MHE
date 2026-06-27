@@ -64,6 +64,9 @@ def test_process_oof_fold_covers_every_position_once(monkeypatch, tmp_path, n_tr
     mock_instance.fit.side_effect = _fit
     mock_instance.predict.side_effect = _predict
     mock_cls = MagicMock(return_value=mock_instance)
+    # build_regressor constructs via the create_default_for_version factory under
+    # tabpfn v8, so the factory must yield the same instance as the constructor.
+    mock_cls.create_default_for_version.return_value = mock_instance
     monkeypatch.setattr(_helpers, "TabPFNRegressor", mock_cls)
 
     # Validated top-K JSON for this feature dimension and feature set.
