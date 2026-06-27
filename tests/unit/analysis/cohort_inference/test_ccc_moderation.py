@@ -58,6 +58,54 @@ def test_fit_ci_brackets_beta_int():
     assert row["ci_lo_95"] <= row["beta_int"] <= row["ci_hi_95"]
 
 
+def test_fit_self_pair_uses_reduced_model():
+    # Self-pair / autocrine channel: source == target so comp_s and comp_t index
+    # the SAME composition column (comp_s == comp_t exactly). The full 10-column
+    # design is then rank-deficient and the cond guard would NaN the channel; the
+    # reduced 8-column design (one composition term) must recover the planted beta.
+    n = 300
+    rng = np.random.default_rng(0)
+    gpath = rng.standard_normal(n)
+    X = rng.standard_normal(n)
+    comp = rng.standard_normal(n)
+    comp_s = comp
+    comp_t = comp.copy()
+    size = rng.standard_normal(n)
+    true_b = 0.7
+    cogn = (
+        1.0 - 0.5 * gpath + 0.2 * X + true_b * (gpath * X)
+        + 0.3 * comp + rng.standard_normal(n) * 0.3
+    )
+
+    row = fit_ccc_channel(
+        cogn=cogn, gpath=gpath, X=X, comp_s=comp_s, comp_t=comp_t, size=size
+    )
+
+    assert np.isfinite(row["beta_int"])
+    assert abs(row["beta_int"] - true_b) < 0.1
+    assert np.isfinite(row["se_int"]) and np.isfinite(row["p_hc3"])
+    assert row["effect_sign"] == np.sign(true_b)
+
+    # The branch must build the reduced 8-column design [1, g, x, g*x, cs, sz,
+    # g*cs, g*sz]; its OLS-HC3 params[3] equals the reported beta_int exactly.
+    def _z(v):
+        v = np.asarray(v, float)
+        s = float(np.std(v))
+        return (v - float(np.mean(v))) / s if s > 0 else v - float(np.mean(v))
+
+    g = gpath
+    x = _z(X)
+    cs = _z(comp)
+    sz = _z(size)
+    D8 = np.column_stack(
+        [np.ones(n), g, x, g * x, cs, sz, g * cs, g * sz]
+    )
+    import statsmodels.api as sm
+
+    ref = sm.OLS(cogn, D8).fit(cov_type="HC3")
+    assert abs(row["beta_int"] - float(ref.params[3])) < 1e-9
+
+
 def _write_liana_parquet(liana_dir, subject_id, rows):
     """Write a one-subject LIANA parquet with the channel-defining columns."""
     cols = ["source", "target", "ligand_complex", "receptor_complex", "lr_means"]

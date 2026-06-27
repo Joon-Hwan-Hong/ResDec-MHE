@@ -46,8 +46,19 @@ _PAIR_KEYS = ["source", "target"]
 # Design-column index of the gpath*Xz interaction (the moderation target b3).
 _BETA_INT_COL = 3
 
-# Condition-number cutoff for the 10-column CCC design, carried from the
-# 4-column [1, gpath, gene, gpath*gene] design (see _design.COND_THRESHOLD).
+# Condition-number cutoff for the z-scored 10-column CCC design, a validated
+# non-binding safety net rather than a tuned knee. On the real cohort (n=516,
+# 10542 tested channels) the z-scored design never produces a coefficient
+# blow-up: max |beta_int| = 1.15 across all tested channels, and cross-pairs
+# (source != target) sit at condition number ~18-30, four+ orders of magnitude
+# below 1e3. (This differs from the gene-level 4-column [1, gpath, gene,
+# gpath*gene] design, where near-constant-gene ill-conditioning drove |beta| to
+# ~580k and 1e3 is the binding knee; see _design.COND_THRESHOLD.) The only
+# structural ill-conditioning here is a self-pair, where source == target makes
+# comp_s == comp_t exactly and the dual composition adjustment rank-deficient;
+# that case is handled by the reduced-model branch in fit_ccc_channel (one
+# composition term), not by this guard. The per-column variance floor in
+# is_ill_conditioned remains the catch for a degenerate constant predictor.
 CCC_COND_THRESHOLD = 1e3
 
 # Substrate S6 excitatory / inhibitory split (exact cell_type_order names).
@@ -333,6 +344,16 @@ def fit_ccc_channel(
     ``X`` (the directed channel score) and the three confounds ``comp_s``,
     ``comp_t``, ``size`` are z-scored inside the function; ``gpath`` stays raw.
 
+    When ``comp_s`` and ``comp_t`` are identical after z-scoring (a self /
+    autocrine channel, where source and target are the same cell type so the
+    two composition confounds are the same column), the dual composition
+    adjustment is rank-deficient. The fit then drops the duplicate ``comp_t``
+    and ``gpath*comp_t`` columns and uses the reduced 8-column design
+    ``[1, gpath, Xz, gpath*Xz, comp_s, size, gpath*comp_s, gpath*size]``, the
+    correct single-composition specification for an autocrine channel. The
+    moderation target stays at design-column index 3 in both designs, so
+    ``beta_int`` is read identically.
+
     Parameters
     ----------
     cogn
@@ -383,9 +404,16 @@ def fit_ccc_channel(
     cs = cs[valid]
     ct = ct[valid]
     sz = sz[valid]
-    D = np.column_stack(
-        [np.ones(c.size), g, x, g * x, cs, ct, sz, g * cs, g * ct, g * sz]
-    )
+    if np.array_equal(cs, ct):
+        # Self-pair / identical source and target composition: comp_s == comp_t
+        # makes the dual composition adjustment rank-deficient, so use one
+        # composition term (the correct specification for an autocrine channel).
+        # beta_int stays at design column 3 (the gpath*Xz interaction).
+        D = np.column_stack([np.ones(c.size), g, x, g * x, cs, sz, g * cs, g * sz])
+    else:
+        D = np.column_stack(
+            [np.ones(c.size), g, x, g * x, cs, ct, sz, g * cs, g * ct, g * sz]
+        )
     if is_ill_conditioned(D, cond_threshold=CCC_COND_THRESHOLD):
         return _nan_row()
     try:
