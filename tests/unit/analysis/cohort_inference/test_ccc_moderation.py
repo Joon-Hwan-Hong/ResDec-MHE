@@ -579,7 +579,9 @@ def test_read_cache_rejects_stale_cohort(tmp_path):
     n_used = pd.Series([3, 3], index=channels)
 
     cache_path = tmp_path / "_assembled.parquet"
-    _write_cache(cache_path, Xwide, n_detected, n_used)
+    _write_cache(
+        cache_path, Xwide, n_detected, n_used, S6=("A", "B"), liana_dir=tmp_path
+    )
 
     # A cohort referencing a subject absent from the cache is a stale-cache error.
     with pytest.raises(ValueError, match="stale"):
@@ -595,6 +597,84 @@ def test_read_cache_rejects_stale_cohort(tmp_path):
         "receptor_complex",
     ]
     assert Xback.index.tolist() == subj
+
+
+def _channel_index():
+    return pd.MultiIndex.from_tuples(
+        [
+            ("Deep-layer intratelencephalic", "MGE interneuron", "L1", "R1"),
+            ("MGE interneuron", "Deep-layer intratelencephalic", "L2", "R2"),
+        ],
+        names=["source", "target", "ligand_complex", "receptor_complex"],
+    )
+
+
+def test_apply_cell_gate_handles_int_dtype():
+    from scripts.resdec_mhe.resilience_ops.run_ccc_moderation import _apply_cell_gate
+
+    channels = _channel_index()
+    subj = ["s1", "s2", "s3", "s4"]
+    # Integer-dtype channel columns: masking to NaN must not raise.
+    Xwide = pd.DataFrame(
+        np.array([[5, 7], [6, 8], [9, 4], [3, 2]], dtype=int),
+        index=subj,
+        columns=channels,
+    )
+    e_src, i_tgt = "Deep-layer intratelencephalic", "MGE interneuron"
+    counts_df = pd.DataFrame(
+        {
+            e_src: [100, 2, 100, 100],   # s2 low on the excitatory endpoint
+            i_tgt: [100, 100, 1, 100],   # s3 low on the inhibitory endpoint
+        },
+        index=subj,
+    )
+
+    gated, n_detected, n_used = _apply_cell_gate(Xwide, counts_df, cell_gate=10)
+
+    # A subject low on EITHER endpoint of a channel is masked to NaN for it.
+    c1 = ("Deep-layer intratelencephalic", "MGE interneuron", "L1", "R1")
+    assert np.isnan(gated.loc["s2", c1])
+    assert np.isnan(gated.loc["s3", c1])
+    assert gated.loc["s1", c1] == 5.0
+    assert gated.loc["s4", c1] == 3.0
+    # Counts recomputed off the gated frame (s2 and s3 dropped for this channel).
+    assert n_used[c1] == 2
+    assert n_detected[c1] == 2
+
+
+def test_assemble_cache_rejects_changed_s6(tmp_path):
+    from scripts.resdec_mhe.resilience_ops.run_ccc_moderation import (
+        _assemble_with_cache,
+        _write_cache,
+    )
+
+    channels = _channel_index()
+    subj = ["s1", "s2", "s3"]
+    Xwide = pd.DataFrame(
+        [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]], index=subj, columns=channels
+    )
+    n_detected = pd.Series([3, 3], index=channels)
+    n_used = pd.Series([3, 3], index=channels)
+
+    cache_path = tmp_path / "_assembled.parquet"
+    _write_cache(
+        cache_path,
+        Xwide,
+        n_detected,
+        n_used,
+        S6=("A", "B", "C"),
+        liana_dir=tmp_path,
+    )
+
+    # A re-read under a DIFFERENT S6 set is a stale cache: raises before re-read.
+    with pytest.raises(ValueError, match="stale"):
+        _assemble_with_cache(
+            liana_dir=tmp_path,
+            subject_ids=subj,
+            S6=("A", "B", "D"),
+            cache_path=cache_path,
+            use_cache=True,
+        )
 
 
 # ---------------------------------------------------------------------------

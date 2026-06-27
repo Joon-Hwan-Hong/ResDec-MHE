@@ -187,19 +187,35 @@ def _load_cohort(
     return subject_ids, cogn, gpath
 
 
+def _s6_sha256(S6: tuple[str, ...]) -> str:
+    """Order-invariant SHA-256 of the substrate set, for cache provenance."""
+    return _sha256_of_text("\n".join(sorted(S6)))
+
+
 def _write_cache(
-    path: Path, Xwide: pd.DataFrame, n_detected: pd.Series, n_used: pd.Series
+    path: Path,
+    Xwide: pd.DataFrame,
+    n_detected: pd.Series,
+    n_used: pd.Series,
+    *,
+    S6: tuple[str, ...],
+    liana_dir: Path,
 ) -> None:
     """Persist the ungated assemble output to a flat parquet (transpose form).
 
     A MultiIndex-column frame plus two Series do not round-trip through parquet,
     so store ``Xwide.T`` (channel-MultiIndex rows, subject columns) with the two
-    per-channel count columns appended, then reset the index to plain columns.
+    per-channel count columns appended, then reset the index to plain columns. A
+    provenance sidecar JSON (``{stem}.meta.json``) records the S6-set hash and the
+    liana-dir so a cache built under a different substrate set or input directory
+    is not silently served on a later run.
     """
     cache = Xwide.T.copy()
     cache[_CACHE_N_DETECTED] = n_detected
     cache[_CACHE_N_USED] = n_used
     cache.reset_index().to_parquet(path, index=False)
+    sidecar = {"s6_sha256": _s6_sha256(S6), "liana_dir": str(liana_dir)}
+    path.with_suffix(".meta.json").write_text(json.dumps(sidecar, indent=2))
 
 
 def _read_cache(
@@ -226,6 +242,32 @@ def _read_cache(
     return Xwide, n_detected, n_used
 
 
+def _validate_cache_provenance(
+    cache_path: Path, *, S6: tuple[str, ...], liana_dir: Path
+) -> None:
+    """Reject an on-disk cache built under a different S6 set or liana-dir.
+
+    The cache parquet is keyed only by its filename, so a cache assembled for a
+    different substrate set or input directory would otherwise be served
+    silently. The ``{stem}.meta.json`` sidecar carries the S6-set hash and the
+    liana-dir; a missing or mismatching sidecar is a stale cache.
+    """
+    sidecar_path = cache_path.with_suffix(".meta.json")
+    if not sidecar_path.is_file():
+        raise ValueError(
+            f"stale assembled-matrix cache {cache_path}: provenance sidecar "
+            f"{sidecar_path.name} missing. Delete the cache or pass --no-cache."
+        )
+    meta = json.loads(sidecar_path.read_text())
+    if meta.get("s6_sha256") != _s6_sha256(S6) or meta.get("liana_dir") != str(
+        liana_dir
+    ):
+        raise ValueError(
+            f"stale assembled-matrix cache {cache_path}: S6 set or liana-dir "
+            f"changed since it was built. Delete the cache or pass --no-cache."
+        )
+
+
 def _assemble_with_cache(
     *,
     liana_dir: Path,
@@ -236,13 +278,16 @@ def _assemble_with_cache(
 ) -> tuple[pd.DataFrame, pd.Series, pd.Series]:
     """Assemble the channel matrix, reading/writing the ungated cache when enabled."""
     if use_cache and cache_path.is_file():
+        _validate_cache_provenance(cache_path, S6=S6, liana_dir=liana_dir)
         logger.info("loading assembled channel matrix from cache %s", cache_path)
         return _read_cache(cache_path, subject_ids)
     logger.info("assembling channel matrix from %s", liana_dir)
     Xwide, n_detected, n_used = assemble_channel_matrix(liana_dir, subject_ids, S6)
     if use_cache:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
-        _write_cache(cache_path, Xwide, n_detected, n_used)
+        _write_cache(
+            cache_path, Xwide, n_detected, n_used, S6=S6, liana_dir=liana_dir
+        )
         logger.info("wrote assembled-matrix cache -> %s", cache_path)
     return Xwide, n_detected, n_used
 
@@ -294,7 +339,9 @@ def _apply_cell_gate(
     is gated-out (NaN) or imputed below-floor (0.0) is correctly excluded from the
     ``> 0`` detected recomputation.
     """
-    gated = Xwide.copy()
+    # Coerce to float so NaN masking is always valid (an integer-dtype channel
+    # column cannot hold NaN).
+    gated = Xwide.astype(float, copy=True)
     for channel in gated.columns:
         s, t = channel[0], channel[1]
         low = (counts_df[s] < cell_gate) | (counts_df[t] < cell_gate)
