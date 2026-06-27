@@ -58,6 +58,28 @@ def test_fit_ci_brackets_beta_int():
     assert row["ci_lo_95"] <= row["beta_int"] <= row["ci_hi_95"]
 
 
+def test_fit_zscores_over_contributing_subjects_with_nan_X():
+    # Pair-absent subjects carry NaN in the channel column (impute-weak rule).
+    # The fit must z-score over the contributing (non-NaN) subjects only;
+    # z-scoring before masking lets a single NaN void the whole vector.
+    gpath, X, comp_s, comp_t, size, rng = _design_inputs(n=300, seed=3)
+    true_b = 0.7
+    cogn = (
+        1.0 - 0.5 * gpath + 0.2 * X + true_b * (gpath * X)
+        + rng.standard_normal(len(X)) * 0.3
+    )
+    X = X.copy()
+    X[:80] = np.nan  # 80 pair-absent subjects, 220 contributing (>> n>=50 floor)
+
+    row = fit_ccc_channel(
+        cogn=cogn, gpath=gpath, X=X, comp_s=comp_s, comp_t=comp_t, size=size
+    )
+
+    assert np.isfinite(row["beta_int"])
+    assert abs(row["beta_int"] - true_b) < 0.15
+    assert np.isfinite(row["se_int"]) and np.isfinite(row["p_hc3"])
+
+
 def test_fit_self_pair_uses_reduced_model():
     # Self-pair / autocrine channel: source == target so comp_s and comp_t index
     # the SAME composition column (comp_s == comp_t exactly). The full 10-column

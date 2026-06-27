@@ -342,7 +342,9 @@ def fit_ccc_channel(
     homoskedasticity assumption of default OLS SEs.
 
     ``X`` (the directed channel score) and the three confounds ``comp_s``,
-    ``comp_t``, ``size`` are z-scored inside the function; ``gpath`` stays raw.
+    ``comp_t``, ``size`` are z-scored inside the function over the contributing
+    (valid) subjects only, after the non-finite rows are masked out; ``gpath``
+    stays raw.
 
     When ``comp_s`` and ``comp_t`` are identical after z-scoring (a self /
     autocrine channel, where source and target are the same cell type so the
@@ -384,26 +386,29 @@ def fit_ccc_channel(
     """
     cogn = np.asarray(cogn, float)
     gpath = np.asarray(gpath, float)
-    Xz = _zscore(np.asarray(X, float))
-    cs = _zscore(np.asarray(comp_s, float))
-    ct = _zscore(np.asarray(comp_t, float))
-    sz = _zscore(np.asarray(size, float))
+    X = np.asarray(X, float)
+    comp_s = np.asarray(comp_s, float)
+    comp_t = np.asarray(comp_t, float)
+    size = np.asarray(size, float)
     valid = (
         np.isfinite(cogn)
         & np.isfinite(gpath)
-        & np.isfinite(Xz)
-        & np.isfinite(cs)
-        & np.isfinite(ct)
-        & np.isfinite(sz)
+        & np.isfinite(X)
+        & np.isfinite(comp_s)
+        & np.isfinite(comp_t)
+        & np.isfinite(size)
     )
     if int(valid.sum()) < 50:
         return _nan_row()
     c = cogn[valid]
     g = gpath[valid]
-    x = Xz[valid]
-    cs = cs[valid]
-    ct = ct[valid]
-    sz = sz[valid]
+    # Z-score over the contributing (valid) subjects only (design Section 2):
+    # z-scoring before masking would let a pair-absent subject's NaN propagate
+    # through the mean/std and void the whole channel.
+    x = _zscore(X[valid])
+    cs = _zscore(comp_s[valid])
+    ct = _zscore(comp_t[valid])
+    sz = _zscore(size[valid])
     if np.array_equal(cs, ct):
         # Self-pair / identical source and target composition: comp_s == comp_t
         # makes the dual composition adjustment rank-deficient, so use one
