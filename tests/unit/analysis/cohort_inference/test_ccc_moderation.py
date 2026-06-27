@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -339,3 +341,148 @@ def test_fit_all_channels_inclusion_fdr_and_schema():
     n_finite = int(np.isfinite(q).sum())
     assert np.all(np.isfinite(q[:n_finite]))
     assert np.all(np.isnan(q[n_finite:]))
+
+
+def _build_fake_cohort(root, *, n=56, seed=0, base_counts=200):
+    """Write a synthetic LIANA + .pt + metadata cohort under ``root``.
+
+    Two S6 endpoints (one excitatory, one inhibitory) and one detected channel
+    in every subject carry a planted ``gpath * Xz`` moderation in ``cogn_global``
+    so the channel clears FDR. ``n >= 50`` is required for the per-channel fit's
+    minimum-valid-rows gate (and ``n >= 40`` for the permutation null's >=2-strata
+    gate), so the channel returns a finite ``beta_int`` / ``q_storey``.
+    """
+    liana_dir = root / "liana"
+    pt_dir = root / "precomputed"
+    liana_dir.mkdir(parents=True, exist_ok=True)
+    pt_dir.mkdir(parents=True, exist_ok=True)
+
+    e_src = "Deep-layer intratelencephalic"
+    i_tgt = "MGE interneuron"
+    other = "Astrocyte"  # non-S6 name, keeps the confound block non-degenerate
+
+    rng = np.random.default_rng(seed)
+    gpath = rng.standard_normal(n)
+    x_chan = rng.standard_normal(n) * 0.5 + 2.0  # detected lr_means (> 0 floor)
+    # Planted moderation: cognition bends with gpath * z(x_chan).
+    xz = (x_chan - x_chan.mean()) / x_chan.std()
+    cogn = 1.0 - 0.5 * gpath + 0.2 * xz + 1.3 * (gpath * xz) + rng.standard_normal(n) * 0.2
+
+    # Per-subject counts vary independently across the three names so the
+    # composition/size confound block is non-degenerate (identical counts would
+    # make comp_s == comp_t and the 10-column design singular). The first 4
+    # subjects are low on both S6 endpoints so a cell-gate has an effect without
+    # dropping the channel below the fit's minimum-valid-rows gate.
+    cnt_e = rng.integers(base_counts, base_counts * 3, size=n)
+    cnt_i = rng.integers(base_counts, base_counts * 3, size=n)
+    cnt_o = rng.integers(base_counts, base_counts * 3, size=n)
+    cnt_e[:4] = 3
+    cnt_i[:4] = 3
+
+    subj = [f"R{i}" for i in range(n)]
+    for i, sid in enumerate(subj):
+        counts = [int(cnt_e[i]), int(cnt_i[i]), int(cnt_o[i])]
+        _write_pt(pt_dir, sid, [e_src, i_tgt, other], counts)
+        # One detected E->I channel (planted) plus one detected I->E comparison.
+        rows = [
+            (e_src, i_tgt, "L1", "R1", float(x_chan[i])),
+            (i_tgt, e_src, "L2", "R2", float(rng.standard_normal() * 0.5 + 2.0)),
+        ]
+        _write_liana_parquet(liana_dir, sid, rows)
+
+    meta = pd.DataFrame(
+        {
+            "ROSMAP_IndividualID": subj,
+            "cogn_global": cogn,
+            "gpath": gpath,
+        }
+    )
+    meta_csv = root / "metadata.csv"
+    meta.to_csv(meta_csv, index=False)
+    return liana_dir, pt_dir, meta_csv, (e_src, i_tgt)
+
+
+def test_run_ccc_moderation_driver_end_to_end(tmp_path):
+    from scripts.resdec_mhe.resilience_ops.run_ccc_moderation import main
+
+    liana_dir, pt_dir, meta_csv, (e_src, i_tgt) = _build_fake_cohort(tmp_path)
+    out_dir = tmp_path / "out"
+
+    rc = main(
+        [
+            "--liana-dir", str(liana_dir),
+            "--precomputed-dir", str(pt_dir),
+            "--metadata-csv", str(meta_csv),
+            "--out-dir", str(out_dir),
+            "--k-detected", "1",
+            "--n-min", "10",
+            "--n-perm", "50",
+            "--n-jobs", "1",
+            "--seed", "42",
+        ]
+    )
+    assert rc == 0
+
+    per_channel = out_dir / "per_channel.csv"
+    by_direction = out_dir / "by_direction.csv"
+    manifest_path = out_dir / "manifest.json"
+    assert per_channel.is_file()
+    assert by_direction.is_file()
+    assert manifest_path.is_file()
+
+    manifest = json.loads(manifest_path.read_text())
+    assert manifest["cohort_n"] == 56
+    params = manifest["parameters"]
+    assert params["k_detected"] == 1
+    assert params["n_min"] == 10
+    assert params["n_perm"] == 50
+    assert params["seed"] == 42
+    assert params["cell_gate"] == 0
+    assert "status_breakdown" in manifest
+    assert manifest["base_independent"] is True
+
+    df = pd.read_csv(per_channel)
+    tested = df[~df["status"].isin(["too_sparse", "too_few_subjects"])]
+    assert len(tested) >= 1
+    assert np.all(np.isfinite(tested["beta_int"].to_numpy()))
+    assert np.all(np.isfinite(tested["q_storey"].to_numpy()))
+    # The planted E->I channel is present and tested.
+    planted = df[
+        (df["source"] == e_src)
+        & (df["target"] == i_tgt)
+        & (df["ligand_complex"] == "L1")
+        & (df["receptor_complex"] == "R1")
+    ]
+    assert len(planted) == 1
+    assert np.isfinite(float(planted["beta_int"].iloc[0]))
+
+
+def test_run_ccc_moderation_driver_cell_gate(tmp_path):
+    from scripts.resdec_mhe.resilience_ops.run_ccc_moderation import main
+
+    liana_dir, pt_dir, meta_csv, _ = _build_fake_cohort(tmp_path)
+    out_dir = tmp_path / "out_gated"
+
+    rc = main(
+        [
+            "--liana-dir", str(liana_dir),
+            "--precomputed-dir", str(pt_dir),
+            "--metadata-csv", str(meta_csv),
+            "--out-dir", str(out_dir),
+            "--k-detected", "1",
+            "--n-min", "10",
+            "--n-perm", "50",
+            "--n-jobs", "1",
+            "--seed", "42",
+            "--cell-gate", "5",
+        ]
+    )
+    assert rc == 0
+
+    per_channel = out_dir / "per_channel.csv"
+    assert per_channel.is_file()
+    df = pd.read_csv(per_channel)
+    assert len(df) >= 1  # gate may reduce tested channels but writes a valid table
+
+    manifest = json.loads((out_dir / "manifest.json").read_text())
+    assert manifest["parameters"]["cell_gate"] == 5
