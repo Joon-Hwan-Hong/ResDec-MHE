@@ -480,13 +480,18 @@ def permutation_null_channel(
 def _direction_class(source: str, target: str) -> str:
     """Tag a channel by the E/I class of its source and target endpoints.
 
-    Each endpoint is "E" if it is an S6 excitatory cell type and "I" otherwise
-    (every substrate channel endpoint is in S6, so it is excitatory or
-    inhibitory). Returns one of ``"E->E"``, ``"E->I"``, ``"I->E"``, ``"I->I"``.
+    Each endpoint is "E" for an S6 excitatory cell type and "I" for an S6
+    inhibitory one. Returns one of "E->E", "E->I", "I->E", "I->I". Raises
+    ValueError on a name in neither set, since every substrate channel
+    endpoint is in S6 by construction.
     """
-    s = "E" if source in _S6_EXCITATORY else "I"
-    t = "E" if target in _S6_EXCITATORY else "I"
-    return f"{s}->{t}"
+    def _cls(name: str) -> str:
+        if name in _S6_EXCITATORY:
+            return "E"
+        if name in _S6_INHIBITORY:
+            return "I"
+        raise ValueError(f"channel endpoint {name!r} is not an S6 cell type")
+    return f"{_cls(source)}->{_cls(target)}"
 
 
 def _fit_one_channel(
@@ -656,7 +661,6 @@ def fit_all_channels(
                     "ligand_complex": channel[2],
                     "receptor_complex": channel[3],
                     **_nan_row(),
-                    "p_hc3": float("nan"),
                     "p_perm": float("nan"),
                     "n_finite_perm": 0,
                     "status": status,

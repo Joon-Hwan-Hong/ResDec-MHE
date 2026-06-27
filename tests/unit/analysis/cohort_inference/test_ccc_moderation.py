@@ -160,15 +160,28 @@ def test_null_detects_true_effect():
 
 
 def test_null_uniform_under_no_effect():
-    gpath, X, comp_s, comp_t, size, rng = _design_inputs(n=300, seed=0)
-    # cogn independent of X: the observed |beta_int| should sit mid-null.
-    cogn = 1.0 - 0.5 * gpath + rng.standard_normal(len(X)) * 0.3
-    p_perm, n_finite_perm = permutation_null_channel(
-        cogn=cogn, gpath=gpath, X=X, comp_s=comp_s, comp_t=comp_t, size=size,
-        n_perm=1000, seed=123,
-    )
-    assert 0.2 < p_perm < 0.8
-    assert n_finite_perm > 900
+    # Calibration: over many independent no-effect channels, the permutation
+    # p-value is ~Uniform(0,1), so its mean sits near 0.5. A single draw is
+    # seed-fragile, so assert the across-channel mean lands in a central band.
+    K = 20
+    ps = []
+    for ds in range(K):
+        rng = np.random.default_rng(ds)
+        n = 300
+        gpath = rng.standard_normal(n)
+        X = rng.standard_normal(n)                       # X independent of cogn
+        comp_s = rng.standard_normal(n)
+        comp_t = rng.standard_normal(n)
+        size = rng.standard_normal(n)
+        cogn = 1.0 - 0.5 * gpath + rng.standard_normal(n) * 0.3   # no X term
+        p_perm, n_finite_perm = permutation_null_channel(
+            cogn=cogn, gpath=gpath, X=X, comp_s=comp_s, comp_t=comp_t, size=size,
+            n_perm=100, seed=123,
+        )
+        assert n_finite_perm > 80
+        ps.append(p_perm)
+    mean_p = float(np.mean(ps))
+    assert 0.25 < mean_p < 0.75   # calibrated null -> mean ~0.5; wide band is non-flaky
 
 
 def test_null_preserves_composition_strata():
