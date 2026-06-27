@@ -89,19 +89,100 @@ def _nan_row() -> dict:
     }
 
 
+def load_cell_counts(
+    pt_dir: str | Path,
+    subject_ids: Sequence[str],
+) -> pd.DataFrame:
+    """Load raw per-subject per-cell-type counts, keyed by name, from the ``.pt`` files.
+
+    For each subject, reads ``cell_counts`` (a per-cell-type-name integer count
+    vector aligned positionally to ``cell_type_order``) from the precomputed
+    ``{subject_id}.pt`` and assembles the RAW counts into a subject-by-name
+    frame. Cell types are keyed by NAME over the union of names seen across
+    subjects (insertion order), so a name absent from a subject's
+    ``cell_type_order`` is treated as a raw count of ``0``.
+
+    Parameters
+    ----------
+    pt_dir
+        Directory holding one ``{subject_id}.pt`` per subject. Each ``.pt`` is a
+        dict (loaded with ``weights_only=False``) carrying ``cell_type_order``
+        (a list of cell-type-name strings) and ``cell_counts`` (an int tensor
+        aligned positionally to ``cell_type_order``).
+    subject_ids
+        Ordered cohort subject ids; the rows of the returned frame follow this
+        order.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Index ``subject_ids`` in order. Columns are one per cell-type name over
+        the union of names seen across subjects (insertion order). Values are
+        the raw count for that name, ``0`` for a name absent from the subject.
+    """
+    pt_dir = Path(pt_dir)
+    subject_ids = list(subject_ids)
+
+    per_subject_counts: list[dict[str, int]] = []
+    name_union: list[str] = []
+    seen: set[str] = set()
+    for sid in subject_ids:
+        rec = torch.load(pt_dir / f"{sid}.pt", weights_only=False)
+        order = list(rec["cell_type_order"])
+        counts = np.asarray(rec["cell_counts"])
+        per_subject_counts.append(dict(zip(order, counts.tolist())))
+        for name in order:
+            if name not in seen:
+                seen.add(name)
+                name_union.append(name)
+
+    data = {
+        name: np.array([c.get(name, 0) for c in per_subject_counts])
+        for name in name_union
+    }
+    return pd.DataFrame(data, index=subject_ids)
+
+
+def counts_to_confounds(counts: pd.DataFrame) -> pd.DataFrame:
+    """Transform raw per-name cell counts into log1p composition and size confounds.
+
+    Pure transform with no file IO. Given a raw-count frame (as from
+    :func:`load_cell_counts`), emits one ``log1p_{name}`` column per input column
+    ``name`` in the same order, plus ``log1p_total`` of the per-subject row sum.
+    A count of ``0`` (a name absent from a subject) maps to ``log1p(0) == 0.0``.
+
+    Parameters
+    ----------
+    counts
+        Subject-by-name raw integer counts; columns are cell-type names.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Index preserved from ``counts``. Columns are one ``log1p_{name}`` per
+        input column ``name`` (same order), then ``log1p_total``.
+    """
+    data = {
+        f"log1p_{name}": np.log1p(counts[name].to_numpy(dtype=float))
+        for name in counts.columns
+    }
+    data["log1p_total"] = np.log1p(counts.sum(axis=1).to_numpy(dtype=float))
+    return pd.DataFrame(data, index=counts.index)
+
+
 def build_confounds(
     pt_dir: str | Path,
     subject_ids: Sequence[str],
 ) -> pd.DataFrame:
     """Build per-subject log1p cell-count composition and size confounds.
 
-    For each subject, reads ``cell_counts`` (a per-cell-type-name integer count
-    vector aligned positionally to ``cell_type_order``) from the precomputed
-    ``{subject_id}.pt`` and emits ``log1p`` of each named count plus ``log1p`` of
-    the total. Cell types are keyed by NAME, the identity crosswalk from the
-    31-name precomputed order onto the moderation model's confound block, so a
-    name absent from a subject's ``cell_type_order`` is treated as count 0 and
-    its ``log1p`` is exactly ``0.0``.
+    Composes :func:`load_cell_counts` (raw per-name counts from each
+    ``{subject_id}.pt``) with :func:`counts_to_confounds` (the log1p transform),
+    emitting ``log1p`` of each named count plus ``log1p`` of the total. Cell
+    types are keyed by NAME, the identity crosswalk from the 31-name precomputed
+    order onto the moderation model's confound block, so a name absent from a
+    subject's ``cell_type_order`` is treated as count 0 and its ``log1p`` is
+    exactly ``0.0``.
 
     Parameters
     ----------
@@ -123,32 +204,7 @@ def build_confounds(
         (0 for a name absent from the subject), and ``log1p_total`` is
         ``np.log1p`` of the subject's total cell count.
     """
-    pt_dir = Path(pt_dir)
-    subject_ids = list(subject_ids)
-
-    per_subject_counts: list[dict[str, int]] = []
-    per_subject_total: list[int] = []
-    name_union: list[str] = []
-    seen: set[str] = set()
-    for sid in subject_ids:
-        rec = torch.load(pt_dir / f"{sid}.pt", weights_only=False)
-        order = list(rec["cell_type_order"])
-        counts = np.asarray(rec["cell_counts"])
-        per_subject_counts.append(dict(zip(order, counts.tolist())))
-        per_subject_total.append(int(counts.sum()))
-        for name in order:
-            if name not in seen:
-                seen.add(name)
-                name_union.append(name)
-
-    data = {
-        f"log1p_{name}": np.log1p(
-            np.array([c.get(name, 0) for c in per_subject_counts], dtype=float)
-        )
-        for name in name_union
-    }
-    data["log1p_total"] = np.log1p(np.asarray(per_subject_total, dtype=float))
-    return pd.DataFrame(data, index=subject_ids)
+    return counts_to_confounds(load_cell_counts(pt_dir, subject_ids))
 
 
 def assemble_channel_matrix(

@@ -6,8 +6,10 @@ from src.analysis.cohort_inference.ccc_moderation import (
     _permute_within_strata,
     assemble_channel_matrix,
     build_confounds,
+    counts_to_confounds,
     fit_all_channels,
     fit_ccc_channel,
+    load_cell_counts,
     permutation_null_channel,
 )
 
@@ -142,6 +144,39 @@ def test_build_confounds_log1p_counts_and_missing_name_guard(tmp_path):
     assert conf.loc["Rsynth2", "log1p_B"] == pytest.approx(np.log1p(15))
     assert conf.loc["Rsynth2", "log1p_C"] == 0.0
     assert conf.loc["Rsynth2", "log1p_total"] == pytest.approx(np.log1p(20))
+
+
+def test_load_cell_counts_raw_and_missing_name(tmp_path):
+    # Rsynth2 is missing name "C", which the union-fill maps to a RAW count of 0
+    # (not log1p): load_cell_counts returns integer counts keyed by name.
+    _write_pt(tmp_path, "Rsynth1", ["A", "B", "C"], [10, 20, 30])
+    _write_pt(tmp_path, "Rsynth2", ["A", "B"], [5, 15])
+
+    counts = load_cell_counts(tmp_path, ["Rsynth1", "Rsynth2"])
+
+    for col in ("A", "B", "C"):
+        assert col in counts.columns
+    assert counts.index.tolist() == ["Rsynth1", "Rsynth2"]
+
+    assert counts.loc["Rsynth1", "A"] == 10
+    assert counts.loc["Rsynth1", "B"] == 20
+    assert counts.loc["Rsynth1", "C"] == 30
+
+    assert counts.loc["Rsynth2", "A"] == 5
+    assert counts.loc["Rsynth2", "B"] == 15
+    assert counts.loc["Rsynth2", "C"] == 0  # missing name -> raw count 0
+
+
+def test_counts_to_confounds_log1p():
+    df = pd.DataFrame({"A": [10, 5], "B": [20, 15]}, index=["s1", "s2"])
+
+    conf = counts_to_confounds(df)
+
+    assert list(conf.columns) == ["log1p_A", "log1p_B", "log1p_total"]
+    assert conf.index.tolist() == ["s1", "s2"]
+    np.testing.assert_allclose(conf["log1p_A"].to_numpy(), np.log1p([10, 5]))
+    np.testing.assert_allclose(conf["log1p_B"].to_numpy(), np.log1p([20, 15]))
+    np.testing.assert_allclose(conf["log1p_total"].to_numpy(), np.log1p([30, 20]))
 
 
 def test_null_detects_true_effect():
