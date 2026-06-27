@@ -595,3 +595,107 @@ def test_read_cache_rejects_stale_cohort(tmp_path):
         "receptor_complex",
     ]
     assert Xback.index.tolist() == subj
+
+
+# ---------------------------------------------------------------------------
+# Figure smoke test: directed CCC moderation circuit + forest.
+# ---------------------------------------------------------------------------
+
+_S6_EXC = "Deep-layer intratelencephalic"
+_S6_EXC2 = "Upper-layer intratelencephalic"
+_S6_INH = "MGE interneuron"
+_S6_INH2 = "CGE interneuron"
+
+# Per-channel schema (design Section 7) the plotter reads.
+_PER_CHANNEL_COLUMNS = [
+    "source", "target", "ligand_complex", "receptor_complex",
+    "direction_class", "beta_int", "se_int", "ci_lo_95", "ci_hi_95",
+    "t_stat", "p_hc3", "p_perm", "q_storey", "q_bh_per_pair",
+    "n_used", "n_detected", "effect_sign", "status",
+]
+
+
+def _synthetic_per_channel(q_values):
+    """Build a per_channel frame with one row per supplied ``q_storey``.
+
+    Spans several directed (source, target) pairs including a self-pair and a
+    mix of ``direction_class`` values, with finite stats and ``status='ok'`` so
+    both the circuit and the forest exercise their full code paths.
+    """
+    # Channel templates cycled across the supplied q-values: a self-pair, both
+    # cross-class directions, and a same-class pair, so the circuit aggregates
+    # multiple L-R channels on at least one directed edge.
+    templates = [
+        (_S6_EXC, _S6_EXC, "L_AA", "R_AA", "E->E"),     # self-pair
+        (_S6_EXC, _S6_INH, "L_AB", "R_AB", "E->I"),
+        (_S6_EXC, _S6_INH, "L_AB2", "R_AB2", "E->I"),   # 2nd channel, same pair
+        (_S6_INH, _S6_EXC, "L_BA", "R_BA", "I->E"),
+        (_S6_INH, _S6_INH2, "L_BB", "R_BB", "I->I"),
+        (_S6_EXC2, _S6_INH, "L_CB", "R_CB", "E->I"),
+    ]
+    rows = []
+    for i, q in enumerate(q_values):
+        src, tgt, lig, rec, dclass = templates[i % len(templates)]
+        # Alternate sign so both protective (beta>0) and sensitizing (beta<0)
+        # rows are present.
+        beta = (0.45 if i % 2 == 0 else -0.38) * (1.0 + 0.05 * i)
+        se = 0.12
+        rows.append({
+            "source": src, "target": tgt,
+            "ligand_complex": lig, "receptor_complex": rec,
+            "direction_class": dclass,
+            "beta_int": beta, "se_int": se,
+            "ci_lo_95": beta - 1.96 * se, "ci_hi_95": beta + 1.96 * se,
+            "t_stat": beta / se, "p_hc3": 0.02 + 0.01 * i,
+            "p_perm": 0.03 + 0.01 * i, "q_storey": float(q),
+            "q_bh_per_pair": float(min(1.0, q + 0.02)),
+            "n_used": 300 - i, "n_detected": 320 - i,
+            "effect_sign": 1.0 if beta > 0 else -1.0,
+            "status": "ok",
+        })
+    df = pd.DataFrame(rows)
+    return df[_PER_CHANNEL_COLUMNS]
+
+
+def test_plot_ccc_circuit_smoke(tmp_path):
+    import matplotlib
+    matplotlib.use("Agg")
+    from scripts.resdec_mhe.resilience_ops.plot_ccc_circuit import main
+
+    # Case 1: a couple of rows significant at q < 0.10, the rest above, so both
+    # the FDR-significant circuit edges and the forest are populated.
+    sig_q = [0.01, 0.04, 0.12, 0.20, 0.30, 0.45, 0.55, 0.60, 0.70, 0.80,
+             0.88, 0.95]
+    csv_sig = tmp_path / "per_channel_sig.csv"
+    _synthetic_per_channel(sig_q).to_csv(csv_sig, index=False)
+    out_sig = tmp_path / "out_sig"
+
+    rc = main([
+        "--per-channel", str(csv_sig),
+        "--out-dir", str(out_sig),
+        "--top-k", "8",
+    ])
+    assert rc == 0
+    circuit_png = out_sig / "ccc_moderation_circuit.png"
+    forest_png = out_sig / "ccc_moderation_forest.png"
+    assert circuit_png.is_file() and circuit_png.stat().st_size > 0
+    assert forest_png.is_file() and forest_png.stat().st_size > 0
+
+    # Case 2: NOTHING significant (all q >= 0.10). The circuit must fall back to
+    # the top-k descriptive ranking and both PNGs must still be written.
+    null_q = [0.11, 0.15, 0.22, 0.31, 0.40, 0.52, 0.61, 0.70, 0.78, 0.85,
+              0.91, 0.99]
+    csv_null = tmp_path / "per_channel_null.csv"
+    _synthetic_per_channel(null_q).to_csv(csv_null, index=False)
+    out_null = tmp_path / "out_null"
+
+    rc2 = main([
+        "--per-channel", str(csv_null),
+        "--out-dir", str(out_null),
+        "--top-k", "8",
+    ])
+    assert rc2 == 0
+    circuit_png2 = out_null / "ccc_moderation_circuit.png"
+    forest_png2 = out_null / "ccc_moderation_forest.png"
+    assert circuit_png2.is_file() and circuit_png2.stat().st_size > 0
+    assert forest_png2.is_file() and forest_png2.stat().st_size > 0
