@@ -149,7 +149,14 @@ def _load_cohort(
     for col in ("ROSMAP_IndividualID", "cogn_global", "gpath"):
         if col not in meta.columns:
             raise ValueError(f"metadata.csv missing required column '{col}'")
-    meta = meta.set_index(meta["ROSMAP_IndividualID"].astype(str))
+    _ids = meta["ROSMAP_IndividualID"].astype(str)
+    n_dup = int(_ids.duplicated().sum())
+    if n_dup:
+        raise ValueError(
+            f"metadata.csv has {n_dup} duplicate ROSMAP_IndividualID value(s); "
+            f"the cohort join would be ambiguous"
+        )
+    meta = meta.set_index(_ids)
     cogn_by_id = meta["cogn_global"]
     gpath_by_id = meta["gpath"]
 
@@ -203,6 +210,13 @@ def _read_cache(
     n_detected = c.pop(_CACHE_N_DETECTED)
     n_used = c.pop(_CACHE_N_USED)
     Xwide = c.T
+    missing = set(subject_ids) - set(Xwide.index)
+    if missing:
+        raise ValueError(
+            f"stale assembled-matrix cache {path}: {len(missing)} cohort subject(s) "
+            f"absent from the cache (e.g. {sorted(missing)[:3]}). Delete the cache "
+            f"or pass --no-cache."
+        )
     Xwide = Xwide.reindex(subject_ids)
     if list(Xwide.columns.names) != _CHANNEL_KEYS:
         raise ValueError(

@@ -127,7 +127,10 @@ def load_cell_counts(
     name_union: list[str] = []
     seen: set[str] = set()
     for sid in subject_ids:
-        rec = torch.load(pt_dir / f"{sid}.pt", weights_only=False)
+        try:
+            rec = torch.load(pt_dir / f"{sid}.pt", weights_only=False)
+        except Exception as e:
+            raise RuntimeError(f"failed to load cell counts from {sid}.pt: {e}") from e
         order = list(rec["cell_type_order"])
         counts = np.asarray(rec["cell_counts"])
         per_subject_counts.append(dict(zip(order, counts.tolist())))

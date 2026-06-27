@@ -486,3 +486,42 @@ def test_run_ccc_moderation_driver_cell_gate(tmp_path):
 
     manifest = json.loads((out_dir / "manifest.json").read_text())
     assert manifest["parameters"]["cell_gate"] == 5
+
+
+def test_read_cache_rejects_stale_cohort(tmp_path):
+    from scripts.resdec_mhe.resilience_ops.run_ccc_moderation import (
+        _read_cache,
+        _write_cache,
+    )
+
+    channels = pd.MultiIndex.from_tuples(
+        [
+            ("Deep-layer intratelencephalic", "MGE interneuron", "L1", "R1"),
+            ("MGE interneuron", "Deep-layer intratelencephalic", "L2", "R2"),
+        ],
+        names=["source", "target", "ligand_complex", "receptor_complex"],
+    )
+    subj = ["s1", "s2", "s3"]
+    Xwide = pd.DataFrame(
+        [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]], index=subj, columns=channels
+    )
+    n_detected = pd.Series([3, 3], index=channels)
+    n_used = pd.Series([3, 3], index=channels)
+
+    cache_path = tmp_path / "_assembled.parquet"
+    _write_cache(cache_path, Xwide, n_detected, n_used)
+
+    # A cohort referencing a subject absent from the cache is a stale-cache error.
+    with pytest.raises(ValueError, match="stale"):
+        _read_cache(cache_path, ["s1", "s2", "sX"])
+
+    # The exact cohort the cache was built for round-trips without raising.
+    Xback, ndet, nused = _read_cache(cache_path, subj)
+    assert Xback.shape == (3, 2)
+    assert list(Xback.columns.names) == [
+        "source",
+        "target",
+        "ligand_complex",
+        "receptor_complex",
+    ]
+    assert Xback.index.tolist() == subj
