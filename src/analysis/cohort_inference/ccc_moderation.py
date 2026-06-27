@@ -23,6 +23,7 @@ reuses :func:`src.analysis.cohort_inference._design.is_ill_conditioned` and
 """
 from __future__ import annotations
 
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -41,9 +42,8 @@ _PAIR_KEYS = ["source", "target"]
 # Design-column index of the gpath*Xz interaction (the moderation target b3).
 _BETA_INT_COL = 3
 
-# Condition-number cutoff for the 10-column CCC design. Empirically re-validated
-# for this design in a follow-up task; 1e3 is the starting value carried from
-# the 4-column interaction design.
+# Condition-number cutoff for the 10-column CCC design, carried from the
+# 4-column [1, gpath, gene, gpath*gene] design (see _design.COND_THRESHOLD).
 CCC_COND_THRESHOLD = 1e3
 
 
@@ -70,9 +70,9 @@ def _nan_row() -> dict:
 
 
 def assemble_channel_matrix(
-    liana_dir,
-    subject_ids,
-    S6,
+    liana_dir: str | Path,
+    subject_ids: Sequence[str],
+    S6: Iterable[str],
 ) -> tuple[pd.DataFrame, pd.Series, pd.Series]:
     """Assemble a subject-by-channel ``lr_means`` matrix under the impute-weak rule.
 
@@ -134,31 +134,35 @@ def assemble_channel_matrix(
 
     long = pd.concat(long_frames, ignore_index=True)
 
+    # Fail loud on a duplicated (subject, channel) row: the pivot assumes one
+    # lr_means per (subject, channel), so a duplicate signals malformed input.
+    dup = long.duplicated(subset=["subject_id"] + _CHANNEL_KEYS, keep=False)
+    if dup.any():
+        offenders = long.loc[dup, ["subject_id"] + _CHANNEL_KEYS].drop_duplicates()
+        raise ValueError(
+            f"Duplicate (subject, channel) rows in LIANA input "
+            f"({int(dup.sum())} rows, {len(offenders)} keys); first:\n"
+            f"{offenders.head().to_string(index=False)}"
+        )
+
     # Original pre-impute pivot: NaN wherever a (subject, channel) row is absent.
-    original = long.pivot_table(
-        index="subject_id",
-        columns=_CHANNEL_KEYS,
-        values="lr_means",
-        aggfunc="first",
-    )
+    # pivot (not pivot_table) raises on a duplicate index/column pair, double-
+    # guarding the check above.
+    original = long.pivot(index="subject_id", columns=_CHANNEL_KEYS, values="lr_means")
     original = original.reindex(subject_ids)
     n_detected = original.notna().sum(axis=0)
 
     # Impute-weak: below-floor 0.0 where the CT-pair is present but the (L, R)
-    # row is absent; leave NaN where the CT-pair was not captured at all.
-    channels = original.columns
-    pair_prefix = [c[:2] for c in channels]
-    Xwide = original.copy()
-    for sid in subject_ids:
-        present = present_pairs[sid]
-        row = Xwide.loc[sid]
-        impute_cols = [
-            ch
-            for ch, pair in zip(channels, pair_prefix)
-            if pd.isna(row[ch]) and pair in present
-        ]
-        if impute_cols:
-            Xwide.loc[sid, impute_cols] = 0.0
+    # row is absent; leave NaN where the CT-pair was not captured at all. Build
+    # the subject-by-channel pair-presence mask once and impute in one pass.
+    col_pairs = list(zip(*[original.columns.get_level_values(i) for i in (0, 1)]))
+    pair_present = pd.DataFrame(
+        [[pair in present_pairs[sid] for pair in col_pairs] for sid in subject_ids],
+        index=subject_ids,
+        columns=original.columns,
+        dtype=bool,
+    )
+    Xwide = original.mask(pair_present & original.isna(), 0.0)
 
     n_used = Xwide.notna().sum(axis=0)
     return Xwide, n_detected, n_used

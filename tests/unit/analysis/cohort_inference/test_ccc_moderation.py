@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+import pytest
 from src.analysis.cohort_inference.ccc_moderation import (
     assemble_channel_matrix,
     fit_ccc_channel,
@@ -38,6 +39,14 @@ def test_fit_too_few_subjects_returns_nan_row():
     gpath, X, comp_s, comp_t, size, _ = _design_inputs(n=40)  # < 50 -> NaN row
     row = fit_ccc_channel(cogn=gpath.copy(), gpath=gpath, X=X, comp_s=comp_s, comp_t=comp_t, size=size)
     assert np.isnan(row["beta_int"])
+
+def test_fit_ci_brackets_beta_int():
+    gpath, X, comp_s, comp_t, size, rng = _design_inputs()
+    true_b = 0.7
+    cogn = 1.0 - 0.5*gpath + 0.2*X + true_b*(gpath*X) + 0.3*comp_s + rng.standard_normal(len(X))*0.3
+    row = fit_ccc_channel(cogn=cogn, gpath=gpath, X=X, comp_s=comp_s, comp_t=comp_t, size=size)
+    assert np.isfinite(row["ci_lo_95"]) and np.isfinite(row["ci_hi_95"])
+    assert row["ci_lo_95"] <= row["beta_int"] <= row["ci_hi_95"]
 
 
 def _write_liana_parquet(liana_dir, subject_id, rows):
@@ -85,3 +94,12 @@ def test_assemble_channel_matrix_impute_weak_rule(tmp_path):
     assert n_used[c_l2r2] == 3
 
     assert Xwide.index.tolist() == ["s1", "s2", "s3", "s4"]
+
+
+def test_assemble_channel_matrix_raises_on_duplicate_channel(tmp_path):
+    # Two rows with the same (source, target, ligand, receptor) for one subject.
+    _write_liana_parquet(
+        tmp_path, "s1", [("A", "B", "L1", "R1", 5.0), ("A", "B", "L1", "R1", 7.0)]
+    )
+    with pytest.raises(ValueError, match="Duplicate"):
+        assemble_channel_matrix(tmp_path, ["s1"], {"A", "B"})
