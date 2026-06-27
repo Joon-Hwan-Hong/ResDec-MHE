@@ -26,6 +26,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
+import joblib
 import numpy as np
 import pandas as pd
 import statsmodels.api as sm
@@ -34,6 +35,8 @@ from numpy.typing import NDArray
 
 from src.analysis.cohort_inference._design import is_ill_conditioned
 from src.analysis.cohort_inference._helpers import consensus_sign
+from src.analysis.cohort_inference._parallel import resolve_inner_n_jobs
+from src.analysis.cohort_inference.fdr import bh_fdr, storey_q_value
 
 # Directed-channel key: (source, target, ligand_complex, receptor_complex).
 _CHANNEL_KEYS = ["source", "target", "ligand_complex", "receptor_complex"]
@@ -46,6 +49,22 @@ _BETA_INT_COL = 3
 # Condition-number cutoff for the 10-column CCC design, carried from the
 # 4-column [1, gpath, gene, gpath*gene] design (see _design.COND_THRESHOLD).
 CCC_COND_THRESHOLD = 1e3
+
+# Substrate S6 excitatory / inhibitory split (exact cell_type_order names).
+_S6_EXCITATORY = (
+    "Deep-layer intratelencephalic",
+    "Upper-layer intratelencephalic",
+    "Deep-layer corticothalamic and 6b",
+)
+_S6_INHIBITORY = (
+    "MGE interneuron",
+    "CGE interneuron",
+    "LAMP5-LHX6 and Chandelier",
+)
+
+# Minimum finite permutation draws below which a channel's p_perm is flagged
+# unreliable in its status (Section 5 of the design).
+_PERM_RELIABLE_MIN = 100
 
 
 def _zscore(v: NDArray) -> NDArray:
@@ -456,3 +475,232 @@ def permutation_null_channel(
         return float("nan"), 0
     p_perm = (1 + int(np.sum(np.abs(finite) >= abs(beta_obs)))) / (n_finite_perm + 1)
     return float(p_perm), n_finite_perm
+
+
+def _direction_class(source: str, target: str) -> str:
+    """Tag a channel by the E/I class of its source and target endpoints.
+
+    Each endpoint is "E" if it is an S6 excitatory cell type and "I" otherwise
+    (every substrate channel endpoint is in S6, so it is excitatory or
+    inhibitory). Returns one of ``"E->E"``, ``"E->I"``, ``"I->E"``, ``"I->I"``.
+    """
+    s = "E" if source in _S6_EXCITATORY else "I"
+    t = "E" if target in _S6_EXCITATORY else "I"
+    return f"{s}->{t}"
+
+
+def _fit_one_channel(
+    channel: tuple,
+    x: NDArray,
+    cogn: NDArray,
+    gpath: NDArray,
+    comp_s: NDArray,
+    comp_t: NDArray,
+    size: NDArray,
+    n_perm: int,
+    seed: int,
+) -> dict:
+    """Fit one tested channel and its permutation null (picklable loky worker).
+
+    Runs :func:`fit_ccc_channel` for the observed ``beta_int`` row and
+    :func:`permutation_null_channel` for the empirical ``p_perm`` of that channel,
+    then returns a flat dict carrying the channel key, the fit row, ``p_perm`` and
+    ``n_finite_perm``. Kept at module level so ``joblib`` (loky backend) can pickle
+    it across processes.
+    """
+    row = fit_ccc_channel(
+        cogn=cogn, gpath=gpath, X=x, comp_s=comp_s, comp_t=comp_t, size=size
+    )
+    p_perm, n_finite_perm = permutation_null_channel(
+        cogn=cogn,
+        gpath=gpath,
+        X=x,
+        comp_s=comp_s,
+        comp_t=comp_t,
+        size=size,
+        n_perm=n_perm,
+        seed=seed,
+    )
+    source, target, ligand, receptor = channel
+    return {
+        "source": source,
+        "target": target,
+        "ligand_complex": ligand,
+        "receptor_complex": receptor,
+        **row,
+        "p_perm": p_perm,
+        "n_finite_perm": n_finite_perm,
+    }
+
+
+# Output schema (design Section 7), column order fixed.
+_RESULT_COLUMNS = [
+    "source",
+    "target",
+    "ligand_complex",
+    "receptor_complex",
+    "direction_class",
+    "beta_int",
+    "se_int",
+    "ci_lo_95",
+    "ci_hi_95",
+    "t_stat",
+    "p_hc3",
+    "p_perm",
+    "q_storey",
+    "q_bh_per_pair",
+    "n_used",
+    "n_detected",
+    "effect_sign",
+    "status",
+]
+
+
+def fit_all_channels(
+    Xwide: pd.DataFrame,
+    n_detected: pd.Series,
+    n_used: pd.Series,
+    cogn: NDArray,
+    gpath: NDArray,
+    confounds: pd.DataFrame,
+    *,
+    k_detected: int = 30,
+    n_min: int = 50,
+    n_perm: int = 1000,
+    n_jobs: int = -1,
+    seed: int = 42,
+) -> pd.DataFrame:
+    """Fit the moderation model for every directed channel, with FDR control.
+
+    Applies the two inclusion gates, fits the confound-adjusted OLS-HC3
+    moderation model plus its composition-stratified permutation null over the
+    tested channels in parallel, assembles all channels (tested and untested)
+    into the Section 7 schema, and adds two FDR controls over the permutation
+    p-value: Storey q-values across all tested channels and per-CT-pair
+    Benjamini-Hochberg within each ``(source, target)`` group.
+
+    A channel ``c = (source, target, ligand_complex, receptor_complex)`` is
+    TESTED iff ``n_detected[c] >= k_detected`` and ``n_used[c] >= n_min``. An
+    untested channel keeps NaN statistics and a ``status`` of ``"too_sparse"``
+    when ``n_detected[c] < k_detected`` and ``"too_few_subjects"`` otherwise. A
+    tested channel whose observed ``beta_int`` is non-finite is flagged
+    ``"ill_conditioned"`` (its ``p_perm`` is NaN and it drops out of the FDR set),
+    one with fewer than 100 finite permutation draws is flagged
+    ``"perm_unreliable"`` (its p_perm and q-values are kept), and an otherwise
+    well-formed channel is ``"ok"``.
+
+    ``p_perm`` is the test of record and feeds both FDR procedures; ``p_hc3`` is
+    carried as a cross-check only.
+
+    Parameters
+    ----------
+    Xwide
+        Subject-by-channel imputed ``lr_means``. Columns are a ``MultiIndex`` over
+        ``(source, target, ligand_complex, receptor_complex)``; the index is the
+        subject ids. NaN marks a CT-pair absent for a subject.
+    n_detected
+        Per-channel count of subjects with the ``(L, R)`` row detected, indexed by
+        the same channel ``MultiIndex`` as ``Xwide.columns``.
+    n_used
+        Per-channel count of subjects with a non-NaN imputed value, indexed by the
+        same channel ``MultiIndex``.
+    cogn
+        Per-subject cognition outcome, aligned to ``Xwide.index`` order.
+    gpath
+        Per-subject pathology covariate, aligned to ``Xwide.index`` order.
+    confounds
+        Per-subject confound frame from :func:`build_confounds`: one
+        ``log1p_{name}`` per cell-type name plus ``log1p_total``, indexed by
+        subject id. Reindexed to ``Xwide.index`` so every per-subject vector
+        aligns by position.
+    k_detected
+        Minimum ``n_detected`` for a channel to be tested.
+    n_min
+        Minimum ``n_used`` for a channel to be tested.
+    n_perm
+        Number of within-strata permutations per tested channel.
+    n_jobs
+        Requested worker count for the per-channel ``joblib`` pool. Resolved
+        through :func:`resolve_inner_n_jobs` so a nested call runs serially.
+    seed
+        Seed forwarded to each channel's permutation null.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per channel with the columns of the Section 7 schema in order,
+        sorted by ``q_storey`` ascending with NaN (untested / ill-conditioned)
+        rows last, index reset.
+    """
+    confounds = confounds.reindex(Xwide.index)
+    size = confounds["log1p_total"].to_numpy()
+    cogn = np.asarray(cogn, float)
+    gpath = np.asarray(gpath, float)
+
+    tested: list[tuple] = []
+    untested: list[dict] = []
+    for channel in Xwide.columns:
+        source, target = channel[0], channel[1]
+        if n_detected[channel] >= k_detected and n_used[channel] >= n_min:
+            tested.append(channel)
+        else:
+            status = (
+                "too_sparse"
+                if n_detected[channel] < k_detected
+                else "too_few_subjects"
+            )
+            untested.append(
+                {
+                    "source": source,
+                    "target": target,
+                    "ligand_complex": channel[2],
+                    "receptor_complex": channel[3],
+                    **_nan_row(),
+                    "p_hc3": float("nan"),
+                    "p_perm": float("nan"),
+                    "n_finite_perm": 0,
+                    "status": status,
+                }
+            )
+
+    tested_rows = joblib.Parallel(
+        n_jobs=resolve_inner_n_jobs(n_jobs), backend="loky"
+    )(
+        joblib.delayed(_fit_one_channel)(
+            channel,
+            Xwide[channel].to_numpy(),
+            cogn,
+            gpath,
+            confounds[f"log1p_{channel[0]}"].to_numpy(),
+            confounds[f"log1p_{channel[1]}"].to_numpy(),
+            size,
+            n_perm,
+            seed,
+        )
+        for channel in tested
+    )
+
+    for rec in tested_rows:
+        if not np.isfinite(rec["beta_int"]):
+            rec["status"] = "ill_conditioned"
+        elif rec["n_finite_perm"] < _PERM_RELIABLE_MIN:
+            rec["status"] = "perm_unreliable"
+        else:
+            rec["status"] = "ok"
+
+    records = list(tested_rows) + untested
+    df = pd.DataFrame.from_records(records)
+    df["direction_class"] = [
+        _direction_class(s, t) for s, t in zip(df["source"], df["target"])
+    ]
+    df["n_detected"] = [n_detected[tuple(c)] for c in df[_CHANNEL_KEYS].to_numpy()]
+    df["n_used"] = [n_used[tuple(c)] for c in df[_CHANNEL_KEYS].to_numpy()]
+
+    df["q_storey"] = storey_q_value(df["p_perm"].to_numpy())
+    df["q_bh_per_pair"] = float("nan")
+    for _, idx in df.groupby(_PAIR_KEYS, sort=False).groups.items():
+        df.loc[idx, "q_bh_per_pair"] = bh_fdr(df.loc[idx, "p_perm"].to_numpy())
+
+    df = df[_RESULT_COLUMNS]
+    df = df.sort_values("q_storey", na_position="last").reset_index(drop=True)
+    return df

@@ -6,6 +6,7 @@ from src.analysis.cohort_inference.ccc_moderation import (
     _permute_within_strata,
     assemble_channel_matrix,
     build_confounds,
+    fit_all_channels,
     fit_ccc_channel,
     permutation_null_channel,
 )
@@ -187,3 +188,106 @@ def test_null_preserves_composition_strata():
     assert np.all(x_perm[strata == 1] >= 10.0)
     # The assignment within at least one stratum actually changed.
     assert not np.array_equal(x_perm, x)
+
+
+def test_fit_all_channels_inclusion_fdr_and_schema():
+    # Real S6 names so direction_class is exercised across an E source and an I
+    # source; a planted-moderation channel, a null channel, and two channels that
+    # fail the inclusion gates (sparse / too-few-subjects).
+    e_src = "Deep-layer intratelencephalic"
+    i_src = "MGE interneuron"
+    sparse_src = "Upper-layer intratelencephalic"
+    sparse_tgt = "CGE interneuron"
+    fewsubj_src = "Deep-layer corticothalamic and 6b"
+    fewsubj_tgt = "LAMP5-LHX6 and Chandelier"
+
+    n = 60
+    subj = [f"S{i}" for i in range(n)]
+    rng = np.random.default_rng(0)
+    gpath = rng.standard_normal(n)
+    x_planted = rng.standard_normal(n)
+    x_null = rng.standard_normal(n)
+    # Planted moderation: cognition depends on gpath * x_planted.
+    cogn = (
+        1.0 - 0.5 * gpath + 0.2 * x_planted + 1.2 * (gpath * x_planted)
+        + rng.standard_normal(n) * 0.2
+    )
+
+    c_planted = (e_src, i_src, "Lig1", "Rec1")  # E->I, tested
+    c_null = (i_src, e_src, "Lig2", "Rec2")  # I->E, tested
+    c_sparse = (sparse_src, sparse_tgt, "Lig3", "Rec3")  # too_sparse
+    c_fewsubj = (fewsubj_src, fewsubj_tgt, "Lig4", "Rec4")  # too_few_subjects
+
+    columns = pd.MultiIndex.from_tuples(
+        [c_planted, c_null, c_sparse, c_fewsubj],
+        names=["source", "target", "ligand_complex", "receptor_complex"],
+    )
+    Xwide = pd.DataFrame(
+        np.column_stack(
+            [x_planted, x_null, rng.standard_normal(n), rng.standard_normal(n)]
+        ),
+        index=subj,
+        columns=columns,
+    )
+
+    # Inclusion-gate Series drive TESTED vs UNTESTED, independent of Xwide NaN.
+    n_detected = pd.Series([60, 60, 10, 30], index=columns)
+    n_used = pd.Series([60, 60, 60, 40], index=columns)
+
+    # Confound frame: log1p_total + one log1p_<name> per S6 endpoint used.
+    conf_names = [e_src, i_src, sparse_src, sparse_tgt, fewsubj_src, fewsubj_tgt]
+    confounds = pd.DataFrame(
+        {f"log1p_{nm}": rng.standard_normal(n) for nm in conf_names},
+        index=subj,
+    )
+    confounds["log1p_total"] = rng.standard_normal(n)
+
+    out = fit_all_channels(
+        Xwide, n_detected, n_used, cogn, gpath, confounds,
+        k_detected=30, n_min=50, n_perm=200, n_jobs=1, seed=42,
+    )
+
+    schema = [
+        "source", "target", "ligand_complex", "receptor_complex",
+        "direction_class", "beta_int", "se_int", "ci_lo_95", "ci_hi_95",
+        "t_stat", "p_hc3", "p_perm", "q_storey", "q_bh_per_pair",
+        "n_used", "n_detected", "effect_sign", "status",
+    ]
+    assert list(out.columns) == schema
+
+    # All four channels present; untested ones not dropped.
+    assert len(out) == 4
+    key_cols = ["source", "target", "ligand_complex", "receptor_complex"]
+    keys = {tuple(r) for r in out[key_cols].to_numpy()}
+    assert keys == {c_planted, c_null, c_sparse, c_fewsubj}
+
+    rows = {tuple(r[c] for c in key_cols): r for _, r in out.iterrows()}
+
+    r_sparse = rows[c_sparse]
+    r_fewsubj = rows[c_fewsubj]
+    assert r_sparse["status"] == "too_sparse"
+    assert r_fewsubj["status"] == "too_few_subjects"
+    for r in (r_sparse, r_fewsubj):
+        assert np.isnan(r["beta_int"])
+        assert np.isnan(r["q_storey"])
+
+    r_planted = rows[c_planted]
+    r_null = rows[c_null]
+    assert r_planted["direction_class"] == "E->I"
+    assert r_null["direction_class"] == "I->E"
+    for r in (r_planted, r_null):
+        assert np.isfinite(r["p_perm"])
+        assert np.isfinite(r["q_storey"])
+        assert np.isfinite(r["q_bh_per_pair"])
+        assert r["status"] in {"ok", "perm_unreliable"}
+
+    # The planted-moderation channel carries the smallest q_storey.
+    assert r_planted["q_storey"] < r_null["q_storey"]
+
+    # Frame sorted by q_storey ascending with NaN (untested) rows last.
+    q = out["q_storey"].to_numpy()
+    finite = q[np.isfinite(q)]
+    assert np.all(np.diff(finite) >= 0)
+    n_finite = int(np.isfinite(q).sum())
+    assert np.all(np.isfinite(q[:n_finite]))
+    assert np.all(np.isnan(q[n_finite:]))
