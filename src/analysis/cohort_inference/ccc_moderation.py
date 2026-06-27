@@ -23,12 +23,20 @@ reuses :func:`src.analysis.cohort_inference._design.is_ill_conditioned` and
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
+import pandas as pd
 import statsmodels.api as sm
 from numpy.typing import NDArray
 
 from src.analysis.cohort_inference._design import is_ill_conditioned
 from src.analysis.cohort_inference._helpers import consensus_sign
+
+# Directed-channel key: (source, target, ligand_complex, receptor_complex).
+_CHANNEL_KEYS = ["source", "target", "ligand_complex", "receptor_complex"]
+# CT-pair key, the prefix of the channel key used by the impute-weak rule.
+_PAIR_KEYS = ["source", "target"]
 
 # Design-column index of the gpath*Xz interaction (the moderation target b3).
 _BETA_INT_COL = 3
@@ -59,6 +67,101 @@ def _nan_row() -> dict:
             "effect_sign",
         )
     }
+
+
+def assemble_channel_matrix(
+    liana_dir,
+    subject_ids,
+    S6,
+) -> tuple[pd.DataFrame, pd.Series, pd.Series]:
+    """Assemble a subject-by-channel ``lr_means`` matrix under the impute-weak rule.
+
+    Reads one ``liana_{subject_id}.parquet`` per subject from ``liana_dir``, keeps
+    only rows whose ``source`` and ``target`` both fall in the substrate set
+    ``S6``, and pivots ``lr_means`` into a subject-by-channel wide matrix. A
+    channel is the directed tuple
+    ``(source, target, ligand_complex, receptor_complex)``.
+
+    The impute-weak missingness rule distinguishes a below-detection-floor
+    channel from a never-captured CT-pair. For subject ``i`` a CT-pair ``(s, t)``
+    is "present" iff it appears as any ``source -> target`` row in ``i``'s
+    filtered parquet. For each channel ``c = (s, t, L, R)``:
+
+    - ``(s, t)`` present and the ``(L, R)`` row exists: the row's ``lr_means``
+      (a detected value).
+    - ``(s, t)`` present but the ``(L, R)`` row is absent: ``0.0`` (an imputed
+      below-floor value).
+    - ``(s, t)`` not present: ``NaN`` (the CT-pair was not captured for ``i``).
+
+    Parameters
+    ----------
+    liana_dir
+        Directory holding one ``liana_{subject_id}.parquet`` per subject.
+    subject_ids
+        Ordered cohort subject ids; the rows of ``Xwide`` follow this order.
+    S6
+        Substrate cell-type set; only rows with ``source`` and ``target`` both
+        in ``S6`` are kept.
+
+    Returns
+    -------
+    Xwide
+        Subject-by-channel ``pandas.DataFrame``, index ``subject_ids`` in order,
+        columns a ``MultiIndex`` over
+        ``(source, target, ligand_complex, receptor_complex)``, values the
+        post-imputation ``lr_means``.
+    n_detected
+        ``pandas.Series`` indexed by channel: the count of subjects whose
+        ``(L, R)`` row actually appears in the parquet (the detected entries,
+        before imputation).
+    n_used
+        ``pandas.Series`` indexed by channel: the count of subjects with a
+        non-NaN value after imputation (detected plus imputed below-floor).
+    """
+    liana_dir = Path(liana_dir)
+    subject_ids = list(subject_ids)
+    S6 = set(S6)
+
+    long_frames = []
+    present_pairs: dict[str, set] = {}
+    for sid in subject_ids:
+        df = pd.read_parquet(liana_dir / f"liana_{sid}.parquet")
+        df = df[df["source"].isin(S6) & df["target"].isin(S6)]
+        present_pairs[sid] = set(map(tuple, df[_PAIR_KEYS].to_numpy()))
+        frame = df[_CHANNEL_KEYS + ["lr_means"]].copy()
+        frame["subject_id"] = sid
+        long_frames.append(frame)
+
+    long = pd.concat(long_frames, ignore_index=True)
+
+    # Original pre-impute pivot: NaN wherever a (subject, channel) row is absent.
+    original = long.pivot_table(
+        index="subject_id",
+        columns=_CHANNEL_KEYS,
+        values="lr_means",
+        aggfunc="first",
+    )
+    original = original.reindex(subject_ids)
+    n_detected = original.notna().sum(axis=0)
+
+    # Impute-weak: below-floor 0.0 where the CT-pair is present but the (L, R)
+    # row is absent; leave NaN where the CT-pair was not captured at all.
+    channels = original.columns
+    pair_prefix = [c[:2] for c in channels]
+    Xwide = original.copy()
+    for sid in subject_ids:
+        present = present_pairs[sid]
+        row = Xwide.loc[sid]
+        impute_cols = [
+            ch
+            for ch, pair in zip(channels, pair_prefix)
+            if pd.isna(row[ch]) and pair in present
+        ]
+        if impute_cols:
+            Xwide.loc[sid, impute_cols] = 0.0
+
+    n_used = Xwide.notna().sum(axis=0)
+    return Xwide, n_detected, n_used
 
 
 def fit_ccc_channel(
