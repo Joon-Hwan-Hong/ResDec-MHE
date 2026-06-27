@@ -1,8 +1,10 @@
 import numpy as np
 import pandas as pd
 import pytest
+import torch
 from src.analysis.cohort_inference.ccc_moderation import (
     assemble_channel_matrix,
+    build_confounds,
     fit_ccc_channel,
 )
 
@@ -103,3 +105,37 @@ def test_assemble_channel_matrix_raises_on_duplicate_channel(tmp_path):
     )
     with pytest.raises(ValueError, match="Duplicate"):
         assemble_channel_matrix(tmp_path, ["s1"], {"A", "B"})
+
+
+def _write_pt(pt_dir, subject_id, cell_type_order, counts):
+    """Write a one-subject precomputed .pt mirroring the cell_counts schema."""
+    torch.save(
+        {
+            "cell_type_order": list(cell_type_order),
+            "cell_counts": torch.tensor(counts, dtype=torch.int64),
+        },
+        pt_dir / f"{subject_id}.pt",
+    )
+
+
+def test_build_confounds_log1p_counts_and_missing_name_guard(tmp_path):
+    # Rsynth2 is missing name "C", which must impute to count 0 -> log1p(0)=0.0.
+    _write_pt(tmp_path, "Rsynth1", ["A", "B", "C"], [10, 20, 30])
+    _write_pt(tmp_path, "Rsynth2", ["A", "B"], [5, 15])
+
+    conf = build_confounds(tmp_path, ["Rsynth1", "Rsynth2"])
+
+    for col in ("log1p_A", "log1p_B", "log1p_C", "log1p_total"):
+        assert col in conf.columns
+
+    assert conf.index.tolist() == ["Rsynth1", "Rsynth2"]
+
+    assert conf.loc["Rsynth1", "log1p_A"] == pytest.approx(np.log1p(10))
+    assert conf.loc["Rsynth1", "log1p_B"] == pytest.approx(np.log1p(20))
+    assert conf.loc["Rsynth1", "log1p_C"] == pytest.approx(np.log1p(30))
+    assert conf.loc["Rsynth1", "log1p_total"] == pytest.approx(np.log1p(60))
+
+    assert conf.loc["Rsynth2", "log1p_A"] == pytest.approx(np.log1p(5))
+    assert conf.loc["Rsynth2", "log1p_B"] == pytest.approx(np.log1p(15))
+    assert conf.loc["Rsynth2", "log1p_C"] == 0.0
+    assert conf.loc["Rsynth2", "log1p_total"] == pytest.approx(np.log1p(20))
