@@ -330,3 +330,129 @@ def fit_ccc_channel(
         "p_hc3": p,
         "effect_sign": float(consensus_sign(b)),
     }
+
+
+def _permute_within_strata(
+    x: NDArray, strata: NDArray, rng: np.random.Generator
+) -> NDArray:
+    """Permute ``x`` among subjects within each stratum, preserving per-stratum sets."""
+    x_perm = np.asarray(x, float).copy()
+    for lab in np.unique(strata):
+        pos = np.flatnonzero(strata == lab)
+        x_perm[pos] = x_perm[rng.permutation(pos)]
+    return x_perm
+
+
+def permutation_null_channel(
+    *,
+    cogn: NDArray,
+    gpath: NDArray,
+    X: NDArray,
+    comp_s: NDArray,
+    comp_t: NDArray,
+    size: NDArray,
+    n_perm: int = 1000,
+    seed: int = 42,
+) -> tuple[float, int]:
+    """Composition-stratified within-strata X-permutation null for one channel's ``beta_int``.
+
+    Builds composition strata from PC1 of the standardized
+    ``[comp_s, comp_t, size]`` confound matrix and, ``n_perm`` times, permutes the
+    channel score ``X`` among subjects WITHIN each stratum, refitting the full
+    10-column model (see :func:`fit_ccc_channel`) and recording the permuted
+    ``beta_int``. The within-stratum shuffle preserves ``X``'s dependence on
+    composition while breaking its link to cognition, so it is a
+    composition-matched null for the moderation coefficient.
+
+    The permuted draws keep ``cogn``, ``gpath``, ``comp_s``, ``comp_t``, ``size``
+    fixed; only ``X``'s assignment to subjects changes (and only within strata).
+    A permutation whose permuted design is ill-conditioned yields a non-finite
+    ``beta_int`` (a NaN row from :func:`fit_ccc_channel`) and is not a valid null
+    draw, so it is dropped and the p-value denominator uses the count of
+    successful (finite) permutations.
+
+    Parameters
+    ----------
+    cogn
+        Per-subject cognition outcome.
+    gpath
+        Per-subject pathology covariate.
+    X
+        Per-subject directed-channel score (the variable permuted within strata).
+    comp_s
+        Per-subject source-subclass composition confound.
+    comp_t
+        Per-subject target-subclass composition confound.
+    size
+        Per-subject library-size confound.
+    n_perm
+        Number of within-strata permutations to draw.
+    seed
+        Seed for the single ``numpy.random.default_rng`` driving all permutations.
+
+    Returns
+    -------
+    p_perm
+        Two-sided empirical p-value
+        ``(1 + #{|beta_perm| >= |beta_obs|}) / (n_finite_perm + 1)``, or NaN when
+        the null cannot be formed (fewer than 2 strata, a non-finite observed
+        ``beta_int``, or zero finite permutations).
+    n_finite_perm
+        Count of permutations that yielded a finite ``beta_int``. A caller flags
+        the channel's ``p_perm`` unreliable when this is below 100.
+    """
+    cogn = np.asarray(cogn, float)
+    gpath = np.asarray(gpath, float)
+    X = np.asarray(X, float)
+    comp_s = np.asarray(comp_s, float)
+    comp_t = np.asarray(comp_t, float)
+    size = np.asarray(size, float)
+
+    valid = (
+        np.isfinite(cogn)
+        & np.isfinite(gpath)
+        & np.isfinite(X)
+        & np.isfinite(comp_s)
+        & np.isfinite(comp_t)
+        & np.isfinite(size)
+    )
+    cogn = cogn[valid]
+    gpath = gpath[valid]
+    X = X[valid]
+    comp_s = comp_s[valid]
+    comp_t = comp_t[valid]
+    size = size[valid]
+    n_used = int(valid.sum())
+
+    # Adaptive stratum count: at least ~20 subjects per stratum, capped at 10.
+    G = min(10, n_used // 20)
+    if G < 2:
+        return float("nan"), 0
+
+    # Stratify by PC1 of the standardized confound matrix.
+    M = np.column_stack([_zscore(comp_s), _zscore(comp_t), _zscore(size)])
+    _, _, Vt = np.linalg.svd(M, full_matrices=False)
+    pc1 = M @ Vt[0]
+    strata = pd.qcut(pc1, G, labels=False, duplicates="drop")
+    strata = np.asarray(strata)
+
+    beta_obs = fit_ccc_channel(
+        cogn=cogn, gpath=gpath, X=X, comp_s=comp_s, comp_t=comp_t, size=size
+    )["beta_int"]
+    if not np.isfinite(beta_obs):
+        return float("nan"), 0
+
+    rng = np.random.default_rng(seed)
+    perm = np.empty(n_perm, dtype=float)
+    for i in range(n_perm):
+        x_perm = _permute_within_strata(X, strata, rng)
+        perm[i] = fit_ccc_channel(
+            cogn=cogn, gpath=gpath, X=x_perm, comp_s=comp_s, comp_t=comp_t, size=size
+        )["beta_int"]
+
+    finite = perm[np.isfinite(perm)]
+    n_finite_perm = int(finite.size)
+    if n_finite_perm == 0:
+        return float("nan"), 0
+    p_perm = (1 + int(np.sum(np.abs(finite) >= abs(beta_obs)))) / (n_finite_perm + 1)
+    return float(p_perm), n_finite_perm

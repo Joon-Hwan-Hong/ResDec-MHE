@@ -3,9 +3,11 @@ import pandas as pd
 import pytest
 import torch
 from src.analysis.cohort_inference.ccc_moderation import (
+    _permute_within_strata,
     assemble_channel_matrix,
     build_confounds,
     fit_ccc_channel,
+    permutation_null_channel,
 )
 
 def _design_inputs(n=300, seed=0):
@@ -139,3 +141,49 @@ def test_build_confounds_log1p_counts_and_missing_name_guard(tmp_path):
     assert conf.loc["Rsynth2", "log1p_B"] == pytest.approx(np.log1p(15))
     assert conf.loc["Rsynth2", "log1p_C"] == 0.0
     assert conf.loc["Rsynth2", "log1p_total"] == pytest.approx(np.log1p(20))
+
+
+def test_null_detects_true_effect():
+    gpath, X, comp_s, comp_t, size, rng = _design_inputs(n=300, seed=7)
+    # Strong planted gpath*X interaction with X independent of composition.
+    cogn = (
+        1.0 - 0.5 * gpath + 0.2 * X + 1.2 * (gpath * X)
+        + rng.standard_normal(len(X)) * 0.2
+    )
+    p_perm, n_finite_perm = permutation_null_channel(
+        cogn=cogn, gpath=gpath, X=X, comp_s=comp_s, comp_t=comp_t, size=size,
+        n_perm=1000, seed=123,
+    )
+    assert p_perm < 0.01
+    assert n_finite_perm > 900
+
+
+def test_null_uniform_under_no_effect():
+    gpath, X, comp_s, comp_t, size, rng = _design_inputs(n=300, seed=0)
+    # cogn independent of X: the observed |beta_int| should sit mid-null.
+    cogn = 1.0 - 0.5 * gpath + rng.standard_normal(len(X)) * 0.3
+    p_perm, n_finite_perm = permutation_null_channel(
+        cogn=cogn, gpath=gpath, X=X, comp_s=comp_s, comp_t=comp_t, size=size,
+        n_perm=1000, seed=123,
+    )
+    assert 0.2 < p_perm < 0.8
+    assert n_finite_perm > 900
+
+
+def test_null_preserves_composition_strata():
+    # Hand-built strata: within-stratum X multiset is invariant under permutation
+    # while across-stratum assignment may change; comp/size arrays untouched.
+    x = np.array([0.0, 1.0, 2.0, 3.0, 10.0, 11.0, 12.0, 13.0])
+    strata = np.array([0, 0, 0, 0, 1, 1, 1, 1])
+    rng = np.random.default_rng(0)
+    x_perm = _permute_within_strata(x, strata, rng)
+
+    for lab in (0, 1):
+        members = strata == lab
+        assert np.array_equal(np.sort(x_perm[members]), np.sort(x[members]))
+
+    # No value crosses a stratum boundary: stratum 0 keeps values < 10.
+    assert np.all(x_perm[strata == 0] < 10.0)
+    assert np.all(x_perm[strata == 1] >= 10.0)
+    # The assignment within at least one stratum actually changed.
+    assert not np.array_equal(x_perm, x)
