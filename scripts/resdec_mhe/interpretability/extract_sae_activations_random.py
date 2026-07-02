@@ -136,6 +136,15 @@ def main() -> int:
             "since both splits are walked."
         ),
     )
+    p.add_argument(
+        "--metadata-path", type=Path, default=None,
+        help="Override cfg.data.metadata_path (dir containing metadata.csv). "
+             "Required when configs carry the sanitized placeholder.",
+    )
+    p.add_argument(
+        "--precomputed-dir", type=Path, default=None,
+        help="Override cfg.data.precomputed_dir (PrecomputedDataset cache).",
+    )
     args = p.parse_args()
 
     logging.basicConfig(
@@ -176,6 +185,13 @@ def main() -> int:
         OmegaConf.load(config_path),
     )
     OmegaConf.set_struct(cfg, False)
+    # Override sanitized-placeholder data paths (mirrors extract_sae_activations.py /
+    # run_loco_zero_out.py). Required when the checked-in configs carry the
+    # "path/to/your/..." placeholders instead of real data-tree paths.
+    if args.metadata_path is not None:
+        cfg.data.metadata_path = str(args.metadata_path)
+    if args.precomputed_dir is not None:
+        cfg.data.precomputed_dir = str(args.precomputed_dir)
     # Match the trained-extract path: deterministic head, no Bayesian guide.
     cfg.model.head.type = "deterministic"
     cfg.data.fold = int(args.fold)

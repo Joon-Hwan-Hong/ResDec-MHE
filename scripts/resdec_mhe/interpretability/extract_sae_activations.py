@@ -85,6 +85,15 @@ def main() -> int:
     p.add_argument("--device", default="cuda")
     p.add_argument("--batch-size", type=int, default=32)
     p.add_argument("--n-folds", type=int, default=5)
+    p.add_argument(
+        "--metadata-path", type=Path, default=None,
+        help="Override cfg.data.metadata_path (dir containing metadata.csv). "
+             "Required when configs carry the sanitized placeholder.",
+    )
+    p.add_argument(
+        "--precomputed-dir", type=Path, default=None,
+        help="Override cfg.data.precomputed_dir (PrecomputedDataset cache).",
+    )
     args = p.parse_args()
 
     logging.basicConfig(
@@ -118,6 +127,8 @@ def main() -> int:
             output_dir=out_dir,
             device=args.device,
             batch_size=int(args.batch_size),
+            metadata_path=args.metadata_path,
+            precomputed_dir=args.precomputed_dir,
         )
         n_subj = int(bundle.activations.shape[0])
         n_folds = len({int(f) for f in bundle.fold_indices.tolist()})

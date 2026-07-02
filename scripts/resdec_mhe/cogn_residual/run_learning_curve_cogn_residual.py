@@ -1,27 +1,36 @@
 """Variant learning-curve orchestrator: ResDec-MHE on residualized cognition R^2 vs N.
 
 For each (seed, sub-N) pair in the cross-product of ``--rng-seeds`` x ``--N-values``:
-  1. Generate metadata.csv with training subjects subsampled to N per fold
-     (validation set preserved unchanged for fair comparison; non-kept training
-     subjects get NaN target, mirroring canonical run_learning_curve.py).
+  1. Write a per-(seed, N) splits.json with each fold's TRAIN list subsampled to
+     N subjects (val set preserved unchanged for fair comparison). This single
+     subsampled splits file is threaded into every step below, so the OLS fit,
+     the selected features, the base predictions, and the model all train on the
+     same N subjects per fold.
   2. Re-fit per-fold OLS residualization on the sub-N training set via
-     compute_residual_target.py (the OLS dropna-on-target naturally excludes
-     the NaN'd-out training subjects).
+     compute_residual_target.py (it reads the subsampled fold train list).
   3. Re-run XGBoost top-k feature selection on the subsampled train set.
   4. Re-build TabPFN-2.6 OOF + outer caches on the subsampled residualized target.
   5. Re-build RF cache on the subsampled residualized target.
   6. Build stacked (TabPFN+RF average) cache.
   7. Write a temp variant YAML config that points at sub-N caches and run
-     run_5fold_parallel.sh for 5-fold ResDec-MHE training on 2 GPUs.
-  8. Read each fold's val_predictions_final.npz + aggregate 5-fold R^2 against
-     the sub-N residualized target (the same target the model trained on).
+     run_5fold_parallel.sh for 5-fold ResDec-MHE training on 2 GPUs (the
+     subsampled splits path is passed through so the model trains on the same
+     subsampled fold train sets).
+  8. Read each fold's best-epoch val_predictions_best.npz (run_5fold_parallel.sh
+     runs reinfer when RUN_REINFER=1) + aggregate 5-fold R^2 against the sub-N
+     residualized target, matching the best-epoch N=516 anchor.
+
+Because every cache (residual OLS, top-K, TabPFN, RF) is built on the subsampled
+train set, all caches are legitimately N-dependent. Do NOT add a "build once and
+reuse across N" shortcut: it would reintroduce the N-invariance bug this design
+fixes.
 
 N = full (516) is NOT re-run here; the variant canonical at full N is at
 ``outputs/canonical/cogn_residual/<variant>/p5_seed{42,67,21,2000,426}/`` and is
 the reference anchor (Phase 1 fills in the 4 non-42 seeds).
 
 Outputs:
-  <output-base>/seed{seed}/N_{N}/{metadata,residual_cache,top_k,tabpfn_cache,
+  <output-base>/seed{seed}/N_{N}/{splits.json,residual_cache,top_k,tabpfn_cache,
                                   rf_cache,stacked_cache,folds,run.log,config.yaml}
   <output-base>/learning_curve_results.json   - aggregate {(N, seed) -> 5-fold R^2}
 """
@@ -35,64 +44,17 @@ import time
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
-import yaml
 from omegaconf import OmegaConf
 from sklearn.metrics import r2_score
 
+from scripts.resdec_mhe.training.subsample_splits import write_subsampled_splits
+
 _ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_TARGET = "cogn_global"
-DEFAULT_ID_COL = "ROSMAP_IndividualID"
 TOP_K = 2000
-
-
-def generate_subsampled_metadata(
-    N: int,
-    rng_seed: int,
-    base_csv: Path,
-    target_col: str,
-    id_col: str,
-    splits_path: Path,
-    out_csv: Path,
-) -> dict:
-    """Per-fold subsample of N training subjects; non-kept get NaN target."""
-    df = pd.read_csv(base_csv)
-    rng = np.random.default_rng(rng_seed)
-    splits = json.loads(splits_path.read_text())
-    folds = splits.get("folds", splits.get("splits", []))
-
-    val_in_any_fold: set[str] = set()
-    for fold in folds:
-        for sid in fold["val"]:
-            val_in_any_fold.add(str(sid))
-
-    kept_globally: set[str] = set()
-    per_fold_info: dict[int, dict] = {}
-    for fi, fold in enumerate(folds):
-        train_ids = [str(s) for s in fold["train"]]
-        n_eff = min(N, len(train_ids))
-        keep = list(rng.choice(train_ids, size=n_eff, replace=False))
-        kept_globally.update(keep)
-        per_fold_info[fi] = {
-            "train_available": len(train_ids),
-            "train_kept": n_eff,
-            "train_dropped": len(train_ids) - n_eff,
-        }
-
-    df_out = df.copy()
-    df_out[target_col] = df_out[target_col].astype(np.float64)
-    sid_col_str = df_out[id_col].astype(str)
-    drop_mask = ~sid_col_str.isin(kept_globally) & ~sid_col_str.isin(val_in_any_fold)
-    df_out.loc[drop_mask, target_col] = np.nan
-
-    out_csv.parent.mkdir(parents=True, exist_ok=True)
-    df_out.to_csv(out_csv, index=False)
-    return {
-        "N_requested": N,
-        "N_kept_globally": len(kept_globally),
-        "per_fold": per_fold_info,
-        "n_subjects_nan_target": int(drop_mask.sum()),
-    }
+# OMP threads per combo when running 2 combos concurrently: keeps the two
+# parallel XGBoost selectors from oversubscribing a 64-core host (32 each).
+COMBO_OMP_THREADS = 32
 
 
 def run_step(cmd: list, log_handle, step_name: str) -> float:
@@ -118,11 +80,41 @@ def run_step(cmd: list, log_handle, step_name: str) -> float:
     return elapsed
 
 
+def _visible_gpu_list() -> str:
+    """Return the logical GPU index list run_5fold_parallel.sh should use.
+
+    run_5fold_parallel.sh sizes its GPU pool from ``nvidia-smi -L``, which
+    IGNORES ``CUDA_VISIBLE_DEVICES`` (it reports the physical device count). When
+    a --parallel-combos child is pinned to ONE physical GPU via
+    CUDA_VISIBLE_DEVICES, that child must still see exactly one GPU or it would
+    re-dispatch its folds across both physical GPUs (CVD is absolute in a fresh
+    subprocess) and collide with the other concurrent combo. We therefore derive
+    the count of VISIBLE devices from CUDA_VISIBLE_DEVICES and hand back the
+    matching logical indices ("0" for a 1-GPU-pinned child, "0,1" for two). When
+    CUDA_VISIBLE_DEVICES is unset we report both logical GPUs (serial path:
+    folds parallel across the 2 GPUs on mate).
+    """
+    cvd = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if cvd is None or cvd.strip() == "":
+        n_visible = 2
+    else:
+        n_visible = len([d for d in cvd.split(",") if d.strip() != ""])
+        n_visible = max(n_visible, 1)
+    return ",".join(str(i) for i in range(n_visible))
+
+
 def run_train_5fold(
     config_path: Path, output_dir: Path, seed: int, log_handle,
-    metadata_dir: Path, precomputed_dir: Path,
+    metadata_dir: Path, precomputed_dir: Path, splits_path: Path,
 ) -> float:
-    """Wrap run_5fold_parallel.sh; expects we're in tmux already."""
+    """Wrap run_5fold_parallel.sh; expects we're in tmux already.
+
+    ``splits_path`` is the per-(seed, N) subsampled splits file, forwarded as
+    ``SPLITS_PATH`` so train.py (and reinfer) read the same subsampled fold
+    train/val sets the caches were built on. ``GPU_LIST`` is pinned to the
+    VISIBLE GPUs (see ``_visible_gpu_list``) so a --parallel-combos child that is
+    CUDA_VISIBLE_DEVICES-pinned to one GPU does not grab both physical GPUs.
+    """
     log_handle.write(
         f"\n=== train 5-fold (config={config_path}, seed={seed}) === "
         f"@ {time.strftime('%H:%M:%S')}\n"
@@ -138,6 +130,11 @@ def run_train_5fold(
         "RUN_REINFER": "1",
         "METADATA_PATH": str(metadata_dir.relative_to(_ROOT)) if str(metadata_dir).startswith(str(_ROOT)) else str(metadata_dir),
         "PRECOMPUTED_DIR": str(precomputed_dir.relative_to(_ROOT)) if str(precomputed_dir).startswith(str(_ROOT)) else str(precomputed_dir),
+        "SPLITS_PATH": str(splits_path.relative_to(_ROOT)) if str(splits_path).startswith(str(_ROOT)) else str(splits_path),
+        # Pin the child 5-fold driver to the VISIBLE GPUs (CUDA_VISIBLE_DEVICES,
+        # which nvidia-smi -L ignores) so a 1-GPU-pinned parallel-combos child
+        # does not re-dispatch folds across both physical GPUs.
+        "GPU_LIST": _visible_gpu_list(),
     }
     try:
         subprocess.run(
@@ -178,13 +175,21 @@ def aggregate_per_fold_r2(
     residual_cache_dir: Path,
     splits_path: Path,
 ) -> dict:
-    """Compute per-fold R^2 of model predictions vs sub-N residualized target."""
+    """Compute per-fold R^2 of model predictions vs sub-N residualized target.
+
+    Reads the BEST-epoch reinfer dump (``val_predictions_best.npz``) so every
+    learning-curve point is on the same footing as the N=516 anchor and the
+    headline canonical R² (both best-epoch). Falls back to the final-epoch dump
+    only if reinfer did not produce the best-epoch file (e.g. RUN_REINFER=0).
+    """
     splits = json.loads(splits_path.read_text())
     fold_list = splits.get("folds", splits.get("splits", []))
     per_fold_r2 = []
     per_fold_n = []
     for f in range(5):
-        npz_pred = folds_dir / f"fold{f}" / "val_predictions_final.npz"
+        fold_dir = folds_dir / f"fold{f}"
+        npz_best = fold_dir / "val_predictions_best.npz"
+        npz_pred = npz_best if npz_best.is_file() else fold_dir / "val_predictions_final.npz"
         npz_target = residual_cache_dir / f"residual_target_fold{f}.npz"
         if not npz_pred.is_file():
             return {"error": f"missing {npz_pred}"}
@@ -217,7 +222,7 @@ def run_one_seed_N(
     seed: int, N: int, output_base: Path,
     base_metadata_csv: Path, splits_path: Path, precomputed_dir: Path,
     base_variant_config: Path, axes: list[str],
-    target_col: str, id_col: str,
+    target_col: str,
 ) -> dict:
     seed_dir = output_base / f"seed{seed}" / f"N_{N}"
     seed_dir.mkdir(parents=True, exist_ok=True)
@@ -226,17 +231,27 @@ def run_one_seed_N(
     t_total = time.time()
 
     try:
-        # Step 1: subsampled metadata.csv
-        meta_dir = seed_dir / "metadata"
-        meta_csv = meta_dir / "metadata.csv"
-        subsample_info = generate_subsampled_metadata(
-            N, seed, base_metadata_csv, target_col, id_col,
-            splits_path, meta_csv,
+        # Step 1: per-(seed, N) subsampled splits (each fold's train -> N; val
+        # untouched). Threaded into every step so the OLS fit, top-K, TabPFN,
+        # RF, and the model all train on the same N subjects per fold. The
+        # unchanged base metadata.csv is used directly (targets come from the
+        # residual cache; FiLM reads the base metadata).
+        sub_splits_path = seed_dir / "splits.json"
+        sub_splits = write_subsampled_splits(
+            N=N, seed=seed, base_splits_path=splits_path,
+            out_splits_path=sub_splits_path,
         )
-        log.write(f"subsampled metadata -> {meta_csv}\n")
+        per_fold_info = {
+            fi: {"train_kept": len(f["train"]), "val": len(f["val"])}
+            for fi, f in enumerate(sub_splits.get("folds", sub_splits.get("splits", [])))
+        }
+        subsample_info = {"N_requested": N, "seed": seed, "per_fold": per_fold_info}
+        base_metadata_dir = base_metadata_csv.parent
+        log.write(f"subsampled splits -> {sub_splits_path}\n")
         log.write(f"subsample_info: {json.dumps(subsample_info, indent=2)}\n")
 
-        # Step 2: residualization on sub-N training subjects
+        # Step 2: residualization on sub-N training subjects (reads the
+        # subsampled fold train list).
         residual_cache_dir = seed_dir / "residual_cache"
         run_step([
             "uv", "run", "python",
@@ -244,8 +259,8 @@ def run_one_seed_N(
             "--variant-name", base_variant_config.stem,
             "--axes", *axes,
             "--target", target_col,
-            "--metadata-path", str(meta_dir),
-            "--splits-path", str(splits_path),
+            "--metadata-path", str(base_metadata_dir),
+            "--splits-path", str(sub_splits_path),
             "--out-dir", str(residual_cache_dir),
         ], log, "residualization")
 
@@ -258,9 +273,9 @@ def run_one_seed_N(
         run_step([
             "uv", "run", "python",
             str(_ROOT / "scripts/resdec_mhe/tabpfn/compute_top_k_features.py"),
-            "--splits-path", str(splits_path),
+            "--splits-path", str(sub_splits_path),
             "--precomputed-dir", str(precomputed_dir),
-            "--metadata-csv", str(meta_csv),
+            "--metadata-csv", str(base_metadata_csv),
             "--output-dir", str(topk_dir),
             "--top-k", str(TOP_K),
             "--feature-set", "A",
@@ -274,9 +289,9 @@ def run_one_seed_N(
             "--variant-name", base_variant_config.stem,
             "--residual-cache-dir", str(residual_cache_dir),
             "--out-dir", str(tabpfn_cache_dir),
-            "--splits-path", str(splits_path),
+            "--splits-path", str(sub_splits_path),
             "--precomputed-dir", str(precomputed_dir),
-            "--metadata-csv", str(meta_csv),
+            "--metadata-csv", str(base_metadata_csv),
             "--top-k-dir", str(topk_dir),
             "--top-k", str(TOP_K),
             "--feature-set", "A",
@@ -289,7 +304,7 @@ def run_one_seed_N(
             str(_ROOT / "scripts/resdec_mhe/cogn_residual/build_rf_cache_cogn_residual.py"),
             "--residual-cache-dir", str(residual_cache_dir),
             "--out-dir", str(rf_cache_dir),
-            "--splits-path", str(splits_path),
+            "--splits-path", str(sub_splits_path),
             "--precomputed-dir", str(precomputed_dir),
             "--top-k-dir", str(topk_dir),
             "--top-k", str(TOP_K),
@@ -305,7 +320,8 @@ def run_one_seed_N(
             "--out-dir", str(stacked_cache_dir),
         ], log, "stacked cache build")
 
-        # Step 7: write temp variant config + train 5-fold
+        # Step 7: write temp variant config + train 5-fold (subsampled splits
+        # passed through so the model trains on the same N subjects per fold).
         sub_config_path = seed_dir / "config.yaml"
         write_subN_variant_config(
             base_variant_config, residual_cache_dir, stacked_cache_dir,
@@ -315,11 +331,12 @@ def run_one_seed_N(
         folds_dir.mkdir(parents=True, exist_ok=True)
         run_train_5fold(
             sub_config_path, folds_dir, seed, log,
-            metadata_dir=meta_dir, precomputed_dir=precomputed_dir,
+            metadata_dir=base_metadata_dir, precomputed_dir=precomputed_dir,
+            splits_path=sub_splits_path,
         )
 
         # Step 8: aggregate R^2 vs sub-N residualized target
-        agg = aggregate_per_fold_r2(folds_dir, residual_cache_dir, splits_path)
+        agg = aggregate_per_fold_r2(folds_dir, residual_cache_dir, sub_splits_path)
         if "error" in agg:
             log.write(f"aggregation error: {agg['error']}\n")
             return {"seed": seed, "N": N, "error": agg["error"],
@@ -344,6 +361,81 @@ def run_one_seed_N(
                 "elapsed_min": (time.time() - t_total) / 60}
 
 
+def _run_combos_parallel(
+    pending: list[tuple[int, int]],
+    args: argparse.Namespace,
+    base_variant_config: Path,
+    axes: list[str],
+) -> list[dict]:
+    """Dispatch (seed, N) combos len(gpus) at a time, one child per GPU.
+
+    Each child is this script invoked with ``--single-combo-result-json`` for a
+    single (seed, N), pinned to one physical GPU via CUDA_VISIBLE_DEVICES and
+    capped to ``COMBO_OMP_THREADS``. The child's 5-fold train passes an explicit
+    ``GPU_LIST`` derived from CUDA_VISIBLE_DEVICES (run_5fold_parallel.sh sizes
+    its pool from nvidia-smi -L, which ignores that mask), so the 1-GPU-pinned
+    child takes the single-GPU branch and runs its folds serially on the pinned
+    GPU rather than grabbing both. ``PYTHONPATH`` is pinned to the worktree root
+    so a worktree-only checkout imports its own ``src`` / ``scripts`` (see
+    feedback_subprocess_pythonpath_leak). Each child writes its result to a
+    private ``seed{seed}/N_{N}/combo_result.json``.
+    """
+    results: list[dict] = []
+    idx = 0
+    while idx < len(pending):
+        procs = []
+        for g in args.gpus:
+            if idx >= len(pending):
+                break
+            seed, N = pending[idx]
+            seed_dir = args.output_base / f"seed{seed}" / f"N_{N}"
+            seed_dir.mkdir(parents=True, exist_ok=True)
+            result_json = seed_dir / "combo_result.json"
+            cmd = [
+                "uv", "run", "python",
+                str(_ROOT / "scripts/resdec_mhe/cogn_residual/run_learning_curve_cogn_residual.py"),
+                "--variant-name", args.variant_name,
+                "--N-values", str(N),
+                "--rng-seeds", str(seed),
+                "--output-base", str(args.output_base),
+                "--base-metadata-csv", str(args.base_metadata_csv),
+                "--splits-path", str(args.splits_path),
+                "--precomputed-dir", str(args.precomputed_dir),
+                "--target-col", str(args.target_col),
+                "--variant-config", str(base_variant_config),
+                "--axes", *axes,
+                "--single-combo-result-json", str(result_json),
+            ]
+            env = {
+                **os.environ,
+                "PYTHONPATH": str(_ROOT),
+                "CUDA_VISIBLE_DEVICES": str(g),
+                "OMP_NUM_THREADS": str(COMBO_OMP_THREADS),
+                "OPENBLAS_NUM_THREADS": str(COMBO_OMP_THREADS),
+            }
+            print(f"[{time.strftime('%H:%M:%S')}] dispatch seed={seed} N={N} "
+                  f"-> GPU {g}", flush=True)
+            p = subprocess.Popen(cmd, env=env, cwd=str(_ROOT))
+            procs.append((p, seed, N, result_json))
+            idx += 1
+        for p, seed, N, result_json in procs:
+            ret = p.wait()
+            if ret != 0 or not result_json.exists():
+                results.append({
+                    "seed": seed, "N": N,
+                    "error": f"child exited {ret} or no combo_result.json",
+                })
+                print(f"[{time.strftime('%H:%M:%S')}] FAILED seed={seed} N={N} "
+                      f"(exit {ret})", flush=True)
+                continue
+            r = json.loads(result_json.read_text())
+            results.append(r)
+            tag = r.get("error") or f"mean R^2 = {r.get('mean_r2', float('nan')):+.4f}"
+            print(f"[{time.strftime('%H:%M:%S')}] seed={seed} N={N}: {tag}",
+                  flush=True)
+    return results
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--variant-name", default="gpath_only",
@@ -361,11 +453,27 @@ def main() -> int:
     p.add_argument("--precomputed-dir", type=Path,
                    default=_ROOT / "data/precomputed")
     p.add_argument("--target-col", default=DEFAULT_TARGET)
-    p.add_argument("--id-col", default=DEFAULT_ID_COL)
     p.add_argument("--variant-config", type=Path, default=None,
                    help="Path to variant YAML; default <variant_name>.yaml.")
     p.add_argument("--axes", nargs="+", default=None,
                    help="Pathology axes for residualization; default per variant.")
+    p.add_argument("--gpus", type=int, nargs="+", default=[0, 1],
+                   help="Physical GPU ids available for --parallel-combos.")
+    p.add_argument(
+        "--parallel-combos", action="store_true",
+        help=(
+            "Run independent (seed, N) combos concurrently, one per GPU in "
+            "--gpus (requires >1 GPU). Each combo is a child process pinned to "
+            "one physical GPU via CUDA_VISIBLE_DEVICES with "
+            f"OMP_NUM_THREADS={COMBO_OMP_THREADS}; the child's 5-fold train then "
+            "sees a single GPU and runs its folds serially on it. Pure "
+            "scheduling: results are identical to the serial path."
+        ),
+    )
+    p.add_argument(
+        "--single-combo-result-json", type=Path, default=None,
+        help=argparse.SUPPRESS,  # internal: child writes its one result here.
+    )
     args = p.parse_args()
 
     args.output_base.mkdir(parents=True, exist_ok=True)
@@ -384,35 +492,52 @@ def main() -> int:
     else:
         axes = list(args.axes)
 
+    def _run_combo(seed: int, N: int) -> dict:
+        return run_one_seed_N(
+            seed=seed, N=N,
+            output_base=args.output_base,
+            base_metadata_csv=args.base_metadata_csv,
+            splits_path=args.splits_path,
+            precomputed_dir=args.precomputed_dir,
+            base_variant_config=base_variant_config,
+            axes=axes,
+            target_col=args.target_col,
+        )
+
+    # Child single-combo mode: run exactly one (seed, N) on the one visible GPU
+    # and write the result dict to the path the parent supplied, then exit.
+    if args.single_combo_result_json is not None:
+        seed = args.rng_seeds[0]
+        N = args.N_values[0]
+        result = _run_combo(seed, N)
+        args.single_combo_result_json.write_text(json.dumps(result, indent=2))
+        return 0
+
     results = (
         json.loads(aggregate_path.read_text())
         if aggregate_path.exists() else []
     )
 
-    for seed in args.rng_seeds:
-        for N in args.N_values:
-            already_done = any(
-                r.get("N") == N and r.get("seed") == seed
-                and "mean_r2" in r and "error" not in r
-                for r in results
-            )
-            if already_done:
-                print(f"skip seed={seed} N={N} (done)", flush=True)
-                continue
+    pending = [
+        (seed, N)
+        for seed in args.rng_seeds
+        for N in args.N_values
+        if not any(
+            r.get("N") == N and r.get("seed") == seed
+            and "mean_r2" in r and "error" not in r
+            for r in results
+        )
+    ]
+
+    if args.parallel_combos and len(args.gpus) > 1:
+        new_results = _run_combos_parallel(pending, args, base_variant_config, axes)
+        results.extend(new_results)
+        aggregate_path.write_text(json.dumps(results, indent=2))
+    else:
+        for seed, N in pending:
             print(f"\n=== seed={seed} N={N} starting @ {time.strftime('%H:%M:%S')} ===",
                   flush=True)
-            t0 = time.time()
-            result = run_one_seed_N(
-                seed=seed, N=N,
-                output_base=args.output_base,
-                base_metadata_csv=args.base_metadata_csv,
-                splits_path=args.splits_path,
-                precomputed_dir=args.precomputed_dir,
-                base_variant_config=base_variant_config,
-                axes=axes,
-                target_col=args.target_col,
-                id_col=args.id_col,
-            )
+            result = _run_combo(seed, N)
             results.append(result)
             aggregate_path.write_text(json.dumps(results, indent=2))
             if "error" in result:

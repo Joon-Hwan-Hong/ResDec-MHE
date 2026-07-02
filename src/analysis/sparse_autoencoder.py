@@ -625,6 +625,8 @@ def extract_activations(
     *,
     device: str = "cuda",
     batch_size: int = 32,
+    metadata_path: str | Path | None = None,
+    precomputed_dir: str | Path | None = None,
 ) -> ActivationBundle:
     """Forward all subjects through each fold's canonical encoder and persist activations.
 
@@ -705,6 +707,13 @@ def extract_activations(
         OmegaConf.load(PROJECT_ROOT / "configs" / "resdec_mhe" / "canonical.yaml"),
     )
     OmegaConf.set_struct(cfg, False)
+    # Override sanitized-placeholder data paths (mirrors run_loco_zero_out.py /
+    # captum_composite_attribution.py). Required when the checked-in configs carry
+    # the "path/to/your/..." placeholders instead of real data-tree paths.
+    if metadata_path is not None:
+        cfg.data.metadata_path = str(metadata_path)
+    if precomputed_dir is not None:
+        cfg.data.precomputed_dir = str(precomputed_dir)
     cfg.model.head.type = "deterministic"
 
     splits_path = PROJECT_ROOT / "outputs" / "splits.json"

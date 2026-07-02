@@ -595,6 +595,15 @@ def main(argv: list[str] | None = None) -> int:
         "--no-figure", action="store_true",
         help="Skip figure rendering (still emits JSON + MD).",
     )
+    p.add_argument(
+        "--metadata-path", type=Path, default=None,
+        help="Override config's data.metadata_path (the directory containing "
+             "metadata.csv). Useful when the config ships placeholder paths.",
+    )
+    p.add_argument(
+        "--precomputed-dir", type=Path, default=None,
+        help="Override config's data.precomputed_dir (PrecomputedDataset cache).",
+    )
     args = p.parse_args(argv)
 
     logging.basicConfig(
@@ -666,6 +675,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     OmegaConf.set_struct(cfg_full, False)
     cfg_full.model.head.type = "deterministic"
+    # Override sanitized-placeholder data paths (mirrors run_sae_causal_patching_31ct.py).
+    if args.metadata_path is not None:
+        cfg_full.data.metadata_path = str(args.metadata_path)
+    if args.precomputed_dir is not None:
+        cfg_full.data.precomputed_dir = str(args.precomputed_dir)
 
     t_start = time.time()
     for fold in range(args.n_folds):

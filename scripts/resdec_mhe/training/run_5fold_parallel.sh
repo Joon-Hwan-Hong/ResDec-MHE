@@ -11,6 +11,11 @@
 #   SEED            override cfg.experiment.seed (default: unset → config wins; e.g. 43)
 #   METADATA_PATH   override cfg.data.metadata_path (e.g. data/metadata_ROSMAP)
 #   PRECOMPUTED_DIR override cfg.data.precomputed_dir (e.g. data/precomputed)
+#   SPLITS_PATH     override the CV splits JSON passed to train.py + reinfer
+#                   (default: unset, so train.py uses its outputs/splits.json
+#                   default). The learning-curve driver sets this to a per-(seed,N)
+#                   subsampled splits file so the model trains on the same
+#                   subsampled fold train sets the caches were built on.
 #   RUN_REINFER     1|0 auto-run reinfer_best_ckpt after training (default: 1)
 #   N_GPUS          number of GPUs to use (default: all visible)
 #   GPU_LIST        comma-separated GPU list, e.g. "0,1"
@@ -38,6 +43,7 @@ MAX_EPOCHS="${MAX_EPOCHS:-}"
 SEED="${SEED:-}"
 METADATA_PATH="${METADATA_PATH:-}"
 PRECOMPUTED_DIR="${PRECOMPUTED_DIR:-}"
+SPLITS_PATH="${SPLITS_PATH:-}"
 RUN_REINFER="${RUN_REINFER:-1}"
 FOLDS=(0 1 2 3 4)
 
@@ -113,6 +119,9 @@ while (( idx < ${#FOLDS[@]} )); do
         if [[ -n "$PRECOMPUTED_DIR" ]]; then
             CMD+=(--precomputed-dir "$PRECOMPUTED_DIR")
         fi
+        if [[ -n "$SPLITS_PATH" ]]; then
+            CMD+=(--splits-path "$SPLITS_PATH")
+        fi
         env "${CMD[@]}" > "$out/fold${fold}_train.log" 2>&1 &
         PIDS+=($!)
         DESCR+=("fold${fold}:gpu${gpu}:pid=$!")
@@ -132,9 +141,15 @@ done
 echo ""
 if [[ "$RUN_REINFER" == "1" ]]; then
     echo "=== Running reinfer_best_ckpt across all folds for val_predictions_best.npz ==="
-    # Propagate GPU selection if the caller set one; reinfer driver reads the
-    # same env var. Default: reinfer uses whatever GPUs it sees.
-    CONFIG="$CONFIG" OUTROOT="$OUTROOT" \
+    # Forward the SAME resolved GPU selection to reinfer. The reinfer driver
+    # otherwise sizes its pool from nvidia-smi -L (which ignores
+    # CUDA_VISIBLE_DEVICES), so a 1-GPU-pinned parallel-combos child would grab
+    # BOTH physical GPUs at reinfer time and collide with the other combo. We
+    # hand it the resolved GPUS list explicitly. SPLITS_PATH is forwarded so
+    # reinfer reads the same (subsampled) fold val sets train.py used.
+    REINFER_GPU_LIST=$(IFS=,; echo "${GPUS[*]}")
+    CONFIG="$CONFIG" OUTROOT="$OUTROOT" SPLITS_PATH="$SPLITS_PATH" \
+        GPU_LIST="$REINFER_GPU_LIST" \
         bash scripts/resdec_mhe/training/run_reinfer_parallel.sh || \
         echo "WARN: reinfer driver returned non-zero; check per-fold *_reinfer.log"
     echo ""

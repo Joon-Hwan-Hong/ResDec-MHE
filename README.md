@@ -8,7 +8,7 @@ Hybrid graph-tabular model for predicting cognitive resilience from single-nucle
 
 - **Task.** Continuous regression of `cogn_global` from per-subject snRNA-seq features, ROSMAP cohort, N=516.
 - **Architecture.** Heterogeneous graph transformer + set transformer + fusion encoder, with a multi-head residual head over a frozen TabPFN-2.6 prediction. Composite output: `ŷ = ŷ_TabPFN + f_residual`.
-- **Headline.** 5-fold mean R² = 0.4436 ± 0.0996 (per-fold std, ddof=1). Pooled R² = 0.4493.
+- **Headline.** 5-fold mean R² = 0.4550 ± 0.0996 (per-fold std, ddof=1). Pooled R² = 0.4601. (Efficacy headline on tabpfn v8, adopted 2026-06-26, MINIMAL scope; deep-model-derived analyses below remain on the 7.1.1 base.)
 - **Permutation null.** N=50 full-pipeline label-shuffle re-trains. z = 9.30, one-sided p = 0.0196 (= 1/51).
 
 Manuscript in preparation.
@@ -25,8 +25,8 @@ One row per method family. R² is mean ± std across the same 5 folds. Full 22-b
 
 | Model                         | R² (5-fold)        |
 | ----------------------------- | ------------------ |
-| **ResDec-MHE (this repo)**    | **0.4436 ± 0.10**  |
-| TabPFN-2.6 standalone         | 0.3994 ± 0.10      |
+| **ResDec-MHE (this repo)**    | **0.4550 ± 0.10**  |
+| TabPFN-2.6 standalone         | 0.4189 ± 0.10      |
 | XGBoost (best classical)      | 0.3584 ± 0.05      |
 | RandomForest                  | 0.3136 ± 0.07      |
 | Ridge                         | 0.2697 ± 0.08      |
@@ -82,7 +82,7 @@ Components:
 - **Fusion**: concatenate HGT and set-transformer outputs, project to a 64-dim subject embedding `z`.
 - **ResDec head**: 8 parallel prediction heads (TabM-style multi-head expansion, k_tabm = 8) over `z`, with a vanilla 4-head multi-head attention block. Output is averaged into `f_residual`.
 
-Ablations:
+Ablations (computed on the tabpfn 7.1.1 base; the efficacy headline above is on tabpfn v8):
 
 | Variant                                  | R² (5-fold)       |
 | ---------------------------------------- | ----------------- |

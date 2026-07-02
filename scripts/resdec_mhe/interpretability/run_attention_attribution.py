@@ -271,6 +271,19 @@ def attribute_one_fold(args: argparse.Namespace, fold: int,
             for k in out:
                 out[k].append(res[k])
 
+        # Release this batch's backward graph before the next batch builds its
+        # own. The patched grad_forward stashes in-graph tensors on the module
+        # instance (_last_scores/_last_attention_weights/_last_values); left
+        # set, they pin this batch's full autograd graph alive, so the next
+        # batch's graph stacks on top and peak memory ~doubles (OOM at
+        # batch_size=24 fp32 on a 47 GB GPU). Clearing the stash + the local
+        # graph handles drops peak from ~50 GB to ~30 GB with no change to the
+        # attribution math.
+        pa._last_scores = None
+        pa._last_attention_weights = None
+        pa._last_values = None
+        del scalar, head_out, A_full, scores, grad_A, enc_out, z
+
     return {
         "subject_ids": np.array(sids_all, dtype=object),
         **{k: np.stack(v).astype(np.float32) for k, v in out.items()},

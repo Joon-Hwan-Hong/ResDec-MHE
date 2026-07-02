@@ -71,6 +71,7 @@ if str(_WORKTREE_ROOT) not in sys.path:
 from src.analysis.counterfactual_resilience import (  # noqa: E402
     find_counterfactual_mode_a_adaptive,
     find_counterfactual_mode_a_adaptive_batch,
+    find_counterfactual_mode_a_adaptive_batch_torch,
 )
 from src.data.constants import PFC_REGION_IDX  # noqa: E402
 from src.models.heads import DeterministicPredictionHead  # noqa: E402
@@ -437,6 +438,81 @@ def _build_batched_pfc_only_closure(
     return f_and_grad_batch, n_features, pfc_shape
 
 
+def _build_batched_pfc_only_closure_torch(
+    model: torch.nn.Module,
+    merged_batch: dict,
+    device: torch.device,
+):
+    """On-device variant of :func:`_build_batched_pfc_only_closure`.
+
+    The returned closure takes a leaf tensor ``x: [B, n_features]`` (float32,
+    on ``device``, ``requires_grad=True``), runs ONE batched forward+backward,
+    and returns ``(y: [B], g: [B, n_features])`` as **detached torch tensors on
+    ``device``** (no ``.cpu().numpy()`` round-trip). This drives
+    ``find_counterfactual_mode_a_adaptive_batch_torch``, which keeps the
+    optimizer arithmetic on-device, removing the per-step host sync.
+
+    The forward path (cached cell branch + encoder + head) and the per-subject
+    gradient isolation (``pred.sum().backward()`` over a shared leaf, each
+    subject's pred depending only on its own row) are identical to
+    :func:`_build_batched_pfc_only_closure`; only the I/O dtype/device differ.
+
+    Returns:
+        f_and_grad_batch_torch, n_features, pfc_shape (per-subject [n_ct, n_gene])
+    """
+    if "region_pseudobulk" not in merged_batch:
+        raise KeyError("merged_batch is missing 'region_pseudobulk'")
+    orig_rp = merged_batch["region_pseudobulk"]  # [B, n_regions, n_ct, n_gene]
+    B, n_regions, n_ct, n_gene = orig_rp.shape
+    pfc_shape = (n_ct, n_gene)  # per-subject
+    n_features = int(np.prod(pfc_shape))
+
+    inner = _resolve_encoder(model)
+
+    # Cell-branch embedding for ALL B subjects, computed once under no_grad.
+    with torch.no_grad():
+        cell_emb_const = inner.encoder.compute_cell_emb_only(merged_batch)
+
+    # Constant non-PFC region buffer for the batch.
+    rp_buf = orig_rp.clone()  # [B, n_regions, n_ct, n_gene]
+    rp_buf[:, PFC_REGION_IDX, :, :] = 0.0
+
+    template_batch_copy = dict(merged_batch)
+    metadata_const = inner._get_metadata(merged_batch, batch_size=B)
+
+    def f_and_grad_batch_torch(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Batched forward + backward over B subjects, on-device.
+
+        Args:
+            x: leaf tensor ``[B, n_features]`` (float32, requires_grad) holding
+                the current flattened PFC slices. The search loop copies the
+                current state into this leaf and zeroes its grad before calling.
+
+        Returns:
+            (y: ``[B]``, g: ``[B, n_features]``) detached torch tensors on
+            ``device``. Rows are independent because each subject's pred only
+            depends on its own ``x[i]``.
+        """
+        # Build non-leaf rp by cloning the constant buffer and assigning the
+        # differentiable PFC slice (reshaped from the [B, n_features] leaf).
+        rp = rp_buf.clone()
+        rp[:, PFC_REGION_IDX, :, :] = x.reshape(B, n_ct, n_gene)
+        template_batch_copy["region_pseudobulk"] = rp
+
+        enc_out = inner.encoder.forward_with_cached_cell_emb(
+            template_batch_copy, cell_emb_const,
+        )
+        head_out = inner.head(enc_out["attended"], metadata_const)
+        pred = head_out["prediction"].squeeze(-1) if head_out["prediction"].dim() == 2 else head_out["prediction"]
+        pred.sum().backward()
+
+        y = pred.detach().reshape(-1)
+        g = x.grad.detach().reshape(B, -1)
+        return y, g
+
+    return f_and_grad_batch_torch, n_features, pfc_shape
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Main
 # ─────────────────────────────────────────────────────────────────────────────
@@ -531,6 +607,17 @@ def main():
         help=(
             "Use legacy per-subject loop instead of batched API. Used by "
             "cross-validation tests; the batched path is canonical."
+        ),
+    )
+    p.add_argument(
+        "--on-gpu", action="store_true",
+        help=(
+            "Keep the batched Mode-A optimizer state on the model's device in "
+            "float32 (matching the fp32 model gradient), removing the per-step "
+            "CPU<->GPU round-trip of the numpy reference. Same update equations, "
+            "clipping, λ ladder, and ragged stop. Only affects the batched path "
+            "(ignored under --per-subject). The numpy reference remains the "
+            "default."
         ),
     )
     p.add_argument(
@@ -795,48 +882,87 @@ def _run_batched(
     # input tensors' devices; per-subject batches were already moved to device
     # at collection time, so merged inherits that placement.
 
-    f_and_grad_batch, _n_features, pfc_shape = _build_batched_pfc_only_closure(
-        model, merged, device,
-    )
-
-    # Initial x: each subject's PFC slice flattened. Stack into [B, n_features].
     rp = merged["region_pseudobulk"]
     B = rp.shape[0]
-    x_init_batch = (
-        rp[:, PFC_REGION_IDX, :, :]
-        .detach().cpu().numpy().reshape(B, -1).astype(np.float64)
-    )
 
-    # Initial y: ONE batched forward to determine relative-mode targets.
-    # We call f_and_grad_batch directly (it manages its own requires_grad
-    # via the closure-internal leaf buffer); the gradient output is unused
-    # at this stage but the call is cheap. This y_init is then re-derived
-    # inside find_counterfactual_mode_a_adaptive_batch's first invocation,
-    # which is fine — both calls are at the same x_init so the model is
-    # bit-identical and only one inner-loop step's worth of work is wasted.
-    y_init_batch, _g = f_and_grad_batch(x_init_batch)
-
-    target_y_batch = np.zeros(B, dtype=np.float64)
-    for i, sid in enumerate(sids_ordered):
-        target_y_batch[i] = _build_target_y(
-            float(y_init_batch[i]), regime_map[sid], args,
+    if getattr(args, "on_gpu", False):
+        # On-device path: optimizer state stays on `device` in float32; no
+        # per-step CPU<->GPU round-trip. Same math as the numpy reference.
+        f_and_grad_batch_torch, _n_features, pfc_shape = (
+            _build_batched_pfc_only_closure_torch(model, merged, device)
+        )
+        # Initial x as a [B, n_features] float32 tensor on device.
+        x_init_t = (
+            rp[:, PFC_REGION_IDX, :, :].detach().reshape(B, -1).to(torch.float32)
+        )
+        # Initial y: ONE batched forward to determine relative-mode targets.
+        xt0 = x_init_t.clone().requires_grad_(True)
+        y_init_t, _g = f_and_grad_batch_torch(xt0)
+        y_init_np = y_init_t.detach().cpu().numpy().astype(np.float64).reshape(-1)
+        target_y_batch = np.zeros(B, dtype=np.float64)
+        for i, sid in enumerate(sids_ordered):
+            target_y_batch[i] = _build_target_y(
+                float(y_init_np[i]), regime_map[sid], args,
+            )
+        t0 = time.time()
+        logger.info(
+            "starting batched CF search (on-GPU fp32): B=%d, n_features=%d, "
+            "max_steps=%d, lambda in [%.3g, %.3g]",
+            B, _n_features, args.max_steps, args.lambda_start, args.lambda_max,
+        )
+        cf_results = find_counterfactual_mode_a_adaptive_batch_torch(
+            f_and_grad_batch_torch,
+            x_init_t,
+            torch.from_numpy(target_y_batch).to(device),
+            device=device,
+            lr=args.lr, max_steps=args.max_steps, tol=args.tol,
+            lambda_start=args.lambda_start, lambda_max=args.lambda_max,
+            lambda_mult=args.lambda_mult,
+            record_trajectory=args.record_trajectory,
+        )
+        elapsed_min = round((time.time() - t0) / 60, 2)
+        logger.info("batched CF search complete (on-GPU): %.1f min", elapsed_min)
+    else:
+        f_and_grad_batch, _n_features, pfc_shape = _build_batched_pfc_only_closure(
+            model, merged, device,
         )
 
-    t0 = time.time()
-    logger.info(
-        "starting batched CF search: B=%d, n_features=%d, max_steps=%d, "
-        "lambda in [%.3g, %.3g]",
-        B, _n_features, args.max_steps, args.lambda_start, args.lambda_max,
-    )
-    cf_results = find_counterfactual_mode_a_adaptive_batch(
-        f_and_grad_batch, x_init_batch, target_y_batch,
-        lr=args.lr, max_steps=args.max_steps, tol=args.tol,
-        lambda_start=args.lambda_start, lambda_max=args.lambda_max,
-        lambda_mult=args.lambda_mult,
-        record_trajectory=args.record_trajectory,
-    )
-    elapsed_min = round((time.time() - t0) / 60, 2)
-    logger.info("batched CF search complete: %.1f min", elapsed_min)
+        # Initial x: each subject's PFC slice flattened. Stack into [B, n_features].
+        x_init_batch = (
+            rp[:, PFC_REGION_IDX, :, :]
+            .detach().cpu().numpy().reshape(B, -1).astype(np.float64)
+        )
+
+        # Initial y: ONE batched forward to determine relative-mode targets.
+        # We call f_and_grad_batch directly (it manages its own requires_grad
+        # via the closure-internal leaf buffer); the gradient output is unused
+        # at this stage but the call is cheap. This y_init is then re-derived
+        # inside find_counterfactual_mode_a_adaptive_batch's first invocation,
+        # which is fine — both calls are at the same x_init so the model is
+        # bit-identical and only one inner-loop step's worth of work is wasted.
+        y_init_batch, _g = f_and_grad_batch(x_init_batch)
+
+        target_y_batch = np.zeros(B, dtype=np.float64)
+        for i, sid in enumerate(sids_ordered):
+            target_y_batch[i] = _build_target_y(
+                float(y_init_batch[i]), regime_map[sid], args,
+            )
+
+        t0 = time.time()
+        logger.info(
+            "starting batched CF search: B=%d, n_features=%d, max_steps=%d, "
+            "lambda in [%.3g, %.3g]",
+            B, _n_features, args.max_steps, args.lambda_start, args.lambda_max,
+        )
+        cf_results = find_counterfactual_mode_a_adaptive_batch(
+            f_and_grad_batch, x_init_batch, target_y_batch,
+            lr=args.lr, max_steps=args.max_steps, tol=args.tol,
+            lambda_start=args.lambda_start, lambda_max=args.lambda_max,
+            lambda_mult=args.lambda_mult,
+            record_trajectory=args.record_trajectory,
+        )
+        elapsed_min = round((time.time() - t0) / 60, 2)
+        logger.info("batched CF search complete: %.1f min", elapsed_min)
 
     results: list[dict] = []
     for i, cf in enumerate(cf_results):

@@ -520,6 +520,13 @@ def main(args: argparse.Namespace) -> int:
         OmegaConf.load("configs/default.yaml"),
         OmegaConf.load(args.config),
     )
+    # Apply the --precomputed-dir override before resolving gene names, matching
+    # captum_composite_attribution.main. Without this, the sanitized
+    # configs/default.yaml placeholder path is used and the summary falls back
+    # to gene_<i> placeholders even though a real sidecar exists.
+    if getattr(args, "precomputed_dir", None) is not None:
+        OmegaConf.set_struct(cfg, False)
+        cfg.data.precomputed_dir = str(args.precomputed_dir)
     gene_names, used_real_gene_names = _load_gene_names(
         Path(cfg.data.precomputed_dir), n_genes
     )

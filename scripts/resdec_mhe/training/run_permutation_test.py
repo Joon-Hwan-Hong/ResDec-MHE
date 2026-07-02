@@ -211,6 +211,7 @@ def run_one_permutation(
             "--config", "configs/resdec_mhe/canonical.yaml",
             "--output-dir", str(folds_dir),
             "--metadata-path", str(meta_dir),
+            "--precomputed-dir", str(precomputed_dir),
             "--tabpfn-oof-dir", str(tabpfn_dir),
             "--tabpfn-outer-dir", str(tabpfn_dir),
         ]

@@ -19,6 +19,10 @@ ROOT="${ROOT:-$(cd "$SCRIPT_DIR/../../.." && pwd)}"
 VARIANT_NAME="${VARIANT_NAME:-gpath_only}"
 RELATIVE_DEVICE="${RELATIVE_DEVICE:-cuda:0}"
 ABSOLUTE_DEVICE="${ABSOLUTE_DEVICE:-cuda:1}"
+# Counterfactual target shift in residual-prediction units. Default 0.5 (the
+# canonical/varA value). For a narrow-residual variant (e.g. multi_axis, whose
+# predictions span ~10x less) scale it to the residual range, e.g. TARGET_DELTA=0.11.
+TARGET_DELTA="${TARGET_DELTA:-0.5}"
 
 VARIANT_CONFIG="$ROOT/configs/resdec_mhe/cogn_residual/${VARIANT_NAME}.yaml"
 CANONICAL_DIR="$ROOT/outputs/canonical/cogn_residual/${VARIANT_NAME}/p5_seed42"
@@ -76,6 +80,7 @@ launch_cf_mode() {
         CF_PRECOMPUTED_DIR="$ROOT/data/precomputed" \
         uv run python scripts/resdec_mhe/interpretability/run_counterfactuals.py \
         --target-mode "$mode" \
+        --target-delta "$TARGET_DELTA" \
         >> "$LOG" 2>&1 &
     eval "$pid_var=$!"
 }

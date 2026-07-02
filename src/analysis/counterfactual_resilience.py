@@ -518,3 +518,266 @@ def find_counterfactual_mode_a_adaptive_batch(
             )
         )
     return results
+
+
+def find_counterfactual_mode_a_adaptive_batch_torch(
+    f_and_grad_batch_torch,
+    x_init,
+    target_y,
+    *,
+    device,
+    lr: float = 0.05,
+    max_steps: int = 1000,
+    tol: float = 1e-3,
+    lambda_start: float = 1e-3,
+    lambda_max: float = 1e3,
+    lambda_mult: float = 2.0,
+    l2_budget: float | None = None,
+    record_trajectory: bool = False,
+) -> list[CounterfactualResult]:
+    """On-device (torch) Mode-A batched CF search — same math, GPU-resident fp32.
+
+    Numerically-faithful port of :func:`find_counterfactual_mode_a_adaptive_batch`
+    that keeps the optimizer state ``x`` and every per-step update operation
+    (residual, gradient assembly ``2*(x-x_init)+2*λ*residual*g``, per-row
+    unit-norm gradient clipping, the optional ``l2_budget`` projection, and the
+    masked update) as **float32 torch tensors on** ``device``. The float32
+    precision matches the fp32 model gradient (the numpy reference's float64
+    optimizer arithmetic was applied on top of an fp32 gradient).
+
+    The only host syncs per inner-loop step are the per-subject convergence
+    bool ``[B]`` (used for the ragged stop / early break) and, when
+    ``record_trajectory=True``, the recorded residuals. The model
+    forward/backward and all update arithmetic stay on-device, removing the
+    per-step ``from_numpy(...).to(device)`` / ``.detach().cpu().numpy()``
+    round-trip the numpy path incurs.
+
+    Update equations, gradient clipping, λ-doubling ladder + caps, per-subject
+    freeze-on-tolerance, ``max_steps``, and the termination conditions are
+    identical to :func:`find_counterfactual_mode_a_adaptive_batch`. Returned
+    fields and per-subject semantics are identical.
+
+    Parameters
+    ----------
+    f_and_grad_batch_torch
+        Callable taking a leaf tensor ``x: [B, n_features]`` (float32, on
+        ``device``, ``requires_grad=True``) and returning ``(y: [B], g: [B, n])``
+        as detached torch tensors on ``device``. ``g[i]`` is ``∂f_i/∂x_i`` at the
+        current ``x[i]``. The orchestrator wraps the model's batched
+        forward+backward; the search loop zeros ``x.grad`` before each
+        backward (the closure need not).
+    x_init
+        ``[B, n_features]`` starting inputs (array-like or torch tensor).
+    target_y
+        ``[B]`` target outputs (array-like or torch tensor).
+    device
+        torch device the optimizer state lives on (e.g. ``cuda:0``).
+    lr, max_steps, tol, lambda_start, lambda_max, lambda_mult, l2_budget, record_trajectory
+        Same semantics as :func:`find_counterfactual_mode_a_adaptive_batch`.
+    """
+    import torch  # lazy: keep module import torch-free for the numpy paths.
+
+    X_init = torch.as_tensor(x_init, dtype=torch.float32, device=device)
+    if X_init.ndim != 2:
+        raise ValueError(
+            f"x_init must be 2D [B, n_features]; got shape {tuple(X_init.shape)}"
+        )
+    target = torch.as_tensor(target_y, dtype=torch.float32, device=device).reshape(-1)
+    B, n_features = int(X_init.shape[0]), int(X_init.shape[1])
+    if int(target.shape[0]) != B:
+        raise ValueError(
+            f"target_y batch size {int(target.shape[0])} != x_init batch size {B}"
+        )
+
+    # Leaf buffer reused across all forward/backward calls (the closure copies
+    # the current x into it and zeroes its grad). Keeping a single leaf avoids
+    # reallocating the autograd graph root each step.
+    xt_leaf = torch.zeros(B, n_features, dtype=torch.float32, device=device,
+                          requires_grad=True)
+
+    def _eval(x_detached):
+        """Run the on-device closure at ``x_detached`` -> (y:[B], g:[B,n])."""
+        with torch.no_grad():
+            xt_leaf.data.copy_(x_detached)
+        if xt_leaf.grad is not None:
+            xt_leaf.grad = None
+        return f_and_grad_batch_torch(xt_leaf)
+
+    # P1.4: single evaluation at x_init reused across all λ doublings.
+    y_init, g_init = _eval(X_init)
+    y_init = y_init.detach().reshape(-1).to(torch.float32)
+    g_init = g_init.detach().to(torch.float32)
+    if tuple(y_init.shape) != (B,):
+        raise ValueError(
+            f"closure returned y of shape {tuple(y_init.shape)}; expected ({B},)"
+        )
+    if tuple(g_init.shape) != (B, n_features):
+        raise ValueError(
+            f"closure returned g of shape {tuple(g_init.shape)}; "
+            f"expected ({B}, {n_features})"
+        )
+
+    # Per-subject best-so-far state (on device).
+    best_x = X_init.clone()
+    best_y = y_init.clone()
+    best_n_steps = np.zeros(B, dtype=np.int64)
+    best_lambda = np.full(B, lambda_start, dtype=np.float64)
+    # converged_mask[i]=True ⇒ subject i is frozen (ragged stop). Host-side
+    # bool: the per-step convergence test is the only allowed per-step sync.
+    converged_mask = (torch.abs(y_init - target) <= tol).detach().cpu().numpy()
+    final_y = y_init.clone()
+    final_x = X_init.clone()
+    final_n_steps = np.zeros(B, dtype=np.int64)
+    trajectories: list[list[tuple[float, float]]] = [[] for _ in range(B)]
+    lam_attempted = np.full(B, lambda_start, dtype=np.float64)
+
+    # Pre-record subjects that began already at-target (final == init).
+    for i in range(B):
+        if converged_mask[i]:
+            final_n_steps[i] = 0
+
+    lam = lambda_start
+    while True:
+        conv_t = torch.from_numpy(converged_mask).to(device)  # [B] bool
+        conv_col = conv_t.unsqueeze(1)
+        # Reset x for non-converged subjects; converged ones keep their final x.
+        x = torch.where(conv_col, final_x, X_init)
+        y_curr = torch.where(conv_t, final_y, y_init)
+        g_at_x = g_init.clone()
+        n_steps = np.zeros(B, dtype=np.int64)
+        active = ~converged_mask  # host bool [B]
+        if not active.any():
+            break
+
+        for step in range(max_steps):
+            n_steps[active] = step + 1
+            residual = y_curr - target  # [B] on device
+            # Per-subject convergence test (the allowed per-step host sync).
+            done_now = (torch.abs(residual) <= tol).detach().cpu().numpy()
+            newly_done = active & done_now
+            if newly_done.any():
+                # Freeze: snapshot final state, mark converged, drop from active.
+                x_host = x.detach().cpu().numpy()
+                y_host = y_curr.detach().cpu().numpy()
+                converged_mask = converged_mask | newly_done
+                conv_t = torch.from_numpy(converged_mask).to(device)
+                conv_col = conv_t.unsqueeze(1)
+                for i in np.where(newly_done)[0]:
+                    final_x[i] = x[i]
+                    final_y[i] = y_curr[i]
+                    final_n_steps[i] = step + 1
+                    if record_trajectory:
+                        trajectories[i].append(
+                            (float(lam), float(y_host[i] - float(target[i].item())))
+                        )
+                    if abs(y_host[i] - float(target[i].item())) < abs(
+                        float(best_y[i].item()) - float(target[i].item())
+                    ):
+                        best_x[i] = x[i]
+                        best_y[i] = y_curr[i]
+                        best_n_steps[i] = step + 1
+                        best_lambda[i] = lam
+                active = ~converged_mask
+                if not active.any():
+                    break
+
+            # grad_L_i = 2*(x_i - x_init_i) + 2*λ*(y_i - target_i)*g_i
+            grad_L = 2.0 * (x - X_init) + 2.0 * lam * residual.unsqueeze(1) * g_at_x
+            # Per-subject unit-norm clipping: each row independent.
+            row_norms = torch.linalg.norm(grad_L, dim=1)  # [B]
+            scale = torch.where(
+                row_norms > 1.0, 1.0 / torch.where(row_norms > 0.0, row_norms,
+                                                   torch.ones_like(row_norms)),
+                torch.ones_like(row_norms),
+            )
+            grad_L = grad_L * scale.unsqueeze(1)
+            # Apply update only to active subjects.
+            x = torch.where(conv_col, x, x - lr * grad_L)
+
+            if l2_budget is not None:
+                delta = x - X_init
+                d_norms = torch.linalg.norm(delta, dim=1)  # [B]
+                active_t = ~conv_t
+                over = (d_norms > l2_budget) & active_t
+                if bool(over.any().item()):
+                    proj_scale = torch.where(
+                        over, l2_budget / torch.clamp(d_norms, min=1e-30),
+                        torch.ones_like(d_norms),
+                    )
+                    x = X_init + delta * proj_scale.unsqueeze(1)
+
+            # Re-evaluate model on the (partially-frozen) batch on-device.
+            y_new, g_new = _eval(x)
+            y_curr = y_new.detach().reshape(-1).to(torch.float32)
+            g_at_x = g_new.detach().to(torch.float32)
+
+        # End of inner loop for this λ.
+        if record_trajectory:
+            y_host = y_curr.detach().cpu().numpy()
+            for i in range(B):
+                if active[i]:
+                    trajectories[i].append(
+                        (float(lam), float(y_host[i] - float(target[i].item())))
+                    )
+
+        # Best-so-far update for still-active subjects.
+        y_host = y_curr.detach().cpu().numpy()
+        for i in np.where(active)[0]:
+            if abs(y_host[i] - float(target[i].item())) < abs(
+                float(best_y[i].item()) - float(target[i].item())
+            ):
+                best_x[i] = x[i]
+                best_y[i] = y_curr[i]
+                best_n_steps[i] = n_steps[i]
+                best_lambda[i] = lam
+        for i in np.where(active)[0]:
+            lam_attempted[i] = lam
+
+        if converged_mask.all():
+            break
+        if lam >= lambda_max:
+            break
+        lam = min(lam * lambda_mult, lambda_max)
+
+    # Assemble per-subject results (single host transfer at the end).
+    X_init_np = X_init.detach().cpu().numpy().astype(np.float64)
+    final_x_np = final_x.detach().cpu().numpy().astype(np.float64)
+    final_y_np = final_y.detach().cpu().numpy().astype(np.float64)
+    best_x_np = best_x.detach().cpu().numpy().astype(np.float64)
+    best_y_np = best_y.detach().cpu().numpy().astype(np.float64)
+    y_init_np = y_init.detach().cpu().numpy().astype(np.float64)
+    target_np = target.detach().cpu().numpy().astype(np.float64)
+
+    results: list[CounterfactualResult] = []
+    for i in range(B):
+        success_i = bool(converged_mask[i])
+        if success_i:
+            x_cf_i = final_x_np[i]
+            y_cf_i = float(final_y_np[i])
+            n_used = int(final_n_steps[i])
+            lam_best_i = float(best_lambda[i]) if best_lambda[i] > 0 else float(lambda_start)
+            lam_max_i = float(max(lam_attempted[i], lam_best_i))
+        else:
+            x_cf_i = best_x_np[i]
+            y_cf_i = float(best_y_np[i])
+            n_used = int(best_n_steps[i])
+            lam_best_i = float(best_lambda[i])
+            lam_max_i = float(lam_attempted[i])
+        gap_i = abs(y_cf_i - float(target_np[i]))
+        results.append(
+            CounterfactualResult(
+                x_init=X_init_np[i],
+                x_cf=x_cf_i,
+                y_init=float(y_init_np[i]),
+                y_cf=y_cf_i,
+                target_y=float(target_np[i]),
+                success=success_i,
+                n_steps_used=n_used,
+                l2_distance=float(np.linalg.norm(x_cf_i - X_init_np[i])),
+                lambda_best=lam_best_i,
+                lambda_max_attempted=lam_max_i,
+                gap=float(gap_i),
+                trajectory=trajectories[i] if record_trajectory else [],
+            )
+        )
+    return results
