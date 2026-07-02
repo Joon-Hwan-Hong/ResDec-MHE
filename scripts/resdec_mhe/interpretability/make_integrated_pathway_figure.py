@@ -16,15 +16,16 @@ Panel layout::
 
 Panel A — 11-method cross-method consensus heatmap (rows = top-10 CTs by
 top-5 frequency; cols = methods; cell colour = rank in top-5 with rank 1
-darkest viridis; rank > 5 white). Splatter row outlined in red.
+darkest viridis; rank > 5 white). All cell-type rows are labelled uniformly
+(no single-entity outline or emphasis).
 
-Panel B — Reactome 2022 top-10 pathways for Splatter top-50 attribution
-genes; bars by -log10(adjusted p), coloured by NES proxy
-(negative log p + sign of mean log fold change unavailable in raw GSEA
-table, so we use overlap size as a proxy weight in tooltip annotation).
-Pathway names abbreviated. Inline annotation flags 6/10
-neurotransmitter-release pathways unique to Splatter (see
-``per_ct_reactome_top1_comparative.csv``).
+Panel B — Reactome 2022 top pathways for Splatter top-50 attribution
+genes; bars by -log10(adjusted p), coloured by overlap size (proxy for
+term-level biological depth). Pathway names abbreviated. Inline annotation
+reports, computed from the loaded rows, how many of the shown pathways are
+neurotransmitter-release cycles and how many reach padj < 0.05. The stale
+``per_ct_reactome_top1_comparative.csv`` cross-cell-type table is no longer
+read; the count is derived directly from the current Splatter enrichment.
 
 Panel C — Captum top-15 (CT=Splatter, gene) attribution pairs as
 horizontal bars (mean abs IG attribution; gene name on y-axis; top 15 of
@@ -74,7 +75,6 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.figure import Figure
 from matplotlib.gridspec import GridSpec
-from matplotlib.patches import Rectangle
 
 _WORKTREE_ROOT = Path(__file__).resolve().parents[3]
 if str(_WORKTREE_ROOT) not in sys.path:
@@ -102,9 +102,6 @@ DEFAULTS = {
     "reactome_csv": (
         "outputs/canonical/interpretability/gsea/"
         "gsea_Reactome_2022_top_50_Splatter.csv"
-    ),
-    "per_ct_top1_csv": (
-        "outputs/canonical/interpretability/gsea/per_ct_reactome_top1_comparative.csv"
     ),
     "captum": (
         "outputs/canonical/interpretability/captum_ig/"
@@ -172,21 +169,24 @@ def load_reactome_top10_for_splatter(csv_path: Path) -> list[dict]:
     return rows[:10]
 
 
-def load_per_ct_top1(csv_path: Path) -> list[dict]:
-    """Load per-CT top-1 comparative table.
+def _count_nt_release_pathways(rows: list[dict]) -> int:
+    """Count neurotransmitter-release-cycle pathways among the given rows.
 
-    Columns: cell_type, top1_term, top1_genes, top1_p_value,
-    top1_adjusted_p_value, n_neurotransmitter_pathways_in_top10.
+    Data-driven replacement for the stale per_ct_reactome_top1_comparative.csv
+    dependency: counts terms whose name contains "Neurotransmitter Release
+    Cycle" (the Reactome naming for the acetylcholine / norepinephrine /
+    serotonin / dopamine / glutamate release cycles). Renders whatever the
+    current Splatter Reactome enrichment shows.
     """
-    out: list[dict] = []
-    with open(csv_path, newline="") as f:
-        reader = csv.DictReader(f)
-        for r in reader:
-            out.append({
-                "cell_type": r["cell_type"],
-                "n_nt_in_top10": int(r["n_neurotransmitter_pathways_in_top10"]),
-            })
-    return out
+    return sum(
+        1 for r in rows
+        if "neurotransmitter release cycle" in str(r.get("term", "")).lower()
+    )
+
+
+def _count_significant(rows: list[dict], alpha: float = 0.05) -> int:
+    """Count rows with BH-adjusted p below alpha."""
+    return sum(1 for r in rows if float(r.get("adjusted_p_value", 1.0)) < alpha)
 
 
 def load_captum_top_pairs_for_ct(
@@ -328,25 +328,9 @@ def draw_panel_a_consensus(ax: plt.Axes, data: dict) -> None:
     ax.set_xticks(np.arange(n_cols))
     ax.set_xticklabels(methods, rotation=55, ha="right", fontsize=7)
     ax.set_yticks(np.arange(n_rows))
-    yticklabels = []
-    for ct in rows:
-        if ct.lower() == "splatter":
-            yticklabels.append(f"$\\bf{{{ct}}}$")
-        elif ct.lower() == "fibroblast":
-            yticklabels.append(f"$\\it{{{ct}}}$")
-        else:
-            yticklabels.append(ct)
-    ax.set_yticklabels(yticklabels, fontsize=7)
-
-    if any(ct.lower() == "splatter" for ct in rows):
-        i_splatter = next(
-            i for i, ct in enumerate(rows) if ct.lower() == "splatter"
-        )
-        ax.add_patch(Rectangle(
-            (-0.5, i_splatter - 0.5),
-            n_cols, 1.0,
-            fill=False, edgecolor="#d62728", linewidth=1.8, zorder=5,
-        ))
+    # Uniform cell-type labels, no single-entity spotlight (bold / italic /
+    # outline) per feedback_no_default_protagonist.
+    ax.set_yticklabels(list(rows), fontsize=7)
 
     ax.set_xticks(np.arange(-0.5, n_cols, 1), minor=True)
     ax.set_yticks(np.arange(-0.5, n_rows, 1), minor=True)
@@ -442,16 +426,20 @@ def draw_panel_b_reactome(
     ax.set_xlabel("$-\\log_{10}$(adjusted p) [Reactome 2022]", fontsize=8)
     ax.legend(loc="lower right", fontsize=6, frameon=True)
 
-    # Annotation for the F5 NT-release Splatter-specificity finding
+    # Neutral, data-driven annotation: how many of the shown pathways are
+    # neurotransmitter-release cycles and how many reach padj < 0.05, computed
+    # from the loaded rows (no fixed claim).
+    n_shown = len(rows_sorted)
+    n_sig = _count_significant(rows_sorted)
     ax.text(
         0.98, 0.03,
-        f"{n_nt_pathways_splatter}/{n_nt_pathways_total} top-10 = NT release "
-        f"(Splatter-specific)",
+        f"{n_nt_pathways_splatter}/{n_shown} shown = NT-release cycle; "
+        f"{n_sig}/{n_shown} at padj<0.05",
         transform=ax.transAxes,
         ha="right", va="bottom",
         fontsize=6.5,
-        bbox=dict(boxstyle="round,pad=0.30", facecolor="#fff5f0",
-                  edgecolor="#d62728", linewidth=0.8),
+        bbox=dict(boxstyle="round,pad=0.30", facecolor="#f4f4f4",
+                  edgecolor="#9aa1a9", linewidth=0.8),
     )
     fmt_axes(ax)
 
@@ -649,21 +637,19 @@ def build_caption(
         "pseudobulk conditional MI, LOCO zero-out). Rows are the "
         f"{n_top10_cts} cell types with the highest total top-5 frequency; "
         "viridis-shaded cells = rank in top-5 (rank 1 darkest); white = "
-        f"outside top-5. Splatter (boldface, red outline) appears in the "
-        f"top-5 of {splatter_top5_count}/{n_methods} methods; Fibroblast "
-        f"(italic) appears in {fibroblast_top5_count}/{n_methods}.\n\n"
-        f"**Panel B** Top-10 Reactome 2022 pathways enriched in the Splatter "
-        "top-50 attribution genes, ranked by adjusted p (BH-FDR). Bar colour "
-        "= overlap size (k = number of Splatter genes in the term gene-set). "
+        f"outside top-5. Splatter appears in the top-5 of "
+        f"{splatter_top5_count}/{n_methods} methods; Fibroblast appears in "
+        f"{fibroblast_top5_count}/{n_methods}.\n\n"
+        f"**Panel B** Top-{n_nt_pathways_total} Reactome 2022 pathways enriched "
+        "in the Splatter top-50 attribution genes, ranked by adjusted p "
+        "(BH-FDR). Bar colour = overlap size (k = number of Splatter genes in "
+        "the term gene-set). "
         f"Lead pathway: '{_shorten_reactome_term(top_path['term']) if top_path else ''}' "
         f"(genes: {top_genes}; padj={top_padj}). The dashed red line marks "
-        f"padj=0.05. Inset: {n_nt_pathways_splatter}/{n_nt_pathways_total} "
-        "of the top-10 are neurotransmitter-release cycles "
-        "(acetylcholine / norepinephrine / serotonin / dopamine / GABA / "
-        "glutamate); none of the four other CT-specific Reactome enrichments "
-        "(Fibroblast, Committed OPC, Vascular, MGE-IN, Deep-layer IT) "
-        "contain any neurotransmitter-release pathway in their respective "
-        "top-10s (per `per_ct_reactome_top1_comparative.csv`).\n\n"
+        f"padj=0.05. Of the {n_nt_pathways_total} pathways shown, "
+        f"{n_nt_pathways_splatter} are neurotransmitter-release cycles and "
+        f"{_count_significant(reactome_top10)} reach padj<0.05. "
+        "Values are computed from the current Splatter Reactome enrichment.\n\n"
         f"**Panel C** Top-{captum_top_k} (Splatter, gene) attribution pairs "
         "from Captum integrated gradients on the canonical ResDec-MHE "
         "(n_subjects=516, fold 0). Bar colour = #d62728 (Splatter "
@@ -712,7 +698,6 @@ def build_figure(
     *,
     consensus_path: Path,
     reactome_csv: Path,
-    per_ct_top1_csv: Path,
     captum_path: Path,
     wasserstein_path: Path,
     de_wilcoxon_dir: Path,
@@ -738,7 +723,6 @@ def build_figure(
     # Load inputs ------------------------------------------------------
     consensus = load_consensus(consensus_path)
     reactome_top10 = load_reactome_top10_for_splatter(reactome_csv)
-    per_ct_top1 = load_per_ct_top1(per_ct_top1_csv)
     captum_pairs = load_captum_top_pairs_for_ct(
         captum_path, "Splatter", captum_top_k
     )
@@ -763,12 +747,11 @@ def build_figure(
         "DESeq2": deseq2_set,
     }
 
-    # Splatter NT-release count (the CSV row labelled "Splatter (reference)")
-    nt_count_splatter = next(
-        (r["n_nt_in_top10"] for r in per_ct_top1
-         if r["cell_type"].lower().startswith("splatter")),
-        0,
-    )
+    # Splatter neurotransmitter-release-cycle count among the shown Reactome
+    # pathways, computed directly from the loaded rows (data-driven; no stale
+    # per_ct_reactome_top1_comparative.csv dependency).
+    nt_count_splatter = _count_nt_release_pathways(reactome_top10)
+    n_reactome_shown = len(reactome_top10)
 
     # All-method intersection size (captioning convenience)
     all_intersection = (
@@ -805,7 +788,7 @@ def build_figure(
     draw_panel_b_reactome(
         ax_b, reactome_top10,
         n_nt_pathways_splatter=nt_count_splatter,
-        n_nt_pathways_total=10,
+        n_nt_pathways_total=n_reactome_shown,
     )
     ax_b.set_title("Reactome 2022 — Splatter top-50 genes", fontsize=10,
                    pad=8)
@@ -844,7 +827,7 @@ def build_figure(
         fibroblast_top5_count=consensus["top5_counts"].get("Fibroblast", 0),
         reactome_top10=reactome_top10,
         n_nt_pathways_splatter=nt_count_splatter,
-        n_nt_pathways_total=10,
+        n_nt_pathways_total=n_reactome_shown,
         captum_top_k=captum_top_k,
         sets_meta={
             k: {"top_k": overlap_top_k if k != "Wasserstein" else 10,
@@ -908,12 +891,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--reactome-csv",
         default=DEFAULTS["reactome_csv"],
         help="Path to gsea_Reactome_2022_top_50_Splatter.csv (Panel B).",
-    )
-    p.add_argument(
-        "--per-ct-top1-csv",
-        default=DEFAULTS["per_ct_top1_csv"],
-        help="Path to per_ct_reactome_top1_comparative.csv "
-             "(Panel B annotation).",
     )
     p.add_argument(
         "--captum-summary",
@@ -982,7 +959,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     fig, caption, summary = build_figure(
         consensus_path=_resolve_path(args.consensus_data),
         reactome_csv=_resolve_path(args.reactome_csv),
-        per_ct_top1_csv=_resolve_path(args.per_ct_top1_csv),
         captum_path=_resolve_path(args.captum_summary),
         wasserstein_path=_resolve_path(args.wasserstein),
         de_wilcoxon_dir=_resolve_path(args.de_wilcoxon_dir),

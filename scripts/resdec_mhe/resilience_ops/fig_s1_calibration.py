@@ -84,25 +84,6 @@ def _load_calibration(json_path: Path) -> dict:
     return json.loads(json_path.read_text())
 
 
-# Manuscript anchor values for the calibration headline numbers. The guard below
-# reads each quantity back from the loaded JSON and asserts it is within
-# tolerance of these hardcoded anchors, so an upstream regeneration that shifts a
-# headline number is caught here rather than silently shipped into the figure.
-_ANCHOR_COVERAGE_AT_050 = (0.4302, 1e-3)
-_ANCHOR_COVERAGE_AT_090 = (0.8547, 1e-3)
-_ANCHOR_PIT_KS_PVALUE = (5.93e-4, 1e-4)
-_ANCHOR_SPEARMAN_RHO = (0.263, 1e-3)
-_ANCHOR_SPEARMAN_PVALUE = (1.3e-9, 1e-10)
-# Quartile mean absolute residuals (Q1 low sigma to Q4 high sigma).
-_ANCHOR_QUARTILE_RESIDUALS = ((0.503, 0.589, 0.702, 0.885), 1e-3)
-# Per-level shortfall (nominal minus empirical) in percentage points for the
-# 0.5, 0.68, 0.8, 0.9, 0.95 levels. The reliability annotation states the
-# shortfall sits in the 3 to 7 pp band, so the guard pins both the band and the
-# exact per-level values.
-_ANCHOR_SHORTFALL_PP = ((7.0, 5.4, 4.6, 4.5, 3.3), 0.05)
-_SHORTFALL_BAND_PP = (3.0, 7.0)
-
-
 def _coverage_curve(data: dict) -> tuple[np.ndarray, np.ndarray]:
     """Return (nominal_levels, empirical_coverage) aligned arrays.
 
@@ -131,89 +112,50 @@ def _quartile_residuals(data: dict) -> tuple[list[str], np.ndarray]:
 
 
 def _guard_calibration(data: dict) -> None:
-    """Assert the calibration headline numbers match their anchors.
+    """Assert every plotted calibration quantity is present and valid.
 
-    Reads each value straight from the loaded JSON and compares it to the
-    hardcoded manuscript anchor. Raises ValueError naming the offending quantity
-    on any mismatch, so a regenerated source file that moved a headline number
-    cannot silently ship a different figure.
+    Structural only: in data-collection mode the figure renders whatever the
+    current calibration_summary.json says, so no headline number, monotonicity,
+    or over-confidence direction is pinned. The guard verifies the coverage
+    curve aligns with the nominal levels and lies in [0, 1], the quartile
+    residuals are finite, the PIT KS p and Spearman p are valid probabilities,
+    and the Spearman rho is in [-1, 1]. A corrupt or mis-keyed source file is
+    caught without asserting a predisposed claim.
     """
     levels, coverage = _coverage_curve(data)
-
-    cov_map = data["coverage_by_nominal"]
-    for level_key, (anchor, atol) in (
-        ("coverage_at_0.5", _ANCHOR_COVERAGE_AT_050),
-        ("coverage_at_0.9", _ANCHOR_COVERAGE_AT_090),
+    if levels.shape != coverage.shape or levels.ndim != 1 or levels.size == 0:
+        raise ValueError(
+            f"nominal_levels / coverage shape mismatch: {levels.shape} vs "
+            f"{coverage.shape}"
+        )
+    if not np.all(np.isfinite(coverage)) or np.any(coverage < 0.0) or np.any(
+        coverage > 1.0
     ):
-        value = float(cov_map[level_key])
-        if not np.isclose(value, anchor, rtol=0.0, atol=atol):
-            raise ValueError(
-                f"{level_key} = {value!r} disagrees with manuscript anchor "
-                f"{anchor} (atol {atol})"
-            )
+        raise ValueError(
+            f"empirical coverage outside [0, 1] or non-finite: "
+            f"{coverage.tolist()!r}"
+        )
 
     pit_p = float(data["pit_ks_pvalue"])
-    anchor_p, atol_p = _ANCHOR_PIT_KS_PVALUE
-    if not np.isclose(pit_p, anchor_p, rtol=0.0, atol=atol_p):
-        raise ValueError(
-            f"pit_ks_pvalue = {pit_p!r} disagrees with manuscript anchor "
-            f"{anchor_p} (atol {atol_p})"
-        )
+    if not (0.0 <= pit_p <= 1.0):
+        raise ValueError(f"pit_ks_pvalue = {pit_p!r} is not a valid probability")
 
     rho = float(data["abs_residual_vs_sigma_spearman_rho"])
-    anchor_rho, atol_rho = _ANCHOR_SPEARMAN_RHO
-    if not np.isclose(rho, anchor_rho, rtol=0.0, atol=atol_rho):
+    if not (-1.0 <= rho <= 1.0):
         raise ValueError(
-            f"abs_residual_vs_sigma_spearman_rho = {rho!r} disagrees with "
-            f"manuscript anchor {anchor_rho} (atol {atol_rho})"
+            f"abs_residual_vs_sigma_spearman_rho = {rho!r} is outside [-1, 1]"
         )
-
     rho_p = float(data["abs_residual_vs_sigma_spearman_pvalue"])
-    anchor_rho_p, atol_rho_p = _ANCHOR_SPEARMAN_PVALUE
-    if not np.isclose(rho_p, anchor_rho_p, rtol=0.0, atol=atol_rho_p):
+    if not (0.0 <= rho_p <= 1.0):
         raise ValueError(
-            f"abs_residual_vs_sigma_spearman_pvalue = {rho_p!r} disagrees with "
-            f"manuscript anchor {anchor_rho_p} (atol {atol_rho_p})"
+            f"abs_residual_vs_sigma_spearman_pvalue = {rho_p!r} is not a "
+            "valid probability"
         )
 
     _labels, residuals = _quartile_residuals(data)
-    anchor_q, atol_q = _ANCHOR_QUARTILE_RESIDUALS
-    if not np.allclose(residuals, np.asarray(anchor_q), rtol=0.0, atol=atol_q):
+    if not np.all(np.isfinite(residuals)) or residuals.size != 4:
         raise ValueError(
-            f"per-sigma-quartile mean_abs_residual = {residuals.tolist()!r} "
-            f"disagrees with manuscript anchor {list(anchor_q)} (atol {atol_q})"
-        )
-    if not np.all(np.diff(residuals) > 0):
-        raise ValueError(
-            "per-sigma-quartile mean_abs_residual is not strictly increasing "
-            f"across Q1 to Q4: {residuals.tolist()!r}; the monotone-risk claim "
-            "would be false"
-        )
-
-    # Reliability shortfall: nominal minus empirical (in pp) for the 0.5 to 0.95
-    # levels. Verify both the exact per-level values and the 3 to 7 pp band that
-    # the panel annotation states.
-    mask = levels >= 0.5
-    shortfall_pp = (levels[mask] - coverage[mask]) * 100.0
-    anchor_sf, atol_sf = _ANCHOR_SHORTFALL_PP
-    if not np.allclose(shortfall_pp, np.asarray(anchor_sf), rtol=0.0, atol=atol_sf):
-        raise ValueError(
-            f"per-level shortfall (pp) = {shortfall_pp.tolist()!r} disagrees "
-            f"with manuscript anchor {list(anchor_sf)} (atol {atol_sf})"
-        )
-    lo_band, hi_band = _SHORTFALL_BAND_PP
-    if not (np.all(shortfall_pp >= lo_band - atol_sf)
-            and np.all(shortfall_pp <= hi_band + atol_sf)):
-        raise ValueError(
-            f"per-level shortfall (pp) = {shortfall_pp.tolist()!r} leaves the "
-            f"{lo_band:g} to {hi_band:g} pp band asserted by the annotation"
-        )
-    # Over-confidence direction: empirical coverage below nominal at every one
-    # of the seven levels.
-    if not np.all(coverage < levels):
-        raise ValueError(
-            "empirical coverage is not below nominal at every level; the "
-            f"over-confidence claim would be false: coverage={coverage.tolist()!r}"
+            f"per-sigma-quartile mean_abs_residual invalid: {residuals.tolist()!r}"
         )
 
 
@@ -258,9 +200,9 @@ def _render_reliability_panel(ax, data: dict) -> None:
     hi_pp = float(np.max(shortfall_pp))
     ax.text(
         0.04, 0.96,
-        "empirical coverage "
+        "nominal minus empirical coverage:\n"
         f"{lo_pp:.0f} to {hi_pp:.0f} percentage points\n"
-        "below nominal at every level\n"
+        "(0.5 to 0.95 levels)\n"
         f"PIT KS p = {pit_p:.1e}",
         transform=ax.transAxes, ha="left", va="top", fontsize=6.8,
         bbox=dict(

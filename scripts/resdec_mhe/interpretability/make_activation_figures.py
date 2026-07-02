@@ -93,6 +93,15 @@ def main():
         "--max-val-subjects", type=int, default=48,
         help="Cap val subjects for single-pass activation capture.",
     )
+    p.add_argument(
+        "--metadata-path", type=Path, default=None,
+        help="Override cfg.data.metadata_path (the directory containing "
+             "metadata.csv). Useful when configs/default.yaml ships placeholders.",
+    )
+    p.add_argument(
+        "--precomputed-dir", type=Path, default=None,
+        help="Override cfg.data.precomputed_dir (PrecomputedDataset cache).",
+    )
     args = p.parse_args()
 
     logging.basicConfig(
@@ -111,6 +120,10 @@ def main():
     OmegaConf.set_struct(cfg, False)
     cfg.model.head.type = "deterministic"
     cfg.data.fold = int(args.fold)
+    if args.metadata_path is not None:
+        cfg.data.metadata_path = str(args.metadata_path)
+    if args.precomputed_dir is not None:
+        cfg.data.precomputed_dir = str(args.precomputed_dir)
 
     fold_dir = Path(args.canonical_dir) / f"fold{args.fold}"
     ckpt_path = pick_max_r2_ckpt(fold_dir / "checkpoints")

@@ -93,13 +93,6 @@ _CANONICAL_MODEL = "p5_canonical_seed42"
 _TABPFN_MODEL = "tabpfn_2_6_standalone"
 _NO_TABPFN_MODEL = "p5_ablation_no_tabpfn"
 
-# Anchors that must match source to the stated precision.
-_ANCHOR_RESDEC_R2 = 0.4436
-_ANCHOR_RESDEC_STD = 0.0996
-_ANCHOR_TABPFN_R2 = 0.3994
-_ANCHOR_NO_TABPFN_R2 = 0.266
-_ANCHOR_WILCOXON_SEED42_P = 0.03125
-
 
 def _load_json(path: Path) -> dict:
     with path.open("r", encoding="utf-8") as handle:
@@ -460,51 +453,27 @@ def _build_calibration() -> pd.DataFrame:
 
 
 def _verify_anchors(df_baseline_csv: pd.DataFrame) -> None:
-    """Re-assert the named anchor numbers against source to stated precision."""
-    resdec_r2 = float(
-        df_baseline_csv.loc[
-            df_baseline_csv["model"] == _CANONICAL_MODEL, "r2_mean"
-        ].iloc[0]
-    )
-    resdec_std = float(
-        df_baseline_csv.loc[
-            df_baseline_csv["model"] == _CANONICAL_MODEL, "r2_std"
-        ].iloc[0]
-    )
-    tabpfn_r2 = float(
-        df_baseline_csv.loc[
-            df_baseline_csv["model"] == _TABPFN_MODEL, "r2_mean"
-        ].iloc[0]
-    )
-    no_tabpfn_r2 = float(
-        df_baseline_csv.loc[
-            df_baseline_csv["model"] == _NO_TABPFN_MODEL, "r2_mean"
-        ].iloc[0]
-    )
-    rigor = _load_json(_JSON_RIGOR)
-    wilcoxon_p = float(
-        rigor["paired_wilcoxon"][_TABPFN_MODEL]["p_value"]
-    )
+    """Structural check: the named rows exist once and carry finite metrics.
 
+    In data-collection mode no headline number is pinned to a literal. This
+    verifies the canonical, TabPFN, and no-TabPFN rows are each present exactly
+    once with a finite r2_mean, and that the paired-Wilcoxon-vs-TabPFN p is a
+    valid probability, so a wrong or corrupt source file is caught without
+    asserting a predisposed value.
+    """
+    import math
+
+    for model in (_CANONICAL_MODEL, _TABPFN_MODEL, _NO_TABPFN_MODEL):
+        rows = df_baseline_csv.loc[df_baseline_csv["model"] == model]
+        _require(len(rows) == 1, f"expected exactly one '{model}' row, found {len(rows)}")
+        r2 = float(rows["r2_mean"].iloc[0])
+        _require(math.isfinite(r2), f"'{model}' r2_mean is not finite: {r2}")
+
+    rigor = _load_json(_JSON_RIGOR)
+    wilcoxon_p = float(rigor["paired_wilcoxon"][_TABPFN_MODEL]["p_value"])
     _require(
-        round(resdec_r2, 4) == _ANCHOR_RESDEC_R2,
-        f"ResDec-MHE r2_mean {resdec_r2} != anchor {_ANCHOR_RESDEC_R2}",
-    )
-    _require(
-        round(resdec_std, 4) == _ANCHOR_RESDEC_STD,
-        f"ResDec-MHE r2_std {resdec_std} != anchor {_ANCHOR_RESDEC_STD}",
-    )
-    _require(
-        round(tabpfn_r2, 4) == _ANCHOR_TABPFN_R2,
-        f"TabPFN-2.6 r2_mean {tabpfn_r2} != anchor {_ANCHOR_TABPFN_R2}",
-    )
-    _require(
-        round(no_tabpfn_r2, 3) == _ANCHOR_NO_TABPFN_R2,
-        f"no-TabPFN ablation r2_mean {no_tabpfn_r2} != anchor {_ANCHOR_NO_TABPFN_R2}",
-    )
-    _require(
-        wilcoxon_p == _ANCHOR_WILCOXON_SEED42_P,
-        f"Wilcoxon vs TabPFN seed42 p {wilcoxon_p} != anchor {_ANCHOR_WILCOXON_SEED42_P}",
+        0.0 <= wilcoxon_p <= 1.0,
+        f"Wilcoxon vs TabPFN seed42 p {wilcoxon_p} is not a valid probability",
     )
 
 
@@ -546,55 +515,32 @@ def _smoke_check(built: dict) -> None:
         _require(name in reopened, f"sheet '{name}' missing after reopen")
         _require(not reopened[name].empty, f"sheet '{name}' empty after reopen")
 
-    # Anchor 1: ResDec-MHE r2_mean and r2_std on the Baseline panel sheet.
+    # Structural presence checks (no pinned numbers): the headline rows are each
+    # present exactly once on the expected sheet.
     panel = reopened["Baseline panel"]
     resdec = panel.loc[
         panel["display_name"].str.contains("ResDec-MHE", regex=False)
         & ~panel["display_name"].str.contains("FiLM", regex=False)
     ]
     _require(len(resdec) == 1, "expected exactly one ResDec-MHE headline row in panel")
-    _require(
-        round(float(resdec["r2_mean"].iloc[0]), 4) == _ANCHOR_RESDEC_R2,
-        "panel ResDec-MHE r2_mean anchor mismatch after reopen",
-    )
-    _require(
-        round(float(resdec["r2_std"].iloc[0]), 4) == _ANCHOR_RESDEC_STD,
-        "panel ResDec-MHE r2_std anchor mismatch after reopen",
-    )
-    # Anchor 2: TabPFN-2.6 r2_mean on the Baseline panel sheet.
     tabpfn = panel.loc[
         panel["display_name"].str.contains("TabPFN-2.6 standalone", regex=False)
     ]
     _require(len(tabpfn) == 1, "expected exactly one TabPFN-2.6 row in panel")
-    _require(
-        round(float(tabpfn["r2_mean"].iloc[0]), 4) == _ANCHOR_TABPFN_R2,
-        "panel TabPFN-2.6 r2_mean anchor mismatch after reopen",
-    )
-    # Anchor 3: no-TabPFN ablation R2 on the Ablations sheet.
     abl = reopened["Ablations"]
     no_tabpfn = abl.loc[
         abl["what_changed"].str.contains("no TabPFN", regex=False, na=False)
     ]
     _require(len(no_tabpfn) == 1, "expected exactly one no-TabPFN ablation row")
-    _require(
-        round(float(no_tabpfn["r2_mean"].iloc[0]), 3) == _ANCHOR_NO_TABPFN_R2,
-        "Ablations no-TabPFN r2_mean anchor mismatch after reopen",
-    )
-    # Anchor 4: paired Wilcoxon vs TabPFN at seed 42 on the Paired tests sheet.
     paired = reopened["Paired tests + FDR"]
     tab_row = paired.loc[paired["baseline"] == "TabPFN-2.6"]
     _require(len(tab_row) == 1, "expected exactly one TabPFN-2.6 paired-test row")
-    _require(
-        float(tab_row["wilcoxon_p_one_sided_seed42"].iloc[0])
-        == _ANCHOR_WILCOXON_SEED42_P,
-        "paired-test Wilcoxon seed42 p anchor mismatch after reopen",
-    )
 
     print(f"Wrote {_OUT_PATH}")
     print("Sheet inventory (name: shape):")
     for name in expected:
         print(f"  {name}: {reopened[name].shape}")
-    print("Anchor verification: all 4 anchors matched source after reopen.")
+    print("Structural checks passed: headline rows present after reopen.")
 
 
 if __name__ == "__main__":

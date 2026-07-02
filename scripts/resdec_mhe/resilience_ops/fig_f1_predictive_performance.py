@@ -4,19 +4,20 @@ Two-panel figure read entirely from existing canonical outputs (no model or
 analysis recompute):
 
   1A (benchmark forest)
-      Horizontal bars with std whiskers of R-squared across the 22 external
+      Horizontal bars with std whiskers of R-squared across the external
       baselines plus the canonical ResDec-MHE model on the GLOBAL cognition
       target, sorted descending. ResDec-MHE is drawn in the accent color (it
-      is the paper's own method, not a cell type or gene). ResDec-MHE (0.444)
-      and TabPFN-2.6 (0.399) are annotated.
+      is the paper's own method, not a cell type or gene). The ResDec-MHE and
+      TabPFN-2.6 R-squared values are annotated (read from the current
+      baseline table).
 
   1B (predict cognition vs predict resilience)
-      Two predictor groups: ResDec-MHE on the GLOBAL cognition target
-      (R-squared 0.444) and on the RESIDUAL (cognitive-resilience) target
-      (stacked R-squared 0.280), each paired with its TabPFN base, with each
-      predictor's N=50 full-pipeline permutation null shown as a shaded band
-      (null mean plus or minus std) plus its z and empirical p = 1/51. This
-      makes the 0.444 to 0.280 drop and both nulls visible together.
+      Two predictor groups: ResDec-MHE on the GLOBAL cognition target and on
+      the RESIDUAL (cognitive-resilience) target (stacked), each paired with
+      its TabPFN base, with each predictor's N=50 full-pipeline permutation
+      null shown as a shaded band (null mean plus or minus std) plus its z and
+      empirical p. This makes the global-to-residual R-squared drop and both
+      nulls visible together, at whatever values the current sources report.
 
 Inputs (read-only):
   outputs/canonical/interpretability/paper_baseline_table.csv
@@ -150,48 +151,42 @@ def _mean_std(values: list[float]) -> tuple[float, float]:
     return float(arr.mean()), float(arr.std(ddof=1))
 
 
-# Manuscript anchor values for the predictor summary. The guard below reads each
-# quantity back from the assembled summary dict (sourced from the named JSON /
-# CSV) and asserts it is within tolerance of these hardcoded anchors, so an
-# upstream regeneration that shifts a headline number is caught here rather than
-# silently shipped into the figure. Each tolerance matches the precision of the
-# anchor as quoted in the manuscript text.
-_ANCHOR_GLOBAL_OURS_R2 = (0.4436, 2e-3)
-_ANCHOR_GLOBAL_TABPFN_R2 = (0.3994, 2e-3)
-_ANCHOR_RESID_OURS_R2 = (0.280, 3e-3)
-_ANCHOR_RESID_TABPFN_R2 = (0.2493, 3e-3)
-_ANCHOR_GLOBAL_Z = (9.30, 0.1)
-_ANCHOR_RESID_Z = (8.24, 0.1)
-_ANCHOR_EMPIRICAL_P = (0.019608, 1e-4)  # 1/51 for both N=50 nulls
+# Structural guard on the assembled predictor summary. In data-collection mode
+# the figure renders whatever the current source files say, so no headline value
+# is pinned to a hardcoded literal (that would just re-introduce a stale
+# expectation). The guard instead checks that every plotted quantity is finite,
+# that the R-squared point estimates and stds are real numbers, and that the
+# permutation-null p-values are valid probabilities. This catches a wrong or
+# corrupt source file (NaN, empty array, mis-keyed load) without asserting a
+# predisposed number.
 
 
 def _guard_predictor_summary(summ: dict) -> None:
-    """Assert each headline predictor number matches its manuscript anchor.
+    """Assert each plotted predictor quantity is present and finite.
 
-    Reads the value straight from the assembled summary dict and compares it to
-    the hardcoded anchor within tolerance. Raises ValueError naming the
-    offending quantity on any mismatch, so a regenerated source file that moved
-    a headline number cannot silently ship a different figure.
+    Structural only: verifies both predictor groups carry finite (mean, std)
+    R-squared for the model and its TabPFN base, a finite null mean and std, a
+    finite z, and a p-value in (0, 1]. Raises ValueError naming the offending
+    quantity so a corrupt or mis-keyed source file is caught, but no headline
+    number is pinned to a literal.
     """
-    glob = summ["global"]
-    resid = summ["residual"]
-    checks = [
-        ("global ResDec-MHE R2 mean", glob["ours"][0], _ANCHOR_GLOBAL_OURS_R2),
-        ("global TabPFN R2 mean", glob["tabpfn"][0], _ANCHOR_GLOBAL_TABPFN_R2),
-        ("residual stacked ResDec-MHE R2 mean",
-         resid["ours"][0], _ANCHOR_RESID_OURS_R2),
-        ("residual TabPFN base R2 mean",
-         resid["tabpfn"][0], _ANCHOR_RESID_TABPFN_R2),
-        ("global null z", glob["z"], _ANCHOR_GLOBAL_Z),
-        ("global null empirical p", glob["p"], _ANCHOR_EMPIRICAL_P),
-        ("residual null z", resid["z"], _ANCHOR_RESID_Z),
-        ("residual null empirical p", resid["p"], _ANCHOR_EMPIRICAL_P),
-    ]
-    for name, got, (anchor, atol) in checks:
-        if not np.isclose(got, anchor, rtol=0.0, atol=atol):
+    for key in ("global", "residual"):
+        d = summ[key]
+        for field in ("ours", "tabpfn"):
+            mean, std = d[field]
+            if not (np.isfinite(mean) and np.isfinite(std)):
+                raise ValueError(
+                    f"{key} {field} R2 (mean, std) = {(mean, std)!r} is not "
+                    "finite; refusing to plot a corrupt source file"
+                )
+        for field in ("null_mean", "null_std", "z"):
+            if not np.isfinite(d[field]):
+                raise ValueError(
+                    f"{key} {field} = {d[field]!r} is not finite"
+                )
+        if not (0.0 < d["p"] <= 1.0):
             raise ValueError(
-                f"{name} = {got!r} disagrees with manuscript anchor "
-                f"{anchor} (atol {atol}); refusing to plot a different number"
+                f"{key} null empirical p = {d['p']!r} is not a valid probability"
             )
 
 
@@ -212,7 +207,7 @@ def load_predictor_summary() -> dict:
     # --- Residual predictor: stacked ResDec-MHE residual model. -------------
     # ``stacked_avg_base`` is the ResDec-MHE residual model (its per-fold R2
     # equals best_vs_tabpfn_summary.json "ours"); ``tabpfn_only_base`` is the
-    # TabPFN-on-residual base. Manuscript headline uses the stacked R2 = 0.280.
+    # TabPFN-on-residual base. Both are read from the current summary file.
     resid_base = json.loads(_RESIDUAL_BASE.read_text())
     resid_ours_mean, resid_ours_std = _mean_std(resid_base["stacked_avg_base"])
     resid_tab_mean, resid_tab_std = _mean_std(resid_base["tabpfn_only_base"])
@@ -327,7 +322,8 @@ def render_predictor_compare(ax, summ: dict) -> None:
 
     Per predictor group: two bars (ResDec-MHE, TabPFN base) with std whiskers,
     over a shaded permutation-null band (null mean plus or minus std) annotated
-    with z and empirical p. The 0.444 to 0.280 drop is the cross-group story.
+    with z and empirical p. The global-to-residual R-squared drop is the
+    cross-group story, shown at whatever values the current sources report.
     """
     order = ["global", "residual"]
     group_centers = np.array([0.0, 1.0])

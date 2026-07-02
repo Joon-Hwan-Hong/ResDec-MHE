@@ -50,12 +50,12 @@ relative to the per-target interpretability root):
 
 No model is re-run: every value is read from an existing output file (the IG
 total-attribution field is itself a stored attribution array aggregated over
-genes). Anchors are asserted before any figure is written: on the GLOBAL
-target Splatter must rank in the top five for all eleven methods (and IG
-must rank Splatter first with per-CT mean |attr| near 2.96e-4); on the
-RESIDUAL target Splatter must not be the single dominant cell type. If any
-anchor fails or any per-method file is missing, the script raises and writes
-nothing.
+genes). Guards are structural only: build_rank_table verifies all eleven
+methods rank the same 31 cell types, and a missing per-method file raises. No
+rank or score is pinned to a manuscript anchor. The panel annotations are
+data-driven: the GLOBAL annotation reports the number of methods in which
+Splatter falls in the top five, and the RESIDUAL annotation reports Splatter's
+consensus rank and the actual consensus leader.
 
 Color and highlight policy: the heatmap colorscale alone encodes the rank
 data. No cell type receives a manual spotlight box or a distinct color. Cell
@@ -122,11 +122,6 @@ _METHOD_ROWS: tuple[tuple[str, str], ...] = (
     ("CMI", "Conditional mutual information"),
     ("LOCO", "Leave-one-cell-type-out"),
 )
-
-# IG anchor: Splatter per-CT mean |attribution| on the GLOBAL target.
-_IG_SPLATTER_MEAN_ABS_TARGET = 2.96e-4
-_IG_SPLATTER_MEAN_ABS_RTOL = 0.02
-
 
 # ---------------------------------------------------------------------------
 # Data loading
@@ -323,63 +318,31 @@ def rank_matrix(
 # ---------------------------------------------------------------------------
 
 
-def verify_global_anchor(
-    scores: dict[str, dict[str, float]], ranks: dict[str, dict[str, int]]
-) -> dict[str, int]:
-    """Assert the GLOBAL-target anchors; return Splatter rank per method.
+def global_splatter_summary(
+    ranks: dict[str, dict[str, int]]
+) -> tuple[dict[str, int], int]:
+    """Return the GLOBAL-target Splatter rank per method and its top-5 count.
 
-    Anchors:
-      * Splatter ranks in the top five (rank <= 5) for all eleven methods.
-      * IG ranks Splatter first, with per-CT mean |attribution| near
-        2.96e-4. The mean is recovered from the stored total by dividing by
-        the gene count read from the IG summary.
+    Structural only (the eleven-method / 31-CT completeness is enforced in
+    build_rank_table). No anchor is asserted: the figure states whatever the
+    current ranks show, so the annotation reports the data-driven count of
+    methods in which Splatter falls in the top five.
     """
     method_keys = [key for key, _ in _METHOD_ROWS]
     splatter_ranks = {m: ranks[m]["Splatter"] for m in method_keys}
-    not_top5 = {m: r for m, r in splatter_ranks.items() if r > 5}
-    if not_top5:
-        raise AssertionError(
-            "GLOBAL anchor violated: Splatter is not top-5 for "
-            f"{not_top5} (method -> rank). Expected rank <= 5 for all eleven."
-        )
-
-    if splatter_ranks["IG"] != 1:
-        raise AssertionError(
-            f"GLOBAL anchor violated: IG ranks Splatter {splatter_ranks['IG']}, "
-            "expected 1."
-        )
-
-    ig_summary = _load_json(
-        _GLOBAL_ROOT / "captum_ig/composite_attribution_summary.json"
-    )
-    n_genes = int(ig_summary["n_genes"])
-    splatter_total = scores["IG"]["Splatter"]
-    splatter_mean_abs = splatter_total / n_genes
-    if not np.isclose(
-        splatter_mean_abs,
-        _IG_SPLATTER_MEAN_ABS_TARGET,
-        rtol=_IG_SPLATTER_MEAN_ABS_RTOL,
-    ):
-        raise AssertionError(
-            "GLOBAL anchor violated: IG Splatter per-CT mean |attr| = "
-            f"{splatter_mean_abs:.6e}, expected ~{_IG_SPLATTER_MEAN_ABS_TARGET:.2e} "
-            f"(rtol {_IG_SPLATTER_MEAN_ABS_RTOL})."
-        )
-    return splatter_ranks
+    n_top5 = sum(1 for r in splatter_ranks.values() if r <= 5)
+    return splatter_ranks, n_top5
 
 
-def verify_residual_anchor(
+def residual_consensus_summary(
     cell_types: list[str], ranks: dict[str, dict[str, int]]
 ) -> tuple[dict[str, int], str, float, float, int]:
-    """Assert the RESIDUAL anchor; return Splatter ranks + leader info.
+    """Return the RESIDUAL-target Splatter ranks plus the consensus leader.
 
-    Anchor: Splatter is not the single dominant cell type. Operationally,
-    the cell type with the lowest mean rank across methods (the consensus
-    leader) is not Splatter.
-
-    Also returns Splatter's ordinal position in the consensus mean-rank
-    ordering (1 = top of 31), so callers can state the precise rank rather
-    than only that it is not first.
+    Computes the consensus mean-rank ordering across methods and returns the
+    leader (rank-1 cell type), Splatter's mean rank, the leader's mean rank,
+    and Splatter's ordinal position. No anchor is asserted; the annotation
+    states whatever the current ranks show.
     """
     method_keys = list(ranks)
     splatter_ranks = {m: ranks[m]["Splatter"] for m in method_keys}
@@ -389,12 +352,6 @@ def verify_residual_anchor(
 
     consensus_order = sorted(cell_types, key=lambda c: (mean_rank(c), c))
     leader = consensus_order[0]
-    if leader == "Splatter":
-        raise AssertionError(
-            "RESIDUAL anchor violated: Splatter is the single consensus "
-            "leader (lowest mean rank), but it should not be the dominant "
-            "cell type on the residual target."
-        )
     splatter_ordinal = consensus_order.index("Splatter") + 1
     return (
         splatter_ranks,
@@ -567,10 +524,14 @@ def main() -> int:
     # --- GLOBAL target -----------------------------------------------------
     global_scores = load_method_scores(_GLOBAL_ROOT, is_global=True)
     global_cts, global_ranks = build_rank_table(global_scores)
-    global_splatter = verify_global_anchor(global_scores, global_ranks)
+    global_splatter, splatter_top5_count = global_splatter_summary(global_ranks)
+    n_methods_total = len(_METHOD_ROWS)
     cell_type_order = mean_rank_order(global_cts, global_ranks)
 
-    print("GLOBAL anchor OK: Splatter top-5 across all eleven methods.")
+    print(
+        f"GLOBAL: Splatter top-5 in {splatter_top5_count}/{n_methods_total} "
+        "methods (rendered from current sources)."
+    )
     print(
         "  Splatter ranks: "
         + ", ".join(
@@ -591,10 +552,10 @@ def main() -> int:
         splatter_mean_rank,
         leader_mean_rank,
         splatter_residual_rank,
-    ) = verify_residual_anchor(residual_cts, residual_ranks)
+    ) = residual_consensus_summary(residual_cts, residual_ranks)
 
     print(
-        f"RESIDUAL anchor OK: consensus leader is '{residual_leader}' "
+        f"RESIDUAL: consensus leader is '{residual_leader}' "
         f"(mean rank {leader_mean_rank:.2f}); Splatter is rank "
         f"{splatter_residual_rank} of {_N_CELL_TYPES} "
         f"(mean rank {splatter_mean_rank:.2f})."
@@ -606,10 +567,13 @@ def main() -> int:
         )
     )
 
-    # Annotations are written only after both anchors pass, so the printed
-    # claims are backed by the asserted data. The residual annotation states
-    # Splatter's precise consensus rank rather than only that it is not first.
-    global_annotation = "Splatter top-5 across all eleven methods"
+    # Annotations state the current data-driven counts, not a fixed claim: the
+    # global annotation reports the number of methods in which Splatter is
+    # top-5; the residual annotation reports Splatter's consensus rank and the
+    # actual consensus leader.
+    global_annotation = (
+        f"Splatter top-5 in {splatter_top5_count} of {n_methods_total} methods"
+    )
     residual_annotation = (
         f"Splatter rank {splatter_residual_rank} of {_N_CELL_TYPES}, "
         f"{residual_leader} leads"

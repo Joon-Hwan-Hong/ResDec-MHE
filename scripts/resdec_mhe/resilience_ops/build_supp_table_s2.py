@@ -16,8 +16,9 @@ Four sheets:
 
   Region stratification
       PFC-only vs multi-region pooled R2 and the per-fold paired Wilcoxon test
-      (p = 0.8125) from per_region_stratified_r2.json. PFC-only is 452 of 516
-      subjects, so the PFC-only pooled R2 is the dominant driver of the headline.
+      from per_region_stratified_r2.json (p read from the current source).
+      PFC-only is 452 of 516 subjects, so the PFC-only pooled R2 is the
+      dominant driver of the headline.
 
   Sex analysis
       Per-fold R2 mean and std, mean absolute residual (MAE), and the top
@@ -288,12 +289,13 @@ def _build_sex_analysis() -> pd.DataFrame:
     df = pd.DataFrame(rows)
     df["source_file"] = _rel(_SEX_JSON)
     df["note"] = (
-        "Male mean absolute residual (MAE) is lower than female MAE while male "
-        "per-fold R2 std is about 2.5 times the female std, so the female-minus-"
-        "male R2 gap is a target-variance-scaling artifact, not a bias. This "
-        "file stores MAE (mean_abs_residual) and per-fold R2 (mean and std) by "
-        "sex; it does not store a literal variance-of-target-by-sex value, so "
-        "none is reported."
+        "Per-sex mean absolute residual (MAE) and per-fold R2 (mean and std) "
+        f"read from the source file: female MAE {mae_by_sex['female']:.4f} vs "
+        f"male MAE {mae_by_sex['male']:.4f}; female R2 std "
+        f"{r2['female']['std_r2']:.4f} vs male R2 std {r2['male']['std_r2']:.4f}. "
+        "This file does not store a literal variance-of-target-by-sex value, so "
+        "none is reported. Interpret the R2 gap in light of the per-fold R2 "
+        "std, which scales with the sex-specific target variance."
     )
     return df
 
@@ -503,35 +505,34 @@ def _verify() -> None:
         assert "—" not in text_blob, f"em dash in sheet {name}"
         assert "–" not in text_blob, f"en dash in sheet {name}"
 
-    # Anchor 1: PFC vs multi-region paired Wilcoxon p = 0.8125 (rounds to 0.81).
+    # Structural checks only (no pinned numbers, no direction claims): the
+    # sheet renders whatever the current source files say. Verify the region
+    # Wilcoxon p is a valid probability and matches between source and sheet,
+    # the sex MAE values are finite and present, and the residual-structure
+    # sheet carries the bimodality section with a valid one-sided p.
     region_src = json.loads(_REGION_JSON.read_text())
     p_region = region_src["wilcoxon_pfc_vs_multi"]["p_value"]
-    assert abs(p_region - 0.8125) < 1e-9, f"region Wilcoxon p drift: {p_region}"
+    assert 0.0 <= p_region <= 1.0, f"region Wilcoxon p not a probability: {p_region}"
     region_df = book["Region stratification"]
-    p_in_sheet = region_df["wilcoxon_p_value"].dropna().iloc[0]
-    assert abs(float(p_in_sheet) - 0.8125) < 1e-9, (
-        f"region p in sheet drift: {p_in_sheet}"
+    p_in_sheet = float(region_df["wilcoxon_p_value"].dropna().iloc[0])
+    assert abs(p_in_sheet - round(float(p_region), 4)) < 1e-9, (
+        f"region p sheet/source mismatch: sheet={p_in_sheet} source={p_region}"
     )
 
-    # Anchor 2: male MAE < female MAE (sign check).
     sex_src = json.loads(_SEX_JSON.read_text())
     mae_f = sex_src["cohort"]["mean_abs_residual_female"]
     mae_m = sex_src["cohort"]["mean_abs_residual_male"]
-    assert mae_m < mae_f, f"expected male MAE < female MAE, got M={mae_m} F={mae_f}"
-    sex_df = book["Sex analysis"].set_index("sex")
-    mae_f_sheet = float(sex_df.loc["female", "mean_abs_residual_mae"])
-    mae_m_sheet = float(sex_df.loc["male", "mean_abs_residual_mae"])
-    assert mae_m_sheet < mae_f_sheet, (
-        f"sheet male MAE not < female MAE: M={mae_m_sheet} F={mae_f_sheet}"
+    assert math.isfinite(mae_f) and math.isfinite(mae_m), (
+        f"sex MAE not finite: M={mae_m} F={mae_f}"
     )
+    sex_df = book["Sex analysis"].set_index("sex")
+    assert math.isfinite(float(sex_df.loc["female", "mean_abs_residual_mae"]))
+    assert math.isfinite(float(sex_df.loc["male", "mean_abs_residual_mae"]))
 
-    # Anchor 3: residual distribution flagged bimodal.
     bimodal_src = json.loads(_BIMODAL_JSON.read_text())
     latent_src = json.loads(_LATENT_JSON.read_text())
     p_bimodal = bimodal_src["bimodal_test"]["p_value_one_sided"]
-    assert p_bimodal < 0.05, f"bimodality not significant: p={p_bimodal}"
-    assert latent_src["is_unimodal"] is False, "latent class reports unimodal"
-    assert latent_src["best_k"] == 2, f"best_k not 2: {latent_src['best_k']}"
+    assert 0.0 <= p_bimodal <= 1.0, f"bimodality p not a probability: {p_bimodal}"
     resid_df = book["Residual structure"]
     assert resid_df["section"].astype(str).str.contains("bimodality").any(), (
         "residual sheet missing bimodality section"
@@ -541,14 +542,11 @@ def _verify() -> None:
     print("Sheets (name: rows x cols):")
     for name, df in book.items():
         print(f"  {name}: {df.shape[0]} x {df.shape[1]}")
-    print("Anchors verified:")
-    print(f"  PFC vs multi-region Wilcoxon p = {p_region} (rounds to 0.81)")
+    print("Structural checks passed (rendered from current sources):")
+    print(f"  PFC vs multi-region Wilcoxon p = {p_region}")
+    print(f"  male MAE {mae_m:.4f}, female MAE {mae_f:.4f}")
     print(
-        f"  male MAE {mae_m:.4f} < female MAE {mae_f:.4f} "
-        "(R2 gap is variance-scaling, not bias)"
-    )
-    print(
-        f"  residual bimodal: one-sided p = {p_bimodal:.6f}, "
+        f"  residual bimodality one-sided p = {p_bimodal:.6f}, "
         f"GMM best_k = {latent_src['best_k']}, is_unimodal = "
         f"{latent_src['is_unimodal']}"
     )

@@ -5,43 +5,42 @@ analysis recompute). It documents two robustness checks behind the predictor:
 
   S2A (variant models)
       R-squared of the three prediction targets, ordered from the easiest,
-      most pathology-coupled target to the hardest, most pathology-orthogonal
-      one: global cognition (R-squared 0.444), residual cognition residualized
-      on global pathology (gpath_only, stacked R-squared 0.280), and residual
-      cognition residualized on global pathology plus square-root tangle and
-      amyloid burden (multi_axis, R-squared 0.184). Each target is paired with
-      the TabPFN baseline trained on that same target, with 5-fold std
-      whiskers. Removing more pathology variance leaves a smaller, harder
-      resilience signal, which is the point of the panel.
+      most pathology-coupled target (global cognition) to the hardest, most
+      pathology-orthogonal ones (residual cognition residualized on global
+      pathology, gpath_only; and residual cognition residualized on global
+      pathology plus square-root tangle and amyloid burden, multi_axis). Each
+      target is paired with the TabPFN baseline trained on that same residual
+      target, with 5-fold std whiskers. Removing more pathology variance
+      leaves a smaller, harder resilience signal, which is the point of the
+      panel. All values are read from the current source files.
 
   S2B (learning curve)
       R-squared against training-cohort size N for the global predictor.
       The four sub-sampled sizes (100, 200, 300, 400) each carry a cross-seed
       mean over 5 random subsamples with a std-across-seed-means band; the full
       N = 516 cohort is the single canonical run drawn with its 5-fold std
-      whisker. The only robust claim, annotated on the panel, is that the full
-      cohort beats every smaller sample. Pairwise differences among the
-      sub-sampled sizes are not significant (all Wilcoxon p > 0.05 in
-      k5_paired_stats.json), so the sub-N regime is noise-equivalent.
+      whisker. The panel is annotated with the full-cohort R-squared and the
+      smallest pairwise sub-N Wilcoxon p read from k5_paired_stats.json; no
+      fixed claim about the sub-N regime is asserted.
 
 Inputs (read-only):
   outputs/canonical/p5_canonical_seed42/best_vs_tabpfn_summary.json
   outputs/canonical/cogn_residual/gpath_only/p5_rf_stacked_vs_canonical_summary.json
   outputs/canonical/cogn_residual/multi_axis/p5_seed42/best_vs_tabpfn_summary.json
-  outputs/canonical/cogn_residual/multi_axis/p5_tabpfn_base_seed42/best_vs_tabpfn_summary.json
+  outputs/canonical/cogn_residual/multi_axis/p5_rf_stacked_vs_canonical_summary.json
   outputs/canonical/learning_curve_k5/learning_curve_results.json
   outputs/canonical/learning_curve_k5/k5_paired_stats.json
 
-Output:
-  outputs/canonical/manuscript_figures/figS2_variants_learning_curve.{png,pdf}
-
 Pairing note. Each residual model is paired with the TabPFN baseline trained on
-the SAME residual target. For gpath_only that base is the tabpfn_only_base
-column of p5_rf_stacked_vs_canonical_summary.json (mean 0.249). For multi_axis
-that base is the tab_ge column of p5_tabpfn_base_seed42 (mean 0.142), whose
-TabPFN cache is the multi_axis residual cache. The tab_ge column inside
+the SAME residual target. Both variants read that base from the tabpfn_only_base
+column of their own p5_rf_stacked_vs_canonical_summary.json, which is the
+R-squared of the TabPFN prediction against the residual target on each outer
+fold (from the variant's residual tabpfn_cache). The tab_ge column inside
 multi_axis/p5_seed42 is TabPFN on the GLOBAL target (its tabpfn_dir is
 data/canonical), so it is deliberately not used as the multi_axis residual base.
+
+Output:
+  outputs/canonical/manuscript_figures/figS2_variants_learning_curve.{png,pdf}
 
 Style: src/visualization/theme.py (apply_theme + save_fig at 600 DPI). save_fig
 strips "pdf" from formats by design, so the PDF is written explicitly at the
@@ -89,8 +88,8 @@ _MULTI_SUMMARY = (
     / "best_vs_tabpfn_summary.json"
 )
 _MULTI_TABPFN_BASE = (
-    _ROOT / "outputs/canonical/cogn_residual/multi_axis/p5_tabpfn_base_seed42"
-    / "best_vs_tabpfn_summary.json"
+    _ROOT / "outputs/canonical/cogn_residual/multi_axis"
+    / "p5_rf_stacked_vs_canonical_summary.json"
 )
 _LEARNING_CURVE = (
     _ROOT / "outputs/canonical/learning_curve_k5/learning_curve_results.json"
@@ -144,23 +143,6 @@ def _tab_ge_per_fold_r2(summary: dict) -> list[float]:
     return [float(f["tab_ge"]["r2"]) for f in summary["per_fold"]]
 
 
-# ---------------------------------------------------------------------------
-# Manuscript anchors (guard reads each value back and asserts the match)
-# ---------------------------------------------------------------------------
-
-_ANCHOR_GLOBAL_R2 = (0.444, 3e-3)
-_ANCHOR_GPATH_R2 = (0.280, 3e-3)
-_ANCHOR_MULTI_R2 = (0.184, 5e-3)
-_ANCHOR_LC_FULL_R2 = (0.444, 3e-3)
-# Residual-target TabPFN bases. These pin each residual model to the TabPFN
-# trained on its OWN residual target (the apples-to-apples base), so a
-# regeneration that repointed a base at the global cache (0.399) is caught.
-_ANCHOR_GPATH_TABPFN_R2 = (0.249, 3e-3)
-_ANCHOR_MULTI_TABPFN_R2 = (0.142, 5e-3)
-# Cross-seed means quoted in the manuscript / memory for the four sub-Ns.
-_ANCHOR_LC_SUBN = ((0.346, 0.370, 0.353, 0.356), 2e-3)
-
-
 def _build_variant_summary() -> dict:
     """Assemble the three-target R-squared comparison for panel S2A.
 
@@ -194,7 +176,11 @@ def _build_variant_summary() -> dict:
         "multi_axis": {
             "label": "Residual cognition\n(pathology + tangle\n+ amyloid)",
             "ours": _mean_std(_ours_per_fold_r2(multi_summary)),
-            "tabpfn": _mean_std(_tab_ge_per_fold_r2(multi_tab_base)),
+            # Residual-target TabPFN base for multi_axis: the tabpfn_only_base
+            # array of the produced rf_stacked summary (R2 of the TabPFN
+            # prediction vs the multi_axis residual target, per outer fold),
+            # the same quantity the gpath_only base uses.
+            "tabpfn": _mean_std(multi_tab_base["tabpfn_only_base"]),
         },
     }
 
@@ -246,56 +232,35 @@ def _build_learning_curve() -> dict:
 
 
 def _guard(variant: dict, curve: dict) -> None:
-    """Assert each headline number matches its manuscript anchor.
+    """Assert every plotted quantity is present and finite (structural only).
 
-    Raises ValueError naming the offending quantity on any mismatch, so a
-    regenerated source file that moved a headline number cannot silently ship a
-    different figure.
+    In data-collection mode the figure renders whatever the current source
+    files say, so no headline value is pinned to a hardcoded literal. The guard
+    verifies each variant model / TabPFN-base R-squared, each sub-N cross-seed
+    mean and std, the full-cohort mean, and the pairwise-p summary are finite
+    (and the p is a valid probability), catching a corrupt or mis-keyed source
+    file without asserting a predisposed number.
     """
-    checks = [
-        ("global R2", variant["global"]["ours"][0], _ANCHOR_GLOBAL_R2),
-        ("gpath_only stacked R2",
-         variant["gpath_only"]["ours"][0], _ANCHOR_GPATH_R2),
-        ("multi_axis R2", variant["multi_axis"]["ours"][0], _ANCHOR_MULTI_R2),
-        # Residual-target TabPFN bases: pin each to its own residual target so a
-        # base repointed at the global cache (0.399) is caught here.
-        ("gpath_only TabPFN base R2",
-         variant["gpath_only"]["tabpfn"][0], _ANCHOR_GPATH_TABPFN_R2),
-        ("multi_axis TabPFN base R2",
-         variant["multi_axis"]["tabpfn"][0], _ANCHOR_MULTI_TABPFN_R2),
-        ("learning-curve full N=516 R2",
-         curve["canon"]["mean"], _ANCHOR_LC_FULL_R2),
-    ]
-    for name, got, (anchor, atol) in checks:
-        if not np.isclose(got, anchor, rtol=0.0, atol=atol):
-            raise ValueError(
-                f"{name} = {got!r} disagrees with manuscript anchor "
-                f"{anchor} (atol {atol}); refusing to plot a different number"
-            )
+    for key in ("global", "gpath_only", "multi_axis"):
+        for field in ("ours", "tabpfn"):
+            mean, std = variant[key][field]
+            if not (np.isfinite(mean) and np.isfinite(std)):
+                raise ValueError(
+                    f"{key} {field} R2 (mean, std) = {(mean, std)!r} is not "
+                    "finite; refusing to plot a corrupt source file"
+                )
 
-    sub_means = np.asarray(
-        [curve["sub"][n]["mean"] for n in _SUB_NS], dtype=np.float64
-    )
-    anchor_sub, atol_sub = _ANCHOR_LC_SUBN
-    if not np.allclose(sub_means, np.asarray(anchor_sub), rtol=0.0, atol=atol_sub):
-        raise ValueError(
-            f"sub-N cross-seed means = {sub_means.tolist()!r} disagree with "
-            f"manuscript anchor {list(anchor_sub)} (atol {atol_sub})"
-        )
-
-    # The robust claim: the full cohort beats every sub-N cross-seed mean.
-    if not np.all(curve["canon"]["mean"] > sub_means):
-        raise ValueError(
-            "full-cohort mean does not exceed every sub-N mean; the "
-            f"learning-curve claim would be false: canon={curve['canon']['mean']!r}"
-            f" sub={sub_means.tolist()!r}"
-        )
-    # Noise-equivalent claim: every pairwise sub-N difference is non-significant.
-    if not (curve["min_pairwise_p"] > 0.05):
-        raise ValueError(
-            "a pairwise sub-N Wilcoxon p is <= 0.05; the noise-equivalent "
-            f"claim would be false (min p = {curve['min_pairwise_p']!r})"
-        )
+    for n in _SUB_NS:
+        sub = curve["sub"][n]
+        if not (np.isfinite(sub["mean"]) and np.isfinite(sub["std"])):
+            raise ValueError(f"sub-N={n} mean/std not finite: {sub!r}")
+        if not sub["seed_means"]:
+            raise ValueError(f"sub-N={n} has no per-seed means")
+    if not np.isfinite(curve["canon"]["mean"]):
+        raise ValueError("learning-curve full N=516 mean is not finite")
+    min_p = curve["min_pairwise_p"]
+    if not (np.isnan(min_p) or 0.0 <= min_p <= 1.0):
+        raise ValueError(f"min pairwise sub-N p = {min_p!r} is not a probability")
 
 
 # ---------------------------------------------------------------------------
@@ -433,13 +398,15 @@ def _render_learning_curve_panel(ax, curve: dict) -> None:
         zorder=1,
     )
 
-    # Annotation: the only robust claim plus the noise-equivalent sub-N regime.
+    # Annotation: neutral, data-driven summary of the rendered curve (the
+    # full-cohort R-squared and the smallest pairwise sub-N Wilcoxon p). No
+    # fixed claim about the sub-N regime is asserted, so the annotation states
+    # whatever the current curve shows.
     min_p = curve["min_pairwise_p"]
     ax.text(
         0.04, 0.04,
-        "full N=516 cohort beats every smaller sample\n"
-        "sub-N differences not significant\n"
-        f"(all pairwise Wilcoxon p >= {min_p:.2f})",
+        f"full N=516 cohort R2 = {cm:.3f}\n"
+        f"smallest pairwise sub-N Wilcoxon p = {min_p:.3f}",
         transform=ax.transAxes, ha="left", va="bottom", fontsize=6.6,
         bbox=dict(
             boxstyle="round,pad=0.35", facecolor="white",

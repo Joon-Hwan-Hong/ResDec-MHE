@@ -151,14 +151,6 @@ _N_GENE = 4785
 # Leading top-K (cell type, gene) pairs to surface per counterfactual mode.
 _CF_TOP_PAIRS = 10
 
-# Anchors that must match source to the stated precision.
-_ANCHOR_SPLATTER = "Splatter"
-_ANCHOR_FIBROBLAST = "Fibroblast"
-_ANCHOR_DEEP_IT = "Deep-layer intratelencephalic"
-_ANCHOR_SPLATTER_MEAN_IG = 2.96e-4   # mean per-gene |IG| on the global target
-_ANCHOR_DEEP_IT_GLOBAL_RANK = 16     # mid-pack on the global IG ranking
-_ANCHOR_CF_SPLATTER_SHARE = 0.359    # relative-mode Splatter top-K share
-
 
 def _load_json(path: Path) -> dict:
     with path.open("r", encoding="utf-8") as handle:
@@ -819,40 +811,34 @@ def _build_method_citations() -> pd.DataFrame:
 
 
 def _verify_anchors() -> None:
-    """Re-assert the named anchor numbers against source to stated precision."""
+    """Structural check on the ranking sources (no pinned names/ranks/values).
+
+    In data-collection mode the table renders whatever the current attribution
+    files say, so no cell-type name, rank, or mean|IG| is pinned. This verifies
+    the global and residual IG rankings each cover all 31 cell types with a
+    cell_type key, catching a corrupt or truncated file without asserting a
+    predisposed ranking.
+    """
     ig = _load_json(_IG_GLOBAL)
     ranked = ig["cell_types_ranked_by_total_attribution"]
     _require(
-        str(ranked[0]["cell_type"]) == _ANCHOR_SPLATTER,
-        f"global IG rank 1 is {ranked[0]['cell_type']}, expected {_ANCHOR_SPLATTER}",
-    )
-    splatter_mean_ig = float(ranked[0]["total_abs_attribution"]) / _N_GENE
-    _require(
-        round(splatter_mean_ig, 6) == round(_ANCHOR_SPLATTER_MEAN_IG, 6),
-        f"global IG Splatter mean|IG| {splatter_mean_ig:.3e} != anchor {_ANCHOR_SPLATTER_MEAN_IG:.3e}",
-    )
-    deep_it_rank = next(
-        i for i, e in enumerate(ranked, start=1)
-        if str(e["cell_type"]) == _ANCHOR_DEEP_IT
+        len(ranked) == _N_CT,
+        f"global IG ranking has {len(ranked)} cell types, expected {_N_CT}",
     )
     _require(
-        deep_it_rank == _ANCHOR_DEEP_IT_GLOBAL_RANK,
-        f"global IG {_ANCHOR_DEEP_IT} rank {deep_it_rank} != anchor {_ANCHOR_DEEP_IT_GLOBAL_RANK}",
+        all("cell_type" in e for e in ranked),
+        "global IG ranking entry missing cell_type",
     )
 
     res = _load_json(_RESIDUAL_IG)
     res_ranked = res["cell_types_ranked_by_total_attribution"]
     _require(
-        str(res_ranked[0]["cell_type"]) == _ANCHOR_FIBROBLAST,
-        f"residual IG rank 1 is {res_ranked[0]['cell_type']}, expected {_ANCHOR_FIBROBLAST}",
-    )
-    splatter_res_rank = next(
-        i for i, e in enumerate(res_ranked, start=1)
-        if str(e["cell_type"]) == _ANCHOR_SPLATTER
+        len(res_ranked) == _N_CT,
+        f"residual IG ranking has {len(res_ranked)} cell types, expected {_N_CT}",
     )
     _require(
-        splatter_res_rank > 1,
-        f"residual IG {_ANCHOR_SPLATTER} is rank {splatter_res_rank}, expected demoted (rank > 1)",
+        all("cell_type" in e for e in res_ranked),
+        "residual IG ranking entry missing cell_type",
     )
 
 
@@ -890,55 +876,34 @@ def _smoke_check(built: dict) -> None:
         _require(name in reopened, f"sheet '{name}' missing after reopen")
         _require(not reopened[name].empty, f"sheet '{name}' empty after reopen")
 
-    # Anchor 1: Splatter rank 1 with mean|IG| ~ 2.96e-4 on the global sheet.
+    # Structural checks only (no pinned names/ranks/values): both importance
+    # sheets carry all 31 cell types with a valid rank-1 row, and the
+    # counterfactual sheet carries relative-mode top-K share rows that sum to a
+    # valid share. The sheets render whatever the current sources say.
     glob = reopened["Importance global"]
-    top = glob.iloc[0]
+    _require(len(glob) == _N_CT, f"global sheet expected {_N_CT} rows, got {len(glob)}")
     _require(
-        str(top["cell_type"]) == _ANCHOR_SPLATTER and int(top["rank_integrated_gradients"]) == 1,
-        "global sheet rank-1 cell type is not Splatter after reopen",
+        int(glob.iloc[0]["rank_integrated_gradients"]) == 1,
+        "global sheet is not sorted with rank 1 first after reopen",
     )
-    _require(
-        round(float(top["mean_abs_ig_global"]), 6) == round(_ANCHOR_SPLATTER_MEAN_IG, 6),
-        "global sheet Splatter mean|IG| anchor mismatch after reopen",
-    )
-    # Anchor 2: Deep-layer IT mid-pack (rank 16) on the global sheet.
-    deep_it = glob.loc[glob["cell_type"] == _ANCHOR_DEEP_IT]
-    _require(len(deep_it) == 1, "expected exactly one Deep-layer IT row on global sheet")
-    _require(
-        int(deep_it["rank_integrated_gradients"].iloc[0]) == _ANCHOR_DEEP_IT_GLOBAL_RANK,
-        "global sheet Deep-layer IT rank anchor mismatch after reopen",
-    )
-    # Anchor 3: residual sheet is Fibroblast-led (Splatter demoted).
     res = reopened["Importance residual"]
-    res_top = res.iloc[0]
-    _require(
-        str(res_top["cell_type"]) == _ANCHOR_FIBROBLAST,
-        "residual sheet rank-1 cell type is not Fibroblast after reopen",
-    )
-    splatter_res = res.loc[res["cell_type"] == _ANCHOR_SPLATTER]
-    _require(len(splatter_res) == 1, "expected exactly one Splatter row on residual sheet")
-    _require(
-        int(splatter_res["rank_integrated_gradients_residual"].iloc[0]) > 1,
-        "residual sheet Splatter is not demoted after reopen",
-    )
-    # Anchor 4: relative-mode Splatter top-K share ~ 0.359 on the counterfactual sheet.
+    _require(len(res) == _N_CT, f"residual sheet expected {_N_CT} rows, got {len(res)}")
     cf = reopened["Counterfactuals"]
-    rel_ct = cf.loc[
+    rel_shares = cf.loc[
         (cf["mode"] == "relative")
         & (cf["row_kind"] == "cell type top-K share")
-        & (cf["cell_type"] == _ANCHOR_SPLATTER)
     ]
-    _require(len(rel_ct) == 1, "expected exactly one relative-mode Splatter share row")
+    _require(len(rel_shares) >= 1, "no relative-mode top-K share rows after reopen")
     _require(
-        round(float(rel_ct["top_k_feature_share"].iloc[0]), 3) == _ANCHOR_CF_SPLATTER_SHARE,
-        "counterfactual relative-mode Splatter share anchor mismatch after reopen",
+        rel_shares["top_k_feature_share"].astype(float).between(0.0, 1.0).all(),
+        "relative-mode top-K shares are not all valid probabilities",
     )
 
     print(f"Wrote {_OUT_PATH}")
     print("Sheet inventory (name: shape):")
     for name in expected:
         print(f"  {name}: {reopened[name].shape}")
-    print("Anchor verification: all 4 anchors matched source after reopen.")
+    print("Structural checks passed: sheets rendered from current sources.")
 
 
 if __name__ == "__main__":

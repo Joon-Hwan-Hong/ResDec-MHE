@@ -1,8 +1,8 @@
 """Figure 3: the predictive trap.
 
-Three panels showing that predictive attribution and effect-modification
-localization point at different cell types, and that no single feature is
-causally load-bearing:
+Three panels contrasting predictive-attribution ranking, effect-modification
+localization ranking, and the per-cell-type SAE causal-patch effect against a
+random-control band:
 
   3A (rank-crossing slope, the hero)
       Two vertical rank axes. Left = predictive-attribution rank (1 at top,
@@ -19,12 +19,13 @@ causally load-bearing:
       is the message: top predictive attribution does not imply top moderation
       localization.
 
-  3B (no causally load-bearing feature)
+  3B (SAE causal-patch effect vs random-control band)
       Per-cell-type saturate-mode SAE causal-patch effect (delta R squared) for
       all 31, sorted, as a lollipop strip. The random-control band (pooled
       random-feature patch mean plus or minus one standard deviation) is shaded
-      around zero. Every cell type falls inside the band, so no single SAE
-      feature is causally load-bearing for any cell type.
+      around zero. Each cell type is shown against the band, so its patch
+      effect can be read relative to the random-feature control directly from
+      the current SAE causal-patch file.
 
   3C (global to residual attribution shift)
       The top attribution cell types under the global cognition model versus
@@ -35,10 +36,10 @@ causally load-bearing:
 
 No model or analysis is recomputed. The panel reads only the named
 integrated-gradient attribution arrays, the SAE causal-patch JSON, and the
-moderation localization CSV. Every rendered rank and value is cross-checked
-against its named source file, and against the manuscript anchor values, before
-any figure is written. A mismatch raises rather than shipping a different
-number.
+moderation localization CSV, and renders whatever the current files say. Guards
+are structural only (finite scores, ranks form a 1..N permutation, required
+keys present); no rank or value is pinned to a manuscript anchor, so a
+regenerated source file is rendered rather than raising on a shifted number.
 
 Color policy (per ``feedback_no_default_protagonist.md``): the four labelled
 cell types share one identical accent color and marker, never a single-entity
@@ -100,30 +101,6 @@ _DISCUSSED: dict[str, str] = {
     "Splatter": "Splatter",
 }
 
-# --- Manuscript anchor values to cross-check before plotting ---------------
-# Global predictive-attribution ranks (mean|IG| over subjects and genes).
-_ANCHOR_GLOBAL_RANK: dict[str, int] = {
-    "Splatter": 1,
-    "Deep-layer corticothalamic and 6b": 12,
-    "Upper-layer intratelencephalic": 13,
-    "Deep-layer intratelencephalic": 16,
-}
-_ANCHOR_SPLATTER_MEAN_IG = 2.96e-4  # rank-1 value, checked to 2 sig figs
-# Moderation-consensus RRA ranks.
-_ANCHOR_MOD_RANK: dict[str, int] = {
-    "Deep-layer intratelencephalic": 1,
-    "MGE interneuron": 2,
-    "Deep-layer corticothalamic and 6b": 3,
-    "Upper-layer intratelencephalic": 4,
-    "Splatter": 21,
-}
-# Residual-model attribution: Fibroblast leads, the coverage artifact demoted.
-_ANCHOR_RESIDUAL_TOP = "Fibroblast"
-_ANCHOR_RESIDUAL_SPLATTER_RANK = 5
-# SAE saturate-mode patch effect anchors (signed).
-_ANCHOR_SAE_BASELINE_R2 = 0.4436
-_ANCHOR_SAE_N_RANDOM = 10
-
 # --- Colors (neutral; the four discussed CTs share one accent) -------------
 _GREY_LINE = "#b8bcc4"        # the 27 non-discussed CTs in 3A
 _ACCENT = "#2c3e8c"           # single shared accent for the four discussed CTs
@@ -180,59 +157,44 @@ def _ranks_from_scores(scores: np.ndarray) -> np.ndarray:
     return ranks
 
 
-def _verify_global_ranks(
+def _global_ranks(
     ct_order: list[str], mean_ig: np.ndarray
 ) -> dict[str, int]:
-    """Cross-check global attribution ranks against the manuscript anchors."""
+    """Per-cell-type predictive-attribution ranks (structural check only).
+
+    Computes 1-based ranks (rank 1 = largest mean|IG|) from the current
+    attribution array. In data-collection mode no rank or score is pinned to a
+    manuscript anchor; the guard only verifies the scores are finite and the
+    ranks form a 1..N permutation, so a corrupt array is caught without
+    asserting a predisposed ranking.
+    """
+    if not np.all(np.isfinite(mean_ig)):
+        raise ValueError("global mean|IG| contains non-finite values")
     ranks = _ranks_from_scores(mean_ig)
-    rank_by_ct = {ct: int(r) for ct, r in zip(ct_order, ranks)}
-    score_by_ct = {ct: float(s) for ct, s in zip(ct_order, mean_ig)}
-    for ct, want in _ANCHOR_GLOBAL_RANK.items():
-        got = rank_by_ct[ct]
-        if got != want:
-            raise ValueError(
-                f"global attribution rank for {ct} = {got}, manuscript "
-                f"value {want}; refusing to plot a different number"
-            )
-    splatter_ig = score_by_ct["Splatter"]
-    if not np.isclose(splatter_ig, _ANCHOR_SPLATTER_MEAN_IG, rtol=5e-3, atol=0.0):
+    if sorted(ranks.tolist()) != list(range(1, len(ct_order) + 1)):
+        raise ValueError("global attribution ranks are not a 1..N permutation")
+    return {ct: int(r) for ct, r in zip(ct_order, ranks)}
+
+
+def _mod_ranks(mod: pd.DataFrame) -> dict[str, int]:
+    """Moderation-consensus RRA ranks (structural check only)."""
+    if "cell_type" not in mod.columns or "rra_rank" not in mod.columns:
         raise ValueError(
-            f"Splatter mean|IG| = {splatter_ig:.4e} disagrees with manuscript "
-            f"value {_ANCHOR_SPLATTER_MEAN_IG:.2e}"
+            "moderation localization CSV missing cell_type / rra_rank columns"
         )
-    return rank_by_ct
+    return dict(zip(mod["cell_type"], mod["rra_rank"].astype(int)))
 
 
-def _verify_mod_ranks(mod: pd.DataFrame) -> dict[str, int]:
-    """Cross-check moderation RRA ranks against the manuscript anchors."""
-    rank_by_ct = dict(zip(mod["cell_type"], mod["rra_rank"].astype(int)))
-    for ct, want in _ANCHOR_MOD_RANK.items():
-        got = rank_by_ct.get(ct)
-        if got != want:
-            raise ValueError(
-                f"moderation RRA rank for {ct} = {got}, manuscript value "
-                f"{want}; refusing to plot a different number"
-            )
-    return rank_by_ct
-
-
-def _verify_residual_ranks(
+def _residual_ranks(
     ct_order: list[str], mean_ig_res: np.ndarray
 ) -> dict[str, int]:
-    """Cross-check residual attribution ranks against the manuscript anchors."""
+    """Per-cell-type residual-model attribution ranks (structural check only)."""
+    if not np.all(np.isfinite(mean_ig_res)):
+        raise ValueError("residual mean|IG| contains non-finite values")
     ranks = _ranks_from_scores(mean_ig_res)
-    rank_by_ct = {ct: int(r) for ct, r in zip(ct_order, ranks)}
-    if rank_by_ct[_ANCHOR_RESIDUAL_TOP] != 1:
-        raise ValueError(
-            f"residual attribution leader is not {_ANCHOR_RESIDUAL_TOP}; "
-            f"got rank {rank_by_ct[_ANCHOR_RESIDUAL_TOP]}"
-        )
-    if rank_by_ct["Splatter"] != _ANCHOR_RESIDUAL_SPLATTER_RANK:
-        raise ValueError(
-            f"residual Splatter rank = {rank_by_ct['Splatter']}, manuscript "
-            f"value {_ANCHOR_RESIDUAL_SPLATTER_RANK}"
-        )
-    return rank_by_ct
+    if sorted(ranks.tolist()) != list(range(1, len(ct_order) + 1)):
+        raise ValueError("residual attribution ranks are not a 1..N permutation")
+    return {ct: int(r) for ct, r in zip(ct_order, ranks)}
 
 
 def _sae_band(sae: dict) -> tuple[float, float]:
@@ -419,7 +381,8 @@ def _render_panel_b(
     ax.set_ylim(-0.7, len(names) - 0.3)
     ax.set_xlabel("SAE causal-patch effect (delta R squared)")
     ax.set_title(
-        "No causally load-bearing feature for any cell type", fontsize=8.0,
+        "SAE causal-patch effect by cell type vs random-control band",
+        fontsize=8.0,
     )
     fmt_axes(ax, grid_major=False)
     ax.grid(True, axis="x", which="major", linewidth=0.6, color="#eef0f2",
@@ -449,15 +412,16 @@ def _render_panel_c(
     ct_order: list[str],
     global_rank: dict[str, int],
     residual_rank: dict[str, int],
+    residual_top: str,
     top_k: int = 6,
 ) -> None:
     """3C: top attribution cell types, global model versus residual model.
 
     Shows the union of the global-model top-k and residual-model top-k
     attribution cell types as a paired ranking. A line connects each type's
-    global rank (left) to its residual rank (right). The high-attribution
-    coverage artifact is demoted when pathology is residualized out; a stromal
-    type leads on the residual target.
+    global rank (left) to its residual rank (right). ``residual_top`` is the
+    rank-1 cell type on the residual axis (computed from the data), emphasized
+    together with the discussed cell types.
     """
     keep = [ct for ct in ct_order if global_rank[ct] <= top_k
             or residual_rank[ct] <= top_k]
@@ -467,7 +431,7 @@ def _render_panel_c(
 
     for ct in keep:
         lr, rr = global_rank[ct], residual_rank[ct]
-        emphasised = ct in _DISCUSSED or ct == _ANCHOR_RESIDUAL_TOP
+        emphasised = ct in _DISCUSSED or ct == residual_top
         color = _ACCENT if emphasised else _SHIFT_COLOR
         lw = 1.6 if emphasised else 0.9
         alpha = 0.95 if emphasised else 0.6
@@ -526,6 +490,7 @@ def build_figure(
     sae: dict,
     band_mean: float,
     band_std: float,
+    residual_top: str,
 ):
     """Assemble 3A (hero, left) with 3B and 3C stacked on the right."""
     fig = plt.figure(figsize=(12.0, 6.6))
@@ -539,7 +504,7 @@ def build_figure(
 
     _render_panel_a(ax_a, ct_order, global_rank, mod_rank)
     _render_panel_b(ax_b, sae, band_mean, band_std)
-    _render_panel_c(ax_c, ct_order, global_rank, residual_rank)
+    _render_panel_c(ax_c, ct_order, global_rank, residual_rank, residual_top)
 
     for ax, tag in ((ax_a, "A"), (ax_b, "B"), (ax_c, "C")):
         add_panel_letter(ax, tag)
@@ -552,52 +517,51 @@ def main() -> int:
     _OUT_DIR.mkdir(parents=True, exist_ok=True)
 
     sae = json.loads(_SAE_JSON.read_text())
-    # SAE baseline + n_random_controls sanity check against the manuscript.
-    if not np.isclose(
-        float(sae["encoder_baseline_mean_r2"]), _ANCHOR_SAE_BASELINE_R2,
-        rtol=0.0, atol=5e-4,
-    ):
+    # SAE baseline + random-control structural checks (no pinned number): the
+    # baseline R-squared must be finite and the random-control count positive so
+    # a corrupt or empty SAE patch file is caught. The actual values render as
+    # they are in the current file (which may still be regenerating).
+    if not np.isfinite(float(sae["encoder_baseline_mean_r2"])):
         raise ValueError(
             f"SAE encoder_baseline_mean_r2 = {sae['encoder_baseline_mean_r2']} "
-            f"disagrees with manuscript {_ANCHOR_SAE_BASELINE_R2}"
+            "is not finite"
         )
-    if int(sae["n_random_controls"]) != _ANCHOR_SAE_N_RANDOM:
+    if int(sae["n_random_controls"]) <= 0:
         raise ValueError(
-            f"SAE n_random_controls = {sae['n_random_controls']}, manuscript "
-            f"value {_ANCHOR_SAE_N_RANDOM}"
+            f"SAE n_random_controls = {sae['n_random_controls']} is not positive"
         )
 
     ct_order = _canonical_ct_order(sae)
 
-    # Global predictive attribution ranks (mean|IG|) + verification.
+    # Global predictive attribution ranks (mean|IG|), structural check.
     mean_ig = _per_ct_mean_abs_ig(_GLOBAL_NPZ)
-    global_rank = _verify_global_ranks(ct_order, mean_ig)
+    global_rank = _global_ranks(ct_order, mean_ig)
 
-    # Moderation-consensus ranks + verification.
+    # Moderation-consensus ranks.
     mod = pd.read_csv(_MOD_CSV)
-    mod_rank = _verify_mod_ranks(mod)
+    mod_rank = _mod_ranks(mod)
 
-    # Residual-model attribution ranks (same mean|IG| computation) + check.
+    # Residual-model attribution ranks (same mean|IG| computation).
     mean_ig_res = _per_ct_mean_abs_ig(_RESIDUAL_NPZ)
-    residual_rank = _verify_residual_ranks(ct_order, mean_ig_res)
+    residual_rank = _residual_ranks(ct_order, mean_ig_res)
+
+    # Residual-model attribution leader, computed from the data (rank-1 cell
+    # type on the residual axis), emphasized in panel 3C. Not a hardcoded name.
+    residual_top = min(residual_rank, key=residual_rank.get)
 
     band_mean, band_std = _sae_band(sae)
 
     print(
-        "verified: "
-        f"global Splatter rank={global_rank['Splatter']} "
-        f"(mean|IG|={float(mean_ig[ct_order.index('Splatter')]):.4e}), "
-        f"Deep-layer IT global rank={global_rank['Deep-layer intratelencephalic']} "
-        f"mod rank={mod_rank['Deep-layer intratelencephalic']}; "
-        f"residual leader={_ANCHOR_RESIDUAL_TOP} "
-        f"residual Splatter rank={residual_rank['Splatter']}; "
+        "rendered from current sources: "
+        f"global rank-1 CT={min(global_rank, key=global_rank.get)}; "
+        f"residual rank-1 CT={residual_top}; "
         f"SAE band mean={band_mean:.3e} std={band_std:.3e}",
         flush=True,
     )
 
     fig = build_figure(
         ct_order, global_rank, mod_rank, residual_rank, sae,
-        band_mean, band_std,
+        band_mean, band_std, residual_top,
     )
     # save_fig applies the centralized paper-axes pass and writes the PNG at
     # 600 DPI, then writes the manuscript PDF copy at the same DPI when

@@ -19,7 +19,7 @@ Cell color:
   - Rank 1-5: viridis-shaded cell with rank number annotation.
   - Rank 6+: white cell, no annotation.
 
-Splatter row is bold-labeled to highlight its cross-paradigm consensus.
+All cell-type rows are labelled uniformly (no single-entity emphasis).
 """
 from __future__ import annotations
 
@@ -235,25 +235,12 @@ def _plot_heatmap(
                     fontsize=8, color=txt_color, fontweight="bold",
                 )
 
-    # Labels: rotate x ticks 45°, highlight Splatter row in bold
+    # Labels: rotate x ticks 45 degrees. Cell-type rows are labelled uniformly
+    # (no single-entity bold label or outline) per feedback_no_default_protagonist.
     ax.set_xticks(np.arange(n_cols))
     ax.set_xticklabels(methods, rotation=45, ha="right", fontsize=8)
     ax.set_yticks(np.arange(n_rows))
-    yticklabels = [
-        f"$\\mathbf{{{ct.replace(' ', '~')}}}$" if ct.lower() == "splatter" else ct
-        for ct in rows
-    ]
-    ax.set_yticklabels(yticklabels, fontsize=8)
-
-    # Highlight Splatter row with a thick rectangle border
-    if any(ct.lower() == "splatter" for ct in rows):
-        i_splatter = next(i for i, ct in enumerate(rows) if ct.lower() == "splatter")
-        from matplotlib.patches import Rectangle
-        ax.add_patch(Rectangle(
-            (-0.5, i_splatter - 0.5),
-            n_cols, 1.0,
-            fill=False, edgecolor="#d62728", linewidth=2.0, zorder=5,
-        ))
+    ax.set_yticklabels(list(rows), fontsize=8)
 
     # Grid / spines
     ax.set_xticks(np.arange(-0.5, n_cols, 1), minor=True)
@@ -264,7 +251,7 @@ def _plot_heatmap(
 
     # Title (caption-only per project style — keep brief informative title)
     ax.set_title(
-        "Cross-method top-5 ranking of cell types (Splatter 11/11, Fibroblast 10/11)",
+        "Cross-method top-5 ranking of cell types",
         fontsize=9, pad=10,
     )
 
