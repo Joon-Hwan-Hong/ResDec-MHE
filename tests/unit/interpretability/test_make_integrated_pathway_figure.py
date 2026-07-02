@@ -148,31 +148,11 @@ def test_load_reactome_top10_returns_sorted() -> None:
     leading = rows[0]["genes"]
     assert any(g in leading for g in ("VAMP2", "SNAP25", "CPLX1")), leading
 
-def test_load_per_ct_top1_returns_splatter_with_six_nt() -> None:
-    """Splatter row in the per-CT top-1 table has 6 NT-release pathways.
-
-    This pins the F5 finding (6/10 NT-release Splatter-specific) so the
-    Panel B annotation cannot silently regress.
-    """
-    from scripts.resdec_mhe.interpretability import (  # noqa: E402
-        make_integrated_pathway_figure as mod,
-    )
-
-    csv = (
-        _WORKTREE_ROOT
-        / "outputs/canonical/interpretability/gsea/"
-          "per_ct_reactome_top1_comparative.csv"
-    )
-    if not csv.is_file():
-        pytest.skip("per-CT top1 comparative CSV missing")
-
-    rows = mod.load_per_ct_top1(csv)
-    splatter_row = next(
-        (r for r in rows if r["cell_type"].lower().startswith("splatter")),
-        None,
-    )
-    assert splatter_row is not None, rows
-    assert splatter_row["n_nt_in_top10"] == 6, splatter_row
+# (Removed test_load_per_ct_top1_returns_splatter_with_six_nt in the v8 pass:
+# make_integrated_pathway_figure.load_per_ct_top1 was dropped because the stale
+# per_ct_reactome_top1_comparative.csv NT-release loader has no v8 producer and v8
+# GSEA dissolved the Splatter NT-release-pathway claim. A cross-CT Reactome
+# comparison + its test will be re-added in the post-SEA-AD figure redesign.)
 
 def test_intersection_table_enumerates_all_non_empty_cells() -> None:
     """Builder returns all 2^N - 1 cells when every set is distinct."""
