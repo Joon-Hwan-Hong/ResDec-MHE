@@ -155,13 +155,21 @@ def _top5_cts_by_count(counts: dict[str, int]) -> list[tuple[str, int]]:
     return items[:5]
 
 
-def _build_markdown_summary(payload: dict) -> str:
+def _build_markdown_summary(payload: dict, config_label: str | None = None) -> str:
+    trained_heading = (
+        f"## Trained SAE (best config: {config_label})" if config_label
+        else "## Trained SAE (best config: batch_topk/fused/exp32_k64_seed0)"
+    )
+    random_heading = (
+        f"## Random-encoder baseline (matched: {config_label})" if config_label
+        else "## Random-encoder baseline (matched: batch_topk/fused/exp32_k64_seed0)"
+    )
     lines = [
         "# SAE feature × §31.9 (CT, gene) consensus cross-reference",
         "",
         f"git_commit: `{payload.get('git_commit', '?')}`",
         "",
-        "## Trained SAE (best config: batch_topk/fused/exp32_k64_seed0)",
+        trained_heading,
         "",
         f"  * Total features: {payload['trained']['n_total']}",
         f"  * Strict `interpretable_candidate` count: {payload['trained']['strict']['n_features']}",
@@ -181,7 +189,7 @@ def _build_markdown_summary(payload: dict) -> str:
         lines.append(f"  * {ct}: {c}")
     lines += [
         "",
-        "## Random-encoder baseline (matched: batch_topk/fused/exp32_k64_seed0)",
+        random_heading,
         "",
         f"  * Total features: {payload['random']['n_total']}",
         f"  * Strict `interpretable_candidate` count: {payload['random']['strict']['n_features']}",
@@ -257,7 +265,31 @@ def main() -> int:
         required=True,
         help="Output JSON file path.",
     )
+    p.add_argument(
+        "--consensus-top3",
+        nargs="+",
+        default=None,
+        help="Override the top-3 consensus cell types (default: the canonical "
+             "MASTER-INFO §31.9 CONSENSUS_TOP3 module constant).",
+    )
+    p.add_argument(
+        "--consensus-source",
+        default=None,
+        help="Free-text label for consensus_reference.source (default: the "
+             "canonical MASTER-INFO §31.9 string).",
+    )
+    p.add_argument(
+        "--config-label",
+        default=None,
+        help="SAE config label used in the JSON 'label' fields and markdown "
+             "headings (default: the canonical batch_topk/fused/exp32_k64_seed0 "
+             "strings).",
+    )
     args = p.parse_args()
+
+    if args.consensus_top3:
+        global CONSENSUS_TOP3
+        CONSENSUS_TOP3 = tuple(args.consensus_top3)
 
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s",
@@ -283,21 +315,32 @@ def main() -> int:
     trained_has_ct = any(r.get("top_cell_types") for r in trained_reports)
     random_has_ct = any(r.get("top_cell_types") for r in random_reports)
 
+    if args.config_label is not None:
+        trained_label = f"trained_{args.config_label}"
+        random_label = f"random_encoder_{args.config_label}"
+    else:
+        trained_label = "trained_batch_topk_fused_exp32_k64_seed0"
+        random_label = "random_encoder_batch_topk_fused_exp32_k64_seed0"
     trained_summary = _build_summary(
-        trained_reports, "trained_batch_topk_fused_exp32_k64_seed0",
+        trained_reports, trained_label,
         has_ct=trained_has_ct,
     )
     random_summary = _build_summary(
-        random_reports, "random_encoder_topk_attended_exp8_k16_seed0",
+        random_reports, random_label,
         has_ct=random_has_ct,
     )
 
     payload = {
         "git_commit": git_sha(_WORKTREE_ROOT),
         "consensus_reference": {
-            "source": "MASTER-INFO §31.9 11-method (CT, gene) consensus",
+            "source": (
+                args.consensus_source if args.consensus_source
+                else "MASTER-INFO §31.9 11-method (CT, gene) consensus"
+            ),
             "consensus_top3": list(CONSENSUS_TOP3),
-            "high_frequency_cts": CONSENSUS_HIGH_FREQ,
+            "high_frequency_cts": (
+                None if args.consensus_top3 else CONSENSUS_HIGH_FREQ
+            ),
         },
         "deviation_note": (
             "Strict `interpretable_candidate` flag at fused-layer best-config returns "
@@ -318,7 +361,9 @@ def main() -> int:
         "trained": trained_summary,
         "random": random_summary,
     }
-    payload["markdown_summary"] = _build_markdown_summary(payload)
+    payload["markdown_summary"] = _build_markdown_summary(
+        payload, config_label=args.config_label,
+    )
 
     out_path.write_text(json.dumps(payload, indent=2))
     logger.info(

@@ -10,11 +10,12 @@ For each config (arch, layer, expansion m, K, seed): compute
     - mean l0 (full)
     - dead_fraction (full)
 
-Output:
-    outputs/canonical/sae/stability_smaller_m/aggregate_summary.json
-    outputs/canonical/sae/stability_smaller_m/aggregate_summary.md
+Output (written under --root; default outputs/canonical/sae/stability_smaller_m):
+    <root>/aggregate_summary.json
+    <root>/aggregate_summary.md
 """
 from __future__ import annotations
+import argparse
 import json
 from pathlib import Path
 import statistics
@@ -101,10 +102,23 @@ def _aggregate_config_dir(d: Path) -> dict | None:
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument(
+        "--root",
+        default=str(ROOT),
+        help="Root dir of the smaller-m sweep (per-config subdirs); also where "
+             "aggregate_summary.{json,md} are written. Relative paths resolve "
+             "against the worktree root. Default = the canonical stability dir.",
+    )
+    args = parser.parse_args()
+    root = Path(args.root)
+    if not root.is_absolute():
+        root = WT / root
+
     rows = []
-    archs = sorted([d.name for d in ROOT.iterdir() if d.is_dir()])
+    archs = sorted([d.name for d in root.iterdir() if d.is_dir()])
     for arch in archs:
-        arch_dir = ROOT / arch
+        arch_dir = root / arch
         for layer_dir in sorted([d for d in arch_dir.iterdir() if d.is_dir()]):
             for cfg_dir in sorted([d for d in layer_dir.iterdir() if d.is_dir()]):
                 agg = _aggregate_config_dir(cfg_dir)
@@ -164,7 +178,7 @@ def main():
             "dead_fraction_std": round(dead_s, 4),
         })
 
-    out_json = ROOT / "aggregate_summary.json"
+    out_json = root / "aggregate_summary.json"
     out_json.write_text(json.dumps({
         "n_configs": len(rows),
         "n_grouped": len(grouped_summary),
@@ -195,7 +209,7 @@ def main():
             f"{r['fve_mean']:.3f} | {r['l0_mean_mean']:.1f} | {r['dead_fraction_mean']:.3f} |"
         )
 
-    out_md = ROOT / "aggregate_summary.md"
+    out_md = root / "aggregate_summary.md"
     out_md.write_text("\n".join(md))
     print(f"Wrote {out_md}")
 

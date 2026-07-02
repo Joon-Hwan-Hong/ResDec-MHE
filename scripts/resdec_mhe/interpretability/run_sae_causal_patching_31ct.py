@@ -318,7 +318,15 @@ def main(argv: list[str] | None = None) -> int:
         help="Override config's data.precomputed_dir (PrecomputedDataset cache "
              "of R*.pt files). Useful when the config ships placeholder paths.",
     )
+    p.add_argument(
+        "--reference-feature-idx", type=int, default=SPLATTER_FEATURE_IDX_LEGACY,
+        help="Feature index whose cohort p99 defines the shared random-control "
+             "patch value and the random-control exclusion target. Default "
+             f"({SPLATTER_FEATURE_IDX_LEGACY}) reproduces the canonical Splatter "
+             "relaxed-pool feature used by run_sae_causal_patching.py.",
+    )
     args = p.parse_args(argv)
+    ref_feature_idx = int(args.reference_feature_idx)
 
     logging.basicConfig(
         level=logging.INFO,
@@ -394,32 +402,31 @@ def main(argv: list[str] | None = None) -> int:
         )
         per_feature_cohort_stats[feat_idx] = stats
 
-    # ─── Random feature controls (10 features, IDENTICAL to original experiment) ──
-    # Use the EXACT same selection (target_feature_idx=572, seed=42) AND patch
-    # value (Splatter feature 572's p99) as run_sae_causal_patching.py so the
-    # random_aggregate in this run's JSON matches the original
-    # sae_causal_patching.json random_aggregate exactly. This serves as a
-    # cross-experiment numerical verification (mean -7.3e-5, std 1.19e-3 at
-    # n_random=10, random_seed=42).
+    # ─── Random feature controls (10 features) ───────────────────────────────
+    # The random-control selection (target = --reference-feature-idx, seed=42) and
+    # the shared patch value (that feature's cohort p99) are parameterized via
+    # --reference-feature-idx. The default reproduces the canonical run's Splatter
+    # relaxed-pool feature so the random_aggregate matches the original
+    # sae_causal_patching.json random_aggregate exactly.
     rng = np.random.default_rng(args.random_seed)
     random_feature_idxs = select_random_controls(
         sae,
-        target_feature_idx=SPLATTER_FEATURE_IDX_LEGACY,
+        target_feature_idx=ref_feature_idx,
         n_random=int(args.n_random),
         rng=rng,
     ).tolist()
-    # Patch value for ALL random controls is Splatter feat 572's p99 (matches
+    # Patch value for ALL random controls is the reference feature's p99 (matches
     # the existing experiment's `random_mode_value = p99` at line 645).
     splatter_legacy_stats = compute_feature_percentiles(
         fused_activations_npz, sae,
-        feature_idx=SPLATTER_FEATURE_IDX_LEGACY,
+        feature_idx=ref_feature_idx,
         pct_low=1.0, pct_high=99.0,
     )
     random_patch_value = float(splatter_legacy_stats["p99"])
     logger.info(
         "Selected %d random control features (parity with original): %s "
-        "(patch_value = Splatter feat 572 p99 = %.6f)",
-        args.n_random, random_feature_idxs, random_patch_value,
+        "(patch_value = reference feat %d p99 = %.6f)",
+        args.n_random, random_feature_idxs, ref_feature_idx, random_patch_value,
     )
     # Warn if any random feature happens to be in the 31 chosen set (so the
     # reader knows the random null is not strictly disjoint from the per-CT set).
@@ -675,8 +682,9 @@ def main(argv: list[str] | None = None) -> int:
             "patch_mode": "saturate",
             "patch_value_shared": random_patch_value,
             "patch_value_source": (
-                f"feature {SPLATTER_FEATURE_IDX_LEGACY} (Splatter relaxed-pool "
-                "feature) cohort p99; matches original sae_causal_patching.json"
+                f"feature {ref_feature_idx} cohort p99 (reference-feature-idx; "
+                f"default {SPLATTER_FEATURE_IDX_LEGACY} = canonical Splatter "
+                "relaxed-pool feature)"
             ),
             "feature_idxs": random_feature_idxs,
             "splatter_legacy_cohort_stats": splatter_legacy_stats,
