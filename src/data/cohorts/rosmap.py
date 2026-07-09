@@ -1,4 +1,4 @@
-"""ROSMAP cohort adapter — the reference :class:`Cohort` implementation.
+"""ROSMAP cohort adapter: the reference :class:`Cohort` implementation.
 
 Wraps the deployed ROSMAP DLPFC inputs (the cached metadata parquet from
 ``cache_metadata.py`` + the per-subject pseudobulk ``.pt`` files read by
@@ -53,11 +53,13 @@ class RosmapCohort:
         outcome_meta: dict[str, ConstructMeta] | None = None,
         pathology_meta: dict[str, ConstructMeta] | None = None,
         covariate_cols: list[str] | None = None,
+        subject_key: str = _SUBJECT_KEY,
         n_jobs: int | None = None,
     ) -> None:
         self._cohort_parquet = Path(cohort_parquet)
         self._precomputed_dir = Path(precomputed_dir)
         self._gene_names_npy = Path(gene_names_npy)
+        self._subject_key = subject_key
         self._provenance = provenance
         self._outcome_meta = dict(outcome_meta or {})
         self._pathology_meta = dict(pathology_meta or {})
@@ -99,10 +101,17 @@ class RosmapCohort:
         def _meta_map(section: str) -> dict[str, ConstructMeta]:
             out: dict[str, ConstructMeta] = {}
             for name, m in (cfg.get(section) or {}).items():
+                for req in ("instrument", "units", "comparability_caveat"):
+                    if not str(m.get(req, "")).strip():
+                        raise ValueError(
+                            f"cohort config {section}.{name} missing required "
+                            f"'{req}' (construct metadata must be explicit; the "
+                            "comparability caveat guards against silent conflation)"
+                        )
                 out[name] = ConstructMeta(
-                    instrument=str(m.get("instrument", "")),
-                    units=str(m.get("units", "")),
-                    comparability_caveat=str(m.get("comparability_caveat", "")),
+                    instrument=str(m["instrument"]),
+                    units=str(m["units"]),
+                    comparability_caveat=str(m["comparability_caveat"]),
                 )
             return out
 
@@ -114,6 +123,7 @@ class RosmapCohort:
             outcome_meta=_meta_map("outcomes"),
             pathology_meta=_meta_map("pathologies"),
             covariate_cols=list(cfg.get("covariates") or []),
+            subject_key=str(cfg.get("subject_key", _SUBJECT_KEY)),
             n_jobs=n_jobs,
         )
 
@@ -128,11 +138,13 @@ class RosmapCohort:
                 "run scripts/resdec_mhe/resilience_ops/cache_metadata.py first"
             )
         df = pd.read_parquet(self._cohort_parquet)
-        if _SUBJECT_KEY not in df.columns:
-            raise ValueError(f"cohort parquet missing '{_SUBJECT_KEY}' column")
+        if self._subject_key not in df.columns:
+            raise ValueError(
+                f"cohort parquet missing '{self._subject_key}' column"
+            )
         df = df.reset_index(drop=True)
         self._cohort_df = df
-        self._subject_ids = df[_SUBJECT_KEY].astype(str).tolist()
+        self._subject_ids = df[self._subject_key].astype(str).tolist()
 
     def _ensure_genes(self) -> None:
         if self._gene_names is not None:
@@ -194,15 +206,30 @@ class RosmapCohort:
     def covariates(self) -> pd.DataFrame:
         self._ensure_meta()
         if self._covariate_cols:
-            cols = [c for c in self._covariate_cols if c in self._cohort_df.columns]
+            missing = [
+                c for c in self._covariate_cols if c not in self._cohort_df.columns
+            ]
+            if missing:
+                raise ValueError(
+                    "configured covariate column(s) absent from cohort parquet: "
+                    f"{missing}"
+                )
+            cols = list(self._covariate_cols)
         else:
-            cols = [c for c in self._cohort_df.columns if c != _SUBJECT_KEY]
+            # Fallback: every column that is not the subject key, an outcome, or
+            # a pathology. Those are served by outcome()/pathology() and must not
+            # leak into the adjustment set (e.g. cogn_global/gpath).
+            reserved = {self._subject_key, *self._outcome_meta, *self._pathology_meta}
+            cols = [c for c in self._cohort_df.columns if c not in reserved]
         return pd.DataFrame(
             {c: self._cohort_df[c].to_numpy() for c in cols},
             index=pd.Index(self._subject_ids, name="subject_id"),
         )
 
     def pseudobulk(self) -> tuple[NDArray, list[str], list[str], list[str]]:
+        """See :class:`Cohort`. The array is the cached tensor (a shared,
+        read-only view); copy it before any in-place mutation such as
+        standardizing for cross-cohort pooling."""
         self._ensure_pseudobulk()
         return (
             self._pb,

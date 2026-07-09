@@ -3,7 +3,7 @@
 Pins that ``RosmapCohort`` reproduces
 ``run_cohort_inference._load_inputs``' positional contract EXACTLY: same
 subject order, same pseudobulk array, same outcome / pathology values (aligned
-by subject id). This is the Phase-0 backward-compat gate — ROSMAP deployed
+by subject id). This is the Phase-0 backward-compat gate: ROSMAP deployed
 behavior must not move when the estimand is routed through the cohort
 abstraction.
 """
@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
-import pandas as pd  # noqa: F401  (parquet round-trip via pandas engine)
+import pandas as pd
 import pytest
 
 from src.data.cohort import Cohort, CohortProvenance, ConstructMeta
@@ -29,14 +29,28 @@ SCRIPT = (
 
 @pytest.fixture(scope="module")
 def driver_mod():
-    """Import the production driver so we can call the REAL ``_load_inputs``."""
-    if str(WT) not in sys.path:
+    """Import the production driver so we can call the REAL ``_load_inputs``.
+
+    Cleans up the ``sys.path`` entry + ``sys.modules`` registration it adds so
+    the import does not leak global state into the rest of the session.
+    """
+    added_path = str(WT) not in sys.path
+    if added_path:
         sys.path.insert(0, str(WT))
     spec = importlib.util.spec_from_file_location("run_cohort_inference", SCRIPT)
     module = importlib.util.module_from_spec(spec)
+    prev = sys.modules.get("run_cohort_inference")
     sys.modules["run_cohort_inference"] = module
     spec.loader.exec_module(module)
-    return module
+    try:
+        yield module
+    finally:
+        if prev is not None:
+            sys.modules["run_cohort_inference"] = prev
+        else:
+            sys.modules.pop("run_cohort_inference", None)
+        if added_path and str(WT) in sys.path:
+            sys.path.remove(str(WT))
 
 
 def _make_rosmap_fixture(tmp_path: Path, *, n_subj: int = 8, n_gene: int = 4,
@@ -171,3 +185,78 @@ def test_from_config_parses_provenance_and_meta():
     assert adapter.provenance.taxonomy == "siletti-31"
     assert adapter.outcome_meta("cogn_global").comparability_caveat
     assert adapter.pathology_meta("gpath").instrument
+
+
+def test_adapter_matches_load_inputs_on_missing_pt_nan_row(tmp_path, driver_mod):
+    """A subject whose ``.pt`` is absent yields an all-NaN pseudobulk row in
+    BOTH the adapter and ``_load_inputs`` (identical delegation to
+    ``load_pseudobulk_matrix``)."""
+    paths = _make_rosmap_fixture(tmp_path)
+    missing = sorted(paths["precomputed_dir"].glob("*.pt"))[3]
+    missing_sid = missing.stem
+    missing.unlink()
+    li_pb, li_cohort_df, _, _ = driver_mod._load_inputs(
+        cohort_parquet=paths["cohort_parquet"],
+        precomputed_dir=paths["precomputed_dir"],
+        gene_names_npy=paths["gene_names_npy"],
+        n_jobs=1,
+    )
+    adapter = _make_adapter(paths)
+    a_pb, a_subj, _, _ = adapter.pseudobulk()
+    # assert_array_equal treats NaN == NaN as equal, so this pins the NaN row too.
+    np.testing.assert_array_equal(a_pb, li_pb)
+    ridx = a_subj.index(missing_sid)
+    assert np.isnan(a_pb[ridx]).all()
+    assert np.isnan(li_pb[ridx]).all()
+
+
+def test_adapter_reproduces_load_inputs_scrambled_order(tmp_path, driver_mod):
+    """With a NON-sorted parquet, subject order still follows parquet row order
+    (not a sort), and ``reindex`` recovers outcome alignment."""
+    paths = _make_rosmap_fixture(tmp_path, seed=5)
+    shuffled = (
+        pd.read_parquet(paths["cohort_parquet"])
+        .sample(frac=1.0, random_state=1)
+        .reset_index(drop=True)
+    )
+    shuffled.to_parquet(paths["cohort_parquet"], index=False)
+    li_pb, li_cohort_df, _, _ = driver_mod._load_inputs(
+        cohort_parquet=paths["cohort_parquet"],
+        precomputed_dir=paths["precomputed_dir"],
+        gene_names_npy=paths["gene_names_npy"],
+        n_jobs=1,
+    )
+    adapter = _make_adapter(paths)
+    a_pb, a_subj, _, _ = adapter.pseudobulk()
+    assert a_subj == li_cohort_df["ROSMAP_IndividualID"].astype(str).tolist()
+    np.testing.assert_array_equal(a_pb, li_pb)
+    np.testing.assert_array_equal(
+        adapter.outcome("cogn_global").reindex(a_subj).to_numpy(),
+        li_cohort_df["cogn_global"].to_numpy(),
+    )
+
+
+def test_covariates_returns_configured_columns_indexed_by_subject(tmp_path):
+    """``covariates()`` returns exactly the configured columns, indexed by
+    subject id in pseudobulk-row order."""
+    adapter = _make_adapter(_make_rosmap_fixture(tmp_path))
+    cov = adapter.covariates()
+    assert list(cov.columns) == ["age_death", "msex", "educ", "apoe_genotype"]
+    assert cov.index.name == "subject_id"
+    _, subj, _, _ = adapter.pseudobulk()
+    assert list(cov.index) == subj
+
+
+def test_covariates_raises_on_missing_configured_column(tmp_path):
+    """A configured covariate absent from the parquet raises (no silent drop)."""
+    paths = _make_rosmap_fixture(tmp_path)
+    adapter = RosmapCohort(
+        cohort_parquet=paths["cohort_parquet"],
+        precomputed_dir=paths["precomputed_dir"],
+        gene_names_npy=paths["gene_names_npy"],
+        provenance=CohortProvenance("1.6.1", "cfg", "unspecified", {}),
+        covariate_cols=["age_death", "not_a_covariate"],
+        n_jobs=1,
+    )
+    with pytest.raises(ValueError, match="not_a_covariate"):
+        adapter.covariates()

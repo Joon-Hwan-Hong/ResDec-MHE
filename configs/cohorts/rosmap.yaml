@@ -44,6 +44,11 @@ pathologies:
     units: sqrt density
     comparability_caveat: reference IHC tau axis
 
+# Covariates for the (Phase-6) covariate-adjusted sensitivity arm. DEVIATION-
+# FROM-DESIGN to reconcile at Phase 6: the design's cross-cohort adjustment set
+# is age/sex/PMI/depth/proportion. These RADC columns (age_death~age, msex~sex,
+# educ, apoe_genotype) must be aligned with SEA-AD's before pooled adjustment
+# (add pmi; depth + cell proportion are pseudobulk-derived, added at build time).
 covariates:
   - age_death
   - msex
