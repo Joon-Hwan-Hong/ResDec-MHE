@@ -74,11 +74,12 @@ uv.lock
 agent.md
 agent_prompt_scrap.txt
 
-# Only track default config, ablation configs, and resdec_mhe configs (canonical + example + variants)
+# Only track default config, ablation configs, resdec_mhe configs (canonical + example + variants), and cohort adapter configs
 configs/*
 !configs/default.yaml
 !configs/ablations/
 !configs/resdec_mhe/
+!configs/cohorts/
 
 # Baseline model repos (cloned externally)
 baselines/*/repo/

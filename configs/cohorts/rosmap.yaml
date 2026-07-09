@@ -1,0 +1,51 @@
+# ROSMAP cohort adapter config -- the reference (backward-compat anchor).
+#
+# Feeds src.data.cohorts.rosmap.RosmapCohort.from_config. Paths are relative to
+# the repo root. provenance.annotation_tool_version is the P3-gate TARGET: it
+# records the version the deployed 31-supercluster labels are believed to have
+# been produced under; the gate
+# (scripts/resdec_mhe/resilience_ops/verify_annotation_provenance.py) verifies
+# it empirically rather than assuming it here.
+name: rosmap
+subject_key: ROSMAP_IndividualID
+
+paths:
+  cohort_parquet: cache/metadata_cohort_filtered.parquet
+  precomputed_dir: data/precomputed
+  gene_names_npy: data/precomputed/gene_names.npy
+
+provenance:
+  annotation_tool_version: "1.6.1"
+  annotation_config: configs/MapMyCells/config_celltypemapper_ROSMAP.yaml
+  data_date: "unspecified"  # RADC data-freeze date not pinned in-repo; fill when known
+  taxonomy: siletti-31
+  notes: >
+    Deployed ROSMAP 31-supercluster labels via MapMyCells / cell_type_mapper
+    FromSpecifiedMarkersRunner over Siletti Whole-Human-Brain precomputed_stats.
+    The 1.6.1 version is provenance-verified by the P3 gate, not assumed here.
+
+outcomes:
+  cogn_global:
+    instrument: RADC global cognition composite (z-mean of five cognitive domains)
+    units: z (standardized composite)
+    comparability_caveat: reference cohort/outcome (cross-cohort caveats are stated relative to this)
+
+pathologies:
+  gpath:
+    instrument: RADC global AD pathology (sqrt of scaled mean of neuritic plaques, diffuse plaques, NFT; silver stain)
+    units: sqrt scaled burden
+    comparability_caveat: reference cohort/pathology (silver-stain global burden)
+  amylsqrt:
+    instrument: RADC IHC amyloid-beta load (sqrt)
+    units: sqrt percent area
+    comparability_caveat: reference IHC amyloid axis
+  tangsqrt:
+    instrument: RADC IHC PHF-tau tangle density (sqrt)
+    units: sqrt density
+    comparability_caveat: reference IHC tau axis
+
+covariates:
+  - age_death
+  - msex
+  - educ
+  - apoe_genotype
