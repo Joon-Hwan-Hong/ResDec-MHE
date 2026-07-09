@@ -144,6 +144,8 @@ def fit_interaction_term_de(
     *,
     cell_type_names: list[str] | None = None,
     gene_names: list[str] | None = None,
+    outcome_col: str = "cogn_global",
+    pathology_col: str = "gpath",
     n_jobs: int = -1,
     seed: int = 42,  # noqa: ARG001 -- accepted for wrapper-passed kwarg parity (helper is deterministic)
 ) -> pd.DataFrame:
@@ -164,15 +166,25 @@ def fit_interaction_term_de(
     pseudobulk
         Per-(subject, CT, gene) pseudobulk array. Shape ``(n_subj, n_ct, n_gene)``.
     cohort_df
-        Per-subject covariate table with required columns ``cogn_global``
-        (cognition outcome) and ``gpath`` (pathology covariate). Length
-        must equal ``n_subj`` (row order aligns to ``pseudobulk`` axis 0).
+        Per-subject covariate table with the outcome + pathology columns named
+        by ``outcome_col`` / ``pathology_col`` (defaults ``cogn_global`` /
+        ``gpath``). Length must equal ``n_subj`` (row order aligns to
+        ``pseudobulk`` axis 0).
     cell_type_names
         Length-``n_ct`` list of CT names. Defaults to
         ``[f"CT{i}" for i in range(n_ct)]`` if ``None``.
     gene_names
         Length-``n_gene`` list of gene names. Defaults to
         ``[f"G{i}" for i in range(n_gene)]`` if ``None``.
+    outcome_col
+        Name of the cognition-outcome column in ``cohort_df``. Defaults to
+        ``"cogn_global"`` (the deployed ROSMAP outcome). Cohort adapters pass
+        their own outcome name (e.g. a harmonized composite) here; the estimand
+        is otherwise identical, so the swap changes only which column is read.
+    pathology_col
+        Name of the pathology column in ``cohort_df``. Defaults to ``"gpath"``
+        (the deployed ROSMAP pathology). Cohort adapters pass their own
+        pathology name (e.g. a gpath-mirroring neuropath composite or CPS).
     n_jobs
         ``joblib.Parallel`` worker count across (CT, gene) pairs, using the
         process-based ``loky`` backend. The statsmodels ``OLS.fit(cov_type=
@@ -223,17 +235,17 @@ def fit_interaction_term_de(
     pseudobulk_arr = np.asarray(pseudobulk, dtype=np.float64)
     n_subj, n_ct, n_gene = pseudobulk_arr.shape
 
-    if "cogn_global" not in cohort_df.columns:
-        raise ValueError("cohort_df missing required column 'cogn_global'")
-    if "gpath" not in cohort_df.columns:
-        raise ValueError("cohort_df missing required column 'gpath'")
+    if outcome_col not in cohort_df.columns:
+        raise ValueError(f"cohort_df missing required column '{outcome_col}'")
+    if pathology_col not in cohort_df.columns:
+        raise ValueError(f"cohort_df missing required column '{pathology_col}'")
     if len(cohort_df) != n_subj:
         raise ValueError(
             f"len(cohort_df)={len(cohort_df)} != n_subj={n_subj}"
         )
 
-    cogn_arr = cohort_df["cogn_global"].to_numpy(dtype=np.float64)
-    path_arr = cohort_df["gpath"].to_numpy(dtype=np.float64)
+    cogn_arr = cohort_df[outcome_col].to_numpy(dtype=np.float64)
+    path_arr = cohort_df[pathology_col].to_numpy(dtype=np.float64)
 
     if cell_type_names is None:
         cell_type_names = [f"CT{i}" for i in range(n_ct)]

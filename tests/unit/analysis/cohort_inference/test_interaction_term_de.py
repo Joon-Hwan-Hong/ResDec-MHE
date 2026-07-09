@@ -366,3 +366,52 @@ def test_interaction_ci_nan_on_constant_gene():
     df = pd.DataFrame({"cogn_global": np.arange(n) * 1.0, "gpath": np.arange(n) * 0.5})
     out = fit_interaction_term_de(pb, df, n_jobs=1)
     assert np.isnan(out["beta_interaction_ci_lo_95"].iloc[0])
+
+
+def test_outcome_pathology_col_rename_reproduces_default():
+    """Passing ``outcome_col``/``pathology_col`` with renamed columns reproduces
+    the EXACT output of the default ``cogn_global``/``gpath`` contract.
+
+    Backward-compat contract for the cohort abstraction: the estimand is
+    decoupled from the column NAMES, not the column ROLES. A cohort adapter that
+    supplies its outcome under a different name must recover the identical fit
+    (byte-for-byte frame equality) as the deployed ROSMAP path.
+    """
+    rng = np.random.default_rng(11)
+    n_subj, n_ct, n_gene = 80, 2, 3
+    gpath = rng.standard_normal(n_subj)
+    pseudobulk = rng.standard_normal((n_subj, n_ct, n_gene))
+    cogn = (
+        0.3 * gpath
+        + 0.5 * gpath * pseudobulk[:, 0, 0]
+        + rng.standard_normal(n_subj) * 0.5
+    )
+    df_default = fit_interaction_term_de(
+        pseudobulk,
+        pd.DataFrame({"cogn_global": cogn, "gpath": gpath}),
+        cell_type_names=["CT0", "CT1"],
+        gene_names=["G0", "G1", "G2"],
+        n_jobs=1,
+    )
+    df_renamed = fit_interaction_term_de(
+        pseudobulk,
+        pd.DataFrame({"y2": cogn, "p2": gpath}),
+        cell_type_names=["CT0", "CT1"],
+        gene_names=["G0", "G1", "G2"],
+        outcome_col="y2",
+        pathology_col="p2",
+        n_jobs=1,
+    )
+    pd.testing.assert_frame_equal(df_default, df_renamed)
+
+
+def test_missing_custom_outcome_col_raises_with_that_name():
+    """The required-column guard uses the CONFIGURED name: a df lacking the
+    named ``outcome_col`` raises ``ValueError`` naming that column, not the
+    hardcoded ``cogn_global``."""
+    n = 20
+    pb = np.zeros((n, 1, 1))
+    # Has default cogn_global/gpath but NOT the requested 'casi'.
+    df = pd.DataFrame({"cogn_global": np.arange(n) * 1.0, "gpath": np.arange(n) * 0.5})
+    with pytest.raises(ValueError, match="casi"):
+        fit_interaction_term_de(pb, df, outcome_col="casi", n_jobs=1)
