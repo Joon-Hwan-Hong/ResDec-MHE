@@ -18,6 +18,7 @@ identical to the ROSMAP flatten and ``flat[:, indices]`` selects the SAME
 from __future__ import annotations
 
 import numpy as np
+from sklearn.preprocessing import StandardScaler
 
 from src.data.constants import N_CELL_TYPES
 
@@ -77,7 +78,46 @@ def select_top_k(flat: np.ndarray, indices) -> np.ndarray:
     return flat[:, np.asarray(indices)]
 
 
+def standardize_bracket(
+    X_ctx: np.ndarray, X_query: np.ndarray, mode: str = "raw"
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return the (context, query) matrices under the base-arm bracket ``mode``.
+
+    This raw + lightly-standardized bracket is the BASE-ARM bracket only. The
+    full stack (Phase 4) uses a different raw + scale-align bracket instead.
+
+    ``mode="raw"``
+        Passthrough: the inputs are returned unchanged. This tests both the
+        STRUCTURAL and the DISTRIBUTIONAL transfer (the cross-cohort assay-scale
+        offset is left in place, so a poor raw result may be a scale artifact
+        rather than a structural failure).
+    ``mode="light"``
+        Per-cohort z-score: ``X_ctx`` is standardized to ITS OWN per-column mean
+        and std, and ``X_query`` is standardized to ITS OWN per-column mean and
+        std, via two SEPARATE ``StandardScaler`` fits. This isolates the
+        STRUCTURAL transfer by removing the cross-cohort assay-scale offset.
+
+    NOT ``apply_zscore_train_only``: that helper fits on the context and applies
+    the SAME (context) stats to the query, which would leave the assay-scale
+    offset in place, the opposite of what the light bracket must do. No ComBat or
+    other aggressive batch correction is applied here.
+
+    Raises
+    ------
+    ValueError
+        If ``mode`` is not ``"raw"`` or ``"light"``.
+    """
+    if mode == "raw":
+        return X_ctx, X_query
+    if mode == "light":
+        ctx_scaler = StandardScaler()
+        query_scaler = StandardScaler()
+        return ctx_scaler.fit_transform(X_ctx), query_scaler.fit_transform(X_query)
+    raise ValueError(f"unknown standardization mode {mode!r}; expected 'raw' or 'light'")
+
+
 __all__ = [
     "flatten_to_feature_set_A",
     "select_top_k",
+    "standardize_bracket",
 ]
