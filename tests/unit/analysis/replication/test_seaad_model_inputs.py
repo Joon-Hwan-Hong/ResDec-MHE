@@ -9,10 +9,12 @@ cohort), so the file runs without the SEA-AD workbooks or GPU.
 from __future__ import annotations
 
 import numpy as np
+import pandas as pd
 import pytest
 import torch
 
 from src.analysis.replication.seaad_model_inputs import (
+    align_outcome,
     build_region_pseudobulk,
     load_seaad_pseudobulk_matrix,
 )
@@ -117,3 +119,63 @@ def test_build_region_pseudobulk_primary_absent_raises():
     arr_mtg = np.random.rand(3, 31, _N_GENES)
     with pytest.raises(ValueError, match="primary"):
         build_region_pseudobulk({"MTG": arr_mtg}, primary="DFC")
+
+
+# --- Task 1.3 ---------------------------------------------------------------
+
+
+class _FakeCohort:
+    """Minimal Cohort stub: ``outcome(name)`` returns a preset Series whose index
+    name mirrors ``SeaadCohort._series`` (``subject_id``)."""
+
+    def __init__(self, series_by_name):
+        self._series_by_name = series_by_name
+
+    def outcome(self, name):
+        return self._series_by_name[name]
+
+
+def _donor_series(values_by_donor, index_name="subject_id"):
+    idx = pd.Index(list(values_by_donor), name=index_name)
+    return pd.Series(list(values_by_donor.values()), index=idx)
+
+
+def test_align_outcome_reindexes_to_donor_ids_with_nan_for_absent():
+    # Series covers D0, D2 (D1 absent -> NaN); extra D9 dropped by reindex.
+    series = _donor_series({"D0": 1.5, "D2": -0.5, "D9": 9.0})
+    cohort = _FakeCohort({"harmonized_composite": series})
+    out = align_outcome(cohort, "harmonized_composite", ["D0", "D1", "D2"])
+
+    assert isinstance(out, np.ndarray)
+    assert out.dtype == np.float64
+    assert out.shape == (3,)
+    assert out[0] == 1.5
+    assert np.isnan(out[1])
+    assert out[2] == -0.5
+
+
+def test_align_outcome_casi_mmse_same_shape():
+    donor_ids = ["D0", "D1", "D2", "D3"]
+    casi = _donor_series({d: float(i) for i, d in enumerate(donor_ids)})
+    mmse = _donor_series({d: float(i) * 2 for i, d in enumerate(donor_ids)})
+    cohort = _FakeCohort({"casi": casi, "mmse": mmse})
+    out_casi = align_outcome(cohort, "casi", donor_ids)
+    out_mmse = align_outcome(cohort, "mmse", donor_ids)
+
+    assert out_casi.shape == (4,)
+    assert out_mmse.shape == (4,)
+    assert out_casi.shape == out_mmse.shape
+
+
+def test_align_outcome_raises_when_index_name_missing():
+    series = _donor_series({"D0": 1.0, "D1": 2.0}, index_name=None)
+    cohort = _FakeCohort({"harmonized_composite": series})
+    with pytest.raises(ValueError, match="subject_id"):
+        align_outcome(cohort, "harmonized_composite", ["D0", "D1"])
+
+
+def test_align_outcome_raises_when_index_name_wrong():
+    series = _donor_series({"D0": 1.0, "D1": 2.0}, index_name="donor")
+    cohort = _FakeCohort({"harmonized_composite": series})
+    with pytest.raises(ValueError, match="subject_id"):
+        align_outcome(cohort, "harmonized_composite", ["D0", "D1"])

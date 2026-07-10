@@ -17,8 +17,12 @@ mask so the model's region attention ignores them.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from src.data.cohort import Cohort
 
 from src.analysis.pseudobulk_io import load_pseudobulk_matrix
 from src.data.constants import (
@@ -46,6 +50,12 @@ _SEAAD_REGION_CROSSWALK: dict[str, str] = {
     "MTG": "MTC",
     "MEC": "EC",
 }
+
+# Index name a Cohort's outcome/pathology Series carries (set by
+# ``SeaadCohort._series``: ``s.index = pd.Index(subject_ids, name="subject_id")``).
+# The Cohort Protocol (src/data/cohort.py) requires aligning by
+# ``.reindex(subject_ids)`` on a donor-id index, never a positional zip.
+_DONOR_INDEX_NAME = "subject_id"
 
 
 def load_seaad_pseudobulk_matrix(
@@ -197,4 +207,60 @@ def build_region_pseudobulk(
     return region_pb, region_mask
 
 
-__all__ = ["build_region_pseudobulk", "load_seaad_pseudobulk_matrix"]
+def align_outcome(
+    cohort: "Cohort",
+    name: str,
+    donor_ids: list[str],
+) -> np.ndarray:
+    """Return cognition outcome ``name`` reindexed to ``donor_ids`` as a float array.
+
+    Delegates the construct definition entirely to the cohort adapter (the
+    harmonized composite is ``SeaadCohort.outcome("harmonized_composite")``; it
+    is NOT re-derived here) and aligns it to the pseudobulk donor order via the
+    Cohort Protocol's ``.reindex(subject_ids)`` contract. A donor absent from the
+    outcome Series becomes ``NaN`` (never dropped), preserving row correspondence
+    with the pseudobulk tensor.
+
+    The primary transport outcome is ``harmonized_composite`` (the last-visit IRT
+    4-domain z-mean, defined on the widest donor set). ``casi`` (Last CASI Score)
+    and ``mmse`` (Last MMSE Score) are convergence checks on narrower donor sets.
+
+    Parameters
+    ----------
+    cohort
+        Any :class:`src.data.cohort.Cohort` whose ``outcome(name)`` returns a
+        per-donor Series indexed by donor id.
+    name
+        Outcome construct name (``harmonized_composite`` / ``casi`` / ``mmse``).
+    donor_ids
+        Pseudobulk donor order to align the outcome to.
+
+    Returns
+    -------
+    np.ndarray
+        Shape ``(len(donor_ids),)`` float64, NaN where a donor is absent from the
+        outcome Series.
+
+    Raises
+    ------
+    ValueError
+        If the Series is not indexed by donor id (``index.name`` is not
+        ``"subject_id"``), which would make ``.reindex`` a silent mislabel.
+    """
+    series = cohort.outcome(name)
+    if getattr(series.index, "name", None) != _DONOR_INDEX_NAME:
+        raise ValueError(
+            f"cohort.outcome({name!r}) must be indexed by donor id "
+            f"(index.name == {_DONOR_INDEX_NAME!r}); got "
+            f"{getattr(series.index, 'name', None)!r}. Aligning a non-donor-id "
+            "index via .reindex would silently mislabel donors "
+            "(Cohort Protocol, src/data/cohort.py)."
+        )
+    return series.reindex(list(donor_ids)).to_numpy(dtype=float)
+
+
+__all__ = [
+    "align_outcome",
+    "build_region_pseudobulk",
+    "load_seaad_pseudobulk_matrix",
+]
