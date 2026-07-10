@@ -15,7 +15,10 @@ from src.analysis.replication.transport_metrics import (
     spearman,
     zero_shot_r2,
 )
-from src.analysis.replication.transport_permutation_null import permutation_null
+from src.analysis.replication.transport_permutation_null import (
+    _add_one_upper_p,
+    permutation_null,
+)
 
 
 @pytest.fixture
@@ -88,6 +91,41 @@ def test_enforces_n_at_least_1000(planted):
     pred, y = planted
     with pytest.raises(ValueError, match="1000"):
         permutation_null(pred, y, n=999, seed=0)
+
+
+def test_add_one_upper_p_returns_nan_when_observed_nonfinite():
+    # A non-finite observed statistic (e.g. constant-pred ensemble -> undefined
+    # Spearman) has no meaningful p; returning 1/(n+1) would be a false positive.
+    null = np.array([0.1, 0.2, 0.3])
+    assert np.isnan(_add_one_upper_p(null, float("nan"), n_perm=1000))
+    assert np.isnan(_add_one_upper_p(null, np.inf, n_perm=1000))
+
+
+def test_add_one_upper_p_counts_nonfinite_null_draw_as_exceedance():
+    # obs = 0.5, nulls = [0.1, 0.9, NaN]. Finite exceedance: 0.9 (1). The NaN draw is
+    # counted as an exceedance (conservative, inflates p), so count_ge = 2 and
+    # p = (1 + 2) / (3 + 1) = 0.75.
+    null = np.array([0.1, 0.9, np.nan])
+    assert _add_one_upper_p(null, 0.5, n_perm=3) == pytest.approx(0.75)
+
+
+def test_add_one_upper_p_matches_old_form_for_all_finite_nulls():
+    rng = np.random.default_rng(0)
+    null = rng.normal(size=500)
+    obs = 0.3
+    n = 500
+    old = (1 + int(np.sum(null >= obs))) / (n + 1)
+    assert _add_one_upper_p(null, obs, n_perm=n) == pytest.approx(old)
+
+
+def test_constant_pred_yields_nan_spearman_p():
+    # A constant predictor makes Spearman undefined (NaN); the p must be NaN, not the
+    # most-significant 1/(n+1).
+    y = np.arange(1.0, 81.0)
+    pred = np.full(80, 3.0)
+    res = permutation_null(pred, y, n=1000, seed=0)
+    assert np.isnan(res["spearman_obs"])
+    assert np.isnan(res["spearman_p"])
 
 
 def test_tiny_hand_computed_add_one_case():

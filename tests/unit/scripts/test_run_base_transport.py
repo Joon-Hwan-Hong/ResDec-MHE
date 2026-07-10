@@ -181,9 +181,9 @@ def test_transport_region_topk_predict_and_ensemble_average(transport_setup):
         ens["y_tabpfn"], np.mean(expected_fold_preds, axis=0), atol=1e-5
     )
     assert ens["fold_preds"].shape == (5, 3)
-    # FIX D: honest pooled sigma = sqrt(mean(sigma_f^2) + var(pred_f)); the fake
-    # predict returns sigma=0.5 per fold, so within-fold term = 0.25 and the
-    # between-fold term is the variance of the (distinct) per-fold predictions.
+    # honest pooled sigma = sqrt(mean(sigma_f^2) + var(pred_f)); the fake predict
+    # returns sigma=0.5 per fold, so within-fold term = 0.25 and the between-fold
+    # term is the variance of the (distinct) per-fold predictions.
     expected_sigma = np.sqrt(0.25 + np.var(expected_fold_preds, axis=0))
     assert np.allclose(ens["sigma_tabpfn"], expected_sigma, atol=1e-5)
 
@@ -205,8 +205,8 @@ def test_transport_region_npz_schema_and_labels(transport_setup):
         device="cpu",
     )
 
-    # FIX B: the bracket-independent ROSMAP prep runs ONCE per fold (5 loads),
-    # NOT once per (bracket, fold) (would be 10 with two brackets).
+    # the bracket-independent ROSMAP prep runs ONCE per fold (5 loads), NOT once per
+    # (bracket, fold) (would be 10 with two brackets).
     assert len(s["feat_calls"]) == 5
 
     for bracket in ("raw", "light"):
@@ -369,6 +369,12 @@ def test_negative_control_shuffles_ctx_labels_real_path_byte_unchanged(negctrl_s
     for reg in ctrl_regs:
         assert np.allclose(np.sort(reg.fit_y), np.sort(true_y))
         assert not np.allclose(reg.fit_y, true_y)
+    # Per-fold-independent seeds (seed + fold_idx): the five scrambles are not all
+    # identical, even though every fold here shares the same context labels.
+    ctrl_fit_ys = [reg.fit_y for reg in ctrl_regs]
+    assert any(
+        not np.allclose(ctrl_fit_ys[0], fy) for fy in ctrl_fit_ys[1:]
+    )
 
 
 def test_negative_control_is_deterministic(negctrl_setup):

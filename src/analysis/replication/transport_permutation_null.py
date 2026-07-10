@@ -26,7 +26,7 @@ from src.analysis.replication.transport_metrics import (
 )
 
 # A stable add-one empirical p needs a reasonable number of draws; the design
-# (section 5.5 / Task 3.2) requires at least 1000 permutations.
+# (section 5.2 / Task 3.2) requires at least 1000 permutations.
 _MIN_PERM = 1000
 
 
@@ -34,11 +34,22 @@ def _add_one_upper_p(null: np.ndarray, obs: float, n_perm: int) -> float:
     """One-sided (upper) add-one empirical p = (1 + #{null >= obs}) / (n_perm + 1).
 
     A better-than-chance transport has a LARGER statistic, so the upper tail is the
-    exceedance region. NaN null draws never count (``NaN >= obs`` is False), so a
-    degenerate permutation is treated as not-better-than-observed rather than
-    silently inflating significance.
+    exceedance region.
+
+    Non-finite handling:
+      - A non-finite OBSERVED statistic (e.g. a constant-prediction ensemble makes
+        Spearman undefined) has no meaningful p and returns NaN. Returning 1/(n+1)
+        instead would be the MOST-significant value, a false positive.
+      - Non-finite null draws are counted AS exceedances (the conservative choice: it
+        inflates p and so reduces false positives). The count is ``~(null < obs)``,
+        so only a finite null strictly below obs is a non-exceedance; a null that is
+        ``>= obs`` OR NaN is counted. For all-finite nulls this equals the plain
+        ``sum(null >= obs)``.
     """
-    count_ge = int(np.sum(np.asarray(null) >= obs))
+    obs = float(obs)
+    if not np.isfinite(obs):
+        return float("nan")
+    count_ge = int(np.sum(~(np.asarray(null) < obs)))
     return (1 + count_ge) / (n_perm + 1)
 
 

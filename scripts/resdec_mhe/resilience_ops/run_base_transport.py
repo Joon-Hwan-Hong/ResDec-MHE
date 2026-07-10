@@ -257,11 +257,11 @@ def transport_region(
         X_ctx_full = np.stack([features[s] for s in kept_ids]).astype(np.float32)
         y_ctx = np.array([targets[s] for s in kept_ids], dtype=np.float32)
         if negative_control:
-            # Shuffle the context labels (fixed seed) so the fitted map is broken;
-            # the transported prediction must then be ~0 on SEA-AD. Same seed each
-            # fold: in the real 5-fold run the fold train sets differ, so the
-            # realized permutation still varies per fold.
-            y_ctx = np.random.default_rng(seed).permutation(y_ctx)
+            # Shuffle the context labels so the fitted map is broken; the transported
+            # prediction must then be ~0 on SEA-AD. Seed = seed + fold_idx so the five
+            # folds get INDEPENDENT scrambles (deterministic, but not the identical
+            # permutation pattern each fold).
+            y_ctx = np.random.default_rng(seed + fold_idx).permutation(y_ctx)
 
         top_k_path = top_k_filename(Path(top_k_dir), top_k, fold_idx, feature_set)
         indices = load_validated_top_k(top_k_path, X_ctx_full.shape[1], feature_set)
