@@ -105,5 +105,21 @@ def test_report_bracket_is_ordered_and_spearman_primary(planted):
     assert rep["n"] == 80
     assert isinstance(rep["spearman_ci"], tuple) and len(rep["spearman_ci"]) == 2
     assert isinstance(rep["cv_recal_r2_ci"], tuple)
-    # ceiling fraction is present and finite here (cv-recal R^2 > 0)
-    assert np.isfinite(rep["ceiling_fraction"])
+    # ceiling fraction is on the ZERO-SHOT R^2 (the un-recalibrated quantity
+    # comparable to the un-recalibrated home CV R^2). This fixture's zero-shot
+    # R^2 is negative (scale/offset), so the ceiling must be NaN, NOT finite.
+    assert rep["zero_shot_r2"] < 0.0
+    assert np.isnan(rep["ceiling_fraction"])
+
+
+def test_report_bracket_ceiling_on_zero_shot_when_positive():
+    # pred ~ y (no scale/offset), so zero-shot R^2 > 0 and the ceiling is the
+    # zero-shot R^2 / home (NOT the cv-recalibrated R^2).
+    rng = np.random.default_rng(5)
+    y = rng.normal(size=80)
+    pred = y + rng.normal(scale=0.1, size=80)
+    home = 0.4189
+    rep = report_bracket(pred, y, home_r2=home, n_boot=100, seed=0)
+
+    assert rep["zero_shot_r2"] > 0.0
+    assert rep["ceiling_fraction"] == pytest.approx(rep["zero_shot_r2"] / home)

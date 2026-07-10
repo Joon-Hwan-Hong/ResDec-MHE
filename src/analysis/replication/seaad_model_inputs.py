@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
+import torch
 
 if TYPE_CHECKING:
     from src.data.cohort import Cohort
@@ -147,6 +148,21 @@ def load_seaad_pseudobulk_matrix(
         raise ValueError(
             f"no pseudobulk .pt for donor(s) {missing} in {pseudobulk_dir}; "
             "SEA-AD donor_ids must all have a precomputed pseudobulk row"
+        )
+
+    # The gene axis is verified against gene_names.npy below; verify the CELL-TYPE
+    # axis order too. load_pseudobulk_matrix does not surface the per-donor
+    # cell_type_order, so read the first donor's .pt directly (the builder writes
+    # every donor identically, so the first is representative). This closes the
+    # flatten alignment's silent dependency on the upstream cell-axis order.
+    first_pt = Path(pseudobulk_dir) / f"{donor_ids[0]}.pt"
+    first = torch.load(first_pt, map_location="cpu", weights_only=False)
+    pt_cell_types = list(first.get("cell_type_order") or [])
+    if pt_cell_types != list(CELL_TYPE_ORDER):
+        raise ValueError(
+            f"pseudobulk cell-type order in {first_pt} does not match "
+            "CELL_TYPE_ORDER (the 31 Siletti superclusters in checkpoint order); "
+            "the (cell_type, gene) flatten alignment depends on this axis"
         )
 
     _, n_ct, n_gene = array.shape

@@ -62,7 +62,6 @@ logger = logging.getLogger("run_base_transport")
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 
 _FEATURE_SET = "A"
-_N_FEATURES_TOTAL = 148_335  # feature-set A = 31 * 4785 (the top-k index space)
 _TABPFN_CACHE_DEFAULT = "/host/milan/tank/Joon/__external_programs/tabpfn"
 
 DEFAULT_CONFIG = _REPO_ROOT / "configs" / "cohorts" / "seaad.yaml"
@@ -193,11 +192,18 @@ def transport_region(
 
     Per fold ``f``: read ``splits["folds"][f]["train"]`` (ROSMAP context ids),
     load their flat features + ``cogn_global`` targets, drop context ids missing
-    either (``filter_usable_subjects``), select the fold's top-2000 columns on
-    BOTH the context and the fixed SEA-AD query, and transport via TabPFN. The 5
-    fold predictions are averaged per donor for the ensemble; the ensemble sigma
-    is the mean of the per-fold sigmas (a simple pooled uncertainty; the folds
-    share the same query so this averages the per-fold predictive spread).
+    either (``filter_usable_subjects``), and select the fold's top-2000 columns on
+    BOTH the context and the fixed SEA-AD query. This ROSMAP ``.pt`` load + stack +
+    top-k select is bracket-INDEPENDENT, so it runs ONCE per fold and is cached;
+    each bracket then only re-runs ``transport_one_fold`` (standardize + fit +
+    predict) on the cached arrays. The 5 fold predictions are averaged per donor
+    for the ensemble.
+
+    Ensemble sigma pooled rule: ``sqrt(mean(sigma_f^2) + var(pred_f))`` per donor,
+    the mean within-fold predictive variance PLUS the between-fold prediction
+    variance, so ensemble disagreement is not dropped. This pooled sigma lives
+    only in ``ensemble.npz`` (reporting); the per-fold ``sigma_tabpfn`` that Phase
+    4's ResDec module consumes is unchanged.
 
     ``regressor_factory`` resolves to the module-level ``build_regressor`` when
     None; it is looked up at call time so tests can monkeypatch it (with a
@@ -208,8 +214,34 @@ def transport_region(
     factory = build_regressor if regressor_factory is None else regressor_factory
     n_folds = len(splits["folds"])
     n_query = len(query_donor_ids)
-    summary: dict[str, dict] = {}
 
+    # Bracket-independent per-fold prep (ROSMAP .pt load + stack + top-k select),
+    # cached once so the raw and light brackets do not each redo it.
+    fold_cache: list[tuple[np.ndarray, np.ndarray, np.ndarray, int]] = []
+    for fold_idx in range(n_folds):
+        train_ids_raw = splits["folds"][fold_idx]["train"]
+        features = load_flat_features(rosmap_precomputed_dir, train_ids_raw)
+        targets = load_targets(
+            rosmap_metadata_csv, train_ids_raw, target_col=target_col
+        )
+        kept_ids, dropped_no_feat, dropped_no_tgt = filter_usable_subjects(
+            train_ids_raw, features, targets
+        )
+        logger.info(
+            "fold %d: context usable=%d/%d (dropped no_features=%d, no_target=%d)",
+            fold_idx, len(kept_ids), len(train_ids_raw),
+            dropped_no_feat, dropped_no_tgt,
+        )
+        X_ctx_full = np.stack([features[s] for s in kept_ids]).astype(np.float32)
+        y_ctx = np.array([targets[s] for s in kept_ids], dtype=np.float32)
+
+        top_k_path = top_k_filename(Path(top_k_dir), top_k, fold_idx, feature_set)
+        indices = load_validated_top_k(top_k_path, X_ctx_full.shape[1], feature_set)
+        X_ctx_topk = select_top_k(X_ctx_full, indices)
+        X_query_topk = select_top_k(query_flat, indices)
+        fold_cache.append((X_ctx_topk, y_ctx, X_query_topk, len(kept_ids)))
+
+    summary: dict[str, dict] = {}
     for bracket in brackets:
         bracket_dir = Path(out_dir) / bracket
         bracket_dir.mkdir(parents=True, exist_ok=True)
@@ -218,47 +250,27 @@ def transport_region(
         fold_sigmas = np.empty((n_folds, n_query), dtype=np.float64)
         fold_train_n: list[int] = []
 
-        for fold_idx in range(n_folds):
-            train_ids_raw = splits["folds"][fold_idx]["train"]
-            features = load_flat_features(rosmap_precomputed_dir, train_ids_raw)
-            targets = load_targets(
-                rosmap_metadata_csv, train_ids_raw, target_col=target_col
-            )
-            kept_ids, dropped_no_feat, dropped_no_tgt = filter_usable_subjects(
-                train_ids_raw, features, targets
-            )
-            logger.info(
-                "[%s] fold %d: context usable=%d/%d (dropped no_features=%d, "
-                "no_target=%d)",
-                bracket, fold_idx, len(kept_ids), len(train_ids_raw),
-                dropped_no_feat, dropped_no_tgt,
-            )
-            X_ctx_full = np.stack([features[s] for s in kept_ids]).astype(np.float32)
-            y_ctx = np.array([targets[s] for s in kept_ids], dtype=np.float32)
-
-            top_k_path = top_k_filename(Path(top_k_dir), top_k, fold_idx, feature_set)
-            indices = load_validated_top_k(
-                top_k_path, X_ctx_full.shape[1], feature_set
-            )
-            X_ctx = select_top_k(X_ctx_full, indices)
-            X_query = select_top_k(query_flat, indices)
-
+        for fold_idx, (X_ctx_topk, y_ctx, X_query_topk, train_n) in enumerate(
+            fold_cache
+        ):
             pred, sigma = transport_one_fold(
-                X_ctx, y_ctx, X_query,
+                X_ctx_topk, y_ctx, X_query_topk,
                 seed=seed, bracket=bracket, device=device,
                 regressor_factory=factory,
             )
             fold_preds[fold_idx] = pred
             fold_sigmas[fold_idx] = sigma
-            fold_train_n.append(len(kept_ids))
+            fold_train_n.append(train_n)
 
             _write_fold_npz(
                 bracket_dir / f"tabpfn_outer_fold{fold_idx}.npz",
-                query_donor_ids, y_true, pred, sigma, len(kept_ids),
+                query_donor_ids, y_true, pred, sigma, train_n,
             )
 
         ens_pred = fold_preds.mean(axis=0)
-        ens_sigma = fold_sigmas.mean(axis=0)
+        # Honest pooled uncertainty: mean within-fold predictive variance PLUS the
+        # between-fold prediction variance (ensemble disagreement not dropped).
+        ens_sigma = np.sqrt((fold_sigmas ** 2).mean(axis=0) + fold_preds.var(axis=0))
         np.savez(
             bracket_dir / "ensemble.npz",
             val_subject_ids=np.array(query_donor_ids, dtype=object),

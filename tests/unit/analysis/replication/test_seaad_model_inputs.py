@@ -29,10 +29,16 @@ def _real_panel():
     return list(np.load(_CHECKPOINT_PANEL_NPY, allow_pickle=True))
 
 
-def _write_donor(precomputed_dir, donor_id, pb):
-    """Write a ``{donor_id}.pt`` holding ``{"pseudobulk": pb}`` (mirrors the
-    per-donor schema the pseudobulk builder emits)."""
-    torch.save({"pseudobulk": pb}, precomputed_dir / f"{donor_id}.pt")
+def _write_donor(precomputed_dir, donor_id, pb, cell_type_order=None):
+    """Write a ``{donor_id}.pt`` holding ``{"pseudobulk", "cell_type_order"}``
+    (mirrors the per-donor schema the pseudobulk builder emits, which carries the
+    cell-type axis order used by the load-time build-gate)."""
+    if cell_type_order is None:
+        cell_type_order = list(CELL_TYPE_ORDER)
+    torch.save(
+        {"pseudobulk": pb, "cell_type_order": list(cell_type_order)},
+        precomputed_dir / f"{donor_id}.pt",
+    )
 
 
 def _write_gene_names(path, genes):
@@ -78,6 +84,21 @@ def test_load_seaad_pseudobulk_matrix_wrong_gene_count_raises(tmp_path):
     _write_gene_names(gene_names_npy, genes)
 
     with pytest.raises(ValueError, match=r"n_genes=4000"):
+        load_seaad_pseudobulk_matrix(tmp_path, gene_names_npy, ["D0"])
+
+
+def test_load_seaad_pseudobulk_matrix_permuted_cell_type_order_raises(tmp_path):
+    # A .pt whose cell_type_order axis is permuted must be rejected: the
+    # (cell_type, gene) flatten alignment depends on the checkpoint cell-axis.
+    pb = torch.rand(31, _N_GENES)
+    permuted = list(CELL_TYPE_ORDER)
+    permuted[0], permuted[1] = permuted[1], permuted[0]
+    _write_donor(tmp_path, "D0", pb, cell_type_order=permuted)
+    genes = [f"GENE{i}" for i in range(_N_GENES)]
+    gene_names_npy = tmp_path / "gene_names.npy"
+    _write_gene_names(gene_names_npy, genes)
+
+    with pytest.raises(ValueError, match="cell-type order"):
         load_seaad_pseudobulk_matrix(tmp_path, gene_names_npy, ["D0"])
 
 

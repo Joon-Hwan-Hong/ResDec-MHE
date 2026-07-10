@@ -72,16 +72,19 @@ def test_flatten_to_feature_set_A_wrong_ndim_raises():
 
 
 def test_select_top_k_picks_columns_in_order():
+    # Row-major arange: element (r, c) == r * _N_FLAT + c, so each column value is
+    # known by hand (independent of the flat[:, indices] expression under test).
     flat = np.arange(2 * _N_FLAT, dtype=float).reshape(2, _N_FLAT)
     indices = [5, 0, _N_FLAT - 1, 100]
 
     picked = select_top_k(flat, indices)
 
     assert picked.shape == (2, 4)
-    assert np.array_equal(picked, flat[:, indices])
-    # order is preserved exactly
-    assert np.array_equal(picked[:, 0], flat[:, 5])
-    assert np.array_equal(picked[:, 2], flat[:, _N_FLAT - 1])
+    # Hand-written expected columns (row 0 = the raw index, row 1 = index + _N_FLAT).
+    assert list(picked[:, 0]) == [5.0, _N_FLAT + 5.0]  # source column 5
+    assert list(picked[:, 1]) == [0.0, float(_N_FLAT)]  # source column 0
+    assert list(picked[:, 2]) == [_N_FLAT - 1.0, 2 * _N_FLAT - 1.0]  # last column
+    assert list(picked[:, 3]) == [100.0, _N_FLAT + 100.0]  # source column 100
 
 
 def test_select_top_k_wrong_width_raises():

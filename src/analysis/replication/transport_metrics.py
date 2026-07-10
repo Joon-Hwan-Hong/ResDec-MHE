@@ -111,6 +111,14 @@ def bootstrap_ci(
     recomputes ``metric_fn`` each draw, and returns the ``ci``% percentile
     interval. Non-finite bootstrap statistics (degenerate resamples) are skipped.
     Returns ``(nan, nan)`` when fewer than 2 finite pairs remain.
+
+    Caveat for the CV-recalibrated R^2: when ``metric_fn`` is
+    ``cv_recalibrated_r2``, resampling pairs with replacement and then running the
+    inner KFold can place a row and its duplicate on opposite sides of the
+    recalibration train/test split, which mildly OPTIMISTICALLY biases the
+    per-draw R^2, so that CI is approximate. The point estimate reported by
+    ``report_bracket`` is computed on the un-resampled data and is leakage-free;
+    only the interval width is affected.
     """
     pred, y, n = _finite_pair(pred, y)
     if n < 2:
@@ -143,8 +151,11 @@ def report_bracket(
     Returns an ordered dict encoding the design's reporting priority: ``n`` used,
     then Spearman (PRIMARY) + its bootstrap CI, then CV-recalibrated R^2 + its
     bootstrap CI, then zero-shot R^2, then the ceiling fraction. The ceiling
-    fraction is computed on the CV-recalibrated R^2 (the estimator comparable to
-    the home CV R^2) and is NaN unless that R^2 > 0.
+    fraction is computed on the ZERO-SHOT R^2, NOT the CV-recalibrated R^2: the
+    home number (0.4189 / 0.4550) is itself a plain un-recalibrated
+    ``r2_score(y_val, mean)`` (compute_outer.py), so the apples-to-apples
+    numerator is the un-recalibrated SEA-AD held-out R^2 = zero-shot. It is NaN
+    unless the zero-shot R^2 > 0.
     """
     pred, y, n = _finite_pair(pred, y)
 
@@ -156,7 +167,7 @@ def report_bracket(
     cv_recal = _cv_recal(pred, y)
     cv_recal_ci = bootstrap_ci(_cv_recal, pred, y, n_boot=n_boot, seed=seed)
     zero_shot = zero_shot_r2(pred, y)
-    ceiling = ceiling_fraction(cv_recal, home_r2)
+    ceiling = ceiling_fraction(zero_shot, home_r2)
 
     return OrderedDict(
         [
