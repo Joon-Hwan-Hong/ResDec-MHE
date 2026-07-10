@@ -58,6 +58,38 @@ _SEAAD_REGION_CROSSWALK: dict[str, str] = {
 _DONOR_INDEX_NAME = "subject_id"
 
 
+def assert_checkpoint_panel(genes: list[str]) -> None:
+    """Build-gate: ``genes`` must equal the frozen 4785-gene checkpoint panel.
+
+    Compares ``list(genes)`` to ``data/precomputed/gene_names.npy`` (the panel
+    the ROSMAP checkpoint was trained on) EXACTLY: length first, then
+    element-wise order. A mismatch means the model would read genes into the
+    wrong input columns, so this raises rather than silently mis-scoring.
+
+    Raises
+    ------
+    ValueError
+        If ``genes`` differs from the checkpoint panel in length or order.
+    """
+    panel = list(np.load(_CHECKPOINT_PANEL_NPY, allow_pickle=True))
+    genes = list(genes)
+    if len(genes) != len(panel):
+        raise ValueError(
+            f"gene panel has {len(genes)} genes, checkpoint expects "
+            f"{len(panel)} ({_N_GENES_CHECKPOINT}); inputs must be on the frozen "
+            "checkpoint panel"
+        )
+    if genes != panel:
+        first = next(
+            (i for i, (g, p) in enumerate(zip(genes, panel)) if g != p), None
+        )
+        raise ValueError(
+            f"gene order differs from the {_N_GENES_CHECKPOINT}-gene checkpoint "
+            f"panel (first mismatch at index {first}: {genes[first]!r} != "
+            f"{panel[first]!r}); inputs must match the checkpoint gene order"
+        )
+
+
 def load_seaad_pseudobulk_matrix(
     pseudobulk_dir: Path,
     gene_names_npy: Path,
@@ -113,6 +145,10 @@ def load_seaad_pseudobulk_matrix(
             f"gene_names length {len(genes)} != pseudobulk n_genes={n_gene} "
             f"(checkpoint panel is {_N_GENES_CHECKPOINT} genes)"
         )
+
+    # Exact-order build-gate: every load confirms the gene axis is the frozen
+    # checkpoint panel (Task 1.4).
+    assert_checkpoint_panel(genes)
 
     return array, list(donor_ids), list(CELL_TYPE_ORDER), genes
 
@@ -261,6 +297,7 @@ def align_outcome(
 
 __all__ = [
     "align_outcome",
+    "assert_checkpoint_panel",
     "build_region_pseudobulk",
     "load_seaad_pseudobulk_matrix",
 ]

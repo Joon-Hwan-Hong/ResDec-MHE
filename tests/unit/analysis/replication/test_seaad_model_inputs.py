@@ -14,13 +14,19 @@ import pytest
 import torch
 
 from src.analysis.replication.seaad_model_inputs import (
+    _CHECKPOINT_PANEL_NPY,
     align_outcome,
+    assert_checkpoint_panel,
     build_region_pseudobulk,
     load_seaad_pseudobulk_matrix,
 )
 from src.data.constants import CELL_TYPE_ORDER
 
 _N_GENES = 4785
+
+
+def _real_panel():
+    return list(np.load(_CHECKPOINT_PANEL_NPY, allow_pickle=True))
 
 
 def _write_donor(precomputed_dir, donor_id, pb):
@@ -36,7 +42,7 @@ def _write_gene_names(path, genes):
 # --- Task 1.1 ---------------------------------------------------------------
 
 
-def test_load_seaad_pseudobulk_matrix_shapes_and_values(tmp_path):
+def test_load_seaad_pseudobulk_matrix_shapes_and_values(tmp_path, monkeypatch):
     pb0 = torch.rand(31, _N_GENES)
     pb1 = torch.rand(31, _N_GENES)
     _write_donor(tmp_path, "D0", pb0)
@@ -44,6 +50,14 @@ def test_load_seaad_pseudobulk_matrix_shapes_and_values(tmp_path):
     genes = [f"GENE{i}" for i in range(_N_GENES)]
     gene_names_npy = tmp_path / "gene_names.npy"
     _write_gene_names(gene_names_npy, genes)
+    # The loader runs the Task-1.4 build-gate on every load. Pin the checkpoint
+    # panel to this fixture's fake panel so the happy-path loader test is
+    # isolated from the repo's real 4785 panel (the gate's own behaviour is
+    # exercised separately in the Task 1.4 tests).
+    monkeypatch.setattr(
+        "src.analysis.replication.seaad_model_inputs._CHECKPOINT_PANEL_NPY",
+        gene_names_npy,
+    )
 
     array, donor_ids, cell_types, out_genes = load_seaad_pseudobulk_matrix(
         tmp_path, gene_names_npy, ["D0", "D1"]
@@ -179,3 +193,30 @@ def test_align_outcome_raises_when_index_name_wrong():
     cohort = _FakeCohort({"harmonized_composite": series})
     with pytest.raises(ValueError, match="subject_id"):
         align_outcome(cohort, "harmonized_composite", ["D0", "D1"])
+
+
+# --- Task 1.4 ---------------------------------------------------------------
+#
+# The order check loads the real ``data/precomputed/gene_names.npy`` panel and
+# permutes two entries (no monkeypatch): this exercises the gate against the
+# actual 4785 checkpoint order, which is exactly what deploys.
+
+
+def test_assert_checkpoint_panel_passes_on_exact_panel():
+    # Passing the frozen panel back verbatim must not raise.
+    assert assert_checkpoint_panel(_real_panel()) is None
+
+
+def test_assert_checkpoint_panel_wrong_length_raises():
+    too_long = _real_panel() + [f"EXTRA{i}" for i in range(11)]  # 4796
+    assert len(too_long) == 4796
+    with pytest.raises(ValueError, match="4785"):
+        assert_checkpoint_panel(too_long)
+
+
+def test_assert_checkpoint_panel_permuted_order_raises():
+    permuted = _real_panel()
+    permuted[0], permuted[1] = permuted[1], permuted[0]  # same length, wrong order
+    assert len(permuted) == 4785
+    with pytest.raises(ValueError, match="4785"):
+        assert_checkpoint_panel(permuted)
