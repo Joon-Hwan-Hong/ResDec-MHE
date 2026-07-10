@@ -77,8 +77,20 @@ def test_load_seaad_pseudobulk_matrix_wrong_gene_count_raises(tmp_path):
     gene_names_npy = tmp_path / "gene_names.npy"
     _write_gene_names(gene_names_npy, genes)
 
-    with pytest.raises(ValueError, match="4785"):
+    with pytest.raises(ValueError, match=r"n_genes=4000"):
         load_seaad_pseudobulk_matrix(tmp_path, gene_names_npy, ["D0"])
+
+
+def test_load_seaad_pseudobulk_matrix_missing_donor_raises(tmp_path):
+    # Only D0 has a .pt; requesting D1 too must raise (not silently return an
+    # all-NaN feature row that would pair with a real outcome downstream).
+    _write_donor(tmp_path, "D0", torch.rand(31, _N_GENES))
+    genes = [f"GENE{i}" for i in range(_N_GENES)]
+    gene_names_npy = tmp_path / "gene_names.npy"
+    _write_gene_names(gene_names_npy, genes)
+
+    with pytest.raises(ValueError, match="D1"):
+        load_seaad_pseudobulk_matrix(tmp_path, gene_names_npy, ["D0", "D1"])
 
 
 # --- Task 1.2 ---------------------------------------------------------------
@@ -133,6 +145,39 @@ def test_build_region_pseudobulk_primary_absent_raises():
     arr_mtg = np.random.rand(3, 31, _N_GENES)
     with pytest.raises(ValueError, match="primary"):
         build_region_pseudobulk({"MTG": arr_mtg}, primary="DFC")
+
+
+def test_build_region_pseudobulk_wrong_n_ct_raises():
+    arr = np.random.rand(3, 30, _N_GENES)  # 30 cell types, not 31
+    with pytest.raises(ValueError, match="31"):
+        build_region_pseudobulk({"DFC": arr})
+
+
+def test_build_region_pseudobulk_wrong_n_gene_raises():
+    arr = np.random.rand(3, 31, 4000)  # 4000 genes, not 4785
+    with pytest.raises(ValueError, match="4785"):
+        build_region_pseudobulk({"DFC": arr})
+
+
+def test_build_region_pseudobulk_unknown_region_raises():
+    arr_dfc = np.random.rand(3, 31, _N_GENES)
+    arr_hip = np.random.rand(3, 31, _N_GENES)
+    with pytest.raises(ValueError, match="crosswalk"):
+        build_region_pseudobulk({"DFC": arr_dfc, "HIP": arr_hip})
+
+
+def test_build_region_pseudobulk_primary_non_pfc_slot_raises():
+    arr_mtg = np.random.rand(3, 31, _N_GENES)
+    with pytest.raises(ValueError, match="PFC"):
+        build_region_pseudobulk({"MTG": arr_mtg}, primary="MTG")
+
+
+def test_build_region_pseudobulk_mismatched_ct_gene_raises():
+    # Same donor count n=3 but different (n_ct, n_gene) across two regions.
+    arr_dfc = np.random.rand(3, 31, _N_GENES)
+    arr_mtg = np.random.rand(3, 31, 4000)
+    with pytest.raises(ValueError, match="shape"):
+        build_region_pseudobulk({"DFC": arr_dfc, "MTG": arr_mtg})
 
 
 # --- Task 1.3 ---------------------------------------------------------------
@@ -220,3 +265,17 @@ def test_assert_checkpoint_panel_permuted_order_raises():
     assert len(permuted) == 4785
     with pytest.raises(ValueError, match="4785"):
         assert_checkpoint_panel(permuted)
+
+
+def test_assert_checkpoint_panel_self_anchors_against_bad_panel_file(tmp_path, monkeypatch):
+    # If the on-disk panel were replaced by a wrong-length export, the gate must
+    # reject even an input that matches that bad file (self-anchored to 4785).
+    bad_panel = [f"G{i}" for i in range(4796)]
+    bad_npy = tmp_path / "bad_panel.npy"
+    _write_gene_names(bad_npy, bad_panel)
+    monkeypatch.setattr(
+        "src.analysis.replication.seaad_model_inputs._CHECKPOINT_PANEL_NPY",
+        bad_npy,
+    )
+    with pytest.raises(ValueError, match="4785"):
+        assert_checkpoint_panel(bad_panel)

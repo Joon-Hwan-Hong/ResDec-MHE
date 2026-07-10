@@ -69,9 +69,18 @@ def assert_checkpoint_panel(genes: list[str]) -> None:
     Raises
     ------
     ValueError
-        If ``genes`` differs from the checkpoint panel in length or order.
+        If the on-disk panel file is not 4785 genes (self-anchor), or ``genes``
+        differs from the checkpoint panel in length or order.
     """
     panel = list(np.load(_CHECKPOINT_PANEL_NPY, allow_pickle=True))
+    # Self-anchor: the gate certifies against 4785, not merely against whatever
+    # the on-disk panel happens to hold. If the panel file were ever replaced by
+    # a wrong-length export (e.g. the stale 4796), the gate must still reject.
+    if len(panel) != _N_GENES_CHECKPOINT:
+        raise ValueError(
+            f"checkpoint panel file has {len(panel)} genes, expected "
+            f"{_N_GENES_CHECKPOINT} ({_CHECKPOINT_PANEL_NPY})"
+        )
     genes = list(genes)
     if len(genes) != len(panel):
         raise ValueError(
@@ -123,11 +132,22 @@ def load_seaad_pseudobulk_matrix(
     Raises
     ------
     ValueError
-        If the loaded pseudobulk does not have 31 cell types and 4785 genes, or
-        the gene axis does not match the frozen checkpoint panel.
+        If any requested donor has no pseudobulk ``.pt`` (a fully-NaN row), the
+        loaded pseudobulk does not have 31 cell types and 4785 genes, or the gene
+        axis does not match the frozen checkpoint panel.
     """
     genes = list(np.load(gene_names_npy, allow_pickle=True))
     array = load_pseudobulk_matrix(Path(pseudobulk_dir), list(donor_ids))
+
+    # load_pseudobulk_matrix fills a requested-but-missing donor's row with all
+    # NaN (warning only). A NaN feature row would silently pair with a real
+    # outcome and NaN-out the headline metric, so a missing .pt is a hard error.
+    missing = [d for d, row in zip(donor_ids, array) if np.isnan(row).all()]
+    if missing:
+        raise ValueError(
+            f"no pseudobulk .pt for donor(s) {missing} in {pseudobulk_dir}; "
+            "SEA-AD donor_ids must all have a precomputed pseudobulk row"
+        )
 
     _, n_ct, n_gene = array.shape
     if n_ct != N_CELL_TYPES:
@@ -189,8 +209,9 @@ def build_region_pseudobulk(
     ------
     ValueError
         If ``pb_by_region`` is empty, ``primary`` is absent, a region name is
-        outside the crosswalk, or the region arrays do not share the same donor
-        count.
+        outside the crosswalk, ``primary`` does not crosswalk to the PFC slot,
+        the region arrays do not share the same ``(n, n_ct, n_gene)`` shape, or
+        the arrays are not on the 31-cell-type / 4785-gene checkpoint axes.
     """
     if not pb_by_region:
         raise ValueError("pb_by_region is empty; provide at least the primary region")
@@ -231,6 +252,15 @@ def build_region_pseudobulk(
         )
 
     n, n_ct, n_gene = ref_shape
+    # Gate the (cell-type, gene) axes here: this function is public + importable,
+    # and a wrong-shaped array would otherwise build a silently-wrong region
+    # tensor that only trips much later at the model's GeneGate.
+    if n_ct != N_CELL_TYPES or n_gene != _N_GENES_CHECKPOINT:
+        raise ValueError(
+            f"region arrays have n_cell_types={n_ct}, n_genes={n_gene}; "
+            f"checkpoint expects {N_CELL_TYPES} cell types and "
+            f"{_N_GENES_CHECKPOINT} genes"
+        )
     ref_dtype = np.asarray(next(iter(pb_by_region.values()))).dtype
     region_pb = np.zeros((n, N_REGIONS, n_ct, n_gene), dtype=ref_dtype)
     region_mask = np.zeros((n, N_REGIONS), dtype=bool)
