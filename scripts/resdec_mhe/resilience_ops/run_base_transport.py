@@ -187,6 +187,7 @@ def transport_region(
     target_col: str = "cogn_global",
     feature_set: str = _FEATURE_SET,
     regressor_factory=None,
+    negative_control: bool = False,
 ) -> dict:
     """Run the 5-fold base transport for a region over the requested brackets.
 
@@ -210,10 +211,22 @@ def transport_region(
     monkeypatched ``base_transport.predict_with_sigma``) to avoid a real TabPFN /
     GPU. Writes per-fold + ensemble NPZs under ``out_dir/<bracket>/`` and returns
     a per-bracket summary dict.
+
+    ``negative_control`` (design v3 section 5.3; BASE ARM ONLY) shuffles each fold's
+    ROSMAP context labels ``y_ctx`` with a FIXED seed BEFORE the TabPFN fit, breaking
+    the expression -> cognition map. A pipeline that is not leaking must then read
+    ~0 on SEA-AD, confirming pipeline sanity. When True the output tree is nested
+    under ``out_dir/negative_control/<bracket>/`` so the control never overwrites the
+    real transport, and the real (``negative_control=False``) path is byte-unchanged.
+    A deep negative control is out of scope: the frozen encoder never saw SEA-AD (so
+    it cannot leak SEA-AD labels) and a shuffled-cognition deep control would need a
+    GPU retrain (a different model).
     """
     factory = build_regressor if regressor_factory is None else regressor_factory
     n_folds = len(splits["folds"])
     n_query = len(query_donor_ids)
+    if negative_control:
+        out_dir = Path(out_dir) / "negative_control"
 
     # Bracket-independent per-fold prep (ROSMAP .pt load + stack + top-k select),
     # cached once so the raw and light brackets do not each redo it.
@@ -234,6 +247,12 @@ def transport_region(
         )
         X_ctx_full = np.stack([features[s] for s in kept_ids]).astype(np.float32)
         y_ctx = np.array([targets[s] for s in kept_ids], dtype=np.float32)
+        if negative_control:
+            # Shuffle the context labels (fixed seed) so the fitted map is broken;
+            # the transported prediction must then be ~0 on SEA-AD. Same seed each
+            # fold: in the real 5-fold run the fold train sets differ, so the
+            # realized permutation still varies per fold.
+            y_ctx = np.random.default_rng(seed).permutation(y_ctx)
 
         top_k_path = top_k_filename(Path(top_k_dir), top_k, fold_idx, feature_set)
         indices = load_validated_top_k(top_k_path, X_ctx_full.shape[1], feature_set)
@@ -315,6 +334,16 @@ def main(argv: list[str] | None = None) -> dict:
     )
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--negative-control",
+        action="store_true",
+        default=False,
+        help=(
+            "Pipeline-sanity control (design v3 section 5.3, BASE ARM ONLY): shuffle "
+            "the ROSMAP context labels before the TabPFN fit; the transport must read "
+            "~0 on SEA-AD. Writes under out-dir/negative_control/<bracket>/."
+        ),
+    )
     args = parser.parse_args(argv)
 
     resolve_tabpfn_cache_dir(default=_TABPFN_CACHE_DEFAULT)
@@ -339,8 +368,12 @@ def main(argv: list[str] | None = None) -> dict:
         out_dir=args.out_dir,
         seed=args.seed,
         device=device,
+        negative_control=args.negative_control,
     )
-    logger.info("Base transport done (region=%s): %s", args.region, summary)
+    logger.info(
+        "Base transport done (region=%s, negative_control=%s): %s",
+        args.region, args.negative_control, summary,
+    )
     return summary
 
 

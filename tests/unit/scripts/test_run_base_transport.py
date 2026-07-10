@@ -14,9 +14,11 @@ import json
 import numpy as np
 import pytest
 import torch
+from sklearn.linear_model import LinearRegression
 
 from scripts.resdec_mhe.resilience_ops import run_base_transport
 from src.analysis.replication import base_transport
+from src.analysis.replication.transport_metrics import spearman
 
 _N_FLAT = 148_335
 _N_CT = 31
@@ -223,6 +225,165 @@ def test_transport_region_npz_schema_and_labels(transport_setup):
         assert list(ens["val_subject_ids"]) == s["query_donor_ids"]
         assert np.allclose(ens["y_true"], s["y_true"])
         assert ens["sigma_tabpfn"].shape == (3,)
+
+
+# --- Task 3.3: negative-control transport (shuffled ROSMAP-context labels) ---
+
+
+class _RecordingLinReg:
+    """A y-DEPENDENT stub: predictions depend on the fitted labels, so shuffling
+    ``y_ctx`` genuinely scrambles the transport (a ``predict``-ignores-``y`` dummy
+    could not detect the control)."""
+
+    def __init__(self):
+        self._lr = LinearRegression()
+        self.fit_X = None
+        self.fit_y = None
+
+    def fit(self, X, y):
+        self.fit_X = np.asarray(X)
+        self.fit_y = np.asarray(y)
+        self._lr.fit(self.fit_X, self.fit_y)
+        return self
+
+    def predict(self, X):
+        return self._lr.predict(np.asarray(X))
+
+
+@pytest.fixture
+def negctrl_setup(tmp_path, monkeypatch):
+    """Planted linear signal on 5 top-k columns so the REAL transport recovers it
+    (Spearman ~1) but a shuffled-label control collapses to ~0."""
+    signal_cols = [0, 1, 2, 3, 4]
+    w = np.array([2.0, -1.5, 1.0, 0.5, -2.0])
+    rng = np.random.default_rng(7)
+
+    ctx_ids = [f"R{i}" for i in range(30)]
+    # All five folds share the same context so the control is fully deterministic.
+    folds = [{"train": list(ctx_ids), "val": []} for _ in range(5)]
+    splits = {"folds": folds, "holdout_test": []}
+
+    ctx_features = {
+        sid: rng.standard_normal(_N_FLAT).astype(np.float32) for sid in ctx_ids
+    }
+    targets_map = {
+        sid: float(ctx_features[sid][signal_cols] @ w) for sid in ctx_ids
+    }
+
+    def fake_load_flat_features(precomputed_dir, subject_ids):
+        return {s: ctx_features[s] for s in subject_ids if s in ctx_features}
+
+    def fake_load_targets(meta_csv, subject_ids, target_col="cogn_global"):
+        return {s: targets_map[s] for s in subject_ids if s in targets_map}
+
+    regs: list[_RecordingLinReg] = []
+
+    def fake_factory(**kwargs):
+        reg = _RecordingLinReg()
+        regs.append(reg)
+        return reg
+
+    def fake_predict(reg, X):
+        p = reg.predict(X)
+        return p, np.full(len(p), 0.5)
+
+    monkeypatch.setattr(run_base_transport, "load_flat_features", fake_load_flat_features)
+    monkeypatch.setattr(run_base_transport, "load_targets", fake_load_targets)
+    monkeypatch.setattr(run_base_transport, "build_regressor", fake_factory)
+    monkeypatch.setattr(base_transport, "predict_with_sigma", fake_predict)
+
+    top_k_dir = tmp_path / "canonical"
+    top_k_dir.mkdir()
+    for f in range(5):
+        _write_top_k_json(top_k_dir, f, signal_cols)
+
+    n_query = 40
+    query_flat = rng.standard_normal((n_query, _N_FLAT))
+    query_donor_ids = [f"D{i}" for i in range(n_query)]
+    y_true = query_flat[:, signal_cols] @ w
+
+    return {
+        "splits": splits,
+        "top_k_dir": top_k_dir,
+        "query_flat": query_flat,
+        "query_donor_ids": query_donor_ids,
+        "y_true": y_true,
+        "ctx_ids": ctx_ids,
+        "ctx_targets": targets_map,
+        "regs": regs,
+        "out_dir": tmp_path / "base",
+    }
+
+
+def _run_negctrl(s, out_dir, negative_control):
+    run_base_transport.transport_region(
+        splits=s["splits"],
+        rosmap_precomputed_dir="ignored",
+        rosmap_metadata_csv="ignored",
+        top_k_dir=s["top_k_dir"],
+        top_k=2000,
+        query_flat=s["query_flat"],
+        query_donor_ids=s["query_donor_ids"],
+        y_true=s["y_true"],
+        brackets=["raw"],
+        out_dir=out_dir,
+        seed=42,
+        device="cpu",
+        negative_control=negative_control,
+    )
+
+
+def test_negative_control_collapses_transport_but_real_recovers_signal(negctrl_setup):
+    s = negctrl_setup
+    _run_negctrl(s, s["out_dir"] / "real", negative_control=False)
+    ens_real = np.load(
+        s["out_dir"] / "real" / "raw" / "ensemble.npz", allow_pickle=True
+    )
+    assert spearman(ens_real["y_tabpfn"], ens_real["y_true"]) > 0.9
+
+    _run_negctrl(s, s["out_dir"] / "nc", negative_control=True)
+    ens_nc = np.load(
+        s["out_dir"] / "nc" / "negative_control" / "raw" / "ensemble.npz",
+        allow_pickle=True,
+    )
+    assert abs(spearman(ens_nc["y_tabpfn"], ens_nc["y_true"])) < 0.5
+
+
+def test_negative_control_shuffles_ctx_labels_real_path_byte_unchanged(negctrl_setup):
+    s = negctrl_setup
+    true_y = np.array(
+        [s["ctx_targets"][sid] for sid in s["ctx_ids"]], dtype=np.float32
+    )
+
+    # Real path: every fold's regressor is fit on the UNPERMUTED context labels.
+    _run_negctrl(s, s["out_dir"] / "real", negative_control=False)
+    real_regs = list(s["regs"])
+    assert len(real_regs) == 5
+    for reg in real_regs:
+        assert np.allclose(reg.fit_y, true_y)
+
+    # Control path: same label multiset, but reordered (permuted) before fit.
+    _run_negctrl(s, s["out_dir"] / "nc", negative_control=True)
+    ctrl_regs = s["regs"][len(real_regs):]
+    assert len(ctrl_regs) == 5
+    for reg in ctrl_regs:
+        assert np.allclose(np.sort(reg.fit_y), np.sort(true_y))
+        assert not np.allclose(reg.fit_y, true_y)
+
+
+def test_negative_control_is_deterministic(negctrl_setup):
+    s = negctrl_setup
+    _run_negctrl(s, s["out_dir"] / "nc1", negative_control=True)
+    _run_negctrl(s, s["out_dir"] / "nc2", negative_control=True)
+    e1 = np.load(
+        s["out_dir"] / "nc1" / "negative_control" / "raw" / "ensemble.npz",
+        allow_pickle=True,
+    )
+    e2 = np.load(
+        s["out_dir"] / "nc2" / "negative_control" / "raw" / "ensemble.npz",
+        allow_pickle=True,
+    )
+    assert np.array_equal(e1["y_tabpfn"], e2["y_tabpfn"])
 
 
 # --- build_seaad_query: scored-donor (finite-outcome) filter ----------------
