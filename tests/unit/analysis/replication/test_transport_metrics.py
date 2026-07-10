@@ -1,0 +1,109 @@
+"""Tests for ``src/analysis/replication/transport_metrics.py`` (Analysis 2, Task 2.4).
+
+Rank-forward transport metrics: Spearman (primary), CV-recalibrated R^2 (fit
+out-of-fold), zero-shot R^2, ceiling fraction, plus the bootstrap CI and the
+ordered ``report_bracket`` assembly. All metrics drop non-finite (pred, y) pairs
+before computing.
+"""
+from __future__ import annotations
+
+from collections import OrderedDict
+
+import numpy as np
+import pytest
+import scipy.stats
+from sklearn.metrics import r2_score
+
+from src.analysis.replication.transport_metrics import (
+    bootstrap_ci,
+    ceiling_fraction,
+    cv_recalibrated_r2,
+    report_bracket,
+    spearman,
+    zero_shot_r2,
+)
+
+
+@pytest.fixture
+def planted():
+    rng = np.random.default_rng(0)
+    pred = rng.normal(size=80)
+    # y is a shifted + scaled version of pred: monotone (high Spearman), but the
+    # scale/offset make the naive zero-shot R^2 poor while recalibration recovers.
+    y = 5.0 + 2.0 * pred + rng.normal(scale=0.3, size=80)
+    return pred, y
+
+
+def test_spearman_matches_scipy(planted):
+    pred, y = planted
+    assert spearman(pred, y) == pytest.approx(scipy.stats.spearmanr(pred, y)[0])
+    assert spearman(pred, y) > 0.9
+
+
+def test_zero_shot_r2_matches_sklearn(planted):
+    pred, y = planted
+    assert zero_shot_r2(pred, y) == pytest.approx(r2_score(y, pred))
+    # With the scale/offset, uncalibrated zero-shot R^2 is negative.
+    assert zero_shot_r2(pred, y) < 0.0
+
+
+def test_cv_recalibrated_beats_zero_shot_when_scale_differs(planted):
+    pred, y = planted
+    cvr2 = cv_recalibrated_r2(pred, y, n_splits=5, seed=0)
+    assert cvr2 > zero_shot_r2(pred, y)
+    assert cvr2 > 0.8  # recalibration recovers the monotone signal
+
+
+def test_ceiling_fraction_ratio_and_nan_when_nonpositive():
+    assert ceiling_fraction(0.20, 0.4189) == pytest.approx(0.20 / 0.4189)
+    assert np.isnan(ceiling_fraction(0.0, 0.4189))
+    assert np.isnan(ceiling_fraction(-0.1, 0.4189))
+
+
+def test_bootstrap_ci_on_cv_recalibrated_returns_tuple(planted):
+    pred, y = planted
+    ci = bootstrap_ci(cv_recalibrated_r2, pred, y, n_boot=200, seed=0)
+    assert isinstance(ci, tuple) and len(ci) == 2
+    lo, hi = ci
+    assert np.isfinite(lo) and np.isfinite(hi)
+    assert lo <= hi
+
+
+def test_metrics_drop_nonfinite_pairs(planted):
+    pred, y = planted
+    y_nan = y.copy()
+    y_nan[3] = np.nan
+    mask = np.isfinite(pred) & np.isfinite(y_nan)
+
+    # dropped, not propagated: matches scipy on the finite subset
+    assert spearman(pred, y_nan) == pytest.approx(
+        scipy.stats.spearmanr(pred[mask], y_nan[mask])[0]
+    )
+    assert np.isfinite(spearman(pred, y_nan))
+    assert np.isfinite(zero_shot_r2(pred, y_nan))
+
+    rep = report_bracket(pred, y_nan, home_r2=0.4189, n_boot=100, seed=0)
+    assert rep["n"] == len(y) - 1  # the one NaN pair was dropped
+
+
+def test_report_bracket_is_ordered_and_spearman_primary(planted):
+    pred, y = planted
+    rep = report_bracket(pred, y, home_r2=0.4189, n_boot=100, seed=0)
+
+    assert isinstance(rep, OrderedDict)
+    assert list(rep.keys()) == [
+        "n",
+        "spearman",
+        "spearman_ci",
+        "cv_recal_r2",
+        "cv_recal_r2_ci",
+        "zero_shot_r2",
+        "ceiling_fraction",
+    ]
+    # Spearman is the primary reported statistic (first metric after n).
+    assert list(rep.keys())[1] == "spearman"
+    assert rep["n"] == 80
+    assert isinstance(rep["spearman_ci"], tuple) and len(rep["spearman_ci"]) == 2
+    assert isinstance(rep["cv_recal_r2_ci"], tuple)
+    # ceiling fraction is present and finite here (cv-recal R^2 > 0)
+    assert np.isfinite(rep["ceiling_fraction"])
