@@ -28,7 +28,9 @@ with a monkeypatched regressor factory + ``predict_with_sigma`` (no GPU).
 from __future__ import annotations
 
 import argparse
+import json
 import logging
+from collections import OrderedDict
 from pathlib import Path
 
 import numpy as np
@@ -51,6 +53,13 @@ from src.analysis.replication.seaad_model_inputs import (
     align_outcome,
     load_seaad_pseudobulk_matrix,
 )
+from src.analysis.replication.transport_metrics import (
+    HOME_R2_BASE,
+    ceiling,
+    report_bracket,
+)
+from src.analysis.replication.transport_permutation_null import permutation_null
+from src.analysis.replication.within_seaad_ceiling import within_seaad_ceiling
 from src.data.cohorts.seaad import SeaadCohort
 from src.data.feature_loaders import load_flat_features, load_targets
 from src.data.splits import load_splits
@@ -314,6 +323,167 @@ def transport_region(
     return summary
 
 
+def _json_default(o):
+    """JSON encoder shim for numpy scalars/arrays (mirrors make_replication_report)."""
+    if isinstance(o, np.integer):
+        return int(o)
+    if isinstance(o, np.floating):
+        return float(o)
+    if isinstance(o, np.bool_):
+        return bool(o)
+    if isinstance(o, np.ndarray):
+        return o.tolist()
+    raise TypeError(f"not JSON-serializable: {type(o)!r}")
+
+
+def run_within_seaad_ceiling_reference(
+    *,
+    query_flat: np.ndarray,
+    y_true: np.ndarray,
+    top_k_dir: Path,
+    top_k: int,
+    out_path: Path,
+    feature_set: str = _FEATURE_SET,
+    k: int = 5,
+    seed: int = 0,
+    device: str = "cpu",
+    regressor_factory=None,
+) -> dict:
+    """Produce the within-SEA-AD predictability ceiling json (Task 3.5 reference).
+
+    Loads the ROSMAP fold-0 top-2000 flat indices (fixed panel for panel-consistency
+    with the base transport, design v3 section 5.4) and runs
+    :func:`within_seaad_ceiling` on the SEA-AD query, writing the result json that the
+    base-arm report READS. Heavy TabPFN step (run in tmux by the operator).
+    """
+    top_k_path = top_k_filename(Path(top_k_dir), top_k, 0, feature_set)
+    indices = load_validated_top_k(top_k_path, query_flat.shape[1], feature_set)
+    result = within_seaad_ceiling(
+        query_flat, y_true, indices,
+        k=k, seed=seed, device=device, regressor_factory=regressor_factory,
+    )
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(
+        json.dumps(result, indent=2, allow_nan=True, default=_json_default) + "\n"
+    )
+    logger.info(
+        "Wrote within-SEA-AD ceiling -> %s (k=%d, n_donors=%d)",
+        out_path, k, result["n_donors"],
+    )
+    return result
+
+
+def build_base_report(
+    *,
+    base_dir: Path,
+    home_r2: float = HOME_R2_BASE,
+    brackets: list[str] | tuple[str, ...] = ("raw", "light"),
+    within_seaad_ceiling_path: Path | None = None,
+    n_perm: int = 2000,
+    perm_seed: int = 0,
+    n_boot: int = 2000,
+    boot_seed: int = 0,
+    out_path: Path | None = None,
+) -> dict:
+    """Assemble the base-arm transport report over the ensembles + the 4 references.
+
+    PURE AGGREGATION over separately-produced artifacts: it READS the per-bracket
+    ensemble (``base_dir/<bracket>/ensemble.npz``), the negative-control ensemble
+    (``base_dir/negative_control/<bracket>/ensemble.npz``), and the within-SEA-AD
+    ceiling json, and computes the permutation null on the ensemble pred/y on CPU. It
+    does NOT recompute the heavy TabPFN references (negative control, within-SEA-AD
+    ceiling); those are produced upstream (Task 3.3, Task 3.5).
+
+    Per bracket in ``brackets`` it emits, ordered to encode the design's reporting
+    priority (Spearman PRIMARY, design section 4):
+      - ``metrics``: the Task-2.4 ``report_bracket`` block (n, Spearman + CI,
+        CV-recalibrated R^2 + CI, zero-shot R^2, ceiling fraction).
+      - ``ceiling``: the soft ceiling reference on the zero-shot R^2 (Task 3.1); its
+        fraction is NaN unless zero-shot R^2 > 0 (straight reporting).
+      - ``permutation_null``: the add-one p-values on Spearman + zero-shot R^2 +
+        CV-recalibrated R^2 (Task 3.2), computed on the ensemble here.
+      - ``negative_control``: the ``report_bracket`` block on the shuffled-label
+        control ensemble (Task 3.3), or null when that ensemble is absent.
+      - ``within_seaad_ceiling``: the SEA-AD-native ceiling json (Task 3.5), or null.
+
+    Straight reporting: no naked single R^2, both brackets present, NO pass/fail
+    verdict field (CI-first).
+    """
+    base_dir = Path(base_dir)
+    if within_seaad_ceiling_path is None:
+        within_seaad_ceiling_path = base_dir / "within_seaad_ceiling.json"
+    wsc_path = Path(within_seaad_ceiling_path)
+    within_ceiling = None
+    if wsc_path.exists():
+        within_ceiling = json.loads(wsc_path.read_text())
+    else:
+        logger.warning(
+            "within-SEA-AD ceiling json not found at %s; recorded as null", wsc_path
+        )
+
+    bracket_blocks: "OrderedDict[str, object]" = OrderedDict()
+    for bracket in brackets:
+        ens = np.load(base_dir / bracket / "ensemble.npz", allow_pickle=True)
+        pred, y = ens["y_tabpfn"], ens["y_true"]
+
+        metrics = report_bracket(pred, y, home_r2=home_r2, n_boot=n_boot, seed=boot_seed)
+        soft_ceiling = ceiling(metrics["zero_shot_r2"], home_r2)
+        pn = permutation_null(pred, y, n=n_perm, seed=perm_seed)
+        perm_block = OrderedDict(
+            [
+                ("spearman_obs", pn["spearman_obs"]),
+                ("spearman_p", pn["spearman_p"]),
+                ("cv_recal_r2_obs", pn["cv_recal_r2_obs"]),
+                ("cv_recal_r2_p", pn["cv_recal_r2_p"]),
+                ("zero_shot_r2_obs", pn["zero_shot_r2_obs"]),
+                ("zero_shot_r2_p", pn["zero_shot_r2_p"]),
+                ("n_perm", pn["n_perm"]),
+            ]
+        )
+
+        nc_path = base_dir / "negative_control" / bracket / "ensemble.npz"
+        negative_control = None
+        if nc_path.exists():
+            nc = np.load(nc_path, allow_pickle=True)
+            negative_control = report_bracket(
+                nc["y_tabpfn"], nc["y_true"], home_r2=home_r2,
+                n_boot=n_boot, seed=boot_seed,
+            )
+        else:
+            logger.warning(
+                "negative-control ensemble not found at %s; recorded as null", nc_path
+            )
+
+        bracket_blocks[bracket] = OrderedDict(
+            [
+                ("metrics", metrics),
+                ("ceiling", soft_ceiling),
+                ("permutation_null", perm_block),
+                ("negative_control", negative_control),
+                ("within_seaad_ceiling", within_ceiling),
+            ]
+        )
+
+    report: "OrderedDict[str, object]" = OrderedDict(
+        [
+            ("arm", "base"),
+            ("primary_metric", "spearman"),
+            ("home_r2", home_r2),
+            ("brackets", bracket_blocks),
+        ]
+    )
+    out_path = base_dir / "report.json" if out_path is None else Path(out_path)
+    out_path.write_text(
+        json.dumps(report, indent=2, allow_nan=True, default=_json_default) + "\n"
+    )
+    logger.info(
+        "Wrote base-arm transport report -> %s (%d brackets)",
+        out_path, len(bracket_blocks),
+    )
+    return report
+
+
 def main(argv: list[str] | None = None) -> dict:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
@@ -344,7 +514,46 @@ def main(argv: list[str] | None = None) -> dict:
             "~0 on SEA-AD. Writes under out-dir/negative_control/<bracket>/."
         ),
     )
+    parser.add_argument(
+        "--within-seaad-ceiling",
+        action="store_true",
+        default=False,
+        help=(
+            "Produce the within-SEA-AD predictability ceiling json (Task 3.5 "
+            "reference), a heavy within-SEA-AD k-fold TabPFN run on the ROSMAP fold-0 "
+            "top-2000 panel. Writes out-dir/within_seaad_ceiling.json."
+        ),
+    )
+    parser.add_argument(
+        "--report",
+        action="store_true",
+        default=False,
+        help=(
+            "Assemble the base-arm report.json by aggregating the ensembles + the four "
+            "references (reads artifacts; computes the permutation null on CPU). Run "
+            "after the transport, negative control, and within-SEA-AD ceiling exist."
+        ),
+    )
+    parser.add_argument("--k", type=int, default=5, help="within-SEA-AD ceiling folds")
+    parser.add_argument(
+        "--n-perm", type=int, default=2000, help="report permutation-null draws"
+    )
+    parser.add_argument(
+        "--n-boot", type=int, default=2000, help="report bootstrap draws"
+    )
     args = parser.parse_args(argv)
+
+    # --report is pure aggregation over existing artifacts: no TabPFN, no query build.
+    if args.report:
+        report = build_base_report(
+            base_dir=args.out_dir,
+            home_r2=HOME_R2_BASE,
+            brackets=list(args.brackets),
+            n_perm=args.n_perm,
+            n_boot=args.n_boot,
+        )
+        logger.info("Base-arm report done: %d brackets", len(report["brackets"]))
+        return report
 
     resolve_tabpfn_cache_dir(default=_TABPFN_CACHE_DEFAULT)
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -353,6 +562,24 @@ def main(argv: list[str] | None = None) -> dict:
     query_flat, query_donor_ids, y_true = build_seaad_query(
         args.config, args.region, args.outcome
     )
+
+    if args.within_seaad_ceiling:
+        result = run_within_seaad_ceiling_reference(
+            query_flat=query_flat,
+            y_true=y_true,
+            top_k_dir=args.top_k_dir,
+            top_k=args.top_k,
+            out_path=args.out_dir / "within_seaad_ceiling.json",
+            k=args.k,
+            seed=args.seed,
+            device=device,
+        )
+        logger.info(
+            "Within-SEA-AD ceiling done (region=%s, k=%d, n=%d)",
+            args.region, args.k, result["n_donors"],
+        )
+        return result
+
     splits = load_splits(args.splits_path)
 
     summary = transport_region(

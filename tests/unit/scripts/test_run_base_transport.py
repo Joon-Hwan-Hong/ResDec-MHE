@@ -18,7 +18,7 @@ from sklearn.linear_model import LinearRegression
 
 from scripts.resdec_mhe.resilience_ops import run_base_transport
 from src.analysis.replication import base_transport
-from src.analysis.replication.transport_metrics import spearman
+from src.analysis.replication.transport_metrics import HOME_R2_BASE, spearman
 
 _N_FLAT = 148_335
 _N_CT = 31
@@ -384,6 +384,117 @@ def test_negative_control_is_deterministic(negctrl_setup):
         allow_pickle=True,
     )
     assert np.array_equal(e1["y_tabpfn"], e2["y_tabpfn"])
+
+
+# --- Task 3.4: base-arm report assembly (READS separately-produced artifacts) -
+
+
+def _write_ensemble(path, donor_ids, y_true, pred):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    np.savez(
+        path,
+        val_subject_ids=np.array(donor_ids, dtype=object),
+        y_true=np.asarray(y_true, dtype=np.float32),
+        y_tabpfn=np.asarray(pred, dtype=np.float32),
+        sigma_tabpfn=np.full(len(donor_ids), 0.5, dtype=np.float32),
+    )
+
+
+@pytest.fixture
+def base_report_setup(tmp_path):
+    base_dir = tmp_path / "base"
+    rng = np.random.default_rng(0)
+    n = 30
+    y = rng.normal(size=n)
+    donor_ids = [f"D{i}" for i in range(n)]
+    for bracket in ("raw", "light"):
+        # Real ensemble: pred tracks y on the SAME scale (positive zero-shot R^2).
+        pred = y + rng.normal(scale=0.3, size=n)
+        _write_ensemble(base_dir / bracket / "ensemble.npz", donor_ids, y, pred)
+        # Negative-control ensemble: pred is noise (~0 transport).
+        nc_pred = rng.normal(size=n)
+        _write_ensemble(
+            base_dir / "negative_control" / bracket / "ensemble.npz",
+            donor_ids, y, nc_pred,
+        )
+    # Within-SEA-AD ceiling json fixture (separately produced; the report READS it).
+    base_dir.mkdir(parents=True, exist_ok=True)
+    wsc = {
+        "k": 5,
+        "n_donors": n,
+        "panel": "rosmap_fold0_top2000 (base-transport panel-consistent)",
+        "metrics": {"n": n, "spearman": 0.55, "cv_recal_r2": 0.21},
+    }
+    (base_dir / "within_seaad_ceiling.json").write_text(json.dumps(wsc))
+    return {"base_dir": base_dir, "n": n}
+
+
+def test_build_base_report_assembles_all_references_spearman_primary(base_report_setup):
+    base_dir = base_report_setup["base_dir"]
+    report = run_base_transport.build_base_report(
+        base_dir=base_dir,
+        home_r2=HOME_R2_BASE,
+        brackets=["raw", "light"],
+        n_perm=1000,
+        n_boot=100,
+    )
+
+    # written to disk at the canonical location
+    rep_path = base_dir / "report.json"
+    assert rep_path.exists()
+    disk = json.loads(rep_path.read_text())
+    assert disk["primary_metric"] == "spearman"
+
+    # top-level: Spearman primary, home constant, NO pass/fail verdict field
+    assert report["primary_metric"] == "spearman"
+    assert report["home_r2"] == HOME_R2_BASE
+    for banned in ("verdict", "pass", "fail", "passed", "significant"):
+        assert banned not in report
+
+    for bracket in ("raw", "light"):
+        blk = report["brackets"][bracket]
+        # (i) the Task-2.4 metric block, Spearman the primary line (first after n)
+        assert list(blk["metrics"].keys())[1] == "spearman"
+        assert blk["metrics"]["spearman"] > 0.7
+        # ceiling only where zero-shot R^2 > 0 (positive here -> finite fraction)
+        assert blk["metrics"]["zero_shot_r2"] > 0.0
+        # (ii) the soft ceiling (Task 3.1)
+        assert blk["ceiling"]["soft"] is True
+        assert isinstance(blk["ceiling"]["rationale"], str)
+        assert np.isfinite(blk["ceiling"]["fraction"])
+        # (iii) permutation-null p-values (Task 3.2); planted signal is significant
+        assert blk["permutation_null"]["n_perm"] == 1000
+        assert blk["permutation_null"]["spearman_p"] < 0.05
+        # (iv) negative-control metrics (Task 3.3 ensemble)
+        assert blk["negative_control"] is not None
+        assert "spearman" in blk["negative_control"]
+        # (v) within-SEA-AD predictability ceiling (Task 3.5), READ from json
+        assert blk["within_seaad_ceiling"]["k"] == 5
+        assert blk["within_seaad_ceiling"]["n_donors"] == base_report_setup["n"]
+
+
+def test_build_base_report_ceiling_nan_when_zero_shot_nonpositive(tmp_path):
+    # Scale-shifted ensemble: high rank agreement but negative zero-shot R^2, so the
+    # ceiling fraction must be NaN (design: ceiling only where zero-shot R^2 > 0).
+    base_dir = tmp_path / "base"
+    rng = np.random.default_rng(1)
+    n = 30
+    pred = rng.normal(size=n)
+    y = 50.0 + 5.0 * pred  # monotone but a large scale/offset -> zero-shot R^2 < 0
+    donor_ids = [f"D{i}" for i in range(n)]
+    _write_ensemble(base_dir / "raw" / "ensemble.npz", donor_ids, y, pred)
+
+    report = run_base_transport.build_base_report(
+        base_dir=base_dir, home_r2=HOME_R2_BASE, brackets=["raw"],
+        n_perm=1000, n_boot=50,
+    )
+    blk = report["brackets"]["raw"]
+    assert blk["metrics"]["zero_shot_r2"] < 0.0
+    assert np.isnan(blk["ceiling"]["fraction"])
+    # negative-control absent here -> recorded as null, not fabricated
+    assert blk["negative_control"] is None
+    # within-SEA-AD ceiling json absent -> recorded as null
+    assert blk["within_seaad_ceiling"] is None
 
 
 # --- build_seaad_query: scored-donor (finite-outcome) filter ----------------
