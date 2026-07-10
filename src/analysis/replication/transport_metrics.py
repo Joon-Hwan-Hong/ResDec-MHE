@@ -26,6 +26,23 @@ from sklearn.linear_model import LinearRegression
 from sklearn.metrics import r2_score
 from sklearn.model_selection import KFold
 
+# HOME (in-ROSMAP) held-out CV R^2 constants, the ceiling references (design
+# section 5.1 / MEMORY): the base standalone TabPFN CV R^2 and the full deep-stack
+# CV R^2. The base arm's ceiling fraction divides by HOME_R2_BASE; the full-stack
+# arm (Phase 4) divides by HOME_R2_FULL.
+HOME_R2_BASE = 0.4189
+HOME_R2_FULL = 0.4550
+
+# The ceiling is a SOFT reference: the home R^2 is a held-out CV estimate, but the
+# transport applies the fold ensemble EXTERNALLY to a different cohort, a related
+# but different estimator, so their ratio is a soft anchor not a hard bound.
+_CEILING_SOFT_RATIONALE = (
+    "soft reference: the home R^2 is held-out CV, but the transport applies the "
+    "5-fold ensemble externally to a different cohort (a related but different "
+    "estimator), so the ceiling fraction is a soft anchor, not a hard bound "
+    "(design section 5.1)."
+)
+
 
 def _finite_pair(pred, y) -> tuple[np.ndarray, np.ndarray, int]:
     """Return (pred, y) restricted to positions finite in BOTH, plus the count.
@@ -95,6 +112,28 @@ def ceiling_fraction(r2: float, home_r2: float) -> float:
     if not np.isfinite(r2) or r2 <= 0:
         return float("nan")
     return float(r2 / home_r2)
+
+
+def ceiling(r2: float, home_r2: float) -> dict:
+    """Soft ceiling reference: the ceiling fraction tagged with its soft provenance.
+
+    Wraps :func:`ceiling_fraction` and attaches ``soft=True`` plus a one-line
+    rationale. The fraction is NaN when ``r2 <= 0`` (delegated to
+    ``ceiling_fraction``), but the soft flag + rationale are always attached so the
+    reference carries its own caveat. The base arm passes ``HOME_R2_BASE``; the
+    full-stack arm (Phase 4) passes ``HOME_R2_FULL``.
+
+    Returns
+    -------
+    dict
+        ``{"fraction": ceiling_fraction(r2, home_r2), "soft": True,
+        "rationale": <str>}``.
+    """
+    return {
+        "fraction": ceiling_fraction(r2, home_r2),
+        "soft": True,
+        "rationale": _CEILING_SOFT_RATIONALE,
+    }
 
 
 def bootstrap_ci(
@@ -183,10 +222,13 @@ def report_bracket(
 
 
 __all__ = [
+    "HOME_R2_BASE",
+    "HOME_R2_FULL",
     "spearman",
     "zero_shot_r2",
     "cv_recalibrated_r2",
     "ceiling_fraction",
+    "ceiling",
     "bootstrap_ci",
     "report_bracket",
 ]

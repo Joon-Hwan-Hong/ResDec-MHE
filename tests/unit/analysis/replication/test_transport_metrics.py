@@ -15,7 +15,10 @@ import scipy.stats
 from sklearn.metrics import r2_score
 
 from src.analysis.replication.transport_metrics import (
+    HOME_R2_BASE,
+    HOME_R2_FULL,
     bootstrap_ci,
+    ceiling,
     ceiling_fraction,
     cv_recalibrated_r2,
     report_bracket,
@@ -110,6 +113,34 @@ def test_report_bracket_is_ordered_and_spearman_primary(planted):
     # R^2 is negative (scale/offset), so the ceiling must be NaN, NOT finite.
     assert rep["zero_shot_r2"] < 0.0
     assert np.isnan(rep["ceiling_fraction"])
+
+
+# --- Task 3.1: home-R^2 constants + soft ceiling reference ------------------
+
+
+def test_home_r2_constants_are_the_deployed_cv_r2():
+    # base standalone TabPFN CV R^2 and full deep-stack CV R^2 (design section 5.1).
+    assert HOME_R2_BASE == 0.4189
+    assert HOME_R2_FULL == 0.4550
+
+
+def test_ceiling_wraps_fraction_and_tags_soft_with_rationale():
+    res = ceiling(0.20, HOME_R2_BASE)
+    assert res["fraction"] == pytest.approx(ceiling_fraction(0.20, HOME_R2_BASE))
+    assert res["fraction"] == pytest.approx(0.477, abs=1e-3)
+    # The soft flag + a non-empty rationale (ensemble-applied-externally != CV) are
+    # always attached, per design section 5.1.
+    assert res["soft"] is True
+    assert isinstance(res["rationale"], str) and res["rationale"].strip()
+
+
+def test_ceiling_is_nan_when_r2_nonpositive_but_still_soft():
+    # ceiling_fraction returns NaN when r2 <= 0; the soft flag/rationale persist.
+    res_zero = ceiling(0.0, HOME_R2_BASE)
+    res_neg = ceiling(-0.1, HOME_R2_BASE)
+    assert np.isnan(res_zero["fraction"])
+    assert np.isnan(res_neg["fraction"])
+    assert res_zero["soft"] is True and res_neg["soft"] is True
 
 
 def test_report_bracket_ceiling_on_zero_shot_when_positive():
