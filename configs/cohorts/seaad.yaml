@@ -1,0 +1,84 @@
+# SEA-AD cohort adapter config -- the Stage-3b moderation-replication cohort.
+#
+# Feeds src.data.cohorts.seaad.SeaadCohort.from_config(config_path, region=...).
+# ONE config serves all three regions (DFC / MTG / MEC): the region is a
+# from_config argument, NOT a field here, because it only selects which
+# per-donor pseudobulk directory (<pseudobulk_root>/<REGION>) is loaded. The
+# per-donor metadata (cognition, pathology, covariates) is region-agnostic and
+# merged by `Donor ID` from the four workbooks below.
+#
+# paths.pseudobulk_root + paths.gene_names_npy are relative to the repo root and
+# to pseudobulk_root respectively (the gene panel is shared across regions); the
+# four xlsx paths are absolute (external __datasets tree).
+name: seaad
+subject_key: "Donor ID"
+
+paths:
+  pseudobulk_root: outputs/replication/seaad/pseudobulk
+  gene_names_npy: gene_names.npy  # relative to pseudobulk_root (shared panel)
+  harmonized_xlsx: /host/milan/tank/Joon/__datasets/SEA-AD/metadata/portal/sea-ad_cohort_harmonized_cognitive_scores_20241213.xlsx
+  donor_metadata_xlsx: /host/milan/tank/Joon/__datasets/SEA-AD/metadata/portal/sea-ad_cohort_donor_metadata_072524.xlsx
+  cps_xlsx: /host/milan/tank/Joon/__datasets/SEA-AD/metadata/portal/sea-ad_global_and_local_cps_050126.xlsx
+  neuropath_xlsx: /host/milan/tank/Joon/__datasets/SEA-AD/metadata/portal/sea-ad-quantitative-neuropathology-063026.xlsx
+
+provenance:
+  annotation_tool_version: "1.6.1"
+  annotation_config: >
+    cell_type_mapper 1.6.1 FromSpecifiedMarkers over Siletti Whole-Human-Brain
+    precomputed_stats (SEA-AD DFC/MTG/MEC re-annotation to the 31 Siletti
+    superclusters; provenance-verified by the P3 gate, not assumed here).
+  data_date: "2026-06-22"
+  taxonomy: siletti-31
+  notes: >
+    SEA-AD 31-supercluster labels re-annotated to match the deployed ROSMAP
+    taxonomy so the pseudobulk cell-type axis is construct-matched. Pseudobulk
+    is the shared substrate (byte-matched ROSMAP normalize_total(1e4)->log1p->
+    per-CT-mean) under outputs/replication/seaad/pseudobulk/<REGION>/.
+
+# Higher = better cognition (same sign convention as ROSMAP cogn_global). The
+# raw last-visit domains mem_e/exf_e/lan_e/vsp_e are also exposed via outcome()
+# but are secondary and carry no construct metadata (harmonized_composite is the
+# PRIMARY outcome).
+outcomes:
+  harmonized_composite:
+    instrument: SEA-AD harmonized IRT 4-domain (MEM_E/EXF_E/LAN_E/VSP_E) z-mean at last visit
+    units: z (standardized composite)
+    comparability_caveat: >
+      SEA-AD harmonized IRT 4-domain z-mean at last visit vs RADC 5-domain
+      cogn_global proximate-to-death; different battery/scaling.
+  casi:
+    instrument: Last CASI total score (single global cognitive screen at last visit)
+    units: CASI points (0-100, higher = better)
+    comparability_caveat: >
+      SEA-AD single-screen CASI total vs RADC 5-domain cogn_global z-composite;
+      same sign (higher = better) but different instrument and scaling.
+  mmse:
+    instrument: Last MMSE total score (single global cognitive screen at last visit)
+    units: MMSE points (0-30, higher = better)
+    comparability_caveat: >
+      SEA-AD single-screen MMSE total vs RADC 5-domain cogn_global z-composite;
+      same sign (higher = better) but different instrument and scaling.
+
+# Higher = more pathology/progression.
+pathologies:
+  neuropath_gpath_mirror:
+    instrument: SEA-AD IHC gpath-mirror (6e10 dense-core + diffuse plaque, AT8 tau; /SD-avg-sqrt)
+    units: sqrt scaled percent-area burden
+    comparability_caveat: >
+      IHC 6e10/AT8 percent-AREA vs RADC silver-stain COUNTS; same /SD-avg-sqrt
+      procedure, different underlying quantity.
+  cps:
+    instrument: Gabitto 2024 global continuous pseudo-progression score (CPS)
+    units: pseudotime (ordering)
+    comparability_caveat: >
+      Pseudo-progression pseudotime ordering, not a pathology burden count;
+      complements neuropath_gpath_mirror as a second pathology axis.
+
+# Covariates for the (Phase-6) covariate-adjusted sensitivity arm. age/sex/pmi
+# only. sex is encoded numerically Male=1, Female=0 (see SeaadCohort._encode_sex).
+# Depth and cell-proportion covariates are pseudobulk/nuclei-derived and DEFERRED
+# to Phase 6 for BOTH cohorts (the ROSMAP adapter defers them too).
+covariates:
+  - age
+  - sex
+  - pmi
