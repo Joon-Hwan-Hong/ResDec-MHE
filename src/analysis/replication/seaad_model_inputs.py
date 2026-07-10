@@ -107,4 +107,94 @@ def load_seaad_pseudobulk_matrix(
     return array, list(donor_ids), list(CELL_TYPE_ORDER), genes
 
 
-__all__ = ["load_seaad_pseudobulk_matrix"]
+def build_region_pseudobulk(
+    pb_by_region: dict[str, np.ndarray],
+    primary: str = "DFC",
+) -> tuple[np.ndarray, np.ndarray]:
+    """Assemble ``region_pseudobulk`` + ``region_mask`` from per-region matrices.
+
+    This is the design-PREFERRED model input: a full six-region tensor with the
+    SEA-AD sampled regions placed on their crosswalk slots and the unsampled
+    slots zero-filled with a False mask. For the DFC-only case it is numerically
+    identical to the single-region ``pseudobulk`` auto-expansion in
+    ``full_model.py:611-620`` (which puts one region in the ``PFC_REGION_IDX``
+    slot with a mask True there and False elsewhere), so a DFC-only transport run
+    matches the checkpoint's primary-region training exactly.
+
+    Parameters
+    ----------
+    pb_by_region
+        ``{region_name: array}`` where each ``array`` has shape
+        ``(n_donor, 31, 4785)`` and every region shares the SAME donor count and
+        row order. ``region_name`` must be a key of the SEA-AD crosswalk
+        (``DFC`` / ``MTG`` / ``MEC``).
+    primary
+        The anchor region that occupies the primary PFC slot; it MUST be present
+        in ``pb_by_region``. Defaults to ``"DFC"``.
+
+    Returns
+    -------
+    tuple
+        ``(region_pb, region_mask)`` with shapes ``(n_donor, 6, 31, 4785)``
+        float and ``(n_donor, 6)`` bool. ``region_mask[:, s]`` is True exactly
+        for the crosswalk slots ``s`` of the supplied regions.
+
+    Raises
+    ------
+    ValueError
+        If ``pb_by_region`` is empty, ``primary`` is absent, a region name is
+        outside the crosswalk, or the region arrays do not share the same donor
+        count.
+    """
+    if not pb_by_region:
+        raise ValueError("pb_by_region is empty; provide at least the primary region")
+    if primary not in pb_by_region:
+        raise ValueError(
+            f"primary region {primary!r} absent from pb_by_region "
+            f"(keys={sorted(pb_by_region)})"
+        )
+
+    unknown = [r for r in pb_by_region if r not in _SEAAD_REGION_CROSSWALK]
+    if unknown:
+        raise ValueError(
+            f"region name(s) {unknown} outside the SEA-AD crosswalk "
+            f"{sorted(_SEAAD_REGION_CROSSWALK)}"
+        )
+
+    # The primary region must crosswalk to the PFC slot; that is what makes the
+    # DFC-only case identical to full_model.py's single-region auto-expansion,
+    # which fills PFC_REGION_IDX (the checkpoint's primary training region).
+    if REGION_ORDER.index(_SEAAD_REGION_CROSSWALK[primary]) != PFC_REGION_IDX:
+        raise ValueError(
+            f"primary region {primary!r} crosswalks to "
+            f"{_SEAAD_REGION_CROSSWALK[primary]!r}, not the PFC primary slot"
+        )
+
+    shapes = {r: np.asarray(a).shape for r, a in pb_by_region.items()}
+    n_set = {s[0] for s in shapes.values()}
+    if len(n_set) != 1:
+        raise ValueError(
+            f"region arrays must share the same donor count (n); got {shapes}"
+        )
+    ref_shape = next(iter(shapes.values()))
+    mismatched = {r: s for r, s in shapes.items() if s != ref_shape}
+    if mismatched:
+        raise ValueError(
+            f"region arrays must share the same (n, n_ct, n_gene) shape; "
+            f"reference={ref_shape}, mismatched={mismatched}"
+        )
+
+    n, n_ct, n_gene = ref_shape
+    ref_dtype = np.asarray(next(iter(pb_by_region.values()))).dtype
+    region_pb = np.zeros((n, N_REGIONS, n_ct, n_gene), dtype=ref_dtype)
+    region_mask = np.zeros((n, N_REGIONS), dtype=bool)
+
+    for region, arr in pb_by_region.items():
+        slot = REGION_ORDER.index(_SEAAD_REGION_CROSSWALK[region])
+        region_pb[:, slot] = np.asarray(arr)
+        region_mask[:, slot] = True
+
+    return region_pb, region_mask
+
+
+__all__ = ["build_region_pseudobulk", "load_seaad_pseudobulk_matrix"]
