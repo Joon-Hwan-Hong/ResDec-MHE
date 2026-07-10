@@ -20,6 +20,7 @@ from __future__ import annotations
 import numpy as np
 from sklearn.preprocessing import StandardScaler
 
+from scripts.resdec_mhe.tabpfn._helpers import build_regressor, predict_with_sigma
 from src.data.constants import N_CELL_TYPES
 
 # Feature-set "A" is the flattened pseudobulk on the frozen checkpoint axes:
@@ -116,8 +117,52 @@ def standardize_bracket(
     raise ValueError(f"unknown standardization mode {mode!r}; expected 'raw' or 'light'")
 
 
+def transport_one_fold(
+    X_ctx: np.ndarray,
+    y_ctx: np.ndarray,
+    X_query: np.ndarray,
+    seed: int,
+    bracket: str,
+    device: str = "cpu",
+    regressor_factory=build_regressor,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Fit TabPFN on the ROSMAP context and transport to the SEA-AD query.
+
+    Applies the requested ``bracket`` (raw or light) to the already-top-k-selected
+    context and query, fits the regressor on the (bracketed) context, and predicts
+    the (bracketed) query. No SEA-AD label is used: the context is ROSMAP-only.
+
+    ``regressor_factory`` defaults to
+    ``scripts.resdec_mhe.tabpfn._helpers.build_regressor`` and is called as
+    ``regressor_factory(device=..., seed=..., ignore_pretraining_limits=False,
+    model_version="V2_6")``. It is a parameter so unit tests can inject a stub
+    regressor with no GPU / real TabPFN; the module-level ``predict_with_sigma``
+    is resolved by name so a test can monkeypatch it.
+
+    ``ignore_pretraining_limits`` is fixed to False: the top-2000 feature count is
+    inside TabPFN's <= 2000 safe regime. ``model_version`` is fixed to ``"V2_6"``
+    (a bare ``TabPFNRegressor()`` loads V3 under tabpfn v8).
+
+    Returns
+    -------
+    (pred, sigma) : tuple[np.ndarray, np.ndarray]
+        Both shape ``(n_query,)``.
+    """
+    X_ctx_s, X_query_s = standardize_bracket(X_ctx, X_query, mode=bracket)
+    reg = regressor_factory(
+        device=device,
+        seed=seed,
+        ignore_pretraining_limits=False,
+        model_version="V2_6",
+    )
+    reg.fit(X_ctx_s, y_ctx)
+    mean, sigma = predict_with_sigma(reg, X_query_s)
+    return np.asarray(mean), np.asarray(sigma)
+
+
 __all__ = [
     "flatten_to_feature_set_A",
     "select_top_k",
     "standardize_bracket",
+    "transport_one_fold",
 ]

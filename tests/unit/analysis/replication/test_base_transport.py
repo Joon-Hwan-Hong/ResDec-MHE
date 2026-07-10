@@ -11,10 +11,12 @@ import numpy as np
 import pytest
 import torch
 
+from src.analysis.replication import base_transport
 from src.analysis.replication.base_transport import (
     flatten_to_feature_set_A,
     select_top_k,
     standardize_bracket,
+    transport_one_fold,
 )
 
 _N_CT = 31
@@ -143,3 +145,84 @@ def test_standardize_bracket_light_does_not_apply_ctx_stats_to_query():
 def test_standardize_bracket_unknown_mode_raises():
     with pytest.raises(ValueError, match="mode"):
         standardize_bracket(np.zeros((3, 2)), np.zeros((2, 2)), mode="combat")
+
+
+# --- Task 2.3 (transport_one_fold; TabPFN injected/monkeypatched) -----------
+
+
+class _DummyReg:
+    """Records the (X, y) it is fit on; used with a patched predict_with_sigma."""
+
+    def __init__(self):
+        self.fit_X = None
+        self.fit_y = None
+
+    def fit(self, X, y):
+        self.fit_X = np.asarray(X)
+        self.fit_y = np.asarray(y)
+        return self
+
+
+def _patch_predict(monkeypatch, capture):
+    def fake_predict(reg, X):
+        X = np.asarray(X)
+        capture["predict_X"] = X
+        n = len(X)
+        # deterministic, shape-carrying stand-in for TabPFN.predict_with_sigma
+        return X.sum(axis=1), np.full(n, 0.25)
+
+    monkeypatch.setattr(base_transport, "predict_with_sigma", fake_predict)
+
+
+def test_transport_one_fold_raw_fits_context_predicts_query(monkeypatch):
+    capture = {}
+    _patch_predict(monkeypatch, capture)
+    dummy = _DummyReg()
+
+    def factory(**kwargs):
+        capture["factory_kwargs"] = kwargs
+        return dummy
+
+    X_ctx = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
+    y_ctx = np.array([0.0, 1.0, 2.0])
+    X_query = np.array([[10.0, 20.0], [30.0, 40.0]])
+
+    pred, sigma = transport_one_fold(
+        X_ctx, y_ctx, X_query, seed=42, bracket="raw", regressor_factory=factory
+    )
+
+    assert pred.shape == (2,)
+    assert sigma.shape == (2,)
+    # raw: context fit unchanged, query predicted unchanged
+    assert np.array_equal(dummy.fit_X, X_ctx)
+    assert np.array_equal(dummy.fit_y, y_ctx)
+    assert np.array_equal(capture["predict_X"], X_query)
+    assert np.array_equal(pred, X_query.sum(axis=1))
+    # V2_6 + safe-regime flag are pinned
+    assert capture["factory_kwargs"]["model_version"] == "V2_6"
+    assert capture["factory_kwargs"]["ignore_pretraining_limits"] is False
+    assert capture["factory_kwargs"]["seed"] == 42
+
+
+def test_transport_one_fold_light_applies_bracket_before_fit_predict(monkeypatch):
+    capture = {}
+    _patch_predict(monkeypatch, capture)
+    dummy = _DummyReg()
+
+    rng = np.random.default_rng(7)
+    X_ctx = rng.normal(5.0, 3.0, size=(20, 4))
+    X_query = rng.normal(-8.0, 0.5, size=(6, 4))
+
+    pred, sigma = transport_one_fold(
+        X_ctx,
+        np.arange(20, dtype=float),
+        X_query,
+        seed=1,
+        bracket="light",
+        regressor_factory=lambda **kw: dummy,
+    )
+
+    assert pred.shape == (6,)
+    # light bracket standardized BOTH sides to their own stats before fit/predict
+    assert np.allclose(dummy.fit_X.mean(axis=0), 0.0, atol=1e-8)
+    assert np.allclose(capture["predict_X"].mean(axis=0), 0.0, atol=1e-8)

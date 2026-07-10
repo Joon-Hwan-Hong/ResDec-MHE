@@ -1,0 +1,292 @@
+"""Tests for the BASE in-context transport driver (Analysis 2, Phase 2, Task 2.3).
+
+The TabPFN regressor factory and ``predict_with_sigma`` are monkeypatched so NO
+GPU / real TabPFN is exercised. Covers the fold loop (``transport_region``) end
+to end (context ids read from splits, feature/target load + usable-subject drop,
+per-fold top-2000 select, per-donor ensemble average, and the ``compute_outer``
+NPZ schema) and the scored-donor (finite-outcome) query filter
+(``build_seaad_query``).
+"""
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pytest
+import torch
+
+from scripts.resdec_mhe.resilience_ops import run_base_transport
+from src.analysis.replication import base_transport
+
+_N_FLAT = 148_335
+_N_CT = 31
+_N_GENES = 4785
+
+
+class _DummyReg:
+    def __init__(self):
+        self.fit_X = None
+        self.fit_y = None
+
+    def fit(self, X, y):
+        self.fit_X = np.asarray(X)
+        self.fit_y = np.asarray(y)
+        return self
+
+
+def _write_top_k_json(top_k_dir, fold_idx, indices):
+    payload = {
+        "fold": fold_idx,
+        "top_k": 2000,
+        "n_features_total": _N_FLAT,
+        "indices": list(indices),
+        "seed": 42,
+    }
+    (top_k_dir / f"top_2000_features_fold{fold_idx}.json").write_text(
+        json.dumps(payload)
+    )
+
+
+@pytest.fixture
+def transport_setup(tmp_path, monkeypatch):
+    """Wire fake ROSMAP loaders + top-k JSONs + a monkeypatched TabPFN."""
+    all_ctx = ["R1", "R2", "R3", "R4", "R5", "R6"]
+    folds = [
+        {"train": ["R1", "R2", "R3"], "val": []},
+        {"train": ["R2", "R3", "R4"], "val": []},
+        {"train": ["R3", "R4", "R5"], "val": []},
+        {"train": ["R4", "R5", "R6"], "val": []},
+        {"train": ["R5", "R6", "R1"], "val": []},
+    ]
+    splits = {"folds": folds, "holdout_test": []}
+
+    rng = np.random.default_rng(0)
+    ctx_features = {sid: rng.random(_N_FLAT).astype(np.float32) for sid in all_ctx}
+
+    feat_calls: list[list[str]] = []
+
+    def fake_load_flat_features(precomputed_dir, subject_ids):
+        subject_ids = list(subject_ids)
+        feat_calls.append(subject_ids)
+        return {s: ctx_features[s] for s in subject_ids if s in ctx_features}
+
+    def fake_load_targets(meta_csv, subject_ids, target_col="cogn_global"):
+        # R1 has NO target -> filter_usable_subjects drops it wherever it appears.
+        return {s: float(i) for i, s in enumerate(subject_ids) if s != "R1"}
+
+    regs: list[_DummyReg] = []
+
+    def fake_factory(**kwargs):
+        reg = _DummyReg()
+        reg.factory_kwargs = kwargs
+        regs.append(reg)
+        return reg
+
+    def fake_predict(reg, X):
+        X = np.asarray(X)
+        return X.sum(axis=1), np.full(len(X), 0.5)
+
+    monkeypatch.setattr(run_base_transport, "load_flat_features", fake_load_flat_features)
+    monkeypatch.setattr(run_base_transport, "load_targets", fake_load_targets)
+    monkeypatch.setattr(run_base_transport, "build_regressor", fake_factory)
+    monkeypatch.setattr(base_transport, "predict_with_sigma", fake_predict)
+
+    top_k_dir = tmp_path / "canonical"
+    top_k_dir.mkdir()
+    # Distinct top-k columns per fold so each fold's raw prediction differs.
+    fold_indices = [list(range(f * 8, f * 8 + 8)) for f in range(5)]
+    for f, idx in enumerate(fold_indices):
+        _write_top_k_json(top_k_dir, f, idx)
+
+    n_query = 3
+    query_flat = rng.random((n_query, _N_FLAT))
+    query_donor_ids = ["D0", "D1", "D2"]
+    y_true = np.array([0.5, -0.3, 1.2])
+
+    return {
+        "splits": splits,
+        "top_k_dir": top_k_dir,
+        "fold_indices": fold_indices,
+        "query_flat": query_flat,
+        "query_donor_ids": query_donor_ids,
+        "y_true": y_true,
+        "feat_calls": feat_calls,
+        "regs": regs,
+        "out_dir": tmp_path / "base",
+    }
+
+
+def test_transport_region_reads_fold_train_ids_and_drops_unusable(transport_setup):
+    s = transport_setup
+    run_base_transport.transport_region(
+        splits=s["splits"],
+        rosmap_precomputed_dir="ignored",
+        rosmap_metadata_csv="ignored",
+        top_k_dir=s["top_k_dir"],
+        top_k=2000,
+        query_flat=s["query_flat"],
+        query_donor_ids=s["query_donor_ids"],
+        y_true=s["y_true"],
+        brackets=["raw"],
+        out_dir=s["out_dir"],
+        seed=42,
+        device="cpu",
+    )
+
+    # (a) each fold loaded features for exactly that fold's train ids
+    for f, fold in enumerate(s["splits"]["folds"]):
+        assert s["feat_calls"][f] == fold["train"]
+
+    # (b) filter_usable_subjects dropped R1 (no target); folds 0 and 4 contain R1.
+    kept_counts = [reg.fit_X.shape[0] for reg in s["regs"]]
+    assert kept_counts == [2, 3, 3, 3, 2]
+    # V2_6 + safe regime pinned on every fold's regressor build
+    for reg in s["regs"]:
+        assert reg.factory_kwargs["model_version"] == "V2_6"
+        assert reg.factory_kwargs["ignore_pretraining_limits"] is False
+
+
+def test_transport_region_topk_predict_and_ensemble_average(transport_setup):
+    s = transport_setup
+    run_base_transport.transport_region(
+        splits=s["splits"],
+        rosmap_precomputed_dir="ignored",
+        rosmap_metadata_csv="ignored",
+        top_k_dir=s["top_k_dir"],
+        top_k=2000,
+        query_flat=s["query_flat"],
+        query_donor_ids=s["query_donor_ids"],
+        y_true=s["y_true"],
+        brackets=["raw"],
+        out_dir=s["out_dir"],
+        seed=42,
+        device="cpu",
+    )
+
+    raw_dir = s["out_dir"] / "raw"
+    # (c)+(d) each fold predicts on the SEA-AD query using that fold's top-k cols.
+    expected_fold_preds = []
+    for f, idx in enumerate(s["fold_indices"]):
+        d = np.load(raw_dir / f"tabpfn_outer_fold{f}.npz", allow_pickle=True)
+        expected = s["query_flat"][:, idx].sum(axis=1)
+        assert d["y_tabpfn"].shape == (3,)
+        assert np.allclose(d["y_tabpfn"], expected, atol=1e-5)
+        expected_fold_preds.append(expected)
+
+    # (e) ensemble = mean over the 5 folds per donor
+    ens = np.load(raw_dir / "ensemble.npz", allow_pickle=True)
+    assert np.allclose(
+        ens["y_tabpfn"], np.mean(expected_fold_preds, axis=0), atol=1e-5
+    )
+    assert ens["fold_preds"].shape == (5, 3)
+
+
+def test_transport_region_npz_schema_and_labels(transport_setup):
+    s = transport_setup
+    run_base_transport.transport_region(
+        splits=s["splits"],
+        rosmap_precomputed_dir="ignored",
+        rosmap_metadata_csv="ignored",
+        top_k_dir=s["top_k_dir"],
+        top_k=2000,
+        query_flat=s["query_flat"],
+        query_donor_ids=s["query_donor_ids"],
+        y_true=s["y_true"],
+        brackets=["raw", "light"],
+        out_dir=s["out_dir"],
+        seed=42,
+        device="cpu",
+    )
+
+    for bracket in ("raw", "light"):
+        bdir = s["out_dir"] / bracket
+        # (f) per-fold NPZ in the compute_outer schema, keyed by SEA-AD donor id
+        d0 = np.load(bdir / "tabpfn_outer_fold0.npz", allow_pickle=True)
+        assert set(d0.files) == {
+            "val_subject_ids", "y_true", "y_tabpfn", "sigma_tabpfn", "train_n"
+        }
+        assert list(d0["val_subject_ids"]) == s["query_donor_ids"]
+        assert np.allclose(d0["y_true"], s["y_true"])
+        assert d0["y_tabpfn"].dtype == np.float32
+        assert d0["sigma_tabpfn"].dtype == np.float32
+
+        ens = np.load(bdir / "ensemble.npz", allow_pickle=True)
+        assert list(ens["val_subject_ids"]) == s["query_donor_ids"]
+        assert np.allclose(ens["y_true"], s["y_true"])
+        assert ens["sigma_tabpfn"].shape == (3,)
+
+
+# --- build_seaad_query: scored-donor (finite-outcome) filter ----------------
+
+
+def test_build_seaad_query_keeps_only_finite_outcome_donors(tmp_path, monkeypatch):
+    # Real .pt stems so glob resolves the donor set; the loader is monkeypatched
+    # so the .pt contents are never read.
+    pb_dir = tmp_path / "pseudobulk" / "DFC"
+    pb_dir.mkdir(parents=True)
+    for donor in ("D0", "D1", "D2", "D3"):
+        torch.save({"pseudobulk": torch.zeros(1)}, pb_dir / f"{donor}.pt")
+    gene_npy = tmp_path / "pseudobulk" / "gene_names.npy"
+
+    class _FakeCohort:
+        @classmethod
+        def from_config(cls, config_path, *, region, **kw):
+            return cls()
+
+    rng = np.random.default_rng(1)
+    array = rng.random((4, _N_CT, _N_GENES))
+
+    def fake_resolve(config_path, region, root=None):
+        return pb_dir, gene_npy
+
+    def fake_load_matrix(pseudobulk_dir, gene_names_npy, donor_ids):
+        return array, list(donor_ids), ["ct"] * _N_CT, ["g"] * _N_GENES
+
+    def fake_align(cohort, name, donor_ids):
+        # D1 has a NaN outcome -> must be dropped from the scored query.
+        return np.array([0.5, np.nan, 1.2, -0.3])
+
+    monkeypatch.setattr(run_base_transport, "SeaadCohort", _FakeCohort)
+    monkeypatch.setattr(run_base_transport, "_resolve_seaad_pseudobulk_paths", fake_resolve)
+    monkeypatch.setattr(run_base_transport, "load_seaad_pseudobulk_matrix", fake_load_matrix)
+    monkeypatch.setattr(run_base_transport, "align_outcome", fake_align)
+
+    query_flat, query_donor_ids, y_true = run_base_transport.build_seaad_query(
+        "ignored_config", "DFC", "harmonized_composite"
+    )
+
+    assert query_donor_ids == ["D0", "D2", "D3"]  # D1 (NaN) dropped
+    assert query_flat.shape == (3, _N_FLAT)
+    assert np.allclose(y_true, [0.5, 1.2, -0.3])
+    assert np.all(np.isfinite(y_true))
+
+
+def test_build_seaad_query_raises_when_no_finite_outcome(tmp_path, monkeypatch):
+    pb_dir = tmp_path / "pseudobulk" / "DFC"
+    pb_dir.mkdir(parents=True)
+    for donor in ("D0", "D1"):
+        torch.save({"pseudobulk": torch.zeros(1)}, pb_dir / f"{donor}.pt")
+
+    class _FakeCohort:
+        @classmethod
+        def from_config(cls, config_path, *, region, **kw):
+            return cls()
+
+    array = np.zeros((2, _N_CT, _N_GENES))
+
+    monkeypatch.setattr(run_base_transport, "SeaadCohort", _FakeCohort)
+    monkeypatch.setattr(
+        run_base_transport, "_resolve_seaad_pseudobulk_paths",
+        lambda c, r, root=None: (pb_dir, tmp_path / "g.npy"),
+    )
+    monkeypatch.setattr(
+        run_base_transport, "load_seaad_pseudobulk_matrix",
+        lambda d, g, ids: (array, list(ids), ["ct"] * _N_CT, ["g"] * _N_GENES),
+    )
+    monkeypatch.setattr(
+        run_base_transport, "align_outcome",
+        lambda c, n, ids: np.array([np.nan, np.nan]),
+    )
+
+    with pytest.raises(ValueError, match="finite"):
+        run_base_transport.build_seaad_query("cfg", "DFC", "harmonized_composite")
