@@ -8,9 +8,10 @@ data is exercised. The batch is assembled by the REAL ``build_seaad_batch`` from
 tiny synthetic SEA-AD ``.pt`` fixtures (on the real 4785-gene checkpoint panel so
 the panel build-gate passes). Covers: donor-order fixing + cross-fold id check,
 the ``residual + base`` composite with donor alignment, the fold ensemble mean, the
-``compute_outer`` NPZ schema, the 4-config sensitivity grid, scale-align actually
-rescaling the encoder inputs, and the loud raise when a donor is missing from a
-fold's base.
+``compute_outer`` NPZ schema, the 5-config sensitivity grid
+(primary/pathology/metadata/bracket/multiregion), scale-align actually rescaling the
+encoder inputs, the multi-region region_pseudobulk with a per-donor MEC mask, and the
+loud raise when a donor is missing from a fold's base.
 """
 from __future__ import annotations
 
@@ -398,16 +399,24 @@ def test_inputs_order_must_match_base(synth):
 
 
 def test_sensitivity_grid_config_table():
-    assert list(rft.SENSITIVITY_CONFIGS) == ["primary", "pathology", "metadata", "bracket"]
+    assert list(rft.SENSITIVITY_CONFIGS) == [
+        "primary", "pathology", "metadata", "bracket", "multiregion",
+    ]
     assert rft.SENSITIVITY_CONFIGS["primary"] == ("raw", "composite", "faithful")
     assert rft.SENSITIVITY_CONFIGS["pathology"] == ("raw", "zeros", "faithful")
     assert rft.SENSITIVITY_CONFIGS["metadata"] == ("raw", "composite", "zeros")
     assert rft.SENSITIVITY_CONFIGS["bracket"] == ("scale-align", "composite", "faithful")
+    # multiregion shares the primary axes (raw/composite/faithful); only its
+    # region_pseudobulk differs (3 regions vs DFC-only).
+    assert rft.SENSITIVITY_CONFIGS["multiregion"] == ("raw", "composite", "faithful")
 
 
-def test_run_grid_writes_four_distinct_dirs(synth):
+def test_run_grid_writes_dfc_only_distinct_dirs(synth):
+    # The 4 DFC-only configs (multiregion needs MTG/MEC inputs -> covered by the
+    # multiregion fixture below).
+    dfc_only = ["primary", "pathology", "metadata", "bracket"]
     results = rft.run_grid(
-        list(rft.SENSITIVITY_CONFIGS),
+        dfc_only,
         region="DFC",
         inputs=synth.inputs,
         base_dir=synth.base_dir,
@@ -430,3 +439,252 @@ def test_run_grid_writes_four_distinct_dirs(synth):
     for name, path in expected.items():
         assert path.exists(), f"{name} ensemble.npz missing at {path}"
         assert results[name]["out_path"] == str(path)
+
+
+# --------------------------------------------------------------------------- #
+# Multiregion config (design v3 §2: DFC->0, MTG->2, MEC->3, per-donor mask)
+# --------------------------------------------------------------------------- #
+@pytest.fixture
+def synth_mr(synth, tmp_path):
+    """Extend ``synth`` with MTG (all donors) + MEC (D0, D1 only; D2 lacks MEC)
+    pseudobulk, and reload inputs with the MTG/MEC dirs so the multiregion config
+    can run. D2 is the synthetic donor missing MEC (mirrors the 3 of 77 SEA-AD DFC
+    donors with no MEC tissue), so its EC slot (3) must be masked OFF for D2 alone.
+    """
+    rng = np.random.default_rng(7)
+    mtg_dir = tmp_path / "pb" / "MTG"
+    mec_dir = tmp_path / "pb" / "MEC"
+    mtg_dir.mkdir(parents=True)
+    mec_dir.mkdir(parents=True)
+    for donor in _DONORS:
+        _write_pseudobulk_pt(mtg_dir, donor, rng)
+    for donor in ("D0", "D1"):  # D2 intentionally has no MEC .pt
+        _write_pseudobulk_pt(mec_dir, donor, rng)
+
+    inputs_mr = rft.load_seaad_inputs(
+        pseudobulk_dir=synth.pseudobulk_dir,
+        cell_tensor_dir=synth.cell_tensor_dir,
+        gene_names_npy=_REAL_GENE_NAMES,
+        cohort=synth.cohort,
+        donor_ids=_DONORS,
+        mtg_pseudobulk_dir=mtg_dir,
+        mec_pseudobulk_dir=mec_dir,
+    )
+
+    def call_mr(multiregion, *, inputs=inputs_mr):
+        return rft.fullstack_transport_region(
+            region="DFC",
+            bracket="raw",
+            pathology_mode="composite",
+            metadata_mode="faithful",
+            inputs=inputs,
+            base_dir=synth.base_dir,
+            splits=synth.splits,
+            rosmap_precomputed_dir=tmp_path / "rosmap_pc",
+            rosmap_metadata_csv=tmp_path / "meta.csv",
+            ckpt_root=tmp_path / "ckpts",
+            canonical_config_path=tmp_path / "canonical.yaml",
+            default_config_path=tmp_path / "default.yaml",
+            out_dir=synth.out_dir,
+            device="cpu",
+            n_folds=5,
+            multiregion=multiregion,
+        )
+
+    synth.inputs_mr = inputs_mr
+    synth.mtg_dir = mtg_dir
+    synth.mec_dir = mec_dir
+    synth.call_mr = call_mr
+    return synth
+
+
+def test_load_seaad_inputs_dfc_only_has_no_multiregion_fields(synth):
+    inp = synth.inputs
+    assert inp.pb_mtg is None
+    assert inp.pb_mec is None
+    assert inp.region_available is None
+
+
+def test_load_seaad_inputs_multiregion_fields(synth_mr):
+    inp = synth_mr.inputs_mr
+    assert inp.pb_mtg.shape == (3, N_CELL_TYPES, _N_GENES)
+    assert inp.pb_mec.shape == (3, N_CELL_TYPES, _N_GENES)
+    # DFC + MTG present for all donors; MEC present for D0, D1 but not D2.
+    np.testing.assert_array_equal(inp.region_available["DFC"], [True, True, True])
+    np.testing.assert_array_equal(inp.region_available["MTG"], [True, True, True])
+    np.testing.assert_array_equal(inp.region_available["MEC"], [True, True, False])
+    # D2's MEC row is zero-filled (no .pt); present donors carry real pseudobulk.
+    assert np.all(inp.pb_mec[2] == 0.0)
+    assert not np.all(inp.pb_mec[0] == 0.0)
+
+
+def test_multiregion_assembles_three_region_pseudobulk_with_per_donor_mask(synth_mr):
+    synth_mr.stub.received.clear()
+    synth_mr.call_mr(multiregion=True)
+    batch = synth_mr.stub.received[0]
+    rpb = batch["region_pseudobulk"].numpy()
+    rmask = batch["region_mask"].numpy()
+
+    assert rpb.shape == (3, 6, N_CELL_TYPES, _N_GENES)
+    # DFC -> slot 0, MTG -> slot 2 (MTC), MEC -> slot 3 (EC).
+    np.testing.assert_allclose(rpb[:, 0], synth_mr.inputs_mr.pseudobulk.astype(np.float32))
+    np.testing.assert_allclose(rpb[:, 2], synth_mr.inputs_mr.pb_mtg.astype(np.float32))
+    np.testing.assert_allclose(rpb[:, 3], synth_mr.inputs_mr.pb_mec.astype(np.float32))
+    # Per-donor mask: DFC + MTG True for all; MEC True for D0,D1 but False for D2.
+    assert bool(np.all(rmask[:, 0])) and bool(np.all(rmask[:, 2]))
+    np.testing.assert_array_equal(rmask[:, 3], [True, True, False])
+    # D2's EC-slot row is the zero row the loader supplied (masked out).
+    np.testing.assert_allclose(rpb[2, 3], 0.0)
+    # Unsampled slots (AG=1, HC=4, TH=5) stay zero + masked off for every donor.
+    for slot in (1, 4, 5):
+        np.testing.assert_allclose(rpb[:, slot], 0.0)
+        assert not bool(np.any(rmask[:, slot]))
+
+
+def test_multiregion_writes_distinct_output_dir(synth_mr):
+    summary = synth_mr.call_mr(multiregion=True)
+    expected = synth_mr.out_dir / "raw_multiregion" / "composite_faithful" / "ensemble.npz"
+    assert summary["out_path"] == str(expected)
+    assert expected.exists()
+    # Must NOT collide with the DFC-only primary (raw/composite_faithful).
+    primary_dir = synth_mr.out_dir / "raw" / "composite_faithful"
+    assert expected.parent != primary_dir
+
+
+def test_multiregion_matches_primary_except_region_pseudobulk(synth_mr):
+    # Run DFC-only primary and multiregion from the SAME inputs; only the region
+    # tensors differ (cell_data / pathology / metadata / base are unchanged, DFC).
+    synth_mr.stub.received.clear()
+    prim_summary = synth_mr.call_mr(multiregion=False)
+    prim_batch = synth_mr.stub.received[0]
+    prim_ens = np.load(prim_summary["out_path"], allow_pickle=True)
+
+    synth_mr.stub.received.clear()
+    mr_summary = synth_mr.call_mr(multiregion=True)
+    mr_batch = synth_mr.stub.received[0]
+    mr_ens = np.load(mr_summary["out_path"], allow_pickle=True)
+
+    # Identical non-region encoder inputs + FiLM/pathology.
+    for key in ("cell_data", "cell_offsets", "pathology", "metadata", "cell_type_mask"):
+        np.testing.assert_array_equal(prim_batch[key].numpy(), mr_batch[key].numpy())
+    # Identical base term (y_true) and donor order.
+    np.testing.assert_array_equal(prim_ens["y_true"], mr_ens["y_true"])
+    assert [str(s) for s in prim_ens["val_subject_ids"]] == [
+        str(s) for s in mr_ens["val_subject_ids"]
+    ]
+    # Region tensors DIFFER: primary is slot-0-only; multiregion adds slots 2, 3.
+    prim_mask = prim_batch["region_mask"].numpy()
+    mr_mask = mr_batch["region_mask"].numpy()
+    assert bool(np.all(prim_mask[:, 0])) and not bool(np.any(prim_mask[:, 1:]))
+    assert bool(np.any(mr_mask[:, 2])) and bool(np.any(mr_mask[:, 3]))
+
+
+def test_multiregion_requires_mtg_mec_inputs(synth):
+    # synth.inputs is DFC-only (pb_mtg/pb_mec/region_available are None) -> the
+    # multiregion path must raise loudly, not silently fall back to DFC-only.
+    with pytest.raises(ValueError, match="multiregion"):
+        rft.fullstack_transport_region(
+            region="DFC",
+            bracket="raw",
+            pathology_mode="composite",
+            metadata_mode="faithful",
+            inputs=synth.inputs,
+            base_dir=synth.base_dir,
+            splits=synth.splits,
+            rosmap_precomputed_dir=synth.tmp_path / "rp",
+            rosmap_metadata_csv=synth.tmp_path / "m.csv",
+            ckpt_root=synth.tmp_path / "ck",
+            canonical_config_path=synth.tmp_path / "c.yaml",
+            default_config_path=synth.tmp_path / "d.yaml",
+            out_dir=synth.out_dir,
+            device="cpu",
+            n_folds=5,
+            multiregion=True,
+        )
+
+
+def test_run_grid_multiregion_dispatches_flag(synth_mr):
+    # run_grid must detect the "multiregion" config by name, route it to the
+    # multiregion assembly, and write to the distinct raw_multiregion dir.
+    results = rft.run_grid(
+        ["primary", "multiregion"],
+        region="DFC",
+        inputs=synth_mr.inputs_mr,
+        base_dir=synth_mr.base_dir,
+        splits=synth_mr.splits,
+        rosmap_precomputed_dir=synth_mr.tmp_path / "rosmap_pc",
+        rosmap_metadata_csv=synth_mr.tmp_path / "meta.csv",
+        ckpt_root=synth_mr.tmp_path / "ckpts",
+        canonical_config_path=synth_mr.tmp_path / "canonical.yaml",
+        default_config_path=synth_mr.tmp_path / "default.yaml",
+        out_dir=synth_mr.out_dir,
+        device="cpu",
+    )
+    prim = results["primary"]["out_path"]
+    multi = results["multiregion"]["out_path"]
+    assert prim.endswith("raw/composite_faithful/ensemble.npz")
+    assert multi.endswith("raw_multiregion/composite_faithful/ensemble.npz")
+    assert prim != multi
+
+
+# --------------------------------------------------------------------------- #
+# Multiregion misconfiguration guards (XOR mtg/mec dirs, scale-align x
+# multiregion, whole-region-missing): each is a config error (not the legitimate
+# per-donor MEC gap), so the driver must raise loudly rather than silently
+# degrade to a DFC-only run or an all-zero region.
+# --------------------------------------------------------------------------- #
+def test_load_seaad_inputs_xor_mtg_mec_raises(synth):
+    # Supplying only ONE of mtg/mec pseudobulk dirs cannot route DFC->0, MTG->2,
+    # MEC->3 (a triple); load_seaad_inputs must reject the half-configured call.
+    with pytest.raises(ValueError, match="needs BOTH mtg_pseudobulk_dir and"):
+        rft.load_seaad_inputs(
+            pseudobulk_dir=synth.pseudobulk_dir,
+            cell_tensor_dir=synth.cell_tensor_dir,
+            gene_names_npy=_REAL_GENE_NAMES,
+            cohort=synth.cohort,
+            donor_ids=_DONORS,
+            mtg_pseudobulk_dir=synth.pseudobulk_dir,
+            mec_pseudobulk_dir=None,
+        )
+
+
+def test_scale_align_multiregion_raises(synth_mr):
+    # scale-align rescales only the DFC slot, so scale-align x multiregion would
+    # feed a half-scaled batch; the transport must raise (design v3 §2, raw only).
+    with pytest.raises(ValueError, match="multiregion transport is raw-bracket only"):
+        rft.fullstack_transport_region(
+            region="DFC",
+            bracket="scale-align",
+            pathology_mode="composite",
+            metadata_mode="faithful",
+            inputs=synth_mr.inputs_mr,
+            base_dir=synth_mr.base_dir,
+            splits=synth_mr.splits,
+            rosmap_precomputed_dir=synth_mr.tmp_path / "rosmap_pc",
+            rosmap_metadata_csv=synth_mr.tmp_path / "meta.csv",
+            ckpt_root=synth_mr.tmp_path / "ckpts",
+            canonical_config_path=synth_mr.tmp_path / "canonical.yaml",
+            default_config_path=synth_mr.tmp_path / "default.yaml",
+            out_dir=synth_mr.out_dir,
+            device="cpu",
+            n_folds=5,
+            multiregion=True,
+        )
+
+
+def test_whole_region_missing_raises(synth_mr, tmp_path):
+    # A region dir with NO .pt for ANY scored donor is a misconfiguration (wrong
+    # path), not the per-donor MEC gap; the padded loader must raise rather than
+    # silently return an all-zero region + all-False mask (dropping the region).
+    empty_mec = tmp_path / "pb" / "MEC_empty"
+    empty_mec.mkdir(parents=True)
+    with pytest.raises(FileNotFoundError, match="the whole region is absent"):
+        rft.load_seaad_inputs(
+            pseudobulk_dir=synth_mr.pseudobulk_dir,
+            cell_tensor_dir=synth_mr.cell_tensor_dir,
+            gene_names_npy=_REAL_GENE_NAMES,
+            cohort=synth_mr.cohort,
+            donor_ids=_DONORS,
+            mtg_pseudobulk_dir=synth_mr.mtg_dir,
+            mec_pseudobulk_dir=empty_mec,
+        )

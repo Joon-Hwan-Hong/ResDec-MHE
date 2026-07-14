@@ -60,15 +60,41 @@ The full stack REQUIRES a ``pathology [B, 3]`` and consumes a FiLM ``metadata
 both inputs are run as sensitivities (Task 4.0(b), user 2026-07-10):
 ``pathology`` = ``[gpath_mirror, 0, 0]`` (composite) vs zeros; ``metadata`` =
 faithful (true all-missing-APOE encoding, sex + ROSMAP-train-z-scored age) vs
-zeros. The driver runs the PRIMARY plus three one-variable-at-a-time arms:
+zeros. The driver runs the PRIMARY plus three one-variable-at-a-time arms and a
+multi-region arm:
 
-  * primary    : raw          / composite / faithful
-  * pathology  : raw          / zeros     / faithful
-  * metadata   : raw          / composite / zeros
-  * bracket    : scale-align  / composite / faithful
+  * primary     : raw          / composite / faithful   (DFC -> PFC slot 0 only)
+  * pathology   : raw          / zeros     / faithful   (DFC-only)
+  * metadata    : raw          / composite / zeros      (DFC-only)
+  * bracket     : scale-align  / composite / faithful   (DFC-only)
+  * multiregion : raw          / composite / faithful   (DFC->0, MTG->2, MEC->3)
 
-Each writes ``full/<bracket>/<pathology_mode>_<metadata_mode>/ensemble.npz`` in the
-``compute_outer`` schema (plus ``fold_composites``).
+The first four are DFC-only and write
+``full/<bracket>/<pathology_mode>_<metadata_mode>/ensemble.npz``; the multiregion arm
+writes ``full/raw_multiregion/composite_faithful/ensemble.npz`` (a distinct path so it
+never collides with the DFC-only primary at ``full/raw/composite_faithful``). All are
+in the ``compute_outer`` schema (plus ``fold_composites``).
+
+Multi-region config (design v3 §2, Considered+deferred)
+-------------------------------------------------------
+The multiregion arm shares the primary axes (raw / composite / faithful) and differs
+ONLY in ``region_pseudobulk``: it routes the three SEA-AD sampled regions onto their
+crosswalk slots (DFC -> PFC slot 0, MTG -> MTC slot 2, MEC -> EC slot 3, the other
+three masked) via ``build_multiregion_pseudobulk``, with a PER-DONOR availability mask
+so the 3 of 77 scored DFC donors that lack MEC tissue (``H20.33.018``, ``H20.33.037``,
+``H21.33.013``) get slot 3 masked off for those donors alone (their MEC row stays the
+zero row the model ignores). ``cell_data`` / ``pathology`` / ``metadata`` / the base
+term are UNCHANGED (all DFC), so this isolates the region-routing effect. It is raw
+only: scale-align x multiregion is out of scope (it would rescale only the DFC slot).
+The 3-of-6 SEA-AD mask (slots {0, 2, 3} True) is at most RARE in the deployed
+checkpoint's training mix, which is partitioned by region COUNT: 450/516 PFC-only
+(452 single-region, of which 2 are single non-PFC), 43/516 all-six-region, and 21
+with 2-5 regions
+(``scripts/resdec_mhe/interpretability/run_per_region_stratified_r2.py:12-20``). The
+452 single-region and 43 six-region subjects cannot contain the {0, 2, 3} pattern,
+so only the 21 with 2-5 regions could, and that specific pattern was not verified
+present. Treat the multiregion arm as a near-OOD masking regime, caveat not defect.
+The DFC->PFC primary (a slot-0-only mask the model saw 450 times) carries the headline.
 
 BUILD-ONLY: the GPU forward + real checkpoint load live behind ``load_fold_module``
 (monkeypatched away in tests) and ``if __name__ == "__main__"``; the core
@@ -93,6 +119,7 @@ from src.analysis.replication.seaad_batch import (
 )
 from src.analysis.replication.seaad_model_inputs import (
     _N_GENES_CHECKPOINT,
+    build_multiregion_pseudobulk,
     build_region_pseudobulk,
     load_seaad_pseudobulk_matrix,
 )
@@ -114,15 +141,23 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 # on zero-variance genes; small enough not to distort real per-gene std).
 _SCALE_ALIGN_STD_FLOOR = 1e-8
 
-# One-variable-at-a-time sensitivity grid (design v3 + user decision 2026-07-10):
+# Sensitivity grid (design v3 §2 + user decision 2026-07-10):
 # name -> (bracket, pathology_mode, metadata_mode). The primary is
-# raw/composite/faithful; each other arm perturbs exactly one axis.
+# raw/composite/faithful; the pathology / metadata / bracket arms each perturb
+# exactly one of those three axes. The multiregion arm instead SHARES the primary
+# (raw/composite/faithful) axes and perturbs a fourth axis not encoded in the tuple,
+# the region_pseudobulk: it routes DFC->slot 0, MTG->slot 2, MEC->slot 3 (the other
+# three masked) via build_multiregion_pseudobulk, whereas every other config is
+# DFC-only (slot 0). run_grid detects the "multiregion" name and passes
+# multiregion=True; the driver writes it to full/raw_multiregion/... so it does not
+# collide with the DFC-only primary at full/raw/composite_faithful.
 SENSITIVITY_CONFIGS: "OrderedDict[str, tuple[str, str, str]]" = OrderedDict(
     [
         ("primary", ("raw", "composite", "faithful")),
         ("pathology", ("raw", "zeros", "faithful")),
         ("metadata", ("raw", "composite", "zeros")),
         ("bracket", ("scale-align", "composite", "faithful")),
+        ("multiregion", ("raw", "composite", "faithful")),
     ]
 )
 
@@ -151,16 +186,28 @@ class SeaadFullstackInputs:
     Loaded ONCE (``load_seaad_inputs``) and shared across the sensitivity configs;
     the scale-align bracket works on copies so this bundle is never mutated. Donor
     order equals the Phase-2 base ``val_subject_ids`` (the scored donors).
+
+    ``pseudobulk`` is the DFC (PFC-slot) tensor every config uses. ``pb_mtg`` /
+    ``pb_mec`` / ``region_available`` are populated ONLY for the multiregion config
+    (load with the MTG + MEC pseudobulk dirs); they stay ``None`` for the DFC-only
+    configs. See ``build_multiregion_pseudobulk`` for the slot routing + per-donor
+    mask.
     """
 
     donor_ids: list[str]
-    pseudobulk: np.ndarray  # [n, 31, 4785] float64 (per-donor pseudobulk, Phase 3.1)
+    pseudobulk: np.ndarray  # [n, 31, 4785] float64 (per-donor DFC pseudobulk, Phase 3.1)
     cell_type_mask: np.ndarray  # [n, 31] bool (present-supercluster mask, Phase 3.1)
     cell_data: list[np.ndarray]  # per-donor [n_cells_i, 4785] float32 (Task 4.1)
     cell_offsets: list[np.ndarray]  # per-donor [32] int64 cumulative offsets (Task 4.1)
     sex: np.ndarray  # [n] Male=1/Female=0 (SeaadCohort covariate)
     age: np.ndarray  # [n] age at death (SeaadCohort covariate)
     gpath_mirror: np.ndarray  # [n] harmonized neuropath gpath-mirror (SeaadCohort)
+    # Multiregion config only (design v3 §2): the MTC (slot 2) + EC (slot 3) tensors,
+    # per-donor zero-filled where a donor lacks that region, plus the per-donor
+    # availability mask ({region -> bool[n]}, DFC all-True). None for DFC-only loads.
+    pb_mtg: np.ndarray | None = None  # [n, 31, 4785] float64
+    pb_mec: np.ndarray | None = None  # [n, 31, 4785] float64
+    region_available: dict[str, np.ndarray] | None = None  # {region: bool[n]}
 
 
 # ---------------------------------------------------------------------------- #
@@ -359,6 +406,48 @@ def _load_fold_base(
     )
 
 
+def _load_region_pseudobulk_padded(
+    region_dir: Path | str,
+    gene_names_npy: Path | str,
+    donor_ids: list[str],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Load one region's pseudobulk for ``donor_ids``, zero-filling absent donors.
+
+    ``load_seaad_pseudobulk_matrix`` RAISES on any missing donor (its DFC contract:
+    every scored donor must have a DFC pseudobulk row). For the multi-region
+    ``region_pseudobulk`` a scored donor legitimately lacks a NON-anchor region (the
+    3 of 77 scored DFC donors with no MEC tissue): that donor's row for the region
+    stays zero and its ``region_mask`` slot is set False downstream by
+    ``build_multiregion_pseudobulk``. So this loads only the donors present in
+    ``region_dir`` (the intersection with ``donor_ids``) and scatters them into a
+    zero-filled ``[n, 31, 4785]`` array in ``donor_ids`` order, returning
+    ``(padded_array, available)`` where ``available[i]`` is True iff donor ``i`` has
+    a ``.pt`` in ``region_dir``.
+    """
+    region_dir = Path(region_dir)
+    available = np.array(
+        [(region_dir / f"{d}.pt").exists() for d in donor_ids], dtype=bool
+    )
+    padded = np.zeros(
+        (len(donor_ids), N_CELL_TYPES, _N_GENES_CHECKPOINT), dtype=np.float64
+    )
+    present = [d for d, ok in zip(donor_ids, available) if ok]
+    if not present:
+        raise FileNotFoundError(
+            f"no pseudobulk .pt for ANY of the {len(donor_ids)} scored donors in "
+            f"{region_dir}; the whole region is absent (misconfigured path?), not a "
+            "per-donor gap. Refusing to silently drop the region from the multiregion mask."
+        )
+    if present:
+        arr, _ids, _cts, _genes = load_seaad_pseudobulk_matrix(
+            region_dir, Path(gene_names_npy), present
+        )
+        pos = {d: i for i, d in enumerate(donor_ids)}
+        for j, d in enumerate(present):
+            padded[pos[d]] = arr[j]
+    return padded, available
+
+
 def load_seaad_inputs(
     *,
     pseudobulk_dir: Path | str,
@@ -366,16 +455,26 @@ def load_seaad_inputs(
     gene_names_npy: Path | str,
     cohort,
     donor_ids: list[str],
+    mtg_pseudobulk_dir: Path | str | None = None,
+    mec_pseudobulk_dir: Path | str | None = None,
 ) -> SeaadFullstackInputs:
     """Load every per-donor SEA-AD tensor the full-stack batch needs, in donor order.
 
     Reuses the Phase-1 ``load_seaad_pseudobulk_matrix`` (with its 4785-panel
-    build-gate) for the pseudobulk array; reads each donor's Phase-3.1 ``.pt`` for
-    ``cell_type_mask`` and each donor's Task-4.1 ``.pt`` for ``cell_data`` /
+    build-gate) for the DFC pseudobulk array; reads each donor's Phase-3.1 ``.pt``
+    for ``cell_type_mask`` and each donor's Task-4.1 ``.pt`` for ``cell_data`` /
     ``cell_offsets``; and reads sex / age (``cohort.covariates()``) + the
     gpath-mirror (``cohort.pathology("neuropath_gpath_mirror")``), all reindexed to
     ``donor_ids``. A scored donor missing a cell-tensor ``.pt`` RAISES (the Task-4.1
     build must cover every scored donor).
+
+    When BOTH ``mtg_pseudobulk_dir`` and ``mec_pseudobulk_dir`` are given (the
+    multiregion config), also loads the MTG (slot 2) + MEC (slot 3) pseudobulk via
+    ``_load_region_pseudobulk_padded`` (per-donor, zero-filled where a donor lacks
+    that region) and records ``region_available`` ({region -> bool[n]}, DFC all-True
+    because the DFC load above already RAISED if any scored donor lacked DFC). Both
+    dirs must be supplied together, or neither (a DFC-only load leaves ``pb_mtg`` /
+    ``pb_mec`` / ``region_available`` as ``None``).
     """
     donor_ids = list(donor_ids)
     pseudobulk_dir = Path(pseudobulk_dir)
@@ -414,6 +513,32 @@ def load_seaad_inputs(
         .to_numpy(dtype=float)
     )
 
+    # Multiregion config only: load the MTG (slot 2) + MEC (slot 3) pseudobulk,
+    # per-donor zero-filled where absent, and record per-donor availability. Both
+    # dirs are required together (routing DFC->0, MTG->2, MEC->3 is a triple).
+    pb_mtg = pb_mec = None
+    region_available = None
+    if mtg_pseudobulk_dir is not None or mec_pseudobulk_dir is not None:
+        if mtg_pseudobulk_dir is None or mec_pseudobulk_dir is None:
+            raise ValueError(
+                "multiregion load needs BOTH mtg_pseudobulk_dir and "
+                "mec_pseudobulk_dir (design v3 §2 routes DFC->0, MTG->2, MEC->3); got "
+                f"mtg={mtg_pseudobulk_dir!r}, mec={mec_pseudobulk_dir!r}"
+            )
+        pb_mtg, avail_mtg = _load_region_pseudobulk_padded(
+            mtg_pseudobulk_dir, gene_names_npy, donor_ids
+        )
+        pb_mec, avail_mec = _load_region_pseudobulk_padded(
+            mec_pseudobulk_dir, gene_names_npy, donor_ids
+        )
+        # DFC availability is all-True by construction: load_seaad_pseudobulk_matrix
+        # above RAISES if any scored donor lacks DFC, so reaching here means all do.
+        region_available = {
+            "DFC": np.ones(len(donor_ids), dtype=bool),
+            "MTG": avail_mtg,
+            "MEC": avail_mec,
+        }
+
     return SeaadFullstackInputs(
         donor_ids=donor_ids,
         pseudobulk=pb_array,
@@ -423,6 +548,9 @@ def load_seaad_inputs(
         sex=sex,
         age=age,
         gpath_mirror=gpath,
+        pb_mtg=pb_mtg,
+        pb_mec=pb_mec,
+        region_available=region_available,
     )
 
 
@@ -446,6 +574,7 @@ def fullstack_transport_region(
     out_dir: Path | str,
     device: str | torch.device = "cpu",
     n_folds: int = 5,
+    multiregion: bool = False,
 ) -> dict:
     """Run one full-stack sensitivity config over the 5 fold checkpoints.
 
@@ -457,11 +586,41 @@ def fullstack_transport_region(
     (``composite_f = residual + base_f.y_tabpfn``). The ensemble is the per-donor
     mean composite over folds; the pooled sigma is
     ``sqrt(mean_f base_sigma_f^2 + var_f composite_f)`` (base within-fold predictive
-    variance plus between-fold composite disagreement). Writes
+    variance plus between-fold composite disagreement).
+
+    ``multiregion=False`` (default) is the DFC-only path: ``region_pseudobulk`` is
+    DFC on the PFC slot (via ``build_region_pseudobulk``) and the output goes to
     ``out_dir/<bracket>/<pathology_mode>_<metadata_mode>/ensemble.npz``.
+    ``multiregion=True`` (design v3 §2, raw bracket only) instead assembles the
+    3-region ``region_pseudobulk`` (DFC->0, MTG->2, MEC->3, per-donor mask) via
+    ``build_multiregion_pseudobulk`` from ``inputs.pb_mtg`` / ``pb_mec`` /
+    ``region_available``, leaving ``cell_data`` / ``pathology`` / ``metadata`` / the
+    base term unchanged (all DFC), and writes to
+    ``out_dir/<bracket>_multiregion/<pathology_mode>_<metadata_mode>/ensemble.npz``
+    (a distinct path from the DFC-only primary at ``out_dir/raw/composite_faithful``).
     """
     if bracket not in ("raw", "scale-align"):
         raise ValueError(f"unknown bracket {bracket!r}; expected 'raw' or 'scale-align'")
+
+    if multiregion:
+        # Multiregion is raw-bracket only: scale-align rescales only the DFC slot
+        # (seaad/rosmap per-gene stats + pb_fold come from the DFC pseudobulk), so
+        # scale-align x multiregion would feed a half-scaled batch. Out of scope.
+        if bracket != "raw":
+            raise ValueError(
+                f"multiregion transport is raw-bracket only (design v3 §2); got "
+                f"bracket={bracket!r}. scale-align x multiregion is not in scope."
+            )
+        if (
+            inputs.pb_mtg is None
+            or inputs.pb_mec is None
+            or inputs.region_available is None
+        ):
+            raise ValueError(
+                "multiregion transport requires inputs.pb_mtg / pb_mec / "
+                "region_available; call load_seaad_inputs with mtg_pseudobulk_dir + "
+                "mec_pseudobulk_dir (a DFC-only load leaves them None)."
+            )
 
     # Fix the donor order from the base raw/fold0 cache and assert the preloaded
     # inputs are aligned to it (guards a caller passing mis-ordered inputs).
@@ -528,7 +687,18 @@ def fullstack_transport_region(
         )
         pathology = build_seaad_pathology_vector(inputs.gpath_mirror, pathology_mode)
 
-        region_pb, region_mask = build_region_pseudobulk({region: pb_fold}, primary=region)
+        if multiregion:
+            # DFC anchor (slot 0) from pb_fold (raw); MTG (slot 2) + MEC (slot 3)
+            # from the preloaded per-donor tensors, with the per-donor availability
+            # mask (the 3 MEC-missing donors get slot 3 masked off). design v3 §2.
+            region_pb, region_mask = build_multiregion_pseudobulk(
+                {"DFC": pb_fold, "MTG": inputs.pb_mtg, "MEC": inputs.pb_mec},
+                inputs.region_available,
+            )
+        else:
+            region_pb, region_mask = build_region_pseudobulk(
+                {region: pb_fold}, primary=region
+            )
         cell_data, cell_offsets = _collate_cell_tensors(cell_data_fold, inputs.cell_offsets)
 
         batch = build_seaad_batch(
@@ -556,7 +726,11 @@ def fullstack_transport_region(
         (fold_base_sigma ** 2).mean(axis=0) + fold_composites.var(axis=0)
     )
 
-    out_sub = Path(out_dir) / bracket / f"{pathology_mode}_{metadata_mode}"
+    # The multiregion arm writes to a distinct <bracket>_multiregion dir so it does
+    # not collide with the DFC-only primary (both are raw/composite/faithful).
+    out_bracket = f"{bracket}_multiregion" if multiregion else bracket
+    region_label = "DFC+MTG+MEC" if multiregion else region
+    out_sub = Path(out_dir) / out_bracket / f"{pathology_mode}_{metadata_mode}"
     out_sub.mkdir(parents=True, exist_ok=True)
     npz_path = out_sub / "ensemble.npz"
     np.savez(
@@ -569,11 +743,12 @@ def fullstack_transport_region(
     )
     logger.info(
         "[%s/%s_%s] wrote ensemble.npz (%d donors, %d folds) -> %s",
-        bracket, pathology_mode, metadata_mode, n, n_folds, npz_path,
+        out_bracket, pathology_mode, metadata_mode, n, n_folds, npz_path,
     )
     return {
-        "region": region,
+        "region": region_label,
         "bracket": bracket,
+        "multiregion": multiregion,
         "pathology_mode": pathology_mode,
         "metadata_mode": metadata_mode,
         "n_donors": n,
@@ -630,6 +805,7 @@ def run_grid(
             out_dir=out_dir,
             device=device,
             n_folds=n_folds,
+            multiregion=(name == "multiregion"),
         )
     return results
 
@@ -663,10 +839,12 @@ def main(argv: list[str] | None = None) -> dict:
         choices=["DFC"],
         default="DFC",
         help=(
-            "SEA-AD region anchored to the PFC slot. Only DFC is wired in Task 4.3: "
-            "the base cache + build_region_pseudobulk are DFC-anchored (primary -> PFC). "
-            "MTG/MEC-alone and multi-region slot routing (DFC->0, MTG->2, MEC->3) are a "
-            "deferred extension (design v3 decisions-7, Considered+deferred)."
+            "SEA-AD region anchored to the PFC slot (the DFC base cache + cell "
+            "tensors). DFC is the only anchor: the base transport is DFC->PFC. The "
+            "multi-region slot routing (DFC->0, MTG->2, MEC->3, the other three "
+            "masked) is wired as the 'multiregion' config (design v3 §2), which "
+            "additionally loads the MTG + MEC pseudobulk. MTG-alone / MEC-alone as a "
+            "base remains a deferred region-generalization probe (Considered+deferred)."
         ),
     )
     parser.add_argument(
@@ -727,12 +905,22 @@ def main(argv: list[str] | None = None) -> dict:
     )
     cell_tensor_dir = Path(args.cell_tensor_root) / args.region
     cohort = SeaadCohort.from_config(args.seaad_config, region=args.region)
+
+    # The multiregion config additionally routes MTG (slot 2) + MEC (slot 3) through
+    # region_pseudobulk (design v3 §2); resolve those dirs only when it is selected.
+    mtg_dir = mec_dir = None
+    if "multiregion" in selected:
+        mtg_dir, _ = _resolve_seaad_pseudobulk_paths(args.seaad_config, "MTG")
+        mec_dir, _ = _resolve_seaad_pseudobulk_paths(args.seaad_config, "MEC")
+
     inputs = load_seaad_inputs(
         pseudobulk_dir=pseudobulk_dir,
         cell_tensor_dir=cell_tensor_dir,
         gene_names_npy=gene_names_npy,
         cohort=cohort,
         donor_ids=donor_ids,
+        mtg_pseudobulk_dir=mtg_dir,
+        mec_pseudobulk_dir=mec_dir,
     )
     splits = load_splits(str(args.splits_path))
 

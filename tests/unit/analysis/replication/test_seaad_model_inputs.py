@@ -17,6 +17,7 @@ from src.analysis.replication.seaad_model_inputs import (
     _CHECKPOINT_PANEL_NPY,
     align_outcome,
     assert_checkpoint_panel,
+    build_multiregion_pseudobulk,
     build_region_pseudobulk,
     load_seaad_pseudobulk_matrix,
 )
@@ -199,6 +200,105 @@ def test_build_region_pseudobulk_mismatched_ct_gene_raises():
     arr_mtg = np.random.rand(3, 31, 4000)
     with pytest.raises(ValueError, match="shape"):
         build_region_pseudobulk({"DFC": arr_dfc, "MTG": arr_mtg})
+
+
+# --- Task 1.2 (multi-region, PER-DONOR availability) ------------------------
+#
+# build_multiregion_pseudobulk differs from build_region_pseudobulk only in the
+# mask: it takes a per-donor availability array per region, so a donor missing one
+# region (e.g. the 3 SEA-AD DFC donors with no MEC tissue) gets that slot masked
+# OFF for that donor alone, while build_region_pseudobulk sets a uniform per-region
+# mask (True for every donor of every supplied region).
+
+
+def test_build_multiregion_pseudobulk_per_donor_mec_mask():
+    n = 4
+    arr_dfc = np.random.rand(n, 31, _N_GENES)
+    arr_mtg = np.random.rand(n, 31, _N_GENES)
+    arr_mec = np.random.rand(n, 31, _N_GENES)
+    # Donor 2 lacks MEC: the caller zero-fills that region's row and marks the
+    # donor unavailable for MEC (the exact 74/77-has-MEC SEA-AD pattern).
+    arr_mec[2] = 0.0
+    region_available = {
+        "DFC": np.ones(n, dtype=bool),
+        "MTG": np.ones(n, dtype=bool),
+        "MEC": np.array([True, True, False, True]),
+    }
+    region_pb, region_mask = build_multiregion_pseudobulk(
+        {"DFC": arr_dfc, "MTG": arr_mtg, "MEC": arr_mec}, region_available
+    )
+
+    assert region_pb.shape == (n, 6, 31, _N_GENES)
+    assert region_mask.shape == (n, 6)
+    assert region_mask.dtype == np.bool_
+    # DFC -> PFC (0), MTG -> MTC (2), MEC -> EC (3).
+    assert np.array_equal(region_pb[:, 0], arr_dfc)
+    assert np.array_equal(region_pb[:, 2], arr_mtg)
+    assert np.array_equal(region_pb[:, 3], arr_mec)
+    # Per-donor availability: DFC + MTG all True; MEC True except donor 2.
+    assert bool(np.all(region_mask[:, 0]))
+    assert bool(np.all(region_mask[:, 2]))
+    np.testing.assert_array_equal(region_mask[:, 3], [True, True, False, True])
+    # Donor 2's MEC slot row is the zero row the caller supplied (masked out).
+    assert np.all(region_pb[2, 3] == 0.0)
+    # AG (1), HC (4), TH (5) stay zero + masked off for every donor.
+    for slot in (1, 4, 5):
+        assert np.all(region_pb[:, slot] == 0.0)
+        assert not bool(np.any(region_mask[:, slot]))
+
+
+def test_build_multiregion_pseudobulk_single_region_dfc():
+    # The 1-region degenerate case must match the DFC->PFC-slot placement.
+    n = 2
+    arr_dfc = np.random.rand(n, 31, _N_GENES)
+    region_pb, region_mask = build_multiregion_pseudobulk(
+        {"DFC": arr_dfc}, {"DFC": np.ones(n, dtype=bool)}
+    )
+    assert np.array_equal(region_pb[:, 0], arr_dfc)
+    assert bool(np.all(region_mask[:, 0]))
+    assert not bool(np.any(region_mask[:, 1:]))
+
+
+def test_build_multiregion_pseudobulk_missing_availability_raises():
+    n = 3
+    arr_dfc = np.random.rand(n, 31, _N_GENES)
+    arr_mtg = np.random.rand(n, 31, _N_GENES)
+    with pytest.raises(ValueError, match="region_available"):
+        build_multiregion_pseudobulk(
+            {"DFC": arr_dfc, "MTG": arr_mtg},
+            {"DFC": np.ones(n, dtype=bool)},  # MTG availability missing
+        )
+
+
+def test_build_multiregion_pseudobulk_availability_wrong_length_raises():
+    n = 3
+    arr_dfc = np.random.rand(n, 31, _N_GENES)
+    with pytest.raises(ValueError, match="length"):
+        build_multiregion_pseudobulk(
+            {"DFC": arr_dfc},
+            {"DFC": np.ones(n + 1, dtype=bool)},
+        )
+
+
+def test_build_multiregion_pseudobulk_unknown_region_raises():
+    n = 3
+    arr_dfc = np.random.rand(n, 31, _N_GENES)
+    arr_hip = np.random.rand(n, 31, _N_GENES)
+    with pytest.raises(ValueError, match="crosswalk"):
+        build_multiregion_pseudobulk(
+            {"DFC": arr_dfc, "HIP": arr_hip},
+            {"DFC": np.ones(n, dtype=bool), "HIP": np.ones(n, dtype=bool)},
+        )
+
+
+def test_build_multiregion_pseudobulk_mismatched_n_raises():
+    arr_dfc = np.random.rand(3, 31, _N_GENES)
+    arr_mtg = np.random.rand(4, 31, _N_GENES)
+    with pytest.raises(ValueError, match="same"):
+        build_multiregion_pseudobulk(
+            {"DFC": arr_dfc, "MTG": arr_mtg},
+            {"DFC": np.ones(3, dtype=bool), "MTG": np.ones(4, dtype=bool)},
+        )
 
 
 # --- Task 1.3 ---------------------------------------------------------------

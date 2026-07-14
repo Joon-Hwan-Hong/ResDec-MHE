@@ -189,6 +189,53 @@ def load_seaad_pseudobulk_matrix(
     return array, list(donor_ids), list(CELL_TYPE_ORDER), genes
 
 
+def _validate_region_pb_shapes(
+    pb_by_region: dict[str, np.ndarray],
+) -> tuple[int, int, int]:
+    """Crosswalk-membership + shared-shape + checkpoint-axis gate for the region
+    assemblers; returns the common ``(n, n_ct, n_gene)``.
+
+    Shared by :func:`build_region_pseudobulk` and
+    :func:`build_multiregion_pseudobulk` so both enforce one contract: every region
+    name is a SEA-AD crosswalk key, all region arrays share a single
+    ``(n, n_ct, n_gene)`` shape, and that shape is on the 31-cell-type / 4785-gene
+    checkpoint axes. The axis gate lives here because these builders are public +
+    importable, and a wrong-shaped array would otherwise build a silently-wrong
+    region tensor that only trips much later at the model's GeneGate. Callers must
+    reject an empty ``pb_by_region`` before calling (the shape checks are
+    meaningless with no arrays).
+    """
+    unknown = [r for r in pb_by_region if r not in _SEAAD_REGION_CROSSWALK]
+    if unknown:
+        raise ValueError(
+            f"region name(s) {unknown} outside the SEA-AD crosswalk "
+            f"{sorted(_SEAAD_REGION_CROSSWALK)}"
+        )
+
+    shapes = {r: np.asarray(a).shape for r, a in pb_by_region.items()}
+    n_set = {s[0] for s in shapes.values()}
+    if len(n_set) != 1:
+        raise ValueError(
+            f"region arrays must share the same donor count (n); got {shapes}"
+        )
+    ref_shape = next(iter(shapes.values()))
+    mismatched = {r: s for r, s in shapes.items() if s != ref_shape}
+    if mismatched:
+        raise ValueError(
+            f"region arrays must share the same (n, n_ct, n_gene) shape; "
+            f"reference={ref_shape}, mismatched={mismatched}"
+        )
+
+    n, n_ct, n_gene = ref_shape
+    if n_ct != N_CELL_TYPES or n_gene != _N_GENES_CHECKPOINT:
+        raise ValueError(
+            f"region arrays have n_cell_types={n_ct}, n_genes={n_gene}; "
+            f"checkpoint expects {N_CELL_TYPES} cell types and "
+            f"{_N_GENES_CHECKPOINT} genes"
+        )
+    return n, n_ct, n_gene
+
+
 def build_region_pseudobulk(
     pb_by_region: dict[str, np.ndarray],
     primary: str = "DFC",
@@ -237,12 +284,7 @@ def build_region_pseudobulk(
             f"(keys={sorted(pb_by_region)})"
         )
 
-    unknown = [r for r in pb_by_region if r not in _SEAAD_REGION_CROSSWALK]
-    if unknown:
-        raise ValueError(
-            f"region name(s) {unknown} outside the SEA-AD crosswalk "
-            f"{sorted(_SEAAD_REGION_CROSSWALK)}"
-        )
+    n, n_ct, n_gene = _validate_region_pb_shapes(pb_by_region)
 
     # The primary region must crosswalk to the PFC slot; that is what makes the
     # DFC-only case identical to full_model.py's single-region auto-expansion,
@@ -253,30 +295,6 @@ def build_region_pseudobulk(
             f"{_SEAAD_REGION_CROSSWALK[primary]!r}, not the PFC primary slot"
         )
 
-    shapes = {r: np.asarray(a).shape for r, a in pb_by_region.items()}
-    n_set = {s[0] for s in shapes.values()}
-    if len(n_set) != 1:
-        raise ValueError(
-            f"region arrays must share the same donor count (n); got {shapes}"
-        )
-    ref_shape = next(iter(shapes.values()))
-    mismatched = {r: s for r, s in shapes.items() if s != ref_shape}
-    if mismatched:
-        raise ValueError(
-            f"region arrays must share the same (n, n_ct, n_gene) shape; "
-            f"reference={ref_shape}, mismatched={mismatched}"
-        )
-
-    n, n_ct, n_gene = ref_shape
-    # Gate the (cell-type, gene) axes here: this function is public + importable,
-    # and a wrong-shaped array would otherwise build a silently-wrong region
-    # tensor that only trips much later at the model's GeneGate.
-    if n_ct != N_CELL_TYPES or n_gene != _N_GENES_CHECKPOINT:
-        raise ValueError(
-            f"region arrays have n_cell_types={n_ct}, n_genes={n_gene}; "
-            f"checkpoint expects {N_CELL_TYPES} cell types and "
-            f"{_N_GENES_CHECKPOINT} genes"
-        )
     ref_dtype = np.asarray(next(iter(pb_by_region.values()))).dtype
     region_pb = np.zeros((n, N_REGIONS, n_ct, n_gene), dtype=ref_dtype)
     region_mask = np.zeros((n, N_REGIONS), dtype=bool)
@@ -285,6 +303,94 @@ def build_region_pseudobulk(
         slot = REGION_ORDER.index(_SEAAD_REGION_CROSSWALK[region])
         region_pb[:, slot] = np.asarray(arr)
         region_mask[:, slot] = True
+
+    return region_pb, region_mask
+
+
+def build_multiregion_pseudobulk(
+    pb_by_region: dict[str, np.ndarray],
+    region_available: dict[str, np.ndarray],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Assemble ``region_pseudobulk`` + ``region_mask`` with PER-DONOR availability.
+
+    Like :func:`build_region_pseudobulk`, this places the SEA-AD sampled regions on
+    their crosswalk slots (DFC -> PFC slot 0, MTG -> MTC slot 2, MEC -> EC slot 3)
+    and zero-fills the unsampled ROSMAP slots (AG/HC/TH) with a False mask. The one
+    difference is the mask: ``build_region_pseudobulk`` sets a UNIFORM per-region
+    mask (True for every donor of every supplied region), whereas this builder
+    takes a per-donor availability array per region, so a donor missing one region
+    (the 3 of 77 SEA-AD DFC donors with no MEC tissue: ``H20.33.018``,
+    ``H20.33.037``, ``H21.33.013``) gets THAT slot masked off for that donor alone,
+    with its (caller-zero-filled) region row left as the zero row the model ignores.
+
+    Multi-region masking-pattern caveat (design v3 §2, Considered+deferred). The
+    deployed checkpoint's ROSMAP training mix is partitioned by region COUNT:
+    450/516 subjects PFC-only (452 single-region, of which 2 are single non-PFC),
+    43/516 with all six regions, and 21 with 2-5 regions
+    (``scripts/resdec_mhe/interpretability/run_per_region_stratified_r2.py:12-20``).
+    The SEA-AD 3-of-6 pattern (slots {0, 2, 3} True, the rest False) is at most RARE
+    in that mix: the 452 single-region and 43 six-region subjects cannot contain it,
+    so only the 21 subjects with 2-5 regions could, and that specific pattern was not
+    verified present. Treat the multi-region transport as a near-OOD masking regime,
+    a labeled caveat not a defect. The base DFC->PFC transport (a slot-0-only mask
+    the model saw 450 times) carries the primary claim.
+
+    Parameters
+    ----------
+    pb_by_region
+        ``{region_name: array}`` where each ``array`` has shape
+        ``(n_donor, 31, 4785)``, all regions on the SAME donor count and row order.
+        A donor missing a region must carry a ZERO row in that region's array (the
+        row is masked out via ``region_available``, so its value is inert; a zero
+        row keeps it unambiguous). ``region_name`` must be a SEA-AD crosswalk key
+        (``DFC`` / ``MTG`` / ``MEC``).
+    region_available
+        ``{region_name: bool array of shape (n_donor,)}`` per-donor availability;
+        must contain an entry for every region in ``pb_by_region``.
+        ``region_mask[donor, slot]`` is set from ``region_available[region][donor]``.
+
+    Returns
+    -------
+    tuple
+        ``(region_pb, region_mask)`` with shapes ``(n_donor, 6, 31, 4785)`` float
+        and ``(n_donor, 6)`` bool. ``region_pb[:, slot]`` is filled from the region
+        whose crosswalk slot is ``slot``; ``region_mask[:, slot]`` is that region's
+        per-donor availability. Unsampled slots stay zero + False.
+
+    Raises
+    ------
+    ValueError
+        If ``pb_by_region`` is empty, a region name is outside the crosswalk, the
+        region arrays do not share one ``(n, n_ct, n_gene)`` checkpoint-axis shape,
+        ``region_available`` lacks an entry for a supplied region, or an
+        availability array's length is not ``n_donor``.
+    """
+    if not pb_by_region:
+        raise ValueError("pb_by_region is empty; provide at least one region")
+
+    n, n_ct, n_gene = _validate_region_pb_shapes(pb_by_region)
+
+    missing = [r for r in pb_by_region if r not in region_available]
+    if missing:
+        raise ValueError(
+            f"region_available has no entry for region(s) {missing}; supply a "
+            "per-donor availability mask for every region in pb_by_region"
+        )
+
+    ref_dtype = np.asarray(next(iter(pb_by_region.values()))).dtype
+    region_pb = np.zeros((n, N_REGIONS, n_ct, n_gene), dtype=ref_dtype)
+    region_mask = np.zeros((n, N_REGIONS), dtype=bool)
+
+    for region, arr in pb_by_region.items():
+        avail = np.asarray(region_available[region], dtype=bool).ravel()
+        if avail.shape[0] != n:
+            raise ValueError(
+                f"region_available[{region!r}] has length {avail.shape[0]} != "
+                f"n_donor {n}"
+            )
+        slot = REGION_ORDER.index(_SEAAD_REGION_CROSSWALK[region])
+        region_pb[:, slot] = np.asarray(arr)
+        region_mask[:, slot] = avail
 
     return region_pb, region_mask
 
@@ -344,6 +450,7 @@ def align_outcome(
 __all__ = [
     "align_outcome",
     "assert_checkpoint_panel",
+    "build_multiregion_pseudobulk",
     "build_region_pseudobulk",
     "load_seaad_pseudobulk_matrix",
 ]
