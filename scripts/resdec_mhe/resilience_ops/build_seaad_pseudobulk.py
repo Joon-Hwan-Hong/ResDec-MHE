@@ -113,6 +113,36 @@ def _decode_str_array(values) -> list[str]:
 # ── Core recipe (pure, unit-testable in isolation from h5py I/O) ──────────────
 
 
+def normalize_present_chunk(counts_present, target_sum: float = TARGET_SUM):
+    """Per-cell ``normalize_total(target_sum)`` + ``log1p`` on a panel-subsetted
+    raw-count chunk (the deployed ``preprocessing.py`` STEP 6, reproduced to
+    float32 precision in float64).
+
+    ``counts_present`` is ``[n_cells, n_present]`` raw counts already restricted
+    to the present panel genes in panel order (scipy sparse or dense). Each cell
+    is scaled to a panel-sum of ``target_sum`` then ``log1p``'d; a cell with a
+    panel-sum of 0 stays all-zero, matching scanpy. Returns a float64 CSR.
+
+    Shared by :class:`PseudobulkAccumulator` (which then means the rows per
+    (donor, cell type)) and the cell_data sampler
+    (``build_seaad_cell_tensors``, which keeps individual sampled rows), so both
+    features are on ONE normalization.
+    """
+    X = sp.csr_matrix(counts_present).astype(np.float64, copy=True)
+    # Per-cell panel-sum -> per-cell scale factor (0 for panel-sum-0 cells, which
+    # keeps their row all-zero exactly like scanpy).
+    row_sums = np.asarray(X.sum(axis=1)).ravel()
+    inv = np.zeros_like(row_sums)
+    nz = row_sums > 0
+    inv[nz] = float(target_sum) / row_sums[nz]
+    if X.nnz:
+        # In-place per-row scaling of the CSR stored values, then log1p on the
+        # stored values only (log1p(0)=0 keeps implicit zeros correct).
+        X.data *= np.repeat(inv, np.diff(X.indptr))
+        X.data = np.log1p(X.data)
+    return X
+
+
 class PseudobulkAccumulator:
     """Streaming accumulator for ``mean(log1p(CP10k))`` per (donor, cell type).
 
@@ -175,18 +205,9 @@ class PseudobulkAccumulator:
         if len(donor_of_cell) != n_cells or len(ct_of_cell) != n_cells:
             raise ValueError("donor_of_cell / ct_of_cell length != n_cells")
 
-        X = X.astype(np.float64, copy=True)
-        # Per-cell panel-sum -> per-cell scale factor (0 for panel-sum-0 cells,
-        # which keeps their row all-zero exactly like scanpy).
-        row_sums = np.asarray(X.sum(axis=1)).ravel()
-        inv = np.zeros_like(row_sums)
-        nz = row_sums > 0
-        inv[nz] = self.target_sum / row_sums[nz]
-        if X.nnz:
-            # In-place per-row scaling of the CSR stored values, then log1p on
-            # the stored values only (log1p(0)=0 keeps implicit zeros correct).
-            X.data *= np.repeat(inv, np.diff(X.indptr))
-            X.data = np.log1p(X.data)
+        # Per-cell normalize_total(target_sum) + log1p (shared with the cell_data
+        # sampler so the two SEA-AD features are on ONE normalization).
+        X = normalize_present_chunk(X, self.target_sum)
 
         # Keep only cells with a real (donor, cell type): skip -1 cell types
         # (unknown/unmapped supercluster) and cells whose donor id is missing
