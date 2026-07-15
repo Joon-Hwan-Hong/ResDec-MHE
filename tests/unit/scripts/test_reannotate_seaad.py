@@ -15,6 +15,7 @@ from pathlib import Path
 import anndata
 import numpy as np
 import pandas as pd
+import pytest
 import scipy.sparse as sp
 
 WT = Path(__file__).resolve().parents[3]
@@ -178,4 +179,103 @@ def test_compact_join_and_summary():
     )
     assert summary["median_supercluster_bootstrapping_probability"] == float(
         np.median([0.9, 0.8, 0.7, 1.0, 0.6])
+    )
+
+
+# --- Whole-model Task 0.1: 10-region extension + method-unchanged guards ------
+# The re-annotation harness is extended from the 3 Phase-2 regions to all 10
+# SEA-AD regions. The METHOD (mapper config, references, seed) must stay
+# byte-identical; only the region roster + input paths widen. These tests pin
+# both the widening AND the method-invariance.
+
+REGION_INPUTS = _MODULE.REGION_INPUTS
+_parse_args = _MODULE._parse_args
+_run_mapper = _MODULE._run_mapper
+
+_TEN_REGIONS = ["DFC", "MTG", "MEC", "AnG", "FI", "HIP", "ITG", "LEC", "STG", "V1C"]
+_NEW_REGIONS = ["AnG", "FI", "HIP", "ITG", "LEC", "STG", "V1C"]
+
+
+def test_region_inputs_covers_all_ten_regions():
+    assert set(REGION_INPUTS) == set(_TEN_REGIONS)
+    # The three Phase-2 regions must remain registered (not dropped by the edit).
+    for r in ("DFC", "MTG", "MEC"):
+        assert r in REGION_INPUTS
+
+
+def test_new_region_paths_are_wellformed():
+    # No data mount required: assert the shape of the registered path only.
+    for r in _NEW_REGIONS:
+        p = REGION_INPUTS[r]
+        assert p.name == f"SEAAD_{r}_RNAseq_final-nuclei.2026-06-22.h5ad"
+        assert "SEA-AD/snRNAseq" in p.as_posix()
+        # For the 7 new regions the parent dir is the region code itself
+        # (DFC is the sole exception, living under PFC/, so it is not checked).
+        assert p.parent.name == r
+
+
+def test_new_region_files_are_real_when_mounted():
+    # Conditional: only asserts when the dataset mount is present, so the unit
+    # test still passes on a machine without the data. A registered path that
+    # resolves must be a real file (not a directory / dangling symlink).
+    for r in _NEW_REGIONS:
+        p = REGION_INPUTS[r]
+        if p.exists():
+            assert p.is_file()
+
+
+def test_region_argparse_accepts_all_ten(monkeypatch):
+    for r in _TEN_REGIONS:
+        monkeypatch.setattr(sys, "argv", ["reannotate_seaad.py", "--region", r])
+        args = _parse_args()
+        assert args.region == r
+
+
+def test_region_argparse_rejects_unknown_region(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["reannotate_seaad.py", "--region", "ZZZ"])
+    with pytest.raises(SystemExit):
+        _parse_args()
+
+
+def test_method_config_unchanged_via_run_mapper(tmp_path):
+    # Capture the EXACT config the mapper would receive, via the resume
+    # short-circuit: a pre-existing output.csv makes _run_mapper return the built
+    # cfg WITHOUT launching the multi-hour runner. This guards the pinned method
+    # (normalization="raw", bootstrap_factor=0.5, map_to_ensembl=False) against
+    # silent drift.
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "output.csv").write_text("cell_id\n")  # triggers the resume path
+    _, _, cfg = _run_mapper(
+        query_path=tmp_path / "query.h5ad",
+        output_dir=out,
+        tmp_dir=tmp_path / "tmp",
+        precomputed_stats=tmp_path / "ps.h5",
+        query_markers=tmp_path / "qm.json",
+        n_processors=16,
+        rng_seed=1234,
+    )
+    assert cfg["map_to_ensembl"] is False
+    assert cfg["type_assignment"]["normalization"] == "raw"
+    assert cfg["type_assignment"]["bootstrap_factor"] == 0.5
+
+
+def test_method_defaults_unchanged(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["reannotate_seaad.py", "--region", "DFC"])
+    args = _parse_args()
+    assert args.rng_seed == 1234
+    assert args.n_processors == 16
+    assert args.precomputed_stats == _MODULE.DEFAULT_PRECOMPUTED_STATS
+    assert args.query_markers == _MODULE.DEFAULT_QUERY_MARKERS
+
+
+def test_siletti_reference_paths_unchanged():
+    # The Siletti reference identity must not move (deployed-ROSMAP-mirrored).
+    assert (
+        "precomputed_stats.siletti.training.h5"
+        in _MODULE.DEFAULT_PRECOMPUTED_STATS.as_posix()
+    )
+    assert (
+        "query_markers.n10.20240221800.json"
+        in _MODULE.DEFAULT_QUERY_MARKERS.as_posix()
     )

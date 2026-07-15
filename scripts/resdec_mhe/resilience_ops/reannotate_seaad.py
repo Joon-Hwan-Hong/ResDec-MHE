@@ -12,7 +12,8 @@ that this harness reproduces the deployed ROSMAP labels at ~99.5% agreement. No
 method or parameter is substituted here: the estimand downstream depends on the
 labels being produced by the identical procedure.
 
-One region per invocation (``--region DFC`` primary, then ``--region MTG``).
+One region per invocation via ``--region`` (any of the 10 SEA-AD regions in
+``REGION_INPUTS``; ``DFC`` primary).
 
 Data-layout note (both SEA-AD regions, verified on-disk): ``X`` is normalized
 (log-scaled floats) and the RAW integer counts live in ``layers['UMIs']``. The
@@ -55,6 +56,34 @@ REGION_INPUTS: dict[str, Path] = {
     "MEC": Path(
         "/host/milan/tank/Joon/__datasets/SEA-AD/snRNAseq/MEC/"
         "SEAAD_MEC_RNAseq_final-nuclei.2026-06-22.h5ad"
+    ),
+    "AnG": Path(
+        "/host/milan/tank/Joon/__datasets/SEA-AD/snRNAseq/AnG/"
+        "SEAAD_AnG_RNAseq_final-nuclei.2026-06-22.h5ad"
+    ),
+    "FI": Path(
+        "/host/milan/tank/Joon/__datasets/SEA-AD/snRNAseq/FI/"
+        "SEAAD_FI_RNAseq_final-nuclei.2026-06-22.h5ad"
+    ),
+    "HIP": Path(
+        "/host/milan/tank/Joon/__datasets/SEA-AD/snRNAseq/HIP/"
+        "SEAAD_HIP_RNAseq_final-nuclei.2026-06-22.h5ad"
+    ),
+    "ITG": Path(
+        "/host/milan/tank/Joon/__datasets/SEA-AD/snRNAseq/ITG/"
+        "SEAAD_ITG_RNAseq_final-nuclei.2026-06-22.h5ad"
+    ),
+    "LEC": Path(
+        "/host/milan/tank/Joon/__datasets/SEA-AD/snRNAseq/LEC/"
+        "SEAAD_LEC_RNAseq_final-nuclei.2026-06-22.h5ad"
+    ),
+    "STG": Path(
+        "/host/milan/tank/Joon/__datasets/SEA-AD/snRNAseq/STG/"
+        "SEAAD_STG_RNAseq_final-nuclei.2026-06-22.h5ad"
+    ),
+    "V1C": Path(
+        "/host/milan/tank/Joon/__datasets/SEA-AD/snRNAseq/V1C/"
+        "SEAAD_V1C_RNAseq_final-nuclei.2026-06-22.h5ad"
     ),
 }
 
@@ -486,7 +515,11 @@ def build_compact_table(
 
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--region", choices=["DFC", "MTG", "MEC"], required=True)
+    parser.add_argument(
+        "--region",
+        choices=["DFC", "MTG", "MEC", "AnG", "FI", "HIP", "ITG", "LEC", "STG", "V1C"],
+        required=True,
+    )
     parser.add_argument(
         "--precomputed-stats", type=Path, default=DEFAULT_PRECOMPUTED_STATS
     )
