@@ -2,7 +2,10 @@
 #
 # Whole-model Task 0.3 driver: build cell_data / cell_offsets tensors for the 7
 # not-yet-built SEA-AD regions (build_seaad_cell_tensors.py), ONE region at a
-# time. DFC/MTG/MEC were built in Phase 4.1 and are deliberately NOT rebuilt.
+# time. DFC was built in Phase 4.1 and is deliberately NOT rebuilt here. MTG/MEC
+# were NOT built in 4.1 (4.1 built only DFC's cell-tensors; the multi-region
+# transport used pseudobulk slots, not per-cell tensors), so they are built by the
+# separate run_cell_tensors_mtg_mec.sh (decision D10), NOT this 7-region driver.
 #
 # RAM-HEAVY: the per-cell tensor build materializes many cells per region (the
 # largest new regions, V1C/STG/ITG, have 400K-640K nuclei), so this runs strictly

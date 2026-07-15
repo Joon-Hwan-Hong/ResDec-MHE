@@ -128,3 +128,37 @@ def test_drivers_invoke_correct_builder_and_sentinels():
     ct_text = _driver("run_cell_tensors_10region.sh")
     assert "build_seaad_cell_tensors.py --region" in ct_text
     assert "CELLTENSORS_10REGION_DONE" in ct_text
+
+
+# --- MTG/MEC cell-tensor gap-fix driver (D10) ---
+# G0 needs cell-tensors for all 10 regions; MTG/MEC were skipped (wrongly assumed
+# built in Phase 4.1, which built only DFC), so a separate driver closes the gap
+# with the SAME builder + defaults as the 8 already-built regions.
+
+def test_mtg_mec_celltensor_driver_exists_fail_fast_venv_serial():
+    text = _driver("run_cell_tensors_mtg_mec.sh")
+    assert "set -euo pipefail" in text
+    assert _VENV_PY in text
+    for line in text.splitlines():
+        if line.strip().endswith("&"):
+            raise AssertionError(f"driver backgrounds a command: {line!r}")
+
+
+def test_mtg_mec_driver_covers_mtg_mec_only():
+    text = _driver("run_cell_tensors_mtg_mec.sh")
+    regions_line = next(
+        l for l in text.splitlines() if l.strip().startswith("REGIONS=(")
+    )
+    for r in ("MTG", "MEC"):
+        assert r in regions_line, f"MTG/MEC driver REGIONS missing {r}"
+    # It must NOT re-run DFC or any of the 7 already-built regions.
+    for r in ["DFC"] + _NEW_REGIONS:
+        assert r not in regions_line, f"MTG/MEC driver must not include {r}"
+
+
+def test_mtg_mec_driver_invokes_builder_and_sentinel():
+    text = _driver("run_cell_tensors_mtg_mec.sh")
+    assert "build_seaad_cell_tensors.py --region" in text
+    assert "CELLTENSORS_MTG_MEC_DONE" in text
+    # Same per-worker thread pinning as the 7-region driver (OMP_NUM_THREADS=16).
+    assert "OMP_NUM_THREADS=16" in text
