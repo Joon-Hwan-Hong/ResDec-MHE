@@ -5,7 +5,10 @@ head as a single-input module that takes pseudobulk ``[B, n_cell_types, n_genes]
 as the differentiable input and returns the head's residual scalar ``f̂_1`` (the
 neural correction on top of TabPFN). Runs Integrated Gradients with a zero
 baseline, then aggregates across all 5 folds → per-subject ``[N, n_cell_types,
-n_genes]`` attribution matrix.
+n_genes]`` attribution matrix. (On ``--cohort rosmap`` the 5 folds PARTITION the
+cohort, so this is one out-of-fold row per subject; on ``--cohort seaad`` every fold
+model attributes the FULL SEA-AD roster, so the raw output carries ~5 rows per donor
+pending Phase-3 per-donor fold-averaging -- see the seaad branch in attribute_one_fold.)
 
 Why we attribute ``f̂_1`` rather than the composite ``ŷ = ŷ_tabpfn + f̂_1``:
 TabPFN-2.6 predictions are pre-cached (in-context learning, not differentiable
@@ -67,7 +70,11 @@ if not (_WORKTREE_ROOT / "src").is_dir():
     )
 sys.path.insert(0, str(_WORKTREE_ROOT))
 
+from src.analysis.whole_model.batch_provider import build_seaad_region_batch
+from src.data.cohorts.seaad import SeaadCohort
 from src.data.constants import CELL_TYPE_ORDER, N_REGIONS, PFC_REGION_IDX
+from src.data.feature_loaders import compute_age_stats_from_training
+from src.data.splits import load_splits
 from src.training.resdec_lightning_module import ResDecLightningModule
 from src.utils.cell_types import pad_cell_type_names
 from src.utils.gene_names import load_gene_names as _load_gene_names_util
@@ -77,6 +84,11 @@ from scripts.resdec_mhe.interpretability._fold_loader import (
     load_fold_model_and_val_batches,
     move_batch_to_device,
 )
+
+# SEA-AD cohort config (relative to the repo-root cwd, matching this script's
+# existing OmegaConf.load("configs/default.yaml") convention). Only read on the
+# ``--cohort seaad`` path; the default ``rosmap`` path never touches it.
+_SEAAD_COHORT_CONFIG = "configs/cohorts/seaad.yaml"
 
 logger = logging.getLogger(__name__)
 
@@ -145,8 +157,41 @@ class _ResDecCompositeWrapper(torch.nn.Module):
         return head_out["prediction"]  # [B]
 
 
+def _seaad_val_batches(args: argparse.Namespace, cfg, fold: int) -> list[dict]:
+    """SEA-AD region batch(es) that replace ``dm.val_dataloader()`` on the seaad path.
+
+    Sources the ROSMAP fold-train ``age_mean`` / ``age_std`` for faithful FiLM
+    metadata z-scoring exactly as ``run_fullstack_transport`` does (its
+    ``fold_age_stats`` -> ``compute_age_stats_from_training`` on
+    ``splits["folds"][fold]["train"]``, lines 259-265 / 679-682), reads the ROSMAP
+    ``metadata.csv`` from the same ``cfg.data.metadata_path`` the shared model-load
+    used, builds the region ``SeaadCohort``, and returns a one-element list holding
+    the ``build_seaad_region_batch`` batch (so the fold IG loop below is unchanged).
+
+    Returns the FULL region roster for THIS fold (all donors); the across-fold
+    5-rows-per-donor reduction is a Phase-3 step (see the seaad branch). The ROSMAP
+    ``splits``/``metadata.csv`` are re-read here (a small JSON + the same CSV the
+    model-load already used) so the age stats are guaranteed identical to the loaded
+    fold model's -- a negligible re-read, kept for that faithfulness guarantee.
+    """
+    splits = load_splits(str(args.splits_path))
+    train_ids = splits["folds"][int(fold)]["train"]
+    metadata_csv = Path(cfg.data.metadata_path) / "metadata.csv"
+    age_mean, age_std = compute_age_stats_from_training(metadata_csv, train_ids)
+    cohort = SeaadCohort.from_config(_SEAAD_COHORT_CONFIG, region=args.region)
+    batch = build_seaad_region_batch(
+        args.region, cohort, age_mean=age_mean, age_std=age_std,
+    )
+    return [batch]
+
+
 def attribute_one_fold(args: argparse.Namespace, fold: int,
                        device: torch.device) -> dict:
+    if args.cohort == "seaad" and args.region is None:
+        raise ValueError(
+            "--region is required when --cohort=seaad (the SEA-AD region to "
+            "attribute, e.g. DFC/MTG/MEC); got --region=None."
+        )
     cfg = OmegaConf.merge(
         OmegaConf.load("configs/default.yaml"),
         OmegaConf.load(args.config),
@@ -176,7 +221,19 @@ def attribute_one_fold(args: argparse.Namespace, fold: int,
     attrs_all: list[np.ndarray] = []
     preds_all: list[np.ndarray] = []
 
-    val_loader = dm.val_dataloader()
+    if args.cohort == "seaad":
+        # Only the batch SOURCE changes: the SEA-AD region batch is structurally
+        # identical to a ROSMAP val batch, so the attributed function (f̂_1, zeros
+        # baseline), the wrapper, and the loop below are all unchanged.
+        # NOTE (Phase-3 aggregation; applies to ALL seam'd scripts): ROSMAP folds
+        # PARTITION the cohort (one out-of-fold attribution per donor), but every
+        # ROSMAP-trained fold model attributes the FULL SEA-AD roster here, so main()'s
+        # across-fold concatenate yields ~5 rows per SEA-AD donor (one per fold). The
+        # raw seaad npz thus holds 5 rows/donor; per-donor fold-averaging (ensemble, as
+        # in EXP-074) is a Phase-3 driver step, deliberately NOT done inside this seam.
+        val_loader = _seaad_val_batches(args, cfg, fold)
+    else:
+        val_loader = dm.val_dataloader()
     for batch in tqdm(val_loader, desc=f"fold {fold} IG", unit="batch"):
         sids = list(batch["subject_ids"])
         batch_d = move_batch_to_device(batch, device, cast_float=True)
@@ -364,7 +421,7 @@ def main(args: argparse.Namespace) -> int:
     return 0
 
 
-if __name__ == "__main__":
+def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Captum IG composite attribution.")
     p.add_argument("--config", default="configs/resdec_mhe/canonical.yaml")
     p.add_argument("--pred-root", default="outputs/canonical/p5_canonical_seed42")
@@ -387,4 +444,22 @@ if __name__ == "__main__":
         help="Override cfg.data.precomputed_dir (PrecomputedDataset cache "
              "of R*.pt files).",
     )
-    sys.exit(main(p.parse_args()))
+    p.add_argument(
+        "--cohort", choices=["rosmap", "seaad"], default="rosmap",
+        help="Cohort to attribute. 'rosmap' (default) is the deployed ROSMAP val "
+             "path, byte-unchanged. 'seaad' attributes the SEA-AD region batch from "
+             "build_seaad_region_batch instead of dm.val_dataloader() (requires "
+             "--region); the attributed function, wrapper, and outputs are identical. "
+             "NOTE: on seaad every fold attributes the full roster, so the raw npz "
+             "carries ~5 rows/donor (per-donor fold-averaging is a Phase-3 step).",
+    )
+    p.add_argument(
+        "--region", default=None,
+        help="SEA-AD region to attribute (e.g. DFC/MTG/MEC). Required when "
+             "--cohort=seaad; ignored for --cohort=rosmap.",
+    )
+    return p
+
+
+if __name__ == "__main__":
+    sys.exit(main(build_parser().parse_args()))
