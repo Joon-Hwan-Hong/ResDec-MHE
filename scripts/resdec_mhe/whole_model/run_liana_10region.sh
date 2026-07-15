@@ -11,8 +11,10 @@
 #      donor_id). Written to a temp .h5ad under outputs/replication/seaad/_work/.
 #   2. Run run_liana.py --adata <temp> with the PINNED ROSMAP CellChatDB recipe
 #      (li.mt.rank_aggregate CellChatDB / expr_prop 0.1 / min_cells 10 / n_perms
-#      100 / seed 42 / use_raw True), keyed by --subject-column donor_id, writing
-#      per-donor parquet to data/liana_cache/seaad_<R>/.
+#      100 / seed 42 / use_raw True / --n-jobs 8 [ROSMAP run_full_pipeline.sh:138 --
+#      n_jobs distributes the permutations so it is faithfulness-relevant, not just
+#      speed]), keyed by --subject-column donor_id, writing per-donor parquet to
+#      data/liana_cache/seaad_<R>/.
 # Then the temp input is deleted (each is large; DFC is ~1.36M cells x 36601 genes).
 #
 # The rank_aggregate recipe is fixed inside run_liana.py and is byte-identical to
@@ -64,6 +66,7 @@ for R in "${REGIONS[@]}"; do
         --min-cells 10 \
         --n-perms 100 \
         --seed 42 \
+        --n-jobs 8 \
         || { rc=$?; echo "[liana10] ERROR: run_liana failed for $R (rc=$rc)" >&2; exit "$rc"; }
 
     # Delete the (large) temp LIANA-input h5ad.

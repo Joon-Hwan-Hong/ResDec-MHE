@@ -71,6 +71,10 @@ def test_pinned_recipe_flags():
     assert "--min-cells 10" in text
     assert "--n-perms 100" in text
     assert "--seed 42" in text
+    # --n-jobs 8 = ROSMAP's exact value (run_full_pipeline.sh:138). n_jobs
+    # distributes the permutation workers, so it is faithfulness-relevant (it can
+    # shift the permutation-based cellphone_pvals), not merely a speed knob.
+    assert "--n-jobs 8" in text
 
 
 def test_output_dir_per_region():
