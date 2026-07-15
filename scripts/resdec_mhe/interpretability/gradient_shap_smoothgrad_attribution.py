@@ -17,6 +17,14 @@ For each fold, loads the same max-R² ``best-*.ckpt`` and reuses the
 Goal: confirm that the Splatter-dominant + LAMP5-LHX6 / Chandelier secondary
 findings from IG are **robust to attribution-method choice**.
 
+Cohort seam (``--cohort`` / ``--region``): on ``--cohort rosmap`` (default, byte
+unchanged) the 5 folds PARTITION the ROSMAP cohort, so each npz holds one
+out-of-fold row per subject. On ``--cohort seaad`` every fold model attributes the
+FULL SEA-AD region roster (one single-donor batch per donor, matching this script's
+``batch_size=1`` single-subject baseline contract), so the raw npz carries ~5 rows
+per donor pending Phase-3 per-donor fold-averaging -- see the seaad branch in
+``attribute_one_fold``.
+
 Output (default ``outputs/canonical/interpretability/captum_robustness/``):
   - gradientshap_attributions.npz       — keys: subject_ids [N], attributions
                                           [N, C, G] (float32),
@@ -75,7 +83,11 @@ if not (_WORKTREE_ROOT / "src").is_dir():
 sys.path.insert(0, str(_WORKTREE_ROOT))
 
 import captum  # noqa: E402  - for provenance version stamp
+from src.analysis.whole_model.batch_provider import build_seaad_region_batch  # noqa: E402
+from src.data.cohorts.seaad import SeaadCohort  # noqa: E402
 from src.data.constants import CELL_TYPE_ORDER  # noqa: E402
+from src.data.feature_loaders import compute_age_stats_from_training  # noqa: E402
+from src.data.splits import load_splits  # noqa: E402
 from src.utils.cell_types import pad_cell_type_names  # noqa: E402
 from src.utils.provenance import git_sha, pick_max_r2_ckpt  # noqa: E402
 
@@ -92,6 +104,11 @@ from scripts.resdec_mhe.interpretability.captum_composite_attribution import (  
     _load_gene_names,
     summarize,
 )
+
+# SEA-AD cohort config (relative to the repo-root cwd, matching this script's
+# existing OmegaConf.load("configs/default.yaml") convention). Only read on the
+# ``--cohort seaad`` path; the default ``rosmap`` path never touches it.
+_SEAAD_COHORT_CONFIG = "configs/cohorts/seaad.yaml"
 
 logger = logging.getLogger(__name__)
 
@@ -279,6 +296,47 @@ def _make_gradient_shap_baselines(
     return torch.cat([zeros, rand], dim=0)  # [1 + n_baselines, C, G]
 
 
+def _seaad_val_batches(args: argparse.Namespace, cfg, fold: int) -> list[dict]:
+    """SEA-AD per-donor batches that replace ``dm.val_dataloader()`` on the seaad path.
+
+    Sources the ROSMAP fold-train ``age_mean`` / ``age_std`` for faithful FiLM
+    metadata z-scoring exactly as ``run_fullstack_transport`` does (its
+    ``fold_age_stats`` -> ``compute_age_stats_from_training`` on
+    ``splits["folds"][fold]["train"]``), reads the ROSMAP ``metadata.csv`` from the
+    same ``cfg.data.metadata_path`` the shared model-load used, builds the region
+    ``SeaadCohort``, then returns ONE single-donor batch PER donor in the region
+    roster.
+
+    Per-donor (not one full-roster) batches: this script forces
+    ``cfg.data.dataloader.batch_size = 1`` and ``_make_gradient_shap_baselines``
+    asserts a single-subject batch (the input-stdev gaussian baseline scale is only
+    well-defined per subject), so the seaad path must also yield one subject per
+    batch. The roster is ``cohort.outcome("harmonized_composite").index`` (== the
+    sorted pseudobulk ``.pt`` stems, the same donors ``build_seaad_region_batch``
+    would batch when ``donors=None``); we iterate it and build each donor's batch
+    with ``donors=[donor]``, so the fold GS+SG loop below is unchanged.
+
+    Returns the FULL region roster for THIS fold (all donors, one batch each); the
+    across-fold 5-rows-per-donor reduction is a Phase-3 step (see the seaad branch).
+    The ROSMAP ``splits`` / ``metadata.csv`` are re-read here (a small JSON + the same
+    CSV the model-load already used) so the age stats are guaranteed identical to the
+    loaded fold model's -- a negligible re-read, kept for that faithfulness guarantee.
+    """
+    splits = load_splits(str(args.splits_path))
+    train_ids = splits["folds"][int(fold)]["train"]
+    metadata_csv = Path(cfg.data.metadata_path) / "metadata.csv"
+    age_mean, age_std = compute_age_stats_from_training(metadata_csv, train_ids)
+    cohort = SeaadCohort.from_config(_SEAAD_COHORT_CONFIG, region=args.region)
+    donors = list(cohort.outcome("harmonized_composite").index)
+    return [
+        build_seaad_region_batch(
+            args.region, cohort, donors=[donor],
+            age_mean=age_mean, age_std=age_std,
+        )
+        for donor in donors
+    ]
+
+
 def attribute_one_fold(
     args: argparse.Namespace, fold: int, device: torch.device,
 ) -> dict:
@@ -289,6 +347,11 @@ def attribute_one_fold(
     dict with keys ``subject_ids``, ``gradientshap``, ``smoothgrad``,
     ``predictions_residual``, ``fold``.
     """
+    if args.cohort == "seaad" and args.region is None:
+        raise ValueError(
+            "--region is required when --cohort=seaad (the SEA-AD region to "
+            "attribute, e.g. DFC/MTG/MEC); got --region=None."
+        )
     cfg = OmegaConf.merge(
         OmegaConf.load("configs/default.yaml"),
         OmegaConf.load(args.config),
@@ -330,7 +393,21 @@ def attribute_one_fold(
     sg_all: list[np.ndarray] = []
     preds_all: list[np.ndarray] = []
 
-    val_loader = dm.val_dataloader()
+    if args.cohort == "seaad":
+        # Only the batch SOURCE changes: each SEA-AD single-donor batch is
+        # structurally identical to a ROSMAP val batch (which this script already
+        # forces to batch_size=1), so the attributed function (f̂_1), the
+        # GradientSHAP / SmoothGrad params, the baselines, the tiling wrapper, and
+        # the loop below are all unchanged.
+        # NOTE (Phase-3 aggregation; applies to ALL seam'd scripts): ROSMAP folds
+        # PARTITION the cohort (one out-of-fold attribution per donor), but every
+        # ROSMAP-trained fold model attributes the FULL SEA-AD roster here, so main()'s
+        # across-fold concatenate yields ~5 rows per SEA-AD donor (one per fold). The
+        # raw seaad npz thus holds 5 rows/donor; per-donor fold-averaging (ensemble, as
+        # in EXP-074) is a Phase-3 driver step, deliberately NOT done inside this seam.
+        val_loader = _seaad_val_batches(args, cfg, fold)
+    else:
+        val_loader = dm.val_dataloader()
     for batch in tqdm(val_loader, desc=f"fold {fold} GS+SG", unit="batch"):
         sids = list(batch["subject_ids"])
         batch_d = move_batch_to_device(batch, device, cast_float=True)
@@ -637,7 +714,7 @@ def main(args: argparse.Namespace) -> int:
     return 0
 
 
-if __name__ == "__main__":
+def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description="Captum GradientSHAP + SmoothGrad robustness companion.",
     )
@@ -691,4 +768,24 @@ if __name__ == "__main__":
                    help="Val DataLoader batch size during attribution. Default 1 "
                         "to keep peak memory linear in tile_factor only "
                         "(GS+SG tiles by gs_n_samples*gs_n_baselines per subject).")
-    sys.exit(main(p.parse_args()))
+    p.add_argument(
+        "--cohort", choices=["rosmap", "seaad"], default="rosmap",
+        help="Cohort to attribute. 'rosmap' (default) is the deployed ROSMAP val "
+             "path, byte-unchanged. 'seaad' attributes SEA-AD region batches from "
+             "build_seaad_region_batch instead of dm.val_dataloader() (requires "
+             "--region), one single-donor batch per donor to keep the batch_size=1 "
+             "single-subject baseline contract; the attributed function, methods, and "
+             "outputs are identical. NOTE: on seaad every fold attributes the full "
+             "roster, so the raw npz carries ~5 rows/donor (per-donor fold-averaging "
+             "is a Phase-3 step).",
+    )
+    p.add_argument(
+        "--region", default=None,
+        help="SEA-AD region to attribute (e.g. DFC/MTG/MEC). Required when "
+             "--cohort=seaad; ignored for --cohort=rosmap.",
+    )
+    return p
+
+
+if __name__ == "__main__":
+    sys.exit(main(build_parser().parse_args()))
