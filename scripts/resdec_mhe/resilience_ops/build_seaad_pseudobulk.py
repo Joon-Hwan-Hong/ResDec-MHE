@@ -76,7 +76,12 @@ DEFAULT_OUT_ROOT = _ROOT / "outputs" / "replication" / "seaad" / "pseudobulk"
 # layers['UMIs']; X is normalized and must NOT be used. region_slot is the
 # REGION_ORDER index the region maps to for the efficacy transport (documented
 # metadata only; NOT load-bearing for the pseudobulk math). DFC->PFC(0),
-# MTG->MTC(2), MEC->EC(3).
+# MTG->MTC(2), MEC->EC(3); AnG->AG(1), ITG/STG->MTC(2), LEC->EC(3), HIP->HC(4).
+# V1C + FI are pure OOD (no model slot; whole-model interp design 2026-07-14
+# section 7) -> _OOD_REGION_SLOT, an out-of-range sentinel that errors loudly if
+# ever mis-indexed (unlike -1's silent wrap to TH). region_slot is write-only
+# metadata, never used to route this program's single-region-PFC feed.
+_OOD_REGION_SLOT: int = len(REGION_ORDER)  # =6, one past the 6 real slots (0-5)
 REGION_INPUTS: dict[str, dict] = {
     "DFC": {
         "h5ad": Path(
@@ -101,6 +106,62 @@ REGION_INPUTS: dict[str, dict] = {
         ),
         "parquet": DEFAULT_ANNOTATION_ROOT / "MEC" / "per_nucleus_annotation.parquet",
         "region_slot": REGION_ORDER.index("EC"),
+    },
+    "AnG": {
+        "h5ad": Path(
+            "/host/milan/tank/Joon/__datasets/SEA-AD/snRNAseq/AnG/"
+            "SEAAD_AnG_RNAseq_final-nuclei.2026-06-22.h5ad"
+        ),
+        "parquet": DEFAULT_ANNOTATION_ROOT / "AnG" / "per_nucleus_annotation.parquet",
+        "region_slot": REGION_ORDER.index("AG"),
+    },
+    "FI": {
+        "h5ad": Path(
+            "/host/milan/tank/Joon/__datasets/SEA-AD/snRNAseq/FI/"
+            "SEAAD_FI_RNAseq_final-nuclei.2026-06-22.h5ad"
+        ),
+        "parquet": DEFAULT_ANNOTATION_ROOT / "FI" / "per_nucleus_annotation.parquet",
+        "region_slot": _OOD_REGION_SLOT,  # OOD: no model slot
+    },
+    "HIP": {
+        "h5ad": Path(
+            "/host/milan/tank/Joon/__datasets/SEA-AD/snRNAseq/HIP/"
+            "SEAAD_HIP_RNAseq_final-nuclei.2026-06-22.h5ad"
+        ),
+        "parquet": DEFAULT_ANNOTATION_ROOT / "HIP" / "per_nucleus_annotation.parquet",
+        "region_slot": REGION_ORDER.index("HC"),
+    },
+    "ITG": {
+        "h5ad": Path(
+            "/host/milan/tank/Joon/__datasets/SEA-AD/snRNAseq/ITG/"
+            "SEAAD_ITG_RNAseq_final-nuclei.2026-06-22.h5ad"
+        ),
+        "parquet": DEFAULT_ANNOTATION_ROOT / "ITG" / "per_nucleus_annotation.parquet",
+        "region_slot": REGION_ORDER.index("MTC"),
+    },
+    "LEC": {
+        "h5ad": Path(
+            "/host/milan/tank/Joon/__datasets/SEA-AD/snRNAseq/LEC/"
+            "SEAAD_LEC_RNAseq_final-nuclei.2026-06-22.h5ad"
+        ),
+        "parquet": DEFAULT_ANNOTATION_ROOT / "LEC" / "per_nucleus_annotation.parquet",
+        "region_slot": REGION_ORDER.index("EC"),
+    },
+    "STG": {
+        "h5ad": Path(
+            "/host/milan/tank/Joon/__datasets/SEA-AD/snRNAseq/STG/"
+            "SEAAD_STG_RNAseq_final-nuclei.2026-06-22.h5ad"
+        ),
+        "parquet": DEFAULT_ANNOTATION_ROOT / "STG" / "per_nucleus_annotation.parquet",
+        "region_slot": REGION_ORDER.index("MTC"),
+    },
+    "V1C": {
+        "h5ad": Path(
+            "/host/milan/tank/Joon/__datasets/SEA-AD/snRNAseq/V1C/"
+            "SEAAD_V1C_RNAseq_final-nuclei.2026-06-22.h5ad"
+        ),
+        "parquet": DEFAULT_ANNOTATION_ROOT / "V1C" / "per_nucleus_annotation.parquet",
+        "region_slot": _OOD_REGION_SLOT,  # OOD: no model slot
     },
 }
 
