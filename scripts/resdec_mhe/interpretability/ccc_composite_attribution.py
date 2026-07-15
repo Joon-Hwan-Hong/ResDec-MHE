@@ -44,6 +44,21 @@ Usage
 
 ``--tabpfn-dir`` is no longer a CLI arg — the TabPFN outer cache path is read
 from ``cfg.data.tabpfn_outer_dir`` and recorded in the provenance block.
+
+Cohort seam
+-----------
+On ``--cohort rosmap`` (default) the 5 folds PARTITION the cohort, so the sweep
+above is one out-of-fold pass per subject. On ``--cohort seaad`` every fold model
+runs on the FULL SEA-AD region roster (from ``build_seaad_region_batch``, requires
+``--region``), so the raw per-fold outputs carry ~5 rows per donor pending Phase-3
+per-donor fold-averaging (see the seaad branch in ``analyze_one_fold``). The HGT
+edge-attention extraction and the LIANA correlation run unchanged on the SEA-AD
+batch, and the seaad run must pass the matching ``--liana-dir
+data/liana_cache/seaad_<region>`` ground truth. The per-edge-type ablation's
+composite R2 composes the head residual with the ROSMAP TabPFN outer cache (keyed
+by ROSMAP subject IDs), so a real seaad run must point ``cfg.data.tabpfn_outer_dir``
+at a SEA-AD outer cache keyed by SEA-AD donors, else the ablation's TabPFN lookup
+raises (a Phase-3 concern, not wired here).
 """
 from __future__ import annotations
 
@@ -74,18 +89,27 @@ from src.analysis.resdec_ccc_importance import (
     load_liana_reference,
     per_edge_type_ablation,
 )
+from src.analysis.whole_model.batch_provider import build_seaad_region_batch
+from src.data.cohorts.seaad import SeaadCohort
 from src.data.constants import (
     ALL_EDGE_TYPES,
     CELL_TYPE_ORDER,
     EDGE_TYPE_DISPLAY_NAMES,
     N_EDGE_TYPES,
 )
+from src.data.feature_loaders import compute_age_stats_from_training
+from src.data.splits import load_splits
 from src.utils.provenance import pick_max_r2_ckpt
 
 from scripts.resdec_mhe.interpretability._fold_loader import (
     load_fold_model_and_val_batches,
     move_batch_to_device,
 )
+
+# SEA-AD cohort config (relative to the repo-root cwd, matching this script's
+# existing OmegaConf.load("configs/default.yaml") convention). Only read on the
+# ``--cohort seaad`` path; the default ``rosmap`` path never touches it.
+_SEAAD_COHORT_CONFIG = "configs/cohorts/seaad.yaml"
 
 # LIANA columns where "higher = more important" (no sign flip needed for
 # correlation). Rank-percentile columns (magnitude_rank / specificity_rank) are
@@ -108,12 +132,49 @@ def _idx_to_name(idx: int, names: tuple[str, ...] | list[str], prefix: str) -> s
     return f"{prefix}_{i}"
 
 
+def _seaad_val_batches(args: argparse.Namespace, cfg, fold: int) -> list[dict]:
+    """SEA-AD region batch that replaces ``dm.val_dataloader()`` on the seaad path.
+
+    Sources the ROSMAP fold-train ``age_mean`` / ``age_std`` for faithful FiLM
+    metadata z-scoring exactly as ``run_fullstack_transport`` does
+    (``compute_age_stats_from_training`` on ``splits["folds"][fold]["train"]``),
+    reads the ROSMAP ``metadata.csv`` from the same ``cfg.data.metadata_path`` the
+    shared model-load used, builds the region ``SeaadCohort``, and returns a
+    one-element list holding the ``build_seaad_region_batch`` batch (so BOTH the
+    fold attention-extraction loop AND the per-edge-type ablation sweep below
+    consume it unchanged).
+
+    Returns the FULL region roster for THIS fold (all donors) in a SINGLE batch:
+    both consumers here already iterate WITHIN a batch (``extract_hgt_edge_attention``
+    over the flat edge set, ``per_edge_type_ablation`` over the concatenated donors),
+    so one multi-donor batch matches the ROSMAP val batches. The across-fold
+    5-rows-per-donor reduction is a Phase-3 step (see the seaad branch). The ROSMAP
+    ``splits`` / ``metadata.csv`` are re-read here (a small JSON plus the same CSV
+    the model-load already used) so the age stats are guaranteed identical to the
+    loaded fold model's, a negligible re-read kept for that faithfulness guarantee.
+    """
+    splits = load_splits(str(args.splits_path))
+    train_ids = splits["folds"][int(fold)]["train"]
+    metadata_csv = Path(cfg.data.metadata_path) / "metadata.csv"
+    age_mean, age_std = compute_age_stats_from_training(metadata_csv, train_ids)
+    cohort = SeaadCohort.from_config(_SEAAD_COHORT_CONFIG, region=args.region)
+    batch = build_seaad_region_batch(
+        args.region, cohort, age_mean=age_mean, age_std=age_std,
+    )
+    return [batch]
+
+
 def analyze_one_fold(
     args: argparse.Namespace,
     fold: int,
     device: torch.device,
 ) -> dict:
     """Run the full CCC analysis on one fold: load ckpt → extract → ablate."""
+    if args.cohort == "seaad" and args.region is None:
+        raise ValueError(
+            "--region is required when --cohort=seaad (the SEA-AD region to "
+            "analyze, e.g. DFC/MTG/MEC); got --region=None."
+        )
     cfg = OmegaConf.merge(
         OmegaConf.load("configs/default.yaml"),
         OmegaConf.load(args.config),
@@ -121,6 +182,10 @@ def analyze_one_fold(
     OmegaConf.set_struct(cfg, False)
     cfg.model.head.type = "deterministic"
     cfg.data.fold = int(fold)
+    if args.metadata_path is not None:
+        cfg.data.metadata_path = str(args.metadata_path)
+    if args.precomputed_dir is not None:
+        cfg.data.precomputed_dir = str(args.precomputed_dir)
 
     fold_dir = Path(args.pred_root) / f"fold{fold}"
     ckpt_path = pick_max_r2_ckpt(fold_dir / "checkpoints")
@@ -133,7 +198,27 @@ def analyze_one_fold(
         to_float=True, collect_val_batches=False,
     )
 
-    val_loader = dm.val_dataloader()
+    if args.cohort == "seaad":
+        # Only the batch SOURCE changes: the SEA-AD region batch is structurally
+        # identical to a ROSMAP val batch, so BOTH consumers below run on it
+        # unchanged -- the HGT edge-attention extractor (step 1) AND the
+        # per-edge-type ablation (step 2), which iterates this same val_loader.
+        # NOTE (Phase-3 aggregation; applies to ALL seam'd scripts): ROSMAP folds
+        # PARTITION the cohort (one out-of-fold pass per donor), but every
+        # ROSMAP-trained fold model runs on the FULL SEA-AD roster here, so main()'s
+        # across-fold concatenate yields ~5 rows per SEA-AD donor (one per fold).
+        # Per-donor fold-averaging (ensemble, as in EXP-074) is a Phase-3 driver
+        # step, deliberately NOT done inside this seam.
+        # NOTE (seaad ablation R2 only): per_edge_type_ablation composes the head
+        # residual with lit_module.tabpfn_val_map (the ROSMAP outer cache keyed by
+        # ROSMAP subject IDs). On a SEA-AD batch the subject_ids are SEA-AD donors,
+        # so a real seaad run must point cfg.data.tabpfn_outer_dir at a SEA-AD outer
+        # cache keyed by those donors, else the composite lookup raises. The
+        # attention extraction + LIANA correlation (ccc's primary comparison) do NOT
+        # touch TabPFN and run cleanly here.
+        val_loader = _seaad_val_batches(args, cfg, fold)
+    else:
+        val_loader = dm.val_dataloader()
     n_edge_types = N_EDGE_TYPES  # 5
     n_nodes_per_graph = len(CELL_TYPE_ORDER)  # 31
 
@@ -502,11 +587,16 @@ def _jsonify(o):
     raise TypeError(f"Cannot JSON-serialize {type(o)}: {o!r}")
 
 
-if __name__ == "__main__":
+def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="5-fold CCC interpretability sweep")
     p.add_argument("--config", default="configs/resdec_mhe/canonical.yaml")
     p.add_argument("--pred-root", default="outputs/canonical/p5_canonical_seed42")
-    p.add_argument("--liana-dir", default="data/liana_cache/rosmap")
+    p.add_argument(
+        "--liana-dir", default="data/liana_cache/rosmap",
+        help="LIANA CCC ground-truth cache to correlate against. On "
+             "--cohort=seaad pass the matching SEA-AD region cache, e.g. "
+             "data/liana_cache/seaad_<region>; the default is the ROSMAP cache.",
+    )
     p.add_argument("--splits-path", default="outputs/splits.json")
     p.add_argument("--out-dir", default="outputs/canonical/interpretability/ccc")
     p.add_argument("--n-folds", type=int, default=5)
@@ -522,4 +612,35 @@ if __name__ == "__main__":
              "internally, so a positive r/rho means 'our model agrees with "
              "LIANA' regardless of which column is selected.",
     )
-    sys.exit(main(p.parse_args()))
+    p.add_argument(
+        "--metadata-path", type=Path, default=None,
+        help="Override cfg.data.metadata_path (the directory containing "
+             "metadata.csv). Useful when configs/default.yaml ships placeholder paths.",
+    )
+    p.add_argument(
+        "--precomputed-dir", type=Path, default=None,
+        help="Override cfg.data.precomputed_dir (PrecomputedDataset cache "
+             "of R*.pt files).",
+    )
+    p.add_argument(
+        "--cohort", choices=["rosmap", "seaad"], default="rosmap",
+        help="Cohort to analyze. 'rosmap' (default) is the deployed ROSMAP val "
+             "path, byte-unchanged. 'seaad' sources the region batch from "
+             "build_seaad_region_batch instead of dm.val_dataloader() (requires "
+             "--region), feeding BOTH the HGT edge-attention extractor and the "
+             "per-edge-type ablation. Pass the matching --liana-dir "
+             "data/liana_cache/seaad_<region>. NOTE: every fold runs on the full "
+             "roster, so raw outputs carry ~5 rows/donor (per-donor fold-averaging "
+             "is a Phase-3 step), and the ablation's composite R2 needs a SEA-AD "
+             "TabPFN outer cache (see analyze_one_fold).",
+    )
+    p.add_argument(
+        "--region", default=None,
+        help="SEA-AD region to analyze (e.g. DFC/MTG/MEC). Required when "
+             "--cohort=seaad; ignored for --cohort=rosmap.",
+    )
+    return p
+
+
+if __name__ == "__main__":
+    sys.exit(main(build_parser().parse_args()))
