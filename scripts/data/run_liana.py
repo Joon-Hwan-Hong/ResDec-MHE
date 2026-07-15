@@ -117,7 +117,18 @@ def run_liana_single_subject(
     return results
 
 
-def main():
+def resolve_subject_column(cli_value: str | None, config_value: str) -> str:
+    """Pick the subject-id column: the ``--subject-column`` CLI override when given,
+    else the config's ``data.subject_column``.
+
+    When ``--subject-column`` is omitted (``cli_value is None``) the config value is
+    used, so the ROSMAP behavior is byte-unchanged. The SEA-AD LIANA driver passes
+    ``--subject-column donor_id`` to key subjects by SEA-AD donor.
+    """
+    return cli_value if cli_value is not None else config_value
+
+
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Run LIANA+ CCC analysis per subject on ROSMAP snRNA-seq data",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -134,6 +145,11 @@ def main():
     parser.add_argument(
         "--subjects", nargs="+", default=None,
         help="Specific subject IDs to process (default: all)",
+    )
+    parser.add_argument(
+        "--subject-column", type=str, default=None,
+        help="Override the config's data.subject_column (default: use the config "
+             "value, 'ROSMAP_IndividualID'). The SEA-AD driver passes 'donor_id'.",
     )
     parser.add_argument(
         "--resource", type=str, default="CellChatDB",
@@ -164,14 +180,20 @@ def main():
         "--overwrite", action="store_true",
         help="Re-run subjects that already have cached results",
     )
-    args = parser.parse_args()
+    return parser
+
+
+def main():
+    args = build_parser().parse_args()
 
     # Load config
     from src.utils.config import load_config
     config = load_config(args.config)
     data_cfg = config.data
 
-    subject_col = data_cfg.get("subject_column", "ROSMAP_IndividualID")
+    subject_col = resolve_subject_column(
+        args.subject_column, data_cfg.get("subject_column", "ROSMAP_IndividualID")
+    )
     cell_type_col = data_cfg.get("cell_type_column", "supercluster_name")
 
     # Load AnnData
