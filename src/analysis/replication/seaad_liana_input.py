@@ -29,18 +29,25 @@ The ``li.mt.rank_aggregate`` PARAMETERS (CellChatDB / ``expr_prop=0.1`` /
 this module only prepares the input, so the SEA-AD CCC recipe is byte-identical to
 the ROSMAP one.
 
-Gene set: the FULL measured gene symbol index is kept (no HVG/panel subset). Under
-``use_raw=True`` + ``resource=CellChatDB`` the rank_aggregate output depends only
-on the CellChatDB ligand/receptor genes' raw counts, so non-ligand/receptor genes
-do not change the result; keeping the full index is the literal, no-selection
-input.
+Gene set: subset to the ROSMAP 4785-gene panel (= HVG(n_top=4000, seurat_v3) UNION
+CellChatDB, i.e. the deployed model panel ``data/precomputed/gene_names.npy``).
+ROSMAP's LIANA ran on this exact panel (verified: ``adata_ROSMAP_preprocessed.h5ad``
+var index == ``gene_names.npy``, gene symbols, and all 4785 are present in every
+SEA-AD region), and LIANA's aggregate ranking (``magnitude_rank``) is NOT
+gene-set-invariant -- empirically it shifts with the gene set -- so matching the
+ROSMAP panel is a FAITHFULNESS requirement, not a convenience. (An earlier
+full-36601-gene build both deviated from ROSMAP and OOM'd on the big regions when
+LIANA densified the expression matrix.)
 
 Memory: the raw UMIs are read straight from ``layers['UMIs']`` via h5py (the
 normalized source ``X`` is never loaded, which would double the peak on the big
 regions), cast to float32 during the read (raw counts are exact integers in
-float32). The largest region, DFC, is ~1.36M cells x 36601 genes (~7.7e9 nnz), so
-the float32-data CSR plus the ``.raw`` copy is the memory peak. Run one region per
-invocation on a large-RAM host.
+float32). The full 36601-gene CSR is read transiently, then immediately subset to
+the 4785-gene panel, so the PERSISTED AnnData plus its ``.raw`` copy are
+panel-width; the largest region, DFC (~1.36M cells), keeps its transient read
+peak but hands a ~7.7x-narrower object to LIANA (which is where the earlier
+full-width build OOM'd when LIANA densified per cell-type group). Run one region
+per invocation on a large-RAM host.
 
 BUILD-ONLY: the real per-region LIANA run is heavy (multi-hour) and is launched
 separately by ``scripts/resdec_mhe/whole_model/run_liana_10region.sh``.
@@ -49,6 +56,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+from collections import Counter
 from pathlib import Path
 
 import anndata as ad
@@ -59,9 +67,11 @@ import scanpy as sc
 import scipy.sparse as sp
 
 from scripts.resdec_mhe.resilience_ops.build_seaad_pseudobulk import (
+    DEFAULT_PANEL,
     REGION_INPUTS,
     TARGET_SUM,
     _read_index,
+    resolve_panel_columns,
 )
 
 logger = logging.getLogger("seaad_liana_input")
@@ -112,6 +122,7 @@ def build_seaad_liana_adata(
     region: str,
     h5ad_path: str | Path | None = None,
     parquet_path: str | Path | None = None,
+    panel_path: str | Path = DEFAULT_PANEL,
 ) -> ad.AnnData:
     """Construct the per-region SEA-AD LIANA input AnnData (see module docstring).
 
@@ -124,20 +135,27 @@ def build_seaad_liana_adata(
         Optional overrides for the region source h5ad and the Phase-0
         re-annotation parquet. Default to the region's entries in
         :data:`REGION_INPUTS`.
+    panel_path
+        Path to the ROSMAP 4785-gene panel (``.npy`` of gene symbols). Defaults to
+        :data:`DEFAULT_PANEL`. The built AnnData is subset (both ``.X`` and ``.raw``)
+        to this panel, in panel order, so the SEA-AD LIANA input matches the exact
+        gene set ROSMAP's LIANA ran on. Injectable so tests can pass a small panel.
 
     Returns
     -------
     anndata.AnnData
         ``.raw.X`` = raw UMI counts (float32), ``.X`` = log1p(CP10k), ``var_names``
-        = gene symbols, ``obs`` indexed by cell_id with ``supercluster_name`` +
-        ``donor_id``.
+        = the 4785 panel gene symbols in panel order, ``obs`` indexed by cell_id
+        with ``supercluster_name`` + ``donor_id``.
 
     Raises
     ------
     ValueError
-        If ``region`` is unknown, the parquet has a non-unique ``cell_id``, or ANY
-        h5ad cell_id is absent from the annotation parquet (strict join guard: a
-        LIANA input may not contain unlabeled cells).
+        If ``region`` is unknown, the panel has duplicate symbols, ANY panel gene is
+        absent from the region var index (the SEA-AD LIANA input must run on the full
+        ROSMAP panel), the parquet has a non-unique ``cell_id``, or ANY h5ad cell_id
+        is absent from the annotation parquet (strict join guard: a LIANA input may
+        not contain unlabeled cells).
     """
     spec = REGION_INPUTS.get(region)
     if spec is None:
@@ -148,6 +166,39 @@ def build_seaad_liana_adata(
     parquet_path = Path(parquet_path) if parquet_path is not None else spec["parquet"]
 
     counts, cell_ids, var_names = _read_umis_and_axes(h5ad_path)
+
+    # Subset to the ROSMAP 4785-gene panel BEFORE building the AnnData, so both .raw
+    # (the raw UMIs LIANA reads via use_raw=True) and .X land on the panel. ROSMAP's
+    # LIANA ran on this exact panel; matching it is a faithfulness requirement (the
+    # aggregate magnitude_rank is gene-set-dependent) and shrinks the working set
+    # ~7x (36601 -> 4785 genes). Reuses the pseudobulk builder's panel->var mapping.
+    # All 4785 panel genes are present in every SEA-AD region (verified), so a
+    # missing panel gene is a hard error rather than a silent drop.
+    panel = [str(g) for g in np.load(panel_path, allow_pickle=True)]
+    # The panel must be unique: resolve_panel_columns maps each panel POSITION to a
+    # var column, so a duplicated panel symbol would silently emit that gene's column
+    # twice and hand LIANA a non-unique var index. The deployed gene_names.npy is a
+    # set-union (unique by construction), but panel_path is injectable, so validate.
+    if len(set(panel)) != len(panel):
+        dups = sorted(g for g, c in Counter(panel).items() if c > 1)
+        raise ValueError(
+            f"panel {panel_path} has {len(dups)} duplicate gene symbol(s) "
+            f"(e.g. {dups[:5]}); the ROSMAP panel must be unique so each panel "
+            f"position maps to a distinct gene column"
+        )
+    present_var_cols, present_out_positions, missing_genes, _ = resolve_panel_columns(
+        [str(g) for g in var_names], panel
+    )
+    if len(missing_genes):
+        raise ValueError(
+            f"{region}: {len(missing_genes)}/{len(panel)} ROSMAP 4785-panel genes are "
+            f"absent from the region var index; the SEA-AD LIANA input must run on the "
+            f"ROSMAP panel; first missing: {list(missing_genes[:5])}"
+        )
+    col_for_panel = np.empty(len(panel), dtype=np.int64)
+    col_for_panel[present_out_positions] = present_var_cols
+    counts = sp.csr_matrix(counts)[:, col_for_panel]  # raw UMIs on the panel, panel order
+    var_names = panel                                 # 4785 gene symbols, panel order
 
     ann = pd.read_parquet(
         parquet_path, columns=["cell_id", "donor_id", "supercluster_name"]
