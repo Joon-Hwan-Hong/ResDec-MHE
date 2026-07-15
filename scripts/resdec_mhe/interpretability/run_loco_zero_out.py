@@ -10,6 +10,24 @@ This is the *inference-only* LOCO (no retraining). Checkpoints
 themselves are untouched — only the input cell type tensor is zeroed
 per forward pass.
 
+Cohort seam (``--cohort`` / ``--region``): on ``--cohort rosmap`` (default, byte
+unchanged) the 5 folds PARTITION the ROSMAP cohort, so each fold's R² is scored on
+that fold's held-out validation split. On ``--cohort seaad`` the val batches come
+from ``build_seaad_region_batch`` instead of the ROSMAP val dataloader, and every
+ROSMAP-trained fold model scores the SAME full SEA-AD region roster (NOT a
+partition), so the per-fold R² are 5 evaluations of the full external cohort and the
+reported 5-fold aggregate is a fold-ensemble mean over that full roster (not an
+out-of-fold estimate). A real SEA-AD run must additionally pass the matching SEA-AD
+``--tabpfn-dir`` (the SEA-AD base-transport ``tabpfn_outer_fold{fold}.npz`` from
+EXP-074, keyed by SEA-AD donor ids -- see the ``--tabpfn-dir`` NOTE).
+``--splits-path`` / ``--metadata-path`` feed BOTH the (cohort-independent) fold
+model-load and the fold-train ``age_mean`` / ``age_std`` used for faithful FiLM
+z-scoring; the validated transport path (``run_fullstack_transport``) sources those
+age stats from the ROSMAP fold-train split ("never a leaked SEA-AD statistic"), so
+the intended Phase-3 source of ``--splits-path`` / ``--metadata-path`` is a driver
+decision to confirm. The ROSMAP defaults are left unchanged (see the seaad branch in
+``main()``).
+
 Outputs:
   ``<out-dir>/loco_per_celltype.{csv,json}`` — per-CT sensitivity table.
 """
@@ -33,6 +51,10 @@ _WORKTREE_ROOT = Path(__file__).resolve().parents[3]
 if str(_WORKTREE_ROOT) not in sys.path:
     sys.path.insert(0, str(_WORKTREE_ROOT))
 
+from src.analysis.whole_model.batch_provider import build_seaad_region_batch
+from src.data.cohorts.seaad import SeaadCohort
+from src.data.feature_loaders import compute_age_stats_from_training
+from src.data.splits import load_splits
 from src.training.resdec_lightning_module import ResDecLightningModule
 from src.utils.provenance import git_sha, pick_max_r2_ckpt
 
@@ -40,6 +62,11 @@ from scripts.resdec_mhe.interpretability._fold_loader import (
     load_fold_model_and_val_batches,
     move_batch_to_device,
 )
+
+# SEA-AD cohort config (relative to the repo-root cwd, matching this script's
+# existing OmegaConf.load(_WORKTREE_ROOT / "configs/default.yaml") convention). Only
+# read on the ``--cohort seaad`` path; the default ``rosmap`` path never touches it.
+_SEAAD_COHORT_CONFIG = "configs/cohorts/seaad.yaml"
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +128,37 @@ def _load_tabpfn_outer_map(tabpfn_dir: Path, fold: int) -> dict[str, float]:
     }
 
 
-def main():
+def _seaad_val_batches(args: argparse.Namespace, cfg, fold: int) -> list[dict]:
+    """SEA-AD region batch that replaces the ROSMAP ``val_batches`` on the seaad path.
+
+    Sources the ROSMAP fold-train ``age_mean`` / ``age_std`` for faithful FiLM
+    metadata z-scoring exactly as ``run_fullstack_transport`` does
+    (``compute_age_stats_from_training`` on ``splits["folds"][fold]["train"]``),
+    reads the ROSMAP ``metadata.csv`` from the same ``cfg.data.metadata_path`` the
+    shared model-load used, builds the region ``SeaadCohort``, and returns a
+    one-element list holding the ``build_seaad_region_batch`` batch (a full-roster
+    batch, matching the ROSMAP full-cohort NPT batching this LOCO run asserts, so the
+    per-CT zero-out loop in ``main()`` iterates it unchanged). The batch carries
+    ``cognition`` (the truth LOCO scores) and ``region_pseudobulk`` (which
+    ``_zero_out_and_predict`` clones + zeros), so that function runs unchanged.
+
+    Returns the FULL region roster for THIS fold (all donors). The ROSMAP
+    ``splits`` / ``metadata.csv`` are re-read here (a small JSON + the same CSV the
+    model-load already used) so the age stats are guaranteed identical to the loaded
+    fold model's -- a negligible re-read, kept for that faithfulness guarantee.
+    """
+    splits = load_splits(str(args.splits_path))
+    train_ids = splits["folds"][int(fold)]["train"]
+    metadata_csv = Path(cfg.data.metadata_path) / "metadata.csv"
+    age_mean, age_std = compute_age_stats_from_training(metadata_csv, train_ids)
+    cohort = SeaadCohort.from_config(_SEAAD_COHORT_CONFIG, region=args.region)
+    batch = build_seaad_region_batch(
+        args.region, cohort, age_mean=age_mean, age_std=age_std,
+    )
+    return [batch]
+
+
+def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument(
         "--config", type=Path,
@@ -114,6 +171,14 @@ def main():
     p.add_argument(
         "--tabpfn-dir", type=Path,
         default=_WORKTREE_ROOT / "data/canonical",
+        help="Directory of per-fold tabpfn_outer_fold{fold}.npz maps (the outer "
+             "TabPFN predictions LOCO composes with f̂_1). Default is the ROSMAP "
+             "data/canonical dir. NOTE (Phase-3): a --cohort seaad run MUST pass the "
+             "matching SEA-AD tabpfn_outer dir (the base-transport predictions from "
+             "EXP-074) keyed by SEA-AD donor ids; the default ROSMAP map has no "
+             "SEA-AD subject ids, so _zero_out_and_predict's .get(sid, nan) would "
+             "yield all-NaN composites (silent NaN R², not a crash) -- this is a "
+             "real-run caller responsibility, not wired by the cohort seam.",
     )
     p.add_argument(
         "--splits-path", type=Path,
@@ -138,7 +203,34 @@ def main():
         "--precomputed-dir", type=Path, default=None,
         help="Override cfg.data.precomputed_dir (PrecomputedDataset cache).",
     )
-    args = p.parse_args()
+    p.add_argument(
+        "--cohort", choices=["rosmap", "seaad"], default="rosmap",
+        help="Cohort to score. 'rosmap' (default) is the deployed ROSMAP val "
+             "path, byte-unchanged. 'seaad' sources the val batches from "
+             "build_seaad_region_batch instead of the ROSMAP val dataloader "
+             "(requires --region); the zero-out forward, TabPFN composition, and "
+             "ΔR² outputs are otherwise identical. NOTE: on seaad every fold scores "
+             "the SAME full region roster (not a partition), so the 5-fold R² is a "
+             "fold-ensemble over the full external cohort. A seaad run MUST also pass "
+             "the matching SEA-AD --tabpfn-dir; --splits-path/--metadata-path feed the "
+             "fold model-load + the fold-train age stats for FiLM z-scoring (the "
+             "Phase-3 driver supplies the matching inputs). The ROSMAP defaults are "
+             "left unchanged.",
+    )
+    p.add_argument(
+        "--region", default=None,
+        help="SEA-AD region to score (e.g. DFC/MTG/MEC). Required when "
+             "--cohort=seaad; ignored for --cohort=rosmap.",
+    )
+    return p
+
+
+def main(args: argparse.Namespace) -> int:
+    if args.cohort == "seaad" and args.region is None:
+        raise ValueError(
+            "--region is required when --cohort=seaad (the SEA-AD region to "
+            "score, e.g. DFC/MTG/MEC); got --region=None."
+        )
 
     logging.basicConfig(
         level=logging.INFO,
@@ -179,6 +271,18 @@ def main():
             fold_cfg, ckpt_path, args.splits_path, fold, device,
             assert_canonical_batching=True,
         )
+        if args.cohort == "seaad":
+            # Only the batch SOURCE changes: the model-load above is
+            # cohort-independent (ROSMAP checkpoint), but on seaad we discard its
+            # ROSMAP val_batches in favor of the SEA-AD region roster from
+            # build_seaad_region_batch. The SEA-AD batch is structurally identical
+            # to a ROSMAP val batch (carries cognition + region_pseudobulk), so
+            # _zero_out_and_predict and the per-CT loop below run unchanged.
+            # NOTE (seaad aggregation): every fold scores the SAME full roster (not a
+            # partition), so the 5-fold R² is a fold-ensemble over the full external
+            # cohort, and --tabpfn-dir must be the matching SEA-AD outer map (see the
+            # --tabpfn-dir help); the ROSMAP default is left untouched here.
+            val_batches = _seaad_val_batches(args, fold_cfg, fold)
         tabpfn_map = _load_tabpfn_outer_map(
             Path(args.tabpfn_dir), fold,
         )
@@ -257,4 +361,4 @@ def main():
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(build_parser().parse_args()))
