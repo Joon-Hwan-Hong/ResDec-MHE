@@ -40,6 +40,18 @@ optimization). Compared to the legacy per-subject loop:
   * Per-subject ragged-stop frees a subject from further updates as
     soon as it hits ``|f(x) − target| ≤ tol`` (handled by
     ``find_counterfactual_mode_a_adaptive_batch``).
+
+Cohort seam (``--cohort`` / ``--region``): on ``--cohort rosmap`` (default, byte
+unchanged) subjects are selected from the ROSMAP residual CSV and their PFC slices
+are perturbed. On ``--cohort seaad`` the deployed ROSMAP-trained fold model is
+applied to a SEA-AD region instead: per-donor batches come from
+``build_seaad_region_batch`` (one single-donor batch per donor, matching the
+``dm.batch_size=1`` single-subject perturbation contract), and the ROSMAP
+residual-CSV subject-selection is bypassed. SEA-AD resilient/vulnerable SELECTION
+(from SEA-AD residuals) and per-donor fold handling are Phase-3 concerns. This seam
+attributes ALL provided SEA-AD donors under a single placeholder regime, so the
+counterfactual GD, the attributed function (``f̂_1``), ``torch.compile``, and the
+outputs are otherwise unchanged.
 """
 from __future__ import annotations
 
@@ -73,7 +85,11 @@ from src.analysis.counterfactual_resilience import (  # noqa: E402
     find_counterfactual_mode_a_adaptive_batch,
     find_counterfactual_mode_a_adaptive_batch_torch,
 )
+from src.analysis.whole_model.batch_provider import build_seaad_region_batch  # noqa: E402
+from src.data.cohorts.seaad import SeaadCohort  # noqa: E402
 from src.data.constants import PFC_REGION_IDX  # noqa: E402
+from src.data.feature_loaders import compute_age_stats_from_training  # noqa: E402
+from src.data.splits import load_splits  # noqa: E402
 from src.models.heads import DeterministicPredictionHead  # noqa: E402
 from src.utils.provenance import git_sha, pick_max_r2_ckpt  # noqa: E402
 
@@ -81,6 +97,19 @@ from scripts.resdec_mhe.interpretability._fold_loader import (  # noqa: E402
     load_fold_model_and_val_batches,
     move_batch_to_device,
 )
+
+# SEA-AD cohort config (relative to the repo-root cwd, matching this script's
+# existing OmegaConf.load("configs/default.yaml") convention). Only read on the
+# ``--cohort seaad`` path; the default ``rosmap`` path never touches it.
+_SEAAD_COHORT_CONFIG = "configs/cohorts/seaad.yaml"
+
+# Placeholder regime for every SEA-AD donor on the seaad path (see the seaad branch
+# in main()). The counterfactual needs a target DIRECTION per subject, and that
+# direction is exactly the resilient/vulnerable SELECTION, which is a Phase-3 step
+# sourced from SEA-AD residuals (unavailable in this seam). This label routes
+# through ``_build_target_y``'s else branch (the vulnerable / push-up direction);
+# the uniform direction is a structural stand-in, NOT a resilience claim.
+_SEAAD_PLACEHOLDER_REGIME = "unselected"
 
 logger = logging.getLogger(__name__)
 
@@ -514,11 +543,62 @@ def _build_batched_pfc_only_closure_torch(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# SEA-AD per-donor batches (seaad path only)
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def _seaad_val_batches(args: argparse.Namespace, cfg, fold: int) -> list[dict]:
+    """SEA-AD per-donor batches that replace the ROSMAP residual-CSV subject
+    selection + ``dm.val_dataloader()`` on the seaad path.
+
+    Sources the ROSMAP fold-train ``age_mean`` / ``age_std`` for faithful FiLM
+    metadata z-scoring exactly as ``run_fullstack_transport`` does (its
+    ``fold_age_stats`` -> ``compute_age_stats_from_training`` on
+    ``splits["folds"][fold]["train"]``), reads the ROSMAP ``metadata.csv`` from the
+    same ``cfg.data.metadata_path`` the shared model-load used, builds the region
+    ``SeaadCohort``, then returns ONE single-donor batch PER donor in the region
+    roster.
+
+    Per-donor (not one full-roster) batches: this orchestrator forces
+    ``dm.batch_size = 1`` (single-subject PFC perturbation), so the seaad path must
+    likewise yield one subject per batch. The roster is
+    ``cohort.outcome("harmonized_composite").index`` (== the sorted pseudobulk
+    ``.pt`` stems, the same donors ``build_seaad_region_batch`` would batch when
+    ``donors=None``); we iterate it and build each donor's batch with
+    ``donors=[donor]``.
+
+    Returns the FULL region roster for THIS fold (all donors, one batch each). The
+    ROSMAP ``splits`` / ``metadata.csv`` are re-read here (a small JSON + the same
+    CSV the model-load already used) so the age stats are guaranteed identical to
+    the loaded fold model's -- a negligible re-read, kept for that faithfulness
+    guarantee.
+
+    NOTE (Phase-3): SEA-AD resilient/vulnerable SELECTION (from SEA-AD residuals)
+    and per-donor fold handling are Phase-3 steps, deliberately NOT done here; this
+    seam simply attributes ALL provided SEA-AD donors (see the seaad branch in
+    ``main()`` for the placeholder regime).
+    """
+    splits = load_splits(str(args.splits_path))
+    train_ids = splits["folds"][int(fold)]["train"]
+    metadata_csv = Path(cfg.data.metadata_path) / "metadata.csv"
+    age_mean, age_std = compute_age_stats_from_training(metadata_csv, train_ids)
+    cohort = SeaadCohort.from_config(_SEAAD_COHORT_CONFIG, region=args.region)
+    donors = list(cohort.outcome("harmonized_composite").index)
+    return [
+        build_seaad_region_batch(
+            args.region, cohort, donors=[donor],
+            age_mean=age_mean, age_std=age_std,
+        )
+        for donor in donors
+    ]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Main
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def main():
+def build_parser() -> argparse.ArgumentParser:
     # P3.1: env-var defaults for all path-like args. Allows shell drivers to
     # set ``CF_OUT_DIR=...`` etc. without baking literals into wrappers (per
     # feedback_no_hardcoded_paths.md).
@@ -628,8 +708,33 @@ def main():
             "result dict. Default off to keep the JSON compact."
         ),
     )
-    args = p.parse_args()
+    p.add_argument(
+        "--cohort", choices=["rosmap", "seaad"], default="rosmap",
+        help="Cohort to run the counterfactual search on. 'rosmap' (default) is "
+             "the deployed path, byte-unchanged: subjects are selected from the "
+             "residual CSV and their PFC slices perturbed. 'seaad' applies the "
+             "ROSMAP-trained fold model to a SEA-AD region (requires --region), "
+             "sourcing per-donor batches from build_seaad_region_batch instead of "
+             "the residual-CSV subject-selection / dm.val_dataloader(); the "
+             "counterfactual GD, attributed function, and outputs are identical. "
+             "NOTE: seaad SELECTION (resilient/vulnerable, from SEA-AD residuals) "
+             "and per-donor fold handling are Phase-3 steps; this seam attributes "
+             "ALL provided donors under a single placeholder regime.",
+    )
+    p.add_argument(
+        "--region", default=None,
+        help="SEA-AD region to run on (e.g. DFC/MTG/MEC). Required when "
+             "--cohort=seaad; ignored for --cohort=rosmap.",
+    )
+    return p
 
+
+def main(args):
+    if args.cohort == "seaad" and args.region is None:
+        raise ValueError(
+            "--region is required when --cohort=seaad (the SEA-AD region to run "
+            "the counterfactual search on, e.g. DFC/MTG/MEC); got --region=None."
+        )
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s | %(levelname)s | %(message)s",
@@ -684,44 +789,73 @@ def main():
         except Exception as exc:
             logger.warning("torch.compile failed (%s); using uncompiled model", exc)
 
-    # Residuals for subject selection.
-    res_df = pd.read_csv(args.residual_csv)
-    id_col = (
-        "ROSMAP_IndividualID" if "ROSMAP_IndividualID" in res_df.columns
-        else res_df.columns[0]
-    )
-    res_df = res_df.rename(columns={id_col: "subject_id"})
-    res_df["subject_id"] = res_df["subject_id"].astype(str)
-    val_subject_ids: set[str] = set()
-    for batch in dm.val_dataloader():
-        val_subject_ids.update(str(s) for s in batch["subject_ids"])
-    val_res = res_df[res_df["subject_id"].isin(val_subject_ids)].copy()
-    val_res = val_res[np.isfinite(val_res["residual"])]
-    top_res = val_res.nlargest(args.n_resilient, "residual")["subject_id"].tolist()
-    top_vul = val_res.nsmallest(args.n_vulnerable, "residual")["subject_id"].tolist()
-    regime_map: dict[str, str] = {**{s: "resilient" for s in top_res},
-                                   **{s: "vulnerable" for s in top_vul}}
-    logger.info(
-        "selected %d resilient + %d vulnerable val-fold subjects for CF search",
-        len(top_res), len(top_vul),
-    )
+    if args.cohort == "seaad":
+        # SEA-AD path: bypass the ROSMAP residual-CSV subject-selection entirely.
+        # There is no SEA-AD residual CSV here (that selection is a Phase-3 step, from
+        # SEA-AD residuals), so this seam attributes ALL provided SEA-AD donors: one
+        # single-donor batch each (matching dm.batch_size=1) from
+        # build_seaad_region_batch, wrapped as (subject_id, batch) tuples exactly like
+        # the ROSMAP subject_batches below. Every donor gets a single placeholder
+        # regime so the counterfactual target DIRECTION is defined (see
+        # _SEAAD_PLACEHOLDER_REGIME); top_res / top_vul are left empty because no
+        # resilient/vulnerable SELECTION is performed, so the summary's
+        # n_resilient/n_vulnerable_targeted are 0 on the seaad path. The counterfactual
+        # GD, the attributed function (f̂_1), torch.compile, and the outputs below are
+        # otherwise unchanged. dm.val_dataloader() is NOT touched on this path.
+        subject_batches: list[tuple[str, dict]] = []
+        for batch in _seaad_val_batches(args, cfg, args.fold):
+            sids = list(batch["subject_ids"])
+            assert len(sids) == 1, f"expected single-donor seaad batch; got {len(sids)}"
+            per = move_batch_to_device(batch, device)
+            subject_batches.append((str(sids[0]), per))
+        regime_map: dict[str, str] = {
+            sid: _SEAAD_PLACEHOLDER_REGIME for sid, _ in subject_batches
+        }
+        top_res, top_vul = [], []
+        logger.info(
+            "seaad region %s: attributing all %d donors under placeholder regime "
+            "(resilient/vulnerable selection deferred to Phase-3)",
+            args.region, len(subject_batches),
+        )
+    else:
+        # Residuals for subject selection.
+        res_df = pd.read_csv(args.residual_csv)
+        id_col = (
+            "ROSMAP_IndividualID" if "ROSMAP_IndividualID" in res_df.columns
+            else res_df.columns[0]
+        )
+        res_df = res_df.rename(columns={id_col: "subject_id"})
+        res_df["subject_id"] = res_df["subject_id"].astype(str)
+        val_subject_ids: set[str] = set()
+        for batch in dm.val_dataloader():
+            val_subject_ids.update(str(s) for s in batch["subject_ids"])
+        val_res = res_df[res_df["subject_id"].isin(val_subject_ids)].copy()
+        val_res = val_res[np.isfinite(val_res["residual"])]
+        top_res = val_res.nlargest(args.n_resilient, "residual")["subject_id"].tolist()
+        top_vul = val_res.nsmallest(args.n_vulnerable, "residual")["subject_id"].tolist()
+        regime_map: dict[str, str] = {**{s: "resilient" for s in top_res},
+                                       **{s: "vulnerable" for s in top_vul}}
+        logger.info(
+            "selected %d resilient + %d vulnerable val-fold subjects for CF search",
+            len(top_res), len(top_vul),
+        )
 
-    subject_batches: list[tuple[str, dict]] = []
-    for batch in dm.val_dataloader():
-        sids = list(batch["subject_ids"])
-        assert len(sids) == 1, f"expected batch_size=1; got {len(sids)}"
-        sid_str = str(sids[0])
-        if sid_str not in regime_map:
-            continue
-        per = move_batch_to_device(batch, device)
-        subject_batches.append((sid_str, per))
+        subject_batches: list[tuple[str, dict]] = []
+        for batch in dm.val_dataloader():
+            sids = list(batch["subject_ids"])
+            assert len(sids) == 1, f"expected batch_size=1; got {len(sids)}"
+            sid_str = str(sids[0])
+            if sid_str not in regime_map:
+                continue
+            per = move_batch_to_device(batch, device)
+            subject_batches.append((sid_str, per))
 
-    # Preserve a stable order keyed by selection order in `regime_map` so the
-    # JSON has a deterministic per-subject layout independent of dataloader
-    # iteration order on this fold.
-    target_order = [s for s in (top_res + top_vul) if s in dict(subject_batches)]
-    by_sid = dict(subject_batches)
-    subject_batches = [(s, by_sid[s]) for s in target_order]
+        # Preserve a stable order keyed by selection order in `regime_map` so the
+        # JSON has a deterministic per-subject layout independent of dataloader
+        # iteration order on this fold.
+        target_order = [s for s in (top_res + top_vul) if s in dict(subject_batches)]
+        by_sid = dict(subject_batches)
+        subject_batches = [(s, by_sid[s]) for s in target_order]
 
     if args.per_subject:
         results = _run_per_subject(
@@ -1001,4 +1135,4 @@ def _run_batched(
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(build_parser().parse_args()))

@@ -1,0 +1,270 @@
+"""Tests for the --cohort/--region seam on run_counterfactuals.py.
+
+The seam lets the deployed counterfactual search run on either ROSMAP (default,
+byte unchanged) or a SEA-AD region (``--cohort seaad --region <R>``, per-donor
+batches from ``build_seaad_region_batch``). These tests prove:
+
+  * ``--cohort`` defaults to ``rosmap`` (the deployed path is the default).
+  * ``--cohort seaad`` with no ``--region`` raises a clear error (before any load).
+  * ``_seaad_val_batches`` sources ONE batch PER donor from
+    ``build_seaad_region_batch`` (``donors=[donor]``) for the requested region,
+    keeping each batch single-subject (the ``dm.batch_size=1`` contract).
+  * the seaad branch in ``main()`` uses those per-donor batches and does NOT read the
+    residual CSV or touch ``dm.val_dataloader()``.
+  * the rosmap (default) branch reads the residual CSV, uses ``dm.val_dataloader()``,
+    and never calls ``build_seaad_region_batch`` (the deployed path is untouched).
+
+They are deliberately GPU-free and run NO real model / counterfactual search: the
+checkpoint load, the model, the batched search, the residual CSV, the cohort build,
+the splits / age-stats, and the batch provider are all monkeypatched to lightweight
+fakes.
+"""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+from types import SimpleNamespace
+
+import pandas as pd
+import pytest
+import torch
+
+from tests.conftest import WORKTREE_ROOT as _WORKTREE_ROOT  # noqa: F401
+
+from scripts.resdec_mhe.interpretability import run_counterfactuals as mod
+
+
+# --------------------------------------------------------------------------- #
+# Lightweight fakes (no GPU, no real model / search)
+# --------------------------------------------------------------------------- #
+class _FakeHead:
+    """Stands in for DeterministicPredictionHead so the head-type assert passes."""
+
+
+class _FakeModel:
+    """Minimal model whose ``.encoder.prediction_head`` satisfies the assert."""
+
+    def __init__(self):
+        self.encoder = SimpleNamespace(prediction_head=_FakeHead())
+
+
+class _FakeDataModule:
+    """dm stub whose ``val_dataloader`` is a spy so we can assert whether it is
+    used (rosmap) or NOT used (seaad). ``batch_size`` is settable (main sets 1)."""
+
+    def __init__(self, batches):
+        self._batches = batches
+        self.batch_size = None
+        self.val_dataloader_calls = 0
+
+    def val_dataloader(self):
+        self.val_dataloader_calls += 1
+        return list(self._batches)
+
+
+class _FakeCohort:
+    """SeaadCohort stub — ``from_config`` records the region, ``outcome`` returns
+    the donor roster (a pandas Series whose index is the sorted donors)."""
+
+    last_region = None
+    _roster = ["dMTG1", "dMTG2", "dMTG3"]
+
+    def __init__(self, region):
+        self.region = region
+
+    @classmethod
+    def from_config(cls, config_path, *, region):
+        cls.last_region = region
+        return cls(region)
+
+    def outcome(self, name):
+        return pd.Series([0.0] * len(self._roster), index=list(self._roster))
+
+
+def _fake_batch(subject_ids=("donor_0",), n_ct=31, n_genes=8):
+    """A minimal single-subject batch dict the CF main() consumes.
+
+    Carries ``region_pseudobulk`` because ``_shape_summary`` (called after the
+    search) reads its shape."""
+    n = len(subject_ids)
+    return {
+        "subject_ids": list(subject_ids),
+        "pseudobulk": torch.zeros(n, n_ct, n_genes),
+        "region_pseudobulk": torch.zeros(n, 6, n_ct, n_genes),
+        "region_mask": torch.zeros(n, 6, dtype=torch.bool),
+    }
+
+
+def _args(tmp_out: Path, **overrides) -> argparse.Namespace:
+    """A Namespace with every field main() reads; defaults drive the rosmap path."""
+    base = dict(
+        config="configs/resdec_mhe/canonical.yaml",
+        fold=0,
+        canonical_dir="outputs/canonical/p5_canonical_seed42",
+        splits_path="outputs/splits.json",
+        residual_csv="outputs/canonical/interpretability/residual_per_subject.csv",
+        device="cpu",
+        out_dir=str(tmp_out),
+        metadata_path="/fake",
+        precomputed_dir=None,
+        n_resilient=10,
+        n_vulnerable=10,
+        max_steps=2,
+        lr=0.05,
+        tol=1e-3,
+        lambda_start=1e-3,
+        lambda_max=1e3,
+        lambda_mult=2.0,
+        top_k=5,
+        target_delta=0.5,
+        target_mode="relative",
+        seed=42,
+        no_compile=True,  # skip torch.compile in tests
+        per_subject=False,  # batched path (mocked)
+        on_gpu=False,
+        record_trajectory=False,
+        cohort="rosmap",
+        region=None,
+    )
+    base.update(overrides)
+    return argparse.Namespace(**base)
+
+
+def _install_main_fakes(monkeypatch, *, dm):
+    """Fake the heavy machinery main() drives (ckpt / model-load / head assert /
+    batched search / provenance) so no GPU or real model is needed."""
+    monkeypatch.setattr(mod, "pick_max_r2_ckpt", lambda p: Path("/fake/best.ckpt"))
+    monkeypatch.setattr(
+        mod, "load_fold_model_and_val_batches",
+        lambda *a, **k: (_FakeModel(), dm, None),
+    )
+    monkeypatch.setattr(mod, "DeterministicPredictionHead", _FakeHead)
+    monkeypatch.setattr(
+        mod, "_run_batched",
+        lambda *a, **k: {"results": [], "__elapsed_min__": 0.0},
+    )
+    monkeypatch.setattr(mod, "git_sha", lambda p: "fakesha")
+
+
+# --------------------------------------------------------------------------- #
+# Tests
+# --------------------------------------------------------------------------- #
+def test_cohort_defaults_to_rosmap():
+    """The parser default for --cohort is 'rosmap'; no cohort arg -> 'rosmap'."""
+    parser = mod.build_parser()
+    args = parser.parse_args([])
+    assert args.cohort == "rosmap"
+    assert args.region is None
+
+
+def test_seaad_requires_region(tmp_path):
+    """cohort=seaad with region=None raises a clear ValueError (before any load)."""
+    args = _args(tmp_path, cohort="seaad", region=None)
+    with pytest.raises(ValueError, match="region"):
+        mod.main(args)
+
+
+def test_seaad_val_batches_one_per_donor(monkeypatch, tmp_path):
+    """_seaad_val_batches builds ONE batch per donor (donors=[donor]) for the
+    requested region, passing the ROSMAP fold-train age stats through each call."""
+    monkeypatch.setattr(
+        mod, "load_splits",
+        lambda p: {"folds": [{"train": ["s1", "s2"]}] * 5, "holdout_test": []},
+    )
+    monkeypatch.setattr(
+        mod, "compute_age_stats_from_training", lambda csv, ids: (70.0, 5.0)
+    )
+    monkeypatch.setattr(mod, "SeaadCohort", _FakeCohort)
+
+    provider_calls: list[dict] = []
+
+    def _fake_provider(region, cohort, **kwargs):
+        provider_calls.append({"region": region, "cohort": cohort, "kwargs": kwargs})
+        return _fake_batch(subject_ids=kwargs["donors"])
+
+    monkeypatch.setattr(mod, "build_seaad_region_batch", _fake_provider)
+
+    args = _args(tmp_path, cohort="seaad", region="MTG")
+    cfg = SimpleNamespace(data=SimpleNamespace(metadata_path="/fake"))
+    batches = mod._seaad_val_batches(args, cfg, fold=0)
+
+    # One provider call per donor in the roster, each with donors=[donor].
+    assert len(batches) == len(_FakeCohort._roster)
+    assert len(provider_calls) == len(_FakeCohort._roster)
+    assert [c["region"] for c in provider_calls] == ["MTG"] * len(_FakeCohort._roster)
+    assert [c["kwargs"]["donors"] for c in provider_calls] == [
+        ["dMTG1"], ["dMTG2"], ["dMTG3"]
+    ]
+    assert _FakeCohort.last_region == "MTG"
+    # Faithful FiLM metadata age stats were sourced and passed through every call.
+    assert all(c["kwargs"]["age_mean"] == 70.0 for c in provider_calls)
+    assert all(c["kwargs"]["age_std"] == 5.0 for c in provider_calls)
+
+
+def test_seaad_main_bypasses_residual_and_val_dataloader(monkeypatch, tmp_path):
+    """cohort=seaad main() sources per-donor batches from build_seaad_region_batch
+    and does NOT read the residual CSV nor call dm.val_dataloader()."""
+    monkeypatch.chdir(_WORKTREE_ROOT)
+    dm = _FakeDataModule([_fake_batch()])
+    _install_main_fakes(monkeypatch, dm=dm)
+
+    monkeypatch.setattr(
+        mod, "load_splits",
+        lambda p: {"folds": [{"train": ["s1", "s2"]}] * 5, "holdout_test": []},
+    )
+    monkeypatch.setattr(
+        mod, "compute_age_stats_from_training", lambda csv, ids: (70.0, 5.0)
+    )
+    monkeypatch.setattr(mod, "SeaadCohort", _FakeCohort)
+
+    def _read_csv_boom(*a, **k):
+        raise AssertionError("residual CSV must NOT be read on the seaad path")
+
+    monkeypatch.setattr(mod.pd, "read_csv", _read_csv_boom)
+
+    provider_calls: list[list[str]] = []
+
+    def _fake_provider(region, cohort, **kwargs):
+        provider_calls.append(kwargs["donors"])
+        return _fake_batch(subject_ids=kwargs["donors"])
+
+    monkeypatch.setattr(mod, "build_seaad_region_batch", _fake_provider)
+
+    rc = mod.main(_args(tmp_path, cohort="seaad", region="MTG"))
+
+    assert rc == 0
+    # One provider call per donor; the ROSMAP val dataloader was never touched.
+    assert provider_calls == [["dMTG1"], ["dMTG2"], ["dMTG3"]]
+    assert dm.val_dataloader_calls == 0
+    # The per-fold JSON was still written.
+    assert (tmp_path / "counterfactuals_fold0.json").is_file()
+
+
+def test_rosmap_main_uses_residual_and_val_dataloader(monkeypatch, tmp_path):
+    """cohort=rosmap (default) reads the residual CSV, uses dm.val_dataloader(), and
+    never calls the SEA-AD batch provider (the deployed path is untouched)."""
+    monkeypatch.chdir(_WORKTREE_ROOT)
+    dm = _FakeDataModule([_fake_batch(subject_ids=("donor_0",))])
+    _install_main_fakes(monkeypatch, dm=dm)
+
+    read_csv_calls = {"n": 0}
+
+    def _fake_read_csv(path):
+        read_csv_calls["n"] += 1
+        return pd.DataFrame({"subject_id": ["donor_0"], "residual": [1.0]})
+
+    monkeypatch.setattr(mod.pd, "read_csv", _fake_read_csv)
+
+    def _boom(*a, **k):
+        raise AssertionError("build_seaad_region_batch must NOT be called for rosmap")
+
+    monkeypatch.setattr(mod, "build_seaad_region_batch", _boom)
+
+    rc = mod.main(_args(tmp_path, cohort="rosmap"))
+
+    assert rc == 0
+    # The residual CSV was read and the deployed val dataloader was used (twice:
+    # once to collect val subject ids, once to collect the per-subject batches).
+    assert read_csv_calls["n"] == 1
+    assert dm.val_dataloader_calls == 2
+    assert (tmp_path / "counterfactuals_fold0.json").is_file()
