@@ -63,6 +63,70 @@ METHOD_ORDER = [
 ]
 
 
+# Per-method summary JSON path RELATIVE to an interpretability base dir. Keys are
+# the CLI/argparse method names. The ROSMAP base dir joined with these subpaths
+# reproduces the deployed --captum-ig/... argparse defaults EXACTLY, so a rosmap
+# resolve is byte-identical to the deployed defaults. The SEA-AD scheme reuses the
+# SAME subpaths under a per-region base, so per-method files land in a mirrored
+# layout (the seam'd attribution scripts write these same filenames; a SEA-AD run
+# just points --out-dir at the region dir).
+_METHOD_JSON_RELPATHS = {
+    "captum_ig": "captum_ig/composite_attribution_summary.json",
+    "gradientshap": "captum_robustness/gradientshap_attribution_summary.json",
+    "smoothgrad": "captum_robustness/smoothgrad_attribution_summary.json",
+    "attention": "attention_attribution/attention_attribution_summary.json",
+    "wasserstein": "wasserstein_per_celltype.json",
+    "cmi": "conditional_mi_per_celltype_raw_max.json",
+    "loco": "loco_zero_out/loco_per_celltype.json",
+}
+
+# Interpretability base dir per cohort. ROSMAP = the deployed v8 canonical dir;
+# SEA-AD = a per-region dir under the replication root (region appended).
+_ROSMAP_INTERP_BASE = "outputs/canonical/interpretability"
+_SEAAD_INTERP_BASE = "outputs/replication/seaad/interpretability"
+
+# Default figure/data output dir (ROSMAP canonical). A module constant so main()
+# can detect the untouched default and redirect SEA-AD output away from the
+# canonical dir (never clobber the cached ROSMAP consensus_heatmap_data.json).
+_DEFAULT_OUT_DIR = "outputs/canonical/interpretability/figures/consensus_heatmap"
+
+
+def resolve_method_json_paths(
+    cohort: str,
+    region: str | None = None,
+    base_dir: str | None = None,
+) -> dict[str, str]:
+    """Resolve the 7 per-method summary JSON paths for a cohort/region.
+
+    ``cohort='rosmap'`` returns the deployed v8 default paths (``region`` ignored):
+    byte-for-byte the ``--captum-ig``/... argparse defaults, so the ROSMAP compute
+    reads the exact same files as the deployed script.
+
+    ``cohort='seaad'`` returns the SAME per-method layout under
+    ``outputs/replication/seaad/interpretability/<region>/`` (``region`` required),
+    so a SEA-AD run's per-method JSONs feed the identical consensus builder.
+
+    ``base_dir`` overrides the interpretability ROOT for either cohort (the SEA-AD
+    region is still appended). Returns ``{argparse_name: str path}``.
+    """
+    if cohort == "rosmap":
+        base = Path(base_dir if base_dir is not None else _ROSMAP_INTERP_BASE)
+    elif cohort == "seaad":
+        if not region:
+            raise ValueError(
+                "region is required when cohort='seaad' (the SEA-AD region whose "
+                "per-method JSONs feed the consensus, e.g. DFC/MTG/MEC); got "
+                f"region={region!r}."
+            )
+        root = Path(base_dir if base_dir is not None else _SEAAD_INTERP_BASE)
+        base = root / region
+    else:
+        raise ValueError(
+            f"unknown cohort {cohort!r} (expected 'rosmap' or 'seaad')."
+        )
+    return {name: str(base / rel) for name, rel in _METHOD_JSON_RELPATHS.items()}
+
+
 def _ct_score_from_captum(summary: dict) -> dict[str, float]:
     """CT score = mean(mean_abs_attribution over top genes)."""
     out: dict[str, float] = {}
@@ -116,33 +180,39 @@ def _rank_dict(scores: dict[str, float]) -> dict[str, int]:
     return {ct: rank for rank, (ct, _) in enumerate(sorted_cts, start=1)}
 
 
-def _load_all_rankings(args: argparse.Namespace) -> dict[str, dict[str, int]]:
-    """Compute per-method rank dicts. Returns {method_label: {ct: rank}}."""
+def _load_all_rankings(paths: dict[str, str]) -> dict[str, dict[str, int]]:
+    """Compute per-method rank dicts. Returns {method_label: {ct: rank}}.
+
+    ``paths`` maps the CLI/argparse method names (captum_ig, gradientshap,
+    smoothgrad, attention, wasserstein, cmi, loco) to that method's per-method
+    summary JSON path. The score-extraction + ranking math is identical for any
+    cohort/region: only the file locations differ (see ``resolve_method_json_paths``).
+    """
     out: dict[str, dict[str, int]] = {}
 
-    ig = json.loads(Path(args.captum_ig).read_text())
+    ig = json.loads(Path(paths["captum_ig"]).read_text())
     out["IG"] = _rank_dict(_ct_score_from_captum(ig))
 
-    gs = json.loads(Path(args.gradientshap).read_text())
+    gs = json.loads(Path(paths["gradientshap"]).read_text())
     out["GradientSHAP"] = _rank_dict(_ct_score_from_captum(gs))
 
-    sg = json.loads(Path(args.smoothgrad).read_text())
+    sg = json.loads(Path(paths["smoothgrad"]).read_text())
     out["SmoothGrad"] = _rank_dict(_ct_score_from_captum(sg))
 
-    attn = json.loads(Path(args.attention).read_text())
+    attn = json.loads(Path(paths["attention"]).read_text())
     out["AttnLRP"] = _rank_dict(_ct_score_from_attention(attn["attnlrp"]))
     out["GMAR"] = _rank_dict(_ct_score_from_attention(attn["gmar"]))
     out["GAF AF"] = _rank_dict(_ct_score_from_attention(attn["gaf_af"]))
     out["GAF AGF"] = _rank_dict(_ct_score_from_attention(attn["gaf_agf"]))
     out["GAF GF"] = _rank_dict(_ct_score_from_attention(attn["gaf_gf"]))
 
-    wass = json.loads(Path(args.wasserstein).read_text())
+    wass = json.loads(Path(paths["wasserstein"]).read_text())
     out["Wasserstein"] = _rank_dict(_ct_score_from_wasserstein(wass))
 
-    cmi = json.loads(Path(args.cmi).read_text())
+    cmi = json.loads(Path(paths["cmi"]).read_text())
     out["CMI"] = _rank_dict(_ct_score_from_cmi(cmi))
 
-    loco = json.loads(Path(args.loco).read_text())
+    loco = json.loads(Path(paths["loco"]).read_text())
     out["LOCO"] = _rank_dict(_ct_score_from_loco(loco))
 
     return out
@@ -190,6 +260,57 @@ def _build_rank_grid(
             if r is None:
                 continue
             grid[i, j] = r
+    return grid
+
+
+def compute_consensus(
+    method_json_paths: dict[str, str],
+    top_n_rows: int = 10,
+) -> dict:
+    """Compute the P6 cross-method consensus ``matrix_summary`` for one cohort/region.
+
+    ``method_json_paths`` maps the CLI/argparse method names (captum_ig,
+    gradientshap, smoothgrad, attention, wasserstein, cmi, loco) to that method's
+    per-method summary JSON path (same field names on any cohort/region; see
+    ``resolve_method_json_paths``). The P6 score extraction (``_ct_score_from_*``)
+    and ranking (``_rank_dict``/``_select_rows``/``_build_rank_grid``) are reused
+    verbatim, so this is byte-identical to the deployed inline path.
+
+    Returns the ``matrix_summary`` dict written to ``consensus_heatmap_data.json``:
+    ``{row_cts, methods, ranks, top5_counts}``. Key/row/method order is preserved
+    exactly (rows in select order, inner ranks in ``METHOD_ORDER``).
+    """
+    rankings = _load_all_rankings(method_json_paths)
+    rows = _select_rows(rankings, top_n_rows)
+    grid = _build_rank_grid(rankings, rows, METHOD_ORDER)
+    return {
+        "row_cts": rows,
+        "methods": METHOD_ORDER,
+        "ranks": {
+            ct: {m: int(grid[i, j]) if not np.isnan(grid[i, j]) else None
+                 for j, m in enumerate(METHOD_ORDER)}
+            for i, ct in enumerate(rows)
+        },
+        "top5_counts": {
+            ct: int(np.sum((grid[i, :] >= 1) & (grid[i, :] <= 5)))
+            for i, ct in enumerate(rows)
+        },
+    }
+
+
+def _grid_from_matrix_summary(matrix_summary: dict) -> np.ndarray:
+    """Reconstruct the (n_rows, n_methods) float rank grid (NaN where absent) from
+    a ``matrix_summary`` so the figure + the summary share ONE compute path. Ranks
+    are stored as ints; None marks a CT absent from a method's ranking -> NaN. The
+    reconstruction is lossless (int<->float of an integer rank)."""
+    rows = matrix_summary["row_cts"]
+    methods = matrix_summary["methods"]
+    grid = np.full((len(rows), len(methods)), np.nan, dtype=float)
+    for i, ct in enumerate(rows):
+        for j, m in enumerate(methods):
+            r = matrix_summary["ranks"][ct][m]
+            if r is not None:
+                grid[i, j] = r
     return grid
 
 
@@ -274,7 +395,7 @@ def _plot_heatmap(
     plt.close(fig)
 
 
-def main() -> int:
+def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument(
         "--captum-ig",
@@ -306,39 +427,63 @@ def main() -> int:
     )
     p.add_argument(
         "--out-dir",
-        default="outputs/canonical/interpretability/figures/consensus_heatmap",
+        default=_DEFAULT_OUT_DIR,
     )
     p.add_argument("--top-n-rows", type=int, default=10,
                    help="Number of rows (CTs) by total top-5 frequency.")
+    p.add_argument(
+        "--cohort", choices=["rosmap", "seaad"], default="rosmap",
+        help="Cohort whose per-method JSONs feed the consensus. 'rosmap' (default) "
+             "uses the explicit --captum-ig/... paths (deployed defaults, "
+             "byte-unchanged). 'seaad' resolves the region-suffixed layout under "
+             "outputs/replication/seaad/interpretability/<region>/ via "
+             "resolve_method_json_paths (requires --region), overriding the "
+             "per-method path args.",
+    )
+    p.add_argument(
+        "--region", default=None,
+        help="SEA-AD region (e.g. DFC/MTG/MEC) when --cohort=seaad; ignored for "
+             "rosmap.",
+    )
+    return p
+
+
+def main() -> int:
+    p = build_parser()
     args = p.parse_args()
 
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s | %(levelname)s | %(message)s")
     apply_theme()
-    out_dir = Path(args.out_dir)
+
+    # Resolve the 7 per-method JSON paths for the requested cohort/region. rosmap
+    # (default) uses the explicit per-method args (byte-unchanged deployed
+    # defaults); seaad resolves the region-suffixed layout via the shared helper.
+    if args.cohort == "seaad":
+        method_json_paths = resolve_method_json_paths("seaad", args.region)
+        # Never write SEA-AD output into the ROSMAP canonical figure dir: when the
+        # user left --out-dir at its default, redirect to the region output dir.
+        out_dir = (
+            Path(args.out_dir)
+            if args.out_dir != _DEFAULT_OUT_DIR
+            else Path(_SEAAD_INTERP_BASE) / args.region / "figures" / "consensus_heatmap"
+        )
+    else:
+        method_json_paths = {
+            name: getattr(args, name) for name in _METHOD_JSON_RELPATHS
+        }
+        out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     t0 = time.perf_counter()
-    rankings = _load_all_rankings(args)
-    rows = _select_rows(rankings, args.top_n_rows)
-    grid = _build_rank_grid(rankings, rows, METHOD_ORDER)
+    # Single compute path shared with any cohort/region consumer of the consensus.
+    matrix_summary = compute_consensus(method_json_paths, args.top_n_rows)
+    rows = matrix_summary["row_cts"]
+    grid = _grid_from_matrix_summary(matrix_summary)
     _plot_heatmap(grid, rows, METHOD_ORDER, out_dir / "consensus_heatmap")
     elapsed = time.perf_counter() - t0
 
     # Also write a small summary so downstream / QA can verify the matrix
-    matrix_summary = {
-        "row_cts": rows,
-        "methods": METHOD_ORDER,
-        "ranks": {
-            ct: {m: int(grid[i, j]) if not np.isnan(grid[i, j]) else None
-                 for j, m in enumerate(METHOD_ORDER)}
-            for i, ct in enumerate(rows)
-        },
-        "top5_counts": {
-            ct: int(np.sum((grid[i, :] >= 1) & (grid[i, :] <= 5)))
-            for i, ct in enumerate(rows)
-        },
-    }
     (out_dir / "consensus_heatmap_data.json").write_text(
         json.dumps(matrix_summary, indent=2)
     )
