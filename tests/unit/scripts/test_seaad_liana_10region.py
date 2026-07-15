@@ -71,10 +71,24 @@ def test_pinned_recipe_flags():
     assert "--min-cells 10" in text
     assert "--n-perms 100" in text
     assert "--seed 42" in text
-    # --n-jobs 8 = ROSMAP's exact value (run_full_pipeline.sh:138). n_jobs
-    # distributes the permutation workers, so it is faithfulness-relevant (it can
-    # shift the permutation-based cellphone_pvals), not merely a speed knob.
-    assert "--n-jobs 8" in text
+
+
+def test_donor_parallel_flags():
+    text = _text()
+    # Parallelism lives at the subject/donor level; per-subject LIANA stays serial.
+    assert "--n-jobs 1" in text
+    assert "--n-jobs-subjects 24" in text
+
+
+def test_omp_threads_split_avoids_oversubscription():
+    text = _text()
+    # Build step keeps 16 threads; the LIANA step drops to 1 so donor-parallelism
+    # owns the cores (no thread x worker oversubscription). Trailing space on the
+    # step-2 check so it does not match the step-1 "OMP_NUM_THREADS=16".
+    assert "OMP_NUM_THREADS=16" in text   # step 1 (build LIANA input)
+    assert "OMP_NUM_THREADS=1 " in text   # step 2 (run LIANA, donor-parallel)
+    # (n_jobs is empirically OUTPUT-INVARIANT, verified byte-identical; the driver
+    # uses --n-jobs 1 with donor-parallelism -- asserted in test_donor_parallel_flags.)
 
 
 def test_output_dir_per_region():

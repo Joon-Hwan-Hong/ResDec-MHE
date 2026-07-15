@@ -117,6 +117,48 @@ def run_liana_single_subject(
     return results
 
 
+def _process_one_subject(
+    adata_subject,
+    subject_id,
+    cell_type_column: str,
+    resource: str,
+    min_cells: int,
+    n_perms: int,
+    seed: int,
+    per_subject_n_jobs: int,
+    out_file,
+) -> tuple[str, str]:
+    """Process ONE subject: rank_aggregate -> add subject_id column -> write parquet.
+
+    Module-level so joblib/loky can pickle it by reference for the parallel
+    per-subject path. Returns ``(subject_id, outcome)`` with ``outcome`` in
+    ``{"success", "skipped", "failed"}``. This is exactly the per-subject body of
+    the serial loop in :func:`main`; donors are independent and
+    ``li.mt.rank_aggregate`` is n_jobs-invariant (empirically byte-identical), so
+    running this per subject in parallel is output-identical to the serial loop.
+    """
+    try:
+        results = run_liana_single_subject(
+            adata_subject,
+            cell_type_column=cell_type_column,
+            resource_name=resource,
+            min_cells=min_cells,
+            n_perms=n_perms,
+            seed=seed,
+            n_jobs=per_subject_n_jobs,
+        )
+        if results.empty:
+            return (subject_id, "skipped")
+        results["subject_id"] = subject_id
+        results.to_parquet(out_file)
+        return (subject_id, "success")
+    except Exception as e:  # noqa: BLE001
+        # One bad subject must not abort the whole cohort (matches the serial loop's
+        # per-subject try/except); the caller counts it as failed.
+        logger.error("  Failed subject %s: %s", subject_id, e)
+        return (subject_id, "failed")
+
+
 def resolve_subject_column(cli_value: str | None, config_value: str) -> str:
     """Pick the subject-id column: the ``--subject-column`` CLI override when given,
     else the config's ``data.subject_column``.
@@ -165,7 +207,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--n-jobs", type=int, default=1,
-        help="Parallel jobs for LIANA internals (default: 1)",
+        help="Parallel jobs for LIANA internals, per subject (default: 1)",
+    )
+    parser.add_argument(
+        "--n-jobs-subjects", type=int, default=1,
+        help="Parallel WORKERS across subjects/donors (default: 1 = the serial "
+             "loop, byte-identical to the prior behavior). >1 runs subjects in "
+             "parallel with joblib/loky; donors are independent and rank_aggregate "
+             "is n_jobs-invariant, so the output is identical.",
     )
     parser.add_argument(
         "--seed", type=int, default=42,
@@ -252,6 +301,64 @@ def main():
 
     if not subjects:
         logger.info("All subjects already processed. Nothing to do.")
+        return
+
+    # ── Parallel per-subject path (opt-in via --n-jobs-subjects > 1) ──────────
+    # Donors are independent and li.mt.rank_aggregate is n_jobs-invariant (verified
+    # byte-identical), so processing subjects in parallel is output-identical to the
+    # serial loop below. Memory-safe: the (large) region AnnData stays only in this
+    # parent; a LAZY generator hands each loky worker just its small per-donor
+    # subset, and pre_dispatch="n_jobs" caps the number of in-flight subsets so peak
+    # memory is ~n_jobs_subjects donor-subsets, not all of them at once.
+    if args.n_jobs_subjects and args.n_jobs_subjects > 1:
+        from joblib import Parallel, delayed
+
+        subject_counts = adata.obs[subject_col].value_counts()
+        subjects_with_cells = [
+            sid for sid in subjects if int(subject_counts.get(sid, 0)) > 0
+        ]
+        n_no_cells = len(subjects) - len(subjects_with_cells)
+        for sid in subjects:
+            if int(subject_counts.get(sid, 0)) == 0:
+                logger.warning("  No cells found for subject %s, skipping", sid)
+        logger.info(
+            "Processing %d subjects in parallel (--n-jobs-subjects=%d, loky backend)",
+            len(subjects_with_cells), args.n_jobs_subjects,
+        )
+        t_start = time.time()
+        gen = (
+            delayed(_process_one_subject)(
+                adata[adata.obs[subject_col] == sid].copy(),
+                sid,
+                cell_type_col,
+                args.resource,
+                args.min_cells,
+                args.n_perms,
+                args.seed,
+                args.n_jobs,
+                output_dir / f"liana_{sid}.parquet",
+            )
+            for sid in subjects_with_cells
+        )
+        outcomes = Parallel(
+            n_jobs=args.n_jobs_subjects, backend="loky", pre_dispatch="n_jobs"
+        )(gen)
+        n_success = sum(1 for _, o in outcomes if o == "success")
+        n_skipped = n_no_cells + sum(1 for _, o in outcomes if o == "skipped")
+        n_failed = sum(1 for _, o in outcomes if o == "failed")
+
+        elapsed_total = time.time() - t_start
+        logger.info(
+            "Completed in %.1fs. Success: %d, Skipped: %d, Failed: %d (of %d total)",
+            elapsed_total, n_success, n_skipped, n_failed, len(subjects),
+        )
+        logger.info("Results saved to %s", output_dir)
+        if n_failed > 0:
+            logger.warning(
+                "%d subjects failed. Re-run without --overwrite to retry only failed subjects.",
+                n_failed,
+            )
+            sys.exit(1)
         return
 
     # Process each subject

@@ -11,18 +11,25 @@
 #      donor_id). Written to a temp .h5ad under outputs/replication/seaad/_work/.
 #   2. Run run_liana.py --adata <temp> with the PINNED ROSMAP CellChatDB recipe
 #      (li.mt.rank_aggregate CellChatDB / expr_prop 0.1 / min_cells 10 / n_perms
-#      100 / seed 42 / use_raw True / --n-jobs 8 [ROSMAP run_full_pipeline.sh:138 --
-#      n_jobs distributes the permutations so it is faithfulness-relevant, not just
-#      speed]), keyed by --subject-column donor_id, writing per-donor parquet to
-#      data/liana_cache/seaad_<R>/.
+#      100 / seed 42 / use_raw True), keyed by --subject-column donor_id, writing
+#      per-donor parquet to data/liana_cache/seaad_<R>/. Donors run in PARALLEL
+#      (--n-jobs-subjects 24) with --n-jobs 1 + OMP_NUM_THREADS=1 per worker so the
+#      workers own the 64 cores without thread x worker oversubscription (measured
+#      serial ~3h -> ~24-way ~30min); 24 is conservative for DFC's per-worker
+#      memory (the 9 smaller regions have ample headroom). Donors are independent
+#      and rank_aggregate is n_jobs-invariant (verified byte-identical, max abs diff
+#      0.0 on lr_means/cellphone_pvals/specificity_rank/magnitude_rank for n_jobs 1
+#      vs 8), so --n-jobs 1 x parallel donors is OUTPUT-IDENTICAL to a serial
+#      --n-jobs 8 build.
 # Then the temp input is deleted (each is large; DFC is ~1.36M cells x 36601 genes).
 #
 # The rank_aggregate recipe is fixed inside run_liana.py and is byte-identical to
 # the ROSMAP CCC build; this driver only orchestrates and passes the pinned flags
 # explicitly for provenance.
 #
-# Serial by design: heavy (multi-hour/region). Per-region + final sentinels let an
-# external waiter poll a file instead of sleep+tail.
+# Regions run serially (one at a time); WITHIN a region donors run in parallel.
+# Heavy (~30min/region parallel). Per-region + final sentinels let an external
+# waiter poll a file instead of sleep+tail.
 #
 # Usage:  run_liana_10region.sh [SENTINEL_DIR]
 set -euo pipefail
@@ -55,8 +62,12 @@ for R in "${REGIONS[@]}"; do
         "$PY" src/analysis/replication/seaad_liana_input.py --region "$R" --out "$TMP_H5AD" \
         || { rc=$?; echo "[liana10] ERROR: build LIANA input failed for $R (rc=$rc)" >&2; exit "$rc"; }
 
-    # Step 2: run LIANA+ per donor with the pinned ROSMAP CellChatDB recipe.
-    env SCIPY_ARRAY_API=1 PYTHONPATH="$REPO_ROOT" OMP_NUM_THREADS=16 \
+    # Step 2: run LIANA+ per donor with the pinned ROSMAP CellChatDB recipe. Donors
+    # run in parallel (--n-jobs-subjects 24); per-subject LIANA stays serial
+    # (--n-jobs 1) + OMP_NUM_THREADS=1 so the 24 workers own the cores without
+    # oversubscription. n_jobs is output-invariant, so this is byte-identical to a
+    # serial --n-jobs 8 build.
+    env SCIPY_ARRAY_API=1 PYTHONPATH="$REPO_ROOT" OMP_NUM_THREADS=1 \
         "$PY" scripts/data/run_liana.py \
         --adata "$TMP_H5AD" \
         --config configs/default.yaml \
@@ -66,7 +77,8 @@ for R in "${REGIONS[@]}"; do
         --min-cells 10 \
         --n-perms 100 \
         --seed 42 \
-        --n-jobs 8 \
+        --n-jobs 1 \
+        --n-jobs-subjects 24 \
         || { rc=$?; echo "[liana10] ERROR: run_liana failed for $R (rc=$rc)" >&2; exit "$rc"; }
 
     # Delete the (large) temp LIANA-input h5ad.
