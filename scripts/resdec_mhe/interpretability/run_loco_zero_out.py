@@ -1,35 +1,68 @@
-"""Leave-One-Cell-type-Out (LOCO) ablation via zero-out at inference.
+"""Leave-One-Cell-type-Out (LOCO) ablation via zero-out at inference (3 targets).
 
-For each cell type ``ct`` ∈ ``[0, n_cell_types)``, zero out that cell type's
-pseudobulk in the **val** input of each fold, run the trained canonical
-model forward, compose with the (fixed) TabPFN outer prediction, and
-compute the per-fold + aggregate 5-fold R². The delta between canonical
-5-fold R² and the LOCO R² is the per-CT sensitivity.
+For each cell type ``ct`` in ``[0, n_cell_types)`` LOCO zeroes that cell type's
+pseudobulk in the model input and re-scores predictive accuracy against the TRUE label,
+reported as BOTH ``delta_r2`` and ``delta_spearman`` at THREE SEPARATE targets (design
+lines 83-93, decision D18; the three are separate characterizations, NOT an additive
+split):
 
-This is the *inference-only* LOCO (no retraining). Checkpoints
-themselves are untouched — only the input cell type tensor is zeroed
-per forward pass.
+  * residual-LOCO  -- composite = f_hat_1(CT c zeroed) + the FIXED base. This is the
+                      deployed behavior; its delta-R2 field keeps the name
+                      ``delta_r2_vs_canonical`` (the P6 consensus reads it).
+  * base-LOCO      -- composite = base(CT c zeroed, via the P4 ``base_ct_deltas``
+                      recompute) + the UN-occluded f_hat_1.
+  * true-composite -- composite = base(CT c zeroed) + f_hat_1(CT c zeroed).
 
-Cohort seam (``--cohort`` / ``--region``): on ``--cohort rosmap`` (default, byte
-unchanged) the 5 folds PARTITION the ROSMAP cohort, so each fold's R² is scored on
-that fold's held-out validation split. On ``--cohort seaad`` the val batches come
-from ``build_seaad_region_batch`` instead of the ROSMAP val dataloader, and every
-ROSMAP-trained fold model scores the SAME full SEA-AD region roster (NOT a
-partition), so the per-fold R² are 5 evaluations of the full external cohort and the
-reported 5-fold aggregate is a fold-ensemble mean over that full roster (not an
-out-of-fold estimate). A real SEA-AD run must additionally pass the matching SEA-AD
-``--tabpfn-dir`` (the SEA-AD base-transport ``tabpfn_outer_fold{fold}.npz`` from
-EXP-074, keyed by SEA-AD donor ids -- see the ``--tabpfn-dir`` NOTE).
-``--splits-path`` / ``--metadata-path`` feed BOTH the (cohort-independent) fold
-model-load and the fold-train ``age_mean`` / ``age_std`` used for faithful FiLM
-z-scoring; the validated transport path (``run_fullstack_transport``) sources those
-age stats from the ROSMAP fold-train split ("never a leaked SEA-AD statistic"), so
-the intended Phase-3 source of ``--splits-path`` / ``--metadata-path`` is a driver
-decision to confirm. The ROSMAP defaults are left unchanged (see the seaad branch in
-``main()``).
+KEY REUSE (D18): a per-CT composite = the canonical composite + the occlusion Delta for
+that target, because "zero CT c and re-predict" IS the occlusion occ-prediction. So the
+build reuses the Task-2.1 occlusion primitives: ``residual_ct_deltas``(``_chunked``) for
+the residual Delta, ``base_ct_deltas(return_unoccluded=True)`` for the base Delta + the
+un-occluded base, and ``deployed_residual_forward``(``_chunked``) for the un-occluded
+f_hat_1.
+
+Base source (D18):
+  * ROSMAP residual-LOCO FIXED base = the deployed per-fold ``tabpfn_outer`` cache
+    (``_load_tabpfn_outer_map``), UNCHANGED, so the ROSMAP residual-LOCO
+    ``delta_r2_vs_canonical`` stays BYTE-IDENTICAL to the single-target script (it still
+    runs through the same ``_zero_out_and_predict`` cache path). ROSMAP
+    base-/true-composite use the P4 ``base_ct_deltas`` recompute (its un-occluded base
+    reproduces the deployed OOF base, Task-2.1 self-check).
+  * SEA-AD (all 3 targets) = the P4 ``base_ct_deltas`` recompute (fit the fold TabPFN on
+    the ROSMAP fold-train context, predict the SEA-AD query); the residual-LOCO FIXED
+    base is the P4 UN-occluded base. NO SEA-AD ``tabpfn_outer`` cache is loaded
+    (``--tabpfn-dir`` is ROSMAP-only) -- this honors D18 (do NOT re-solve the deferred
+    D12 SEA-AD tabpfn cache) and lets every region run without a missing cache.
+
+Cohort seam (``--cohort`` / ``--region``): on ``--cohort rosmap`` (default) the 5 folds
+PARTITION the ROSMAP cohort, so each fold's R2 is scored on that fold's held-out
+validation split and the residual path is byte-unchanged. On ``--cohort seaad`` every
+ROSMAP-trained fold scores the SAME full SEA-AD region roster (NOT a partition), so the
+reported 5-fold aggregate is a fold-ensemble over the full external cohort. On SEA-AD the
+residual/f_hat_1 forwards use the committed encoder-split
+(``residual_ct_deltas_chunked`` / ``deployed_residual_forward_chunked``: the encoder runs
+per donor-chunk of ``--seaad-encoder-chunk`` donors while the NPT head runs ONCE over the
+full cohort) so a large roster (e.g. MEC) does not OOM.
+``--splits-path`` / ``--metadata-path`` feed BOTH the fold model-load and the fold-train
+``age_mean`` / ``age_std`` for faithful FiLM z-scoring; the ROSMAP fold-train is also the
+base context on BOTH cohorts (the SEA-AD base transport predicts the SEA-AD query from
+the ROSMAP context, EXP-074 base arm).
+
+Scoring subset (D19 = the EXP-074 estimand ``pseudobulk INTERSECT finite-outcome``): the
+forward + occlusion deltas stay full-roster (the NPT head needs every donor), but both
+delta_r2 and delta_spearman are scored on the FINITE-cognition subset only (the mask is
+defined by ``true_y``, so the same donors are dropped for the canonical and every per-CT
+composite of a fold). ROSMAP cognition is all-finite, so the mask is a no-op there; every
+SEA-AD region drops its 3 NaN-cognition donors (the scored N per fold is logged + recorded
+in ``scored_donors_per_fold``).
+
+delta_spearman (per target, per CT): per fold ``spearman(true_y, comp_c) -
+spearman(true_y, canonical)`` on that finite subset, aggregated as the mean over folds
+(``nanmean``; a fold whose masked vector is constant / < 2 rows yields NaN and is EXCLUDED
+from the mean, with the finite-fold count recorded, never silently dropped).
 
 Outputs:
-  ``<out-dir>/loco_per_celltype.{csv,json}`` — per-CT sensitivity table.
+  ``<out-dir>/loco_per_celltype.{csv,json}`` -- per-CT ``delta_r2`` + ``delta_spearman``
+  for the 3 targets (+ per-fold arrays), sorted by the residual ``delta_r2_vs_canonical``.
 """
 from __future__ import annotations
 
@@ -38,22 +71,38 @@ import json
 import logging
 import sys
 import time
+import warnings
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import torch
 from omegaconf import OmegaConf
-from sklearn.metrics import mean_absolute_error, r2_score
-from scipy.stats import pearsonr
+from sklearn.metrics import r2_score
+from scipy.stats import spearmanr
 
 _WORKTREE_ROOT = Path(__file__).resolve().parents[3]
 if str(_WORKTREE_ROOT) not in sys.path:
     sys.path.insert(0, str(_WORKTREE_ROOT))
 
-from src.analysis.whole_model.batch_provider import build_seaad_region_batch
+from src.analysis.replication.base_transport import select_top_k
+from src.analysis.whole_model.batch_provider import (
+    build_seaad_region_batch,
+    seaad_region_roster,
+)
+from src.analysis.whole_model.occlusion import (
+    base_ct_deltas,
+    deployed_residual_forward,
+    deployed_residual_forward_chunked,
+    residual_ct_deltas,
+    residual_ct_deltas_chunked,
+)
 from src.data.cohorts.seaad import SeaadCohort
-from src.data.feature_loaders import compute_age_stats_from_training
+from src.data.feature_loaders import (
+    compute_age_stats_from_training,
+    load_flat_features,
+    load_targets,
+)
 from src.data.splits import load_splits
 from src.training.resdec_lightning_module import ResDecLightningModule
 from src.utils.provenance import git_sha, pick_max_r2_ckpt
@@ -62,11 +111,22 @@ from scripts.resdec_mhe.interpretability._fold_loader import (
     load_fold_model_and_val_batches,
     move_batch_to_device,
 )
+from scripts.resdec_mhe.tabpfn._helpers import (
+    filter_usable_subjects,
+    resolve_tabpfn_cache_dir,
+    top_k_filename,
+)
+from scripts.resdec_mhe.tabpfn.compute_oof import load_validated_top_k
 
 # SEA-AD cohort config (relative to the repo-root cwd, matching this script's
 # existing OmegaConf.load(_WORKTREE_ROOT / "configs/default.yaml") convention). Only
 # read on the ``--cohort seaad`` path; the default ``rosmap`` path never touches it.
 _SEAAD_COHORT_CONFIG = "configs/cohorts/seaad.yaml"
+_FEATURE_SET = "A"
+_TABPFN_CACHE_DEFAULT = "/host/milan/tank/Joon/__external_programs/tabpfn"
+
+# The 3 LOCO targets (design D18). residual-LOCO keeps the deployed field names.
+_TARGETS = ("residual", "base", "true_composite")
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +141,9 @@ def _zero_out_and_predict(
     """Run forward over val_batches with cell-type ct_to_zero zeroed.
 
     If ``ct_to_zero is None``, runs canonical (no zero). Returns
-    (subject_ids, composite_preds, true_y).
+    (subject_ids, composite_preds, true_y). This is the deployed residual-LOCO cache
+    path (composite = f_hat_1 + the FIXED ``tabpfn_outer`` base) and is left UNCHANGED so
+    the ROSMAP residual-LOCO stays byte-identical to the single-target script.
     """
     sids_all: list[str] = []
     comp_all: list[float] = []
@@ -128,34 +190,229 @@ def _load_tabpfn_outer_map(tabpfn_dir: Path, fold: int) -> dict[str, float]:
     }
 
 
-def _seaad_val_batches(args: argparse.Namespace, cfg, fold: int) -> list[dict]:
-    """SEA-AD region batch that replaces the ROSMAP ``val_batches`` on the seaad path.
+def _load_base_context(cfg, args: argparse.Namespace, fold: int, splits: dict):
+    """ROSMAP fold-train base context (P4): (X_ctx_topk, y_ctx, top_k_indices).
 
-    Sources the ROSMAP fold-train ``age_mean`` / ``age_std`` for faithful FiLM
-    metadata z-scoring exactly as ``run_fullstack_transport`` does
-    (``compute_age_stats_from_training`` on ``splits["folds"][fold]["train"]``),
-    reads the ROSMAP ``metadata.csv`` from the same ``cfg.data.metadata_path`` the
-    shared model-load used, builds the region ``SeaadCohort``, and returns a
-    one-element list holding the ``build_seaad_region_batch`` batch (a full-roster
-    batch, matching the ROSMAP full-cohort NPT batching this LOCO run asserts, so the
-    per-CT zero-out loop in ``main()`` iterates it unchanged). The batch carries
-    ``cognition`` (the truth LOCO scores) and ``region_pseudobulk`` (which
-    ``_zero_out_and_predict`` clones + zeros), so that function runs unchanged.
-
-    Returns the FULL region roster for THIS fold (all donors). The ROSMAP
-    ``splits`` / ``metadata.csv`` are re-read here (a small JSON + the same CSV the
-    model-load already used) so the age stats are guaranteed identical to the loaded
-    fold model's -- a negligible re-read, kept for that faithfulness guarantee.
+    Mirrors ``run_occlusion._load_base_context`` exactly (load_flat_features +
+    load_targets + filter_usable_subjects + select_top_k on the fold's top-2000 columns),
+    differing only in the path source: ``metadata_path`` / ``precomputed_dir`` come from
+    ``cfg.data`` (after the ``--metadata-path`` / ``--precomputed-dir`` overrides, this
+    script's convention), ``top_k_dir`` / ``top_k`` from the new base-target args. This is
+    the ROSMAP context on BOTH cohorts (the SEA-AD base transport predicts the SEA-AD
+    query from the ROSMAP context, EXP-074 base arm). ``splits`` is loaded once in
+    ``main()`` and threaded through (no per-fold re-read).
     """
-    splits = load_splits(str(args.splits_path))
+    train_ids = splits["folds"][int(fold)]["train"]
+    metadata_csv = Path(cfg.data.metadata_path) / "metadata.csv"
+    precomputed_dir = Path(cfg.data.precomputed_dir)
+
+    features = load_flat_features(precomputed_dir, train_ids)
+    targets = load_targets(metadata_csv, train_ids, target_col="cogn_global")
+    kept_ids, dropped_no_feat, dropped_no_tgt = filter_usable_subjects(
+        train_ids, features, targets
+    )
+    logger.info(
+        "fold %d: base context usable=%d/%d (dropped no_features=%d, no_target=%d)",
+        fold, len(kept_ids), len(train_ids), dropped_no_feat, dropped_no_tgt,
+    )
+    X_ctx_full = np.stack([features[s] for s in kept_ids]).astype(np.float32)
+    y_ctx = np.array([targets[s] for s in kept_ids], dtype=np.float32)
+
+    top_k_path = top_k_filename(Path(args.top_k_dir), args.top_k, fold, _FEATURE_SET)
+    indices = load_validated_top_k(top_k_path, X_ctx_full.shape[1], _FEATURE_SET)
+    return select_top_k(X_ctx_full, indices), y_ctx, indices
+
+
+def _seaad_chunk_batches(
+    args: argparse.Namespace, cfg, fold: int, splits: dict
+) -> list[dict]:
+    """SEA-AD region batches for THIS fold, one per donor-chunk (encoder memory only).
+
+    Mirrors ``run_occlusion._seaad_chunk_batches``: sources the FiLM ``age_mean`` /
+    ``age_std`` from the ROSMAP fold-train split (``compute_age_stats_from_training`` on
+    ``splits["folds"][fold]["train"]``, never a leaked SEA-AD statistic), builds the
+    region ``SeaadCohort``, and returns ONE ``build_seaad_region_batch`` batch PER
+    donor-chunk (chunk size ``args.seaad_encoder_chunk``) over the
+    ``seaad_region_roster`` in CONTIGUOUS order. ``residual_ct_deltas_chunked`` /
+    ``deployed_residual_forward_chunked`` then run the encoder per chunk (bounding its
+    HGT-edge GPU memory) while the NPT head still attends over the FULL cohort, so the
+    result is identical to a single full-roster forward. ``splits`` is loaded once in
+    ``main()`` and threaded through (no per-fold re-read).
+    """
     train_ids = splits["folds"][int(fold)]["train"]
     metadata_csv = Path(cfg.data.metadata_path) / "metadata.csv"
     age_mean, age_std = compute_age_stats_from_training(metadata_csv, train_ids)
     cohort = SeaadCohort.from_config(_SEAAD_COHORT_CONFIG, region=args.region)
-    batch = build_seaad_region_batch(
-        args.region, cohort, age_mean=age_mean, age_std=age_std,
+    roster = seaad_region_roster(cohort)
+    chunk_size = max(1, int(args.seaad_encoder_chunk))
+    chunks = [roster[i : i + chunk_size] for i in range(0, len(roster), chunk_size)]
+    return [
+        build_seaad_region_batch(
+            args.region, cohort, donors=chunk, age_mean=age_mean, age_std=age_std,
+        )
+        for chunk in chunks
+    ]
+
+
+# --------------------------------------------------------------------------- #
+# Scoring helpers (R2 / Spearman vs the TRUE label, NaN-guarded)
+# --------------------------------------------------------------------------- #
+def _masked_r2(true_y: np.ndarray, pred: np.ndarray) -> float:
+    """R2 on the FINITE-cognition subset (decision D19 = the EXP-074 estimand: score the
+    ``pseudobulk INTERSECT finite-outcome`` donors, the same N=77/81/78 the moderation +
+    transport analyses use).
+
+    The mask is defined by ``true_y`` finiteness (the OUTCOME) and applied to BOTH vectors,
+    so within a fold every target's canonical + per-CT composites are scored on the SAME
+    donor subset (``true_y`` is shared). The forward + deltas stay full-roster (the NPT head
+    needs every donor); only scoring drops the NaN-cognition donors. ROSMAP cognition is
+    all-finite, so the mask is a NO-OP there (byte-identical to a bare ``float(r2_score)``).
+    Returns NaN when the masked subset has < 2 donors.
+    """
+    a = np.asarray(true_y, dtype=np.float64)
+    b = np.asarray(pred, dtype=np.float64)
+    mask = np.isfinite(a)
+    if int(mask.sum()) < 2:
+        return float("nan")
+    return float(r2_score(a[mask], b[mask]))
+
+
+def _masked_spearman(true_y: np.ndarray, pred: np.ndarray) -> float:
+    """Spearman on the FINITE-cognition subset (D19 mask, see :func:`_masked_r2`), then the
+    pinned fold-level NaN handling.
+
+    Selects ``np.isfinite(true_y)`` first (dropping the NaN-cognition donors), then computes
+    Spearman on the subset. Returns NaN when the masked subset is constant (``spearmanr``
+    returns NaN with a warning, suppressed) or has < 2 donors; the caller propagates that
+    fold-level NaN via ``nanmean`` + a finite-fold count. ROSMAP is all-finite (no-op).
+    """
+    a = np.asarray(true_y, dtype=np.float64)
+    b = np.asarray(pred, dtype=np.float64)
+    mask = np.isfinite(a)
+    if int(mask.sum()) < 2:
+        return float("nan")
+    with warnings.catch_warnings():
+        # Narrow: only the constant-input case (a[mask]/b[mask] constant -> undefined rho,
+        # handled as a NaN fold downstream). Other spearmanr warnings still surface.
+        warnings.filterwarnings("ignore", message=".*constant.*")
+        rho, _ = spearmanr(a[mask], b[mask])
+    return float(rho)
+
+
+def _nanmean_delta(vals: list[float]) -> float:
+    """Mean over folds ignoring NaN folds; NaN if EVERY fold is NaN (no warning)."""
+    arr = np.asarray(vals, dtype=np.float64)
+    if not np.any(np.isfinite(arr)):
+        return float("nan")
+    return float(np.nanmean(arr))
+
+
+def _append_target_scores(
+    target: str,
+    true_y: np.ndarray,
+    canonical: np.ndarray,
+    loco_comps: list[np.ndarray],
+    canon_r2: dict,
+    canon_sp: dict,
+    loco_r2: dict,
+    loco_sp: dict,
+) -> None:
+    """Score one target for one fold: canonical + per-CT R2/Spearman vs the true label.
+
+    ``loco_comps`` is the per-CT list of composite predictions for this target; each is
+    scored against ``true_y`` on the SHARED finite-cognition subset (D19 mask, defined by
+    ``true_y`` so the same donors are dropped for the canonical and every per-CT composite),
+    and the per-fold values are appended to the accumulators (``canon_*`` per fold,
+    ``loco_*[target][ct]`` per fold per CT).
+    """
+    canon_r2[target].append(_masked_r2(true_y, canonical))
+    canon_sp[target].append(_masked_spearman(true_y, canonical))
+    for ct, comp_c in enumerate(loco_comps):
+        loco_r2[target][ct].append(_masked_r2(true_y, comp_c))
+        loco_sp[target][ct].append(_masked_spearman(true_y, comp_c))
+
+
+def _rosmap_base_true_arrays(
+    model: ResDecLightningModule,
+    val_batches: list[dict],
+    X_ctx_topk: np.ndarray,
+    y_ctx: np.ndarray,
+    top_k_indices,
+    args: argparse.Namespace,
+    device: torch.device,
+):
+    """Per-fold (base_unocc, f1_unocc, base_delta, residual_delta, true_y) for ROSMAP.
+
+    Feeds the base-/true-composite LOCO targets on the ROSMAP partition (the residual
+    target is scored separately through the byte-identical ``_zero_out_and_predict`` cache
+    path). Iterates the deployed val batches, and per batch computes: the base occlusion
+    deltas + un-occluded base (``base_ct_deltas(return_unoccluded=True)``, P4), the
+    residual occlusion deltas (``residual_ct_deltas``), and the un-occluded f_hat_1
+    (``deployed_residual_forward``). ``base_ct_deltas`` reads the SAME batch pseudobulk the
+    residual forward consumes, so base + residual + f_hat_1 + true_y share this batch's
+    subject order (concatenation across batches keeps them aligned; no reorder needed).
+    """
+    base_unocc_all: list[np.ndarray] = []
+    f1_unocc_all: list[np.ndarray] = []
+    base_delta_all: list[np.ndarray] = []
+    residual_delta_all: list[np.ndarray] = []
+    true_all: list[np.ndarray] = []
+    for batch in val_batches:
+        batch_d = move_batch_to_device(batch, device)
+        query_pb = batch_d["pseudobulk"].detach().cpu().numpy()
+        base_delta_b, base_unocc_b = base_ct_deltas(
+            query_pb, X_ctx_topk, y_ctx, top_k_indices,
+            seed=args.seed, device=str(device), return_unoccluded=True,
+        )
+        residual_delta_b = residual_ct_deltas(model, batch_d)
+        f1_unocc_b = deployed_residual_forward(model, batch_d)
+        true_b = batch_d["cognition"].detach().cpu().numpy().reshape(-1)
+        base_unocc_all.append(np.asarray(base_unocc_b, dtype=np.float64))
+        f1_unocc_all.append(np.asarray(f1_unocc_b, dtype=np.float64))
+        base_delta_all.append(np.asarray(base_delta_b, dtype=np.float64))
+        residual_delta_all.append(np.asarray(residual_delta_b, dtype=np.float64))
+        true_all.append(np.asarray(true_b, dtype=np.float64))
+    return (
+        np.concatenate(base_unocc_all),
+        np.concatenate(f1_unocc_all),
+        np.concatenate(base_delta_all, axis=0),
+        np.concatenate(residual_delta_all, axis=0),
+        np.concatenate(true_all),
     )
-    return [batch]
+
+
+# --------------------------------------------------------------------------- #
+# Per-CT output fields
+# --------------------------------------------------------------------------- #
+def _delta_r2_fields(prefix: str, loco_r2_ct: list[float], canon_r2_t: list[float]) -> dict:
+    """``{prefix}`` (mean over folds of the per-fold delta) + ``{prefix}_per_fold``.
+
+    Plain ``np.mean`` (NOT ``nanmean``, unlike :func:`_delta_spearman_fields`) is DELIBERATE:
+    masked R2 is NaN only when a fold's finite-cognition subset has < 2 donors, which never occurs
+    on the D19 rosters (every SEA-AD region has >= 31 finite-cognition donors; ROSMAP is all-finite).
+    A NaN R2 here would signal a real degeneracy, so it should propagate, not be silently skipped.
+    """
+    per_fold = [
+        float(loco_r2_ct[f] - canon_r2_t[f]) for f in range(len(loco_r2_ct))
+    ]
+    return {
+        prefix: float(np.mean(loco_r2_ct)) - float(np.mean(canon_r2_t)),
+        f"{prefix}_per_fold": per_fold,
+    }
+
+
+def _delta_spearman_fields(
+    prefix: str, loco_sp_ct: list[float], canon_sp_t: list[float]
+) -> dict:
+    """``{prefix}`` (nanmean over folds) + ``{prefix}_per_fold`` + ``{prefix}_finite_folds``."""
+    per_fold = [
+        float(loco_sp_ct[f] - canon_sp_t[f]) for f in range(len(loco_sp_ct))
+    ]
+    return {
+        prefix: _nanmean_delta(per_fold),
+        f"{prefix}_per_fold": per_fold,
+        f"{prefix}_finite_folds": int(np.sum(np.isfinite(per_fold))),
+    }
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -171,19 +428,24 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--tabpfn-dir", type=Path,
         default=_WORKTREE_ROOT / "data/canonical",
-        help="Directory of per-fold tabpfn_outer_fold{fold}.npz maps (the outer "
-             "TabPFN predictions LOCO composes with f̂_1). Default is the ROSMAP "
-             "data/canonical dir. NOTE (Phase-3): a --cohort seaad run MUST pass the "
-             "matching SEA-AD tabpfn_outer dir (the base-transport predictions from "
-             "EXP-074) keyed by SEA-AD donor ids; the default ROSMAP map has no "
-             "SEA-AD subject ids, so _zero_out_and_predict's .get(sid, nan) would "
-             "yield all-NaN composites (silent NaN R², not a crash) -- this is a "
-             "real-run caller responsibility, not wired by the cohort seam.",
+        help="Directory of per-fold tabpfn_outer_fold{fold}.npz maps = the FIXED base the "
+             "ROSMAP residual-LOCO composes f_hat_1 with. ROSMAP-ONLY: on --cohort seaad "
+             "the base for ALL 3 targets is the P4 base_ct_deltas recompute (D18), so this "
+             "dir is NOT read on seaad (no SEA-AD tabpfn cache is loaded or required). "
+             "Default is the ROSMAP data/canonical dir.",
     )
     p.add_argument(
         "--splits-path", type=Path,
         default=_WORKTREE_ROOT / "outputs/splits.json",
     )
+    p.add_argument(
+        "--top-k-dir", type=Path, default=_WORKTREE_ROOT / "data/canonical",
+        help="Directory of the fold top-k feature index files "
+             "(top_{k}_features_fold{f}_A.json) for the P4 base context "
+             "(base-/true-composite targets). Default ROSMAP data/canonical.",
+    )
+    p.add_argument("--top-k", type=int, default=2000)
+    p.add_argument("--seed", type=int, default=42)
     p.add_argument("--n-folds", type=int, default=5)
     p.add_argument("--n-cell-types", type=int, default=31)
     p.add_argument("--device", default="cuda:0")
@@ -197,30 +459,38 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--metadata-path", type=Path, default=None,
         help="Override cfg.data.metadata_path (the directory containing "
-             "metadata.csv). Useful when configs/default.yaml ships placeholders.",
+             "metadata.csv). Useful when configs/default.yaml ships placeholders. Also "
+             "the source of the P4 base-context cogn_global labels + the SEA-AD "
+             "fold-train FiLM age stats.",
     )
     p.add_argument(
         "--precomputed-dir", type=Path, default=None,
-        help="Override cfg.data.precomputed_dir (PrecomputedDataset cache).",
+        help="Override cfg.data.precomputed_dir (PrecomputedDataset cache). Also the "
+             "source of the P4 base-context flat features.",
     )
     p.add_argument(
         "--cohort", choices=["rosmap", "seaad"], default="rosmap",
-        help="Cohort to score. 'rosmap' (default) is the deployed ROSMAP val "
-             "path, byte-unchanged. 'seaad' sources the val batches from "
-             "build_seaad_region_batch instead of the ROSMAP val dataloader "
-             "(requires --region); the zero-out forward, TabPFN composition, and "
-             "ΔR² outputs are otherwise identical. NOTE: on seaad every fold scores "
-             "the SAME full region roster (not a partition), so the 5-fold R² is a "
-             "fold-ensemble over the full external cohort. A seaad run MUST also pass "
-             "the matching SEA-AD --tabpfn-dir; --splits-path/--metadata-path feed the "
-             "fold model-load + the fold-train age stats for FiLM z-scoring (the "
-             "Phase-3 driver supplies the matching inputs). The ROSMAP defaults are "
-             "left unchanged.",
+        help="Cohort to score. 'rosmap' (default) is the deployed ROSMAP val partition; "
+             "the residual-LOCO path is byte-unchanged. 'seaad' (requires --region) "
+             "sources the roster from build_seaad_region_batch (donor-chunk encoder split "
+             "via residual_ct_deltas_chunked so a large roster does not OOM); every fold "
+             "scores the SAME full roster (a fold-ensemble over the full external cohort, "
+             "NOT a partition). On seaad the base for all 3 targets is the P4 recompute "
+             "(NO SEA-AD tabpfn cache); --splits-path/--metadata-path feed the fold "
+             "model-load + the fold-train age stats. The ROSMAP defaults are unchanged.",
     )
     p.add_argument(
         "--region", default=None,
         help="SEA-AD region to score (e.g. DFC/MTG/MEC). Required when "
              "--cohort=seaad; ignored for --cohort=rosmap.",
+    )
+    p.add_argument(
+        "--seaad-encoder-chunk", type=int, default=20,
+        help="Donor-chunk size for the SEA-AD encoder sub-batching. The encoder is "
+             "computed one donor-chunk at a time to bound its HGT-edge GPU memory (a large "
+             "roster like MEC OOMs at full batch); the NPT head still runs ONCE over the "
+             "full-cohort embeddings, so the result is unchanged. Ignored on "
+             "--cohort rosmap.",
     )
     return p
 
@@ -251,10 +521,24 @@ def main(args: argparse.Namespace) -> int:
     if args.precomputed_dir is not None:
         cfg.data.precomputed_dir = str(args.precomputed_dir)
 
-    # Per-fold canonical + LOCO R² tables.
-    per_ct_rows: list[dict] = []
-    canonical_per_fold: list[float] = []
-    loco_per_ct_fold: dict[int, list[float]] = {ct: [] for ct in range(args.n_cell_types)}
+    # base_ct_deltas (P4 base for base-/true-composite on both cohorts, and the SEA-AD
+    # residual FIXED base) builds a real TabPFN V2_6, which needs the model cache dir.
+    resolve_tabpfn_cache_dir(default=_TABPFN_CACHE_DEFAULT)
+    # Read splits ONCE and thread through the base context + seaad chunk builder.
+    splits = load_splits(str(args.splits_path))
+
+    C = args.n_cell_types
+    # Per-target per-fold accumulators. canon_* are per fold; loco_* are per fold per CT.
+    canon_r2: dict[str, list[float]] = {t: [] for t in _TARGETS}
+    canon_sp: dict[str, list[float]] = {t: [] for t in _TARGETS}
+    loco_r2: dict[str, dict[int, list[float]]] = {
+        t: {ct: [] for ct in range(C)} for t in _TARGETS
+    }
+    loco_sp: dict[str, dict[int, list[float]]] = {
+        t: {ct: [] for ct in range(C)} for t in _TARGETS
+    }
+    # [n_finite_cognition, n_total] scored per fold (D19 mask provenance).
+    scored_per_fold: list[list[int]] = []
 
     t_start = time.time()
     for fold in range(args.n_folds):
@@ -266,66 +550,136 @@ def main(args: argparse.Namespace) -> int:
         ckpt_path = pick_max_r2_ckpt(fold_dir / "checkpoints")
         logger.info("fold %d: loading %s", fold, ckpt_path.name)
 
-        # Collect val batches once (avoid re-loading per CT).
-        model, dm, val_batches = load_fold_model_and_val_batches(
+        # The model-load is cohort-independent (ROSMAP checkpoint); on seaad we do NOT
+        # materialise the discarded ROSMAP val dataloader (collect_val_batches=False).
+        model, _dm, val_batches = load_fold_model_and_val_batches(
             fold_cfg, ckpt_path, args.splits_path, fold, device,
             assert_canonical_batching=True,
+            collect_val_batches=(args.cohort == "rosmap"),
         )
-        if args.cohort == "seaad":
-            # Only the batch SOURCE changes: the model-load above is
-            # cohort-independent (ROSMAP checkpoint), but on seaad we discard its
-            # ROSMAP val_batches in favor of the SEA-AD region roster from
-            # build_seaad_region_batch. The SEA-AD batch is structurally identical
-            # to a ROSMAP val batch (carries cognition + region_pseudobulk), so
-            # _zero_out_and_predict and the per-CT loop below run unchanged.
-            # NOTE (seaad aggregation): every fold scores the SAME full roster (not a
-            # partition), so the 5-fold R² is a fold-ensemble over the full external
-            # cohort, and --tabpfn-dir must be the matching SEA-AD outer map (see the
-            # --tabpfn-dir help); the ROSMAP default is left untouched here.
-            val_batches = _seaad_val_batches(args, fold_cfg, fold)
-        tabpfn_map = _load_tabpfn_outer_map(
-            Path(args.tabpfn_dir), fold,
+        # Base context is ALWAYS the ROSMAP fold-train (P4), on both cohorts.
+        X_ctx_topk, y_ctx, top_k_indices = _load_base_context(
+            fold_cfg, args, fold, splits
         )
 
-        # Canonical (no zero).
-        sids, comp, true_y = _zero_out_and_predict(
-            model, val_batches, None, tabpfn_map, device,
-        )
-        r2_canon = float(r2_score(true_y, comp))
-        canonical_per_fold.append(r2_canon)
-        logger.info("fold %d canonical R² = %+.4f", fold, r2_canon)
-
-        # Per-CT LOCO.
-        for ct in range(args.n_cell_types):
-            _, comp_ct, true_ct = _zero_out_and_predict(
-                model, val_batches, ct, tabpfn_map, device,
+        if args.cohort == "rosmap":
+            # --- residual-LOCO: the deployed cache path, BYTE-IDENTICAL. ---
+            tabpfn_map = _load_tabpfn_outer_map(Path(args.tabpfn_dir), fold)
+            _, comp_canon, true_y = _zero_out_and_predict(
+                model, val_batches, None, tabpfn_map, device,
             )
-            r2_ct = float(r2_score(true_ct, comp_ct))
-            loco_per_ct_fold[ct].append(r2_ct)
-        logger.info(
-            "fold %d: LOCO done over %d CTs (ΔR² range %+.4f…%+.4f)",
-            fold, args.n_cell_types,
-            min(loco_per_ct_fold[c][fold] - r2_canon for c in range(args.n_cell_types)),
-            max(loco_per_ct_fold[c][fold] - r2_canon for c in range(args.n_cell_types)),
-        )
+            # R2 stays the bare byte-identical expression (ROSMAP cognition is all-finite,
+            # so the D19 mask is a no-op); Spearman is a new field routed through the
+            # (no-op on ROSMAP) masked helper for uniformity with the base/true targets.
+            canon_r2["residual"].append(float(r2_score(true_y, comp_canon)))
+            canon_sp["residual"].append(_masked_spearman(true_y, comp_canon))
+            for ct in range(C):
+                _, comp_ct, true_ct = _zero_out_and_predict(
+                    model, val_batches, ct, tabpfn_map, device,
+                )
+                loco_r2["residual"][ct].append(float(r2_score(true_ct, comp_ct)))
+                loco_sp["residual"][ct].append(_masked_spearman(true_ct, comp_ct))
+            n_finite = int(np.isfinite(true_y).sum())
+            scored_per_fold.append([n_finite, int(true_y.size)])
+            logger.info(
+                "fold %d rosmap LOCO: residual canonical R2 = %+.4f "
+                "(scored %d/%d finite-cognition donors)",
+                fold, canon_r2["residual"][fold], n_finite, int(true_y.size),
+            )
+
+            # --- base-LOCO + true-composite: P4 recompute. ---
+            base_unocc, f1_unocc, base_delta, residual_delta, true_bt = (
+                _rosmap_base_true_arrays(
+                    model, val_batches, X_ctx_topk, y_ctx, top_k_indices, args, device,
+                )
+            )
+            canonical_bt = base_unocc + f1_unocc
+            base_comps = [base_unocc + base_delta[:, c] + f1_unocc for c in range(C)]
+            true_comps = [
+                base_unocc + base_delta[:, c] + f1_unocc + residual_delta[:, c]
+                for c in range(C)
+            ]
+            _append_target_scores(
+                "base", true_bt, canonical_bt, base_comps,
+                canon_r2, canon_sp, loco_r2, loco_sp,
+            )
+            _append_target_scores(
+                "true_composite", true_bt, canonical_bt, true_comps,
+                canon_r2, canon_sp, loco_r2, loco_sp,
+            )
+        else:  # seaad: all 3 targets via the P4 base + chunked encoder-split forward.
+            chunk_batches = [
+                move_batch_to_device(cb, device)
+                for cb in _seaad_chunk_batches(args, fold_cfg, fold, splits)
+            ]
+            residual_delta, _sids = residual_ct_deltas_chunked(model, chunk_batches)
+            f1_unocc = np.asarray(
+                deployed_residual_forward_chunked(model, chunk_batches), dtype=np.float64
+            )
+            query_pb = np.concatenate(
+                [cb["pseudobulk"].detach().cpu().numpy() for cb in chunk_batches], axis=0
+            )
+            base_delta, base_unocc = base_ct_deltas(
+                query_pb, X_ctx_topk, y_ctx, top_k_indices,
+                seed=args.seed, device=str(device), return_unoccluded=True,
+            )
+            base_unocc = np.asarray(base_unocc, dtype=np.float64)
+            base_delta = np.asarray(base_delta, dtype=np.float64)
+            residual_delta = np.asarray(residual_delta, dtype=np.float64)
+            true_y = np.concatenate(
+                [cb["cognition"].detach().cpu().numpy().reshape(-1) for cb in chunk_batches]
+            ).astype(np.float64)
+            # D19 mask provenance: forward/deltas stay full-roster, scoring drops the
+            # NaN-cognition donors (every SEA-AD region has 3, e.g. DFC 77/80).
+            n_finite = int(np.isfinite(true_y).sum())
+            scored_per_fold.append([n_finite, int(true_y.size)])
+            logger.info(
+                "fold %d seaad LOCO %s: scored %d/%d finite-cognition donors",
+                fold, args.region, n_finite, int(true_y.size),
+            )
+
+            # base_FIXED = the P4 un-occluded base (D18); the canonical is shared by all 3.
+            canonical = base_unocc + f1_unocc
+            resid_comps = [base_unocc + f1_unocc + residual_delta[:, c] for c in range(C)]
+            base_comps = [base_unocc + base_delta[:, c] + f1_unocc for c in range(C)]
+            true_comps = [
+                base_unocc + base_delta[:, c] + f1_unocc + residual_delta[:, c]
+                for c in range(C)
+            ]
+            _append_target_scores(
+                "residual", true_y, canonical, resid_comps,
+                canon_r2, canon_sp, loco_r2, loco_sp,
+            )
+            _append_target_scores(
+                "base", true_y, canonical, base_comps,
+                canon_r2, canon_sp, loco_r2, loco_sp,
+            )
+            _append_target_scores(
+                "true_composite", true_y, canonical, true_comps,
+                canon_r2, canon_sp, loco_r2, loco_sp,
+            )
+            logger.info(
+                "fold %d seaad LOCO: residual canonical R2 = %+.4f",
+                fold, canon_r2["residual"][fold],
+            )
         del model
 
     # Axis-aligned CT names from CELL_TYPE_ORDER.
     from src.data.constants import CELL_TYPE_ORDER
-    ct_names: list[str] = list(CELL_TYPE_ORDER[:args.n_cell_types])
+    ct_names: list[str] = list(CELL_TYPE_ORDER[:C])
 
-    canon_mean = float(np.mean(canonical_per_fold))
-    for ct in range(args.n_cell_types):
-        r2s = loco_per_ct_fold[ct]
+    # Residual canonical mean (byte-identical to the single-target script's canon_mean).
+    canon_mean = float(np.mean(canon_r2["residual"]))
+    per_ct_rows: list[dict] = []
+    for ct in range(C):
+        # --- residual-LOCO: EXISTING fields, unchanged (delta_r2_vs_canonical is P6). ---
+        r2s = loco_r2["residual"][ct]
         mean_r2 = float(np.mean(r2s))
         std_r2 = float(np.std(r2s, ddof=1))
-        # Per-fold ΔR²: r2_ct[f] - r2_canon[f] for each fold f. Stored
-        # alongside the cross-fold-averaged delta so callers can compute
-        # variance / paired statistics across folds.
         delta_per_fold = [
-            float(r2s[f] - canonical_per_fold[f]) for f in range(len(r2s))
+            float(r2s[f] - canon_r2["residual"][f]) for f in range(len(r2s))
         ]
-        per_ct_rows.append({
+        row = {
             "cell_type_index": ct,
             "cell_type": ct_names[ct],
             "loco_mean_r2": mean_r2,
@@ -334,15 +688,62 @@ def main(args: argparse.Namespace) -> int:
             "delta_r2_vs_canonical": mean_r2 - canon_mean,
             "delta_r2_per_fold": delta_per_fold,
             "delta_r2_std": float(np.std(delta_per_fold, ddof=1)),
-        })
+        }
+        # --- NEW: residual delta_spearman + base / true_composite delta_r2 + delta_spearman. ---
+        row.update(_delta_spearman_fields(
+            "residual_delta_spearman", loco_sp["residual"][ct], canon_sp["residual"],
+        ))
+        row.update(_delta_r2_fields(
+            "base_delta_r2", loco_r2["base"][ct], canon_r2["base"],
+        ))
+        row.update(_delta_spearman_fields(
+            "base_delta_spearman", loco_sp["base"][ct], canon_sp["base"],
+        ))
+        row.update(_delta_r2_fields(
+            "true_composite_delta_r2", loco_r2["true_composite"][ct],
+            canon_r2["true_composite"],
+        ))
+        row.update(_delta_spearman_fields(
+            "true_composite_delta_spearman", loco_sp["true_composite"][ct],
+            canon_sp["true_composite"],
+        ))
+        per_ct_rows.append(row)
 
     df = pd.DataFrame(per_ct_rows)
     df = df.sort_values("delta_r2_vs_canonical")
     (out_dir / "loco_per_celltype.csv").write_text(df.to_csv(index=False))
     provenance = {
-        "canonical_5fold_r2": canonical_per_fold,
+        "cohort": args.cohort,
+        "region": args.region if args.cohort == "seaad" else None,
+        "targets": list(_TARGETS),
+        "targets_note": (
+            "3 SEPARATE LOCO targets (design D18, not an additive split): residual-LOCO "
+            "(composite = f_hat_1(CT c zeroed) + FIXED base; its delta-R2 is "
+            "delta_r2_vs_canonical, the P6 consensus field), base-LOCO (base(CT c zeroed, "
+            "P4) + un-occluded f_hat_1), true-composite (both recomputed). Base source: "
+            "rosmap residual FIXED base = deployed tabpfn_outer cache (byte-identical); "
+            "rosmap base/true + ALL seaad targets = the P4 base_ct_deltas recompute (the "
+            "seaad residual FIXED base is the P4 un-occluded base). delta_spearman aggregates "
+            "as nanmean over folds with the finite-fold count recorded."
+        ),
+        # Residual canonical (byte-identical fields). On seaad this equals the base/true
+        # canonical (all 3 targets share base_unocc + f_hat_1_unocc).
+        "canonical_5fold_r2": canon_r2["residual"],
         "canonical_mean_r2": canon_mean,
-        "canonical_std_r2": float(np.std(canonical_per_fold, ddof=1)),
+        "canonical_std_r2": float(np.std(canon_r2["residual"], ddof=1)),
+        "residual_canonical_5fold_spearman": canon_sp["residual"],
+        # base-/true-composite canonical (base_unocc + f_hat_1_unocc); base == true.
+        "base_true_canonical_5fold_r2": canon_r2["base"],
+        "base_true_canonical_mean_r2": float(np.mean(canon_r2["base"])),
+        "base_true_canonical_5fold_spearman": canon_sp["base"],
+        "scored_donors_per_fold": scored_per_fold,
+        "scored_donors_note": (
+            "[n_finite_cognition, n_total] scored per fold. D19 estimand (EXP-074 "
+            "'pseudobulk INTERSECT finite-outcome'): the forward + occlusion deltas stay "
+            "full-roster (the NPT head needs every donor), but R2 / Spearman are scored on "
+            "the finite-cognition subset only. ROSMAP cognition is all-finite (a no-op); "
+            "every SEA-AD region drops its 3 NaN-cognition donors (e.g. DFC 77/80)."
+        ),
         "n_folds": args.n_folds,
         "n_cell_types": args.n_cell_types,
         "device": str(device),
@@ -353,7 +754,7 @@ def main(args: argparse.Namespace) -> int:
         json.dumps({"per_cell_type": per_ct_rows, "provenance": provenance}, indent=2)
     )
     logger.info(
-        "wrote %s (%.1f min; canonical mean R² = %+.4f)",
+        "wrote %s (%.1f min; residual canonical mean R2 = %+.4f)",
         out_dir / "loco_per_celltype.csv",
         provenance["elapsed_min"], canon_mean,
     )
