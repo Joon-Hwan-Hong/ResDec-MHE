@@ -1,0 +1,362 @@
+"""Tests for the prediction-change occlusion driver run_occlusion.py (Task 2.1).
+
+The driver computes per-(subject, CT) occlusion deltas for three targets (base /
+residual / composite) on either ROSMAP (default, out-of-fold PARTITION) or a SEA-AD
+region (``--cohort seaad --region <R>``, per-donor fold ENSEMBLE), then writes per-CT
+importance vectors + the per-(subject, CT) delta arrays.
+
+These tests are GPU-free and run NO real model / TabPFN: the heavy per-fold machinery
+(ckpt pick, model-load, ROSMAP base context, the base TabPFN occlusion, the encoder
+residual forward, the SEA-AD cohort build) is monkeypatched to lightweight fakes. They
+pin the seam + the aggregation contract:
+
+  * ``--cohort`` defaults to ``rosmap``; ``--cohort seaad`` needs ``--region``.
+  * ROSMAP folds PARTITION -> deltas are concatenated (unique subjects, one per fold).
+  * SEA-AD folds score the FULL roster -> deltas are the per-donor MEAN over folds.
+  * the base context is ALWAYS the ROSMAP fold-train (P4), on BOTH cohorts.
+  * composite = base + residual; the pseudobulk-only caveat (D14) is emitted.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+
+import numpy as np
+import pytest
+import torch
+
+from tests.conftest import WORKTREE_ROOT as _WORKTREE_ROOT
+
+from scripts.resdec_mhe.whole_model import run_occlusion as mod
+
+
+_C = 2  # fake cell-type count (real run = 31)
+
+
+# --------------------------------------------------------------------------- #
+# Lightweight fakes (no GPU, no real model / TabPFN)
+# --------------------------------------------------------------------------- #
+class _FakeCohort:
+    last_region = None
+
+    def __init__(self, region):
+        self.region = region
+
+    @classmethod
+    def from_config(cls, config_path, *, region):
+        cls.last_region = region
+        return cls(region)
+
+
+def _batch(sids):
+    n = len(sids)
+    return {
+        "subject_ids": list(sids),
+        "pseudobulk": torch.zeros(n, _C, 4),
+        "region_pseudobulk": torch.zeros(n, 6, _C, 4),
+        "cognition": torch.zeros(n, 1),
+    }
+
+
+_SEAAD_BATCH = _batch(["d0", "d1", "d2"])
+
+
+def _args(tmp_path, **overrides) -> argparse.Namespace:
+    base = dict(
+        config=_WORKTREE_ROOT / "configs/resdec_mhe/canonical.yaml",
+        pred_root=_WORKTREE_ROOT / "outputs/canonical/p5_canonical_seed42",
+        splits_path=_WORKTREE_ROOT / "outputs/splits.json",
+        metadata_path=_WORKTREE_ROOT / "data/metadata_ROSMAP",
+        precomputed_dir=_WORKTREE_ROOT / "data/precomputed",
+        top_k_dir=_WORKTREE_ROOT / "data/canonical",
+        base_oof_dir=_WORKTREE_ROOT / "data/canonical",
+        top_k=2000,
+        out_dir=tmp_path,
+        device="cpu",
+        seed=42,
+        n_folds=2,
+        cohort="rosmap",
+        region=None,
+        # The aggregation tests exercise the wiring, not the TabPFN-vs-cache base
+        # self-check (which needs a real/synthetic OOF cache); default it OFF and turn
+        # it ON explicitly in the dedicated F1 tests.
+        check_base=False,
+    )
+    base.update(overrides)
+    return argparse.Namespace(**base)
+
+
+def _install_common_fakes(monkeypatch, *, base_calls, res_calls, ctx_calls, load_kwargs=None):
+    """Fake the heavy per-fold machinery shared by both branch tests."""
+    monkeypatch.setattr(
+        mod, "pick_max_r2_ckpt", lambda p: _WORKTREE_ROOT / "fake" / "best.ckpt"
+    )
+
+    def _fake_load(cfg, ckpt, splits, fold, device, **kwargs):
+        if load_kwargs is not None:
+            load_kwargs.append(kwargs)
+        # ROSMAP val batch is fold-specific so a PARTITION yields distinct subjects.
+        return object(), None, [_batch([f"f{fold}_a", f"f{fold}_b"])]
+
+    monkeypatch.setattr(mod, "load_fold_model_and_val_batches", _fake_load)
+    monkeypatch.setattr(mod, "move_batch_to_device", lambda b, d, **k: b)
+    monkeypatch.setattr(mod, "resolve_tabpfn_cache_dir", lambda **k: "")
+    # F3: main() reads splits ONCE and threads it through; keep the tests hermetic.
+    monkeypatch.setattr(
+        mod, "load_splits",
+        lambda p: {"folds": [{"train": ["s1", "s2"]}] * 5, "holdout_test": []},
+    )
+
+    def _fake_ctx(args, fold, splits):
+        ctx_calls.append(int(fold))
+        return np.zeros((3, 5), dtype=np.float32), np.zeros(3, dtype=np.float32), [0, 1, 2, 3, 4]
+
+    monkeypatch.setattr(mod, "_load_base_context", _fake_ctx)
+
+    def _fake_base(query_pb, X_ctx_topk, y_ctx, top_k_indices, *, return_unoccluded=False, **kwargs):
+        base_calls.append(np.asarray(query_pb).shape)
+        n = np.asarray(query_pb).shape[0]
+        deltas = np.full((n, _C), 10.0)
+        if return_unoccluded:
+            return deltas, np.zeros(n)  # unocc placeholder (the self-check is spied)
+        return deltas
+
+    def _fake_res(model, batch, **kwargs):
+        res_calls.append(list(batch["subject_ids"]))
+        n = len(batch["subject_ids"])
+        return np.full((n, _C), 1.0)
+
+    monkeypatch.setattr(mod, "base_ct_deltas", _fake_base)
+    monkeypatch.setattr(mod, "residual_ct_deltas", _fake_res)
+
+
+# --------------------------------------------------------------------------- #
+# Parser / guard
+# --------------------------------------------------------------------------- #
+def test_cohort_defaults_to_rosmap():
+    args = mod.build_parser().parse_args([])
+    assert args.cohort == "rosmap"
+    assert args.region is None
+
+
+def test_seaad_requires_region(tmp_path):
+    args = _args(tmp_path, cohort="seaad", region=None)
+    with pytest.raises(ValueError, match="region"):
+        mod.main(args)
+
+
+# --------------------------------------------------------------------------- #
+# ROSMAP (partition) branch
+# --------------------------------------------------------------------------- #
+def test_rosmap_partition_concatenates_and_composes(monkeypatch, tmp_path):
+    base_calls: list = []
+    res_calls: list = []
+    ctx_calls: list = []
+    _install_common_fakes(
+        monkeypatch, base_calls=base_calls, res_calls=res_calls, ctx_calls=ctx_calls
+    )
+
+    def _boom(*a, **k):
+        raise AssertionError("build_seaad_region_batch must NOT be called for rosmap")
+
+    monkeypatch.setattr(mod, "build_seaad_region_batch", _boom)
+
+    rc = mod.main(_args(tmp_path, cohort="rosmap"))
+    assert rc == 0
+
+    # Base context computed for each fold (ROSMAP fold-train, both cohorts).
+    assert ctx_calls == [0, 1]
+
+    npz = np.load(tmp_path / "occlusion_deltas.npz", allow_pickle=True)
+    sids = list(npz["subject_ids"])
+    # 2 folds partition -> 4 unique subjects concatenated (one occurrence each).
+    assert sids == ["f0_a", "f0_b", "f1_a", "f1_b"]
+    np.testing.assert_allclose(npz["base_delta"], 10.0)
+    np.testing.assert_allclose(npz["residual_delta"], 1.0)
+    np.testing.assert_allclose(npz["composite_delta"], 11.0)  # base + residual
+    # per-subject fold provenance for the partition.
+    np.testing.assert_array_equal(npz["fold"], [0, 0, 1, 1])
+
+    summary = json.loads((tmp_path / "occlusion_per_ct_importance.json").read_text())
+    assert summary["cohort"] == "rosmap"
+    assert summary["region"] is None
+    assert summary["n_subjects"] == 4
+    # per-CT importance = mean over subjects of |delta|.
+    np.testing.assert_allclose(summary["per_ct_importance"]["base"], [10.0] * _C)
+    np.testing.assert_allclose(summary["per_ct_importance"]["residual"], [1.0] * _C)
+    np.testing.assert_allclose(summary["per_ct_importance"]["composite"], [11.0] * _C)
+    # D14 pseudobulk-only caveat is emitted.
+    assert "pseudobulk-only" in summary["caveat"].lower()
+
+
+def test_process_fold_passes_per_fold_cfg_to_model_loader(monkeypatch, tmp_path):
+    """Regression (real-run bug, 2026-07-16): the ResDec lightning-module __init__
+    REQUIRES cfg.data.fold so its TabPFN residual base loads the right fold's .npz
+    (resdec_lightning_module.py raises "TabPFN residual base requires cfg.data.fold to
+    be set" otherwise). process_fold must hand the loader a per-fold cfg copy with
+    data.fold=fold; the shared cfg carries none. The mocked branch tests stub the loader
+    so they never exercised the real __init__ and missed this; here we spy the cfg the
+    loader actually receives and assert each fold's own index rode along (never None)."""
+    base_calls: list = []
+    res_calls: list = []
+    ctx_calls: list = []
+    _install_common_fakes(
+        monkeypatch, base_calls=base_calls, res_calls=res_calls, ctx_calls=ctx_calls
+    )
+    # Re-stub the loader AFTER the common fakes (so this spy wins) to record cfg.data.fold.
+    seen_folds: list = []
+
+    def _spy_load(cfg, ckpt, splits, fold, device, **kwargs):
+        seen_folds.append(cfg.data.get("fold"))
+        return object(), None, [_batch([f"f{fold}_a", f"f{fold}_b"])]
+
+    monkeypatch.setattr(mod, "load_fold_model_and_val_batches", _spy_load)
+
+    rc = mod.main(_args(tmp_path, cohort="rosmap"))
+    assert rc == 0
+    # Each fold's cfg carried ITS OWN fold index; the old shared-cfg code left it None.
+    assert seen_folds == [0, 1]
+    assert None not in seen_folds
+
+
+# --------------------------------------------------------------------------- #
+# SEA-AD (ensemble) branch
+# --------------------------------------------------------------------------- #
+def test_seaad_ensembles_over_folds_and_keeps_rosmap_base_context(monkeypatch, tmp_path):
+    base_calls: list = []
+    res_calls: list = []
+    ctx_calls: list = []
+    load_kwargs: list = []
+    _install_common_fakes(
+        monkeypatch, base_calls=base_calls, res_calls=res_calls, ctx_calls=ctx_calls,
+        load_kwargs=load_kwargs,
+    )
+    monkeypatch.setattr(
+        mod, "compute_age_stats_from_training", lambda csv, ids: (70.0, 5.0)
+    )
+    monkeypatch.setattr(mod, "SeaadCohort", _FakeCohort)
+    # F1: the ROSMAP-only base self-check must NOT run on the seaad path.
+    def _no_check(*a, **k):
+        raise AssertionError("base self-check must NOT run on the seaad path")
+
+    monkeypatch.setattr(mod, "_check_base_faithfulness", _no_check)
+
+    calls = {}
+
+    def _fake_provider(region, cohort, **kwargs):
+        calls["region"] = region
+        calls["kwargs"] = kwargs
+        return _SEAAD_BATCH
+
+    monkeypatch.setattr(mod, "build_seaad_region_batch", _fake_provider)
+
+    rc = mod.main(_args(tmp_path, cohort="seaad", region="MTG", check_base=True))
+    assert rc == 0
+
+    # SEA-AD region batch built for the requested region with faithful ROSMAP age stats.
+    assert calls["region"] == "MTG"
+    assert _FakeCohort.last_region == "MTG"
+    assert calls["kwargs"]["age_mean"] == 70.0
+    assert calls["kwargs"]["age_std"] == 5.0
+
+    # F2: the seaad model-load must NOT build the discarded ROSMAP val dataloader.
+    assert load_kwargs and all(k.get("collect_val_batches") is False for k in load_kwargs)
+
+    # Base context STILL computed from ROSMAP fold-train for every fold (P4).
+    assert ctx_calls == [0, 1]
+    # The base query is the SEA-AD region batch pseudobulk (3 donors, C cell types).
+    assert base_calls == [(3, _C, 4), (3, _C, 4)]
+    # The residual forward saw the SEA-AD roster, not a ROSMAP val batch.
+    assert res_calls == [["d0", "d1", "d2"], ["d0", "d1", "d2"]]
+
+    npz = np.load(tmp_path / "occlusion_deltas.npz", allow_pickle=True)
+    # Ensemble over 2 folds keeps the roster size (NOT 2x): 3 donors, not 6.
+    assert list(npz["subject_ids"]) == ["d0", "d1", "d2"]
+    assert npz["base_delta"].shape == (3, _C)
+    np.testing.assert_allclose(npz["composite_delta"], 11.0)
+    assert "fold" not in npz.files  # no per-subject fold for the ensemble
+
+    summary = json.loads((tmp_path / "occlusion_per_ct_importance.json").read_text())
+    assert summary["cohort"] == "seaad"
+    assert summary["region"] == "MTG"
+    assert summary["n_subjects"] == 3
+    assert summary["n_folds"] == 2
+
+
+# --------------------------------------------------------------------------- #
+# F1: ROSMAP base self-check (unoccluded base reproduces the deployed OOF cache)
+# --------------------------------------------------------------------------- #
+def _write_oof_npz(path, sids, y_tabpfn):
+    np.savez(
+        path,
+        val_subject_ids=np.array(sids, dtype=object),
+        y_tabpfn=np.asarray(y_tabpfn, dtype=np.float32),
+    )
+
+
+def test_check_base_faithfulness_passes_when_reproduced(tmp_path):
+    sids = ["a", "b", "c", "d"]
+    y = [0.1, 0.5, 0.9, 0.3]
+    _write_oof_npz(tmp_path / "tabpfn_outer_fold0.npz", sids, y)
+    # unoccluded base (in sids order) reproduces the cache -> no raise.
+    mod._check_base_faithfulness(0, sids, np.array(y, dtype=np.float64), tmp_path)
+
+
+def test_check_base_faithfulness_aligns_on_subject_id(tmp_path):
+    # Cache stored in a DIFFERENT order than sids; alignment is by id, not position.
+    sids = ["a", "b", "c", "d"]
+    unocc = np.array([0.1, 0.5, 0.9, 0.3])  # sids order
+    _write_oof_npz(tmp_path / "tabpfn_outer_fold2.npz", ["d", "c", "b", "a"], [0.3, 0.9, 0.5, 0.1])
+    mod._check_base_faithfulness(2, sids, unocc, tmp_path)  # no raise
+
+
+def test_check_base_faithfulness_raises_when_base_degraded(tmp_path):
+    sids = ["a", "b", "c", "d"]
+    _write_oof_npz(tmp_path / "tabpfn_outer_fold0.npz", sids, [0.1, 0.5, 0.9, 0.3])
+    degraded = np.array([0.9, 0.1, 0.3, 0.5])  # rank scrambled vs the cache
+    with pytest.raises(ValueError, match="[Ss]pearman"):
+        mod._check_base_faithfulness(0, sids, degraded, tmp_path)
+
+
+def test_check_base_faithfulness_skips_when_cache_absent(tmp_path):
+    # No cached npz -> warn + return (no raise), so a fresh checkout does not block.
+    mod._check_base_faithfulness(0, ["a", "b", "c"], np.zeros(3), tmp_path)
+
+
+def test_rosmap_check_base_on_invokes_self_check_per_fold(monkeypatch, tmp_path):
+    base_calls: list = []
+    res_calls: list = []
+    ctx_calls: list = []
+    load_kwargs: list = []
+    _install_common_fakes(
+        monkeypatch, base_calls=base_calls, res_calls=res_calls, ctx_calls=ctx_calls,
+        load_kwargs=load_kwargs,
+    )
+
+    checked: list = []
+    monkeypatch.setattr(
+        mod, "_check_base_faithfulness",
+        lambda fold, sids, unocc, oof_dir: checked.append((fold, list(sids))),
+    )
+
+    rc = mod.main(_args(tmp_path, cohort="rosmap", check_base=True))
+    assert rc == 0
+    # The self-check ran once per fold with that fold's val subjects (rosmap default ON).
+    assert checked == [(0, ["f0_a", "f0_b"]), (1, ["f1_a", "f1_b"])]
+    # F2: rosmap DOES collect the deployed val dataloader (the batch source).
+    assert load_kwargs and all(k.get("collect_val_batches") is True for k in load_kwargs)
+
+
+def test_rosmap_check_base_off_skips_self_check(monkeypatch, tmp_path):
+    base_calls: list = []
+    res_calls: list = []
+    ctx_calls: list = []
+    _install_common_fakes(
+        monkeypatch, base_calls=base_calls, res_calls=res_calls, ctx_calls=ctx_calls
+    )
+    monkeypatch.setattr(
+        mod, "_check_base_faithfulness",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("must be skipped")),
+    )
+    rc = mod.main(_args(tmp_path, cohort="rosmap", check_base=False))
+    assert rc == 0

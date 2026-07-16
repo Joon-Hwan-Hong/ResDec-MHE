@@ -1,0 +1,393 @@
+"""Prediction-change occlusion (Delta y-hat), 3 targets, per-CT (whole-model Phase 2, Task 2.1).
+
+Prediction-change occlusion measures how the DEPLOYED model's own prediction moves
+when a cell type's pseudobulk is zeroed, scored against the UNOCCLUDED prediction
+(NOT the label):
+
+    Delta(subject, c) = pred(CT-c-zeroed)(subject) - pred(unoccluded)(subject)
+
+for three targets, each a SEPARATE characterization (design section 3a, not an
+additive decomposition):
+
+  * base ``y_base``     -- TabPFN V2_6, in-context (P4). Fit the fold regressor ONCE
+                           on the ROSMAP fold-train context (top-2000 feature-set-"A"
+                           columns, ``cogn_global`` labels, raw bracket, V2_6,
+                           ``ignore_pretraining_limits=False``), then predict the
+                           unoccluded query + one CT-occluded query per cell type with
+                           the ALREADY-FIT regressor (context unchanged): zero the
+                           pseudobulk row -> ``flatten_to_feature_set_A`` ->
+                           ``select_top_k`` -> predict. Delta = occ - unocc.
+  * residual ``f_hat_1`` -- the deployed encoder+head forward. Clone the batch, zero
+                           ``pseudobulk[:, c, :]`` AND ``region_pseudobulk[:, :, c, :]``,
+                           forward, read ``out["prediction"]`` (= f_hat_1, the residual
+                           sum, NOT yet composite with y_base). Delta = occ - unocc.
+  * composite ``y_hat``  -- ``y_hat = y_base + f_hat_1`` so
+                           ``Delta_composite = Delta_base + Delta_residual`` per subject,
+                           aligned by subject id.
+
+Per-CT importance = mean over subjects of ``|Delta|`` (:func:`per_ct_importance_from_deltas`).
+
+Cohort ensemble (handled by the driver, not here):
+  * ROSMAP -- the 5 folds PARTITION the cohort; each subject's base + residual come
+    from the ONE fold where it is validation (out-of-fold). Concatenate per-subject
+    deltas across folds; no fold-averaging.
+  * SEA-AD -- every ROSMAP-trained fold scores the FULL region roster; the ensemble is
+    the per-donor MEAN over the 5 folds (:func:`ensemble_mean_over_folds`), matching
+    EXP-074 + the D12 fold-multiplicity carry-forward.
+
+FAITHFULNESS CAVEAT (pinned decision D14 -- carry to the Phase-5 interpretation):
+the perturbation is PSEUDOBULK-ONLY. "Occlude CT c" zeros ONLY the pseudobulk row c
+(and, for the encoder, the ``region_pseudobulk`` row c so the encoder's region path is
+consistent). It does NOT remove CT c from ``cell_data`` / ``cell_offsets`` /
+``ccc_edge_*`` / ``cell_type_mask``. This keeps the occlusion COMPARABLE to the
+gradient / IG methods, which attribute f_hat_1 with respect to the pseudobulk ONLY
+(``captum_composite_attribution`` holds those same inputs fixed via
+``set_fixed_inputs``). The residual occlusion therefore measures the encoder's HGT-
+pathway sensitivity to zeroing CT c's pseudobulk, NOT a complete CT removal: CT c's
+cells persist in ``cell_data`` (the cell-transformer branch) and its CCC edges persist
+in the graph. Do NOT over-claim Delta_residual as full CT ablation (LOCO, Task 2.2, is
+the necessity-side complement).
+
+Metadata: the residual forward uses the DEPLOYED forward (``model(batch)``), which
+reads the batch's real FiLM metadata via ``_get_metadata`` -- identical to the LOCO
+re-inference path (Task 2.2). Because Delta = occ - unocc and metadata is CONSTANT
+across the occlusion (only the pseudobulk changes), the FiLM conditioning contributes
+the same modulation to both terms and is near-identity anyway (canonical FiLM weights
+~0.02), so the choice of real-vs-zero metadata is immaterial to Delta up to that near-
+identity.
+"""
+from __future__ import annotations
+
+import numpy as np
+import torch
+
+from scripts.resdec_mhe.tabpfn._helpers import build_regressor, predict_with_sigma
+from src.analysis.replication.base_transport import (
+    flatten_to_feature_set_A,
+    select_top_k,
+)
+
+# Task 2.1 uses the raw bracket only (P4); the raw + scale-align brackets are Task 2.6.
+DEFAULT_BASE_BRACKET = "raw"
+
+
+# --------------------------------------------------------------------------- #
+# Perturbation primitives (pseudobulk-only; D14)
+# --------------------------------------------------------------------------- #
+def zero_ct_pseudobulk(pseudobulk: np.ndarray, ct: int) -> np.ndarray:
+    """Return a COPY of ``pseudobulk`` with cell-type row ``ct`` zeroed.
+
+    ``pseudobulk`` is ``[n, n_cell_types, n_genes]``; only ``[:, ct, :]`` is set to 0.
+    The input array is not mutated.
+    """
+    occ = np.array(pseudobulk, copy=True)
+    occ[:, ct, :] = 0.0
+    return occ
+
+
+def occlude_ct_in_batch(batch: dict, ct: int) -> dict:
+    """Return a batch with cell-type ``ct`` zeroed in the pseudobulk paths ONLY.
+
+    Shallow-copies ``batch`` (so callers' references to the other keys are shared, not
+    duplicated), then CLONES and zeroes ``pseudobulk[:, ct, :]`` and, when present,
+    ``region_pseudobulk[:, :, ct, :]``. Every other key (``cell_data`` /
+    ``cell_offsets`` / ``ccc_edge_*`` / ``cell_type_mask`` / ``cognition`` /
+    ``metadata`` / ``subject_ids`` / ...) is passed through by reference, UNCHANGED
+    (D14: CT c's cells + CCC edges persist). The input ``batch`` is not mutated.
+    """
+    occ = dict(batch)
+    pb = batch["pseudobulk"]
+    pb_mod = pb.clone()
+    pb_mod[:, ct, :] = 0.0
+    occ["pseudobulk"] = pb_mod
+
+    rpb = batch.get("region_pseudobulk")
+    if torch.is_tensor(rpb):
+        rpb_mod = rpb.clone()
+        rpb_mod[:, :, ct, :] = 0.0  # [B, n_regions, n_cell_types, n_genes]
+        occ["region_pseudobulk"] = rpb_mod
+    return occ
+
+
+# --------------------------------------------------------------------------- #
+# BASE occlusion (P4): fit-once, predict-many
+# --------------------------------------------------------------------------- #
+def _default_base_predict(reg, X_topk: np.ndarray) -> np.ndarray:
+    """Default base prediction: TabPFN median via ``predict_with_sigma`` (drops sigma)."""
+    mean, _sigma = predict_with_sigma(reg, X_topk)
+    return np.asarray(mean)
+
+
+def base_ct_deltas(
+    query_pseudobulk: np.ndarray,
+    X_ctx_topk: np.ndarray,
+    y_ctx: np.ndarray,
+    top_k_indices,
+    *,
+    seed: int = 42,
+    device: str = "cpu",
+    regressor_factory=build_regressor,
+    base_predict=None,
+    return_unoccluded: bool = False,
+) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
+    """Per-(subject, CT) base occlusion deltas for one fold (P4).
+
+    Fits the fold TabPFN ONCE on the (already top-k-selected) ROSMAP context
+    ``X_ctx_topk`` / ``y_ctx`` (raw bracket: no standardization, V2_6,
+    ``ignore_pretraining_limits=False``), then, with the context UNCHANGED, predicts:
+
+      * the unoccluded query = ``select_top_k(flatten_to_feature_set_A(query), idx)``,
+      * one CT-occluded query per cell type = the same after zeroing that CT's
+        pseudobulk row.
+
+    ``Delta[:, c] = pred(CT-c-zeroed) - pred(unoccluded)``.
+
+    Parameters
+    ----------
+    query_pseudobulk
+        ``[n_query, 31, 4785]`` RAW pseudobulk (unflattened, so a CT row can be
+        zeroed BEFORE the feature-set-"A" flatten). Its shape is validated by
+        ``flatten_to_feature_set_A``.
+    X_ctx_topk
+        ``[n_ctx, top_k]`` ROSMAP fold-train context, already reduced to the fold's
+        top-2000 columns (``select_top_k(X_ctx_full, idx)``). The context is NOT
+        occluded.
+    y_ctx
+        ``[n_ctx]`` ``cogn_global`` labels for the context (used ONLY to fit the
+        regressor; the deltas are prediction differences, never label comparisons).
+    top_k_indices
+        The fold's top-2000 flat feature indices
+        (``data/canonical/top_2000_features_fold{f}.json["indices"]``); selects the
+        SAME columns on every occluded query.
+    regressor_factory
+        Called ``regressor_factory(device=..., seed=..., ignore_pretraining_limits=False,
+        model_version="V2_6")``; defaults to ``build_regressor``. Injectable so tests
+        supply a stub with no GPU / real TabPFN.
+    base_predict
+        Called ``base_predict(reg, X_topk) -> [n]``; defaults to the TabPFN median via
+        ``predict_with_sigma``. Injectable for tests.
+    return_unoccluded
+        When True, also return the unoccluded base prediction ``[n_query]``, so a caller
+        can self-check it against the deployed OOF base cache (``tabpfn_outer_fold{f}.npz``
+        ``y_tabpfn``) without a second predict pass. Default False.
+
+    Returns
+    -------
+    numpy.ndarray or tuple
+        ``[n_query, 31]`` deltas (float64); or ``(deltas, unoccluded[n_query])`` when
+        ``return_unoccluded=True``.
+    """
+    predict = _default_base_predict if base_predict is None else base_predict
+    query_pseudobulk = np.asarray(query_pseudobulk)
+    n_query, n_cell_types, _n_genes = query_pseudobulk.shape
+
+    reg = regressor_factory(
+        device=device,
+        seed=seed,
+        ignore_pretraining_limits=False,
+        model_version="V2_6",
+    )
+    reg.fit(np.asarray(X_ctx_topk), np.asarray(y_ctx))  # raw bracket: passthrough
+
+    unocc = np.asarray(
+        predict(reg, select_top_k(flatten_to_feature_set_A(query_pseudobulk), top_k_indices)),
+        dtype=np.float64,
+    )
+
+    deltas = np.empty((n_query, n_cell_types), dtype=np.float64)
+    for c in range(n_cell_types):
+        occ_pb = zero_ct_pseudobulk(query_pseudobulk, c)
+        occ_pred = np.asarray(
+            predict(reg, select_top_k(flatten_to_feature_set_A(occ_pb), top_k_indices)),
+            dtype=np.float64,
+        )
+        deltas[:, c] = occ_pred - unocc
+    if return_unoccluded:
+        return deltas, unocc
+    return deltas
+
+
+# --------------------------------------------------------------------------- #
+# RESIDUAL occlusion: deployed encoder forward
+# --------------------------------------------------------------------------- #
+def deployed_residual_forward(model, batch: dict) -> np.ndarray:
+    """Run the DEPLOYED forward and return f_hat_1 ``[n]`` (the residual sum).
+
+    Calls ``model(batch)`` (``ResDecLightningModule.forward``: encoder -> ``attended``
+    -> head with the batch's real FiLM metadata) under ``torch.no_grad()`` and reads
+    ``out["prediction"]`` -- byte-identical to the LOCO re-inference forward.
+    """
+    with torch.no_grad():
+        out = model(batch)
+    return out["prediction"].detach().cpu().numpy().reshape(-1)
+
+
+def residual_ct_deltas(
+    model,
+    batch: dict,
+    *,
+    residual_forward=None,
+) -> np.ndarray:
+    """Per-(subject, CT) residual occlusion deltas for one fold's batch.
+
+    Forwards the unoccluded batch once, then, for each cell type ``c``, forwards
+    ``occlude_ct_in_batch(batch, c)`` (pseudobulk + region_pseudobulk row c zeroed;
+    all other inputs held fixed). ``Delta[:, c] = f_hat_1(occ) - f_hat_1(unocc)``.
+
+    Parameters
+    ----------
+    model
+        A loaded ``ResDecLightningModule`` (or any callable returning
+        ``{"prediction": [n], ...}``).
+    batch
+        A collated model batch (ROSMAP val batch or ``build_seaad_region_batch``
+        output). ``batch["pseudobulk"]`` is ``[n, n_cell_types, n_genes]``.
+    residual_forward
+        Called ``residual_forward(model, batch) -> [n]``; defaults to
+        :func:`deployed_residual_forward`. Injectable for tests.
+
+    Returns
+    -------
+    numpy.ndarray
+        ``[n, n_cell_types]`` deltas (float64).
+    """
+    forward = deployed_residual_forward if residual_forward is None else residual_forward
+    n_cell_types = int(batch["pseudobulk"].shape[1])
+
+    unocc = np.asarray(forward(model, batch), dtype=np.float64)
+    n = unocc.shape[0]
+    deltas = np.empty((n, n_cell_types), dtype=np.float64)
+    for c in range(n_cell_types):
+        occ_pred = np.asarray(forward(model, occlude_ct_in_batch(batch, c)), dtype=np.float64)
+        deltas[:, c] = occ_pred - unocc
+    return deltas
+
+
+# --------------------------------------------------------------------------- #
+# COMPOSITE (= base + residual, aligned by subject) + aggregation
+# --------------------------------------------------------------------------- #
+def composite_ct_deltas(base_deltas: np.ndarray, residual_deltas: np.ndarray) -> np.ndarray:
+    """Composite occlusion delta = base delta + residual delta, element-wise.
+
+    Because ``y_hat = y_base + f_hat_1``, the prediction-change occlusion of the
+    composite is the sum of the base and residual prediction-changes. The two arrays
+    MUST already be aligned by subject (see :func:`align_deltas_by_subject`).
+
+    Raises
+    ------
+    ValueError
+        If the two arrays do not share the same shape.
+    """
+    base_deltas = np.asarray(base_deltas)
+    residual_deltas = np.asarray(residual_deltas)
+    if base_deltas.shape != residual_deltas.shape:
+        raise ValueError(
+            f"base and residual deltas must share a shape; got {base_deltas.shape} "
+            f"vs {residual_deltas.shape} (align by subject id first)"
+        )
+    return base_deltas + residual_deltas
+
+
+def align_deltas_by_subject(
+    base_deltas: np.ndarray,
+    base_ids,
+    residual_deltas: np.ndarray,
+    residual_ids,
+) -> tuple[np.ndarray, np.ndarray, list[str]]:
+    """Align residual deltas to the base subject order (for the composite sum).
+
+    The base out-of-fold predictions (keyed by ``val_subject_ids``) and the residual
+    batch (keyed by ``subject_ids``) cover the SAME subjects but not necessarily the
+    same row order (the dataloader order differs from the npz order). This reorders the
+    residual rows to the base id order and returns the common order.
+
+    Parameters
+    ----------
+    base_deltas, residual_deltas
+        ``[n, C]`` per-subject delta arrays.
+    base_ids, residual_ids
+        The subject-id lists labelling the rows of each array.
+
+    Returns
+    -------
+    tuple
+        ``(base_aligned, residual_aligned, common_ids)`` where ``common_ids ==
+        list(base_ids)`` and ``residual_aligned`` is ``residual_deltas`` reordered to
+        that id order.
+
+    Raises
+    ------
+    ValueError
+        If the two id sets are not equal (silent subject loss would corrupt the
+        composite; the ROSMAP fold sets are identical and the SEA-AD roster is shared).
+    """
+    base_ids = [str(s) for s in base_ids]
+    residual_ids = [str(s) for s in residual_ids]
+    if set(base_ids) != set(residual_ids):
+        only_base = sorted(set(base_ids) - set(residual_ids))
+        only_res = sorted(set(residual_ids) - set(base_ids))
+        raise ValueError(
+            "base and residual subject sets differ; cannot compose. "
+            f"only in base: {only_base[:10]}; only in residual: {only_res[:10]}"
+        )
+    res_pos = {sid: i for i, sid in enumerate(residual_ids)}
+    order = [res_pos[sid] for sid in base_ids]
+    return np.asarray(base_deltas), np.asarray(residual_deltas)[order], base_ids
+
+
+def per_ct_importance_from_deltas(deltas: np.ndarray) -> np.ndarray:
+    """Per-CT importance = mean over subjects of ``|Delta|``.
+
+    ``deltas`` is ``[N, C]`` (per-subject, per-CT prediction changes). Returns ``[C]``,
+    ``abs(deltas).mean(axis=0)``. The absolute value is taken BEFORE the mean, so a
+    signed delta that cancels across subjects still contributes its magnitude (matching
+    the ``importance_vectors`` abs-before-mean convention).
+
+    Raises
+    ------
+    ValueError
+        If ``deltas`` is not 2-D ``[N, C]``.
+    """
+    arr = np.asarray(deltas)
+    if arr.ndim != 2:
+        raise ValueError(f"deltas must be 2-D [N, C]; got shape {arr.shape}")
+    return np.abs(arr).mean(axis=0)
+
+
+def ensemble_mean_over_folds(fold_deltas: list[np.ndarray]) -> np.ndarray:
+    """Per-donor mean of the per-fold delta arrays (SEA-AD ensemble).
+
+    Every ROSMAP-trained fold scores the FULL SEA-AD roster, so ``fold_deltas`` holds
+    one ``[n_roster, C]`` array per fold (same donor row order); the ensemble is their
+    element-wise mean (EXP-074 / D12 fold-multiplicity reduction).
+
+    Raises
+    ------
+    ValueError
+        If ``fold_deltas`` is empty or the arrays do not share a shape.
+    """
+    if not fold_deltas:
+        raise ValueError("fold_deltas is empty; nothing to ensemble")
+    arrs = [np.asarray(a) for a in fold_deltas]
+    ref = arrs[0].shape
+    mismatched = [a.shape for a in arrs if a.shape != ref]
+    if mismatched:
+        raise ValueError(
+            f"per-fold delta arrays must share a shape; reference {ref}, "
+            f"mismatched {mismatched}"
+        )
+    return np.mean(np.stack(arrs, axis=0), axis=0)
+
+
+__all__ = [
+    "DEFAULT_BASE_BRACKET",
+    "align_deltas_by_subject",
+    "base_ct_deltas",
+    "composite_ct_deltas",
+    "deployed_residual_forward",
+    "ensemble_mean_over_folds",
+    "occlude_ct_in_batch",
+    "per_ct_importance_from_deltas",
+    "residual_ct_deltas",
+    "zero_ct_pseudobulk",
+]
