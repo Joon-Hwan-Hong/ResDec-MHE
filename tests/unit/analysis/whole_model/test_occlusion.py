@@ -29,10 +29,12 @@ from src.analysis.whole_model.occlusion import (
     align_deltas_by_subject,
     base_ct_deltas,
     composite_ct_deltas,
+    deployed_residual_forward_chunked,
     ensemble_mean_over_folds,
     occlude_ct_in_batch,
     per_ct_importance_from_deltas,
     residual_ct_deltas,
+    residual_ct_deltas_chunked,
 )
 from src.data.constants import N_CELL_TYPES
 
@@ -270,6 +272,169 @@ def test_occlude_ct_in_batch_zeros_only_pseudobulk_and_region_no_mutation():
     # input batch not mutated
     assert torch.equal(batch["pseudobulk"], pb_orig)
     assert torch.equal(batch["region_pseudobulk"], rpb_orig)
+
+
+# --------------------------------------------------------------------------- #
+# RESIDUAL occlusion (chunked): encoder per chunk, NPT head ONCE over the cohort
+# --------------------------------------------------------------------------- #
+class _FakeChunkedModel:
+    """Stand-in exposing the 4 components the chunked residual forward calls
+    (``encoder`` / ``_batch_to_encoder_kwargs`` / ``_get_metadata`` / ``head``).
+
+    The encoder derives a per-donor ``attended`` from the chunk's pseudobulk
+    (``pb.sum`` over genes, ROW-INDEPENDENT), so running the roster in chunks and
+    concatenating the embeddings equals a single full-roster forward. The head is an NPT
+    stand-in that runs ONCE over the concatenated cohort embeddings + metadata
+    (``z.sum(-1) + meta.sum(-1)``). The call counters expose that the encoder runs once
+    per chunk while the head runs once per forward.
+    """
+
+    def __init__(self):
+        self.encoder_calls = 0
+        self.head_calls = 0
+
+    @staticmethod
+    def _batch_to_encoder_kwargs(batch):
+        return batch
+
+    def encoder(self, **kw):
+        self.encoder_calls += 1
+        pb = kw["pseudobulk"]  # [B, C, G]
+        return {"attended": pb.sum(dim=2)}  # [B, C] per-donor, row-independent
+
+    @staticmethod
+    def _get_metadata(batch, batch_size):
+        # per-donor FiLM stand-in (constant across occlusion); cognition is donor-distinct
+        # so the head's meta term exercises the metadata concatenation order.
+        return batch["cognition"].reshape(batch_size, -1)
+
+    def head(self, z, meta):
+        self.head_calls += 1
+        return {"prediction": z.sum(dim=-1) + meta.sum(dim=-1)}  # [B]
+
+
+def _chunk_batch(sids, *, C=3, G=4, R=6, offset=0.0):
+    """A collated-style chunk batch with donor-distinct pseudobulk + cognition."""
+    n = len(sids)
+    pb = torch.arange(n * C * G, dtype=torch.float32).reshape(n, C, G) + 1.0 + offset
+    return {
+        "subject_ids": list(sids),
+        "pseudobulk": pb,
+        "region_pseudobulk": torch.zeros(n, R, C, G),
+        "cognition": (torch.arange(n, dtype=torch.float32) + offset).reshape(n, 1),
+    }
+
+
+def _concat_chunk_batches(chunks):
+    """Single full-roster batch = the chunks concatenated (encoder-independence ref)."""
+    return {
+        "subject_ids": [s for cb in chunks for s in cb["subject_ids"]],
+        "pseudobulk": torch.cat([cb["pseudobulk"] for cb in chunks], dim=0),
+        "region_pseudobulk": torch.cat([cb["region_pseudobulk"] for cb in chunks], dim=0),
+        "cognition": torch.cat([cb["cognition"] for cb in chunks], dim=0),
+    }
+
+
+def _single_full_forward(model, batch):
+    """The full-batch encoder+head path (reference for the chunked forward)."""
+    enc = model.encoder(**model._batch_to_encoder_kwargs(batch))
+    z = enc["attended"]
+    meta = model._get_metadata(batch, z.shape[0])
+    return model.head(z, meta)["prediction"].detach().cpu().numpy().reshape(-1)
+
+
+def test_deployed_residual_forward_chunked_equals_full_batch_forward():
+    """(i) The per-chunk encoder + single head equals a single full-batch forward, and the
+    head runs ONCE (not per chunk) while the encoder runs once per chunk."""
+    c0 = _chunk_batch(["d0", "d1"])
+    c1 = _chunk_batch(["d2", "d3", "d4"], offset=100.0)
+
+    model = _FakeChunkedModel()
+    got = deployed_residual_forward_chunked(model, [c0, c1])
+
+    ref = _single_full_forward(_FakeChunkedModel(), _concat_chunk_batches([c0, c1]))
+
+    assert got.shape == (5,)
+    np.testing.assert_allclose(got, ref)
+    # encoder ran once per chunk; the NPT head ran ONCE over the full cohort.
+    assert model.encoder_calls == 2
+    assert model.head_calls == 1
+
+
+def test_residual_ct_deltas_chunked_shape_and_subject_order():
+    """(ii) [N, C] deltas + subject_ids in chunk-concat order; the delta reflects the
+    occluded CT's pseudobulk contribution (the fake f_hat_1 drops that CT's summed row)."""
+    c0 = _chunk_batch(["d0", "d1"])
+    c1 = _chunk_batch(["d2", "d3", "d4"], offset=100.0)
+
+    deltas, sids = residual_ct_deltas_chunked(_FakeChunkedModel(), [c0, c1])
+    assert deltas.shape == (5, 3)
+    assert deltas.dtype == np.float64
+    assert sids == ["d0", "d1", "d2", "d3", "d4"]  # chunk-concat order
+
+    full_pb = torch.cat([c0["pseudobulk"], c1["pseudobulk"]], dim=0)
+    for c in range(3):
+        np.testing.assert_allclose(deltas[:, c], -full_pb[:, c, :].sum(dim=1).numpy())
+
+
+def test_residual_ct_deltas_chunked_runs_head_once_per_forward():
+    """(iii) The NPT head runs ONCE per forward (unocc + one per CT = 1 + C), never per
+    chunk, while the encoder runs once per chunk per forward."""
+    c0 = _chunk_batch(["d0", "d1"], C=3)
+    c1 = _chunk_batch(["d2"], C=3, offset=100.0)
+    C = 3
+    model = _FakeChunkedModel()
+
+    residual_ct_deltas_chunked(model, [c0, c1])
+
+    # 1 unoccluded + C occluded forwards; each forward = 1 head call, n_chunks encoder calls.
+    assert model.head_calls == 1 + C
+    assert model.encoder_calls == (1 + C) * 2
+
+
+def test_residual_ct_deltas_chunked_requires_consistent_cell_types():
+    """A chunk with a different pseudobulk cell-type count is a hard error (mis-concat)."""
+    c0 = _chunk_batch(["d0"], C=3)
+    c1 = _chunk_batch(["d1"], C=4)
+    with pytest.raises(ValueError, match="cell-type"):
+        residual_ct_deltas_chunked(_FakeChunkedModel(), [c0, c1])
+
+
+def test_residual_ct_deltas_chunked_matches_single_batch_residual_ct_deltas():
+    """FAITHFULNESS: one chunk through the chunked path equals residual_ct_deltas on that
+    same batch (the head-once chunked path reduces to the full-batch path at one chunk)."""
+    batch = _chunk_batch(["d0", "d1", "d2"])
+    ref = residual_ct_deltas(
+        _FakeChunkedModel(), batch, residual_forward=_single_full_forward,
+    )
+    got, sids = residual_ct_deltas_chunked(_FakeChunkedModel(), [batch])
+    np.testing.assert_allclose(got, ref)
+    assert sids == ["d0", "d1", "d2"]
+
+
+class _FakeRowMixingModel(_FakeChunkedModel):
+    """Head that COUPLES all rows via a ``z.sum()`` term, so a per-chunk head call would
+    give a numerically DIFFERENT answer than a single full-cohort head call."""
+
+    def head(self, z, meta):
+        self.head_calls += 1
+        return {"prediction": z.sum(dim=-1) + z.sum()}  # z.sum() couples every row
+
+
+def test_residual_ct_deltas_chunked_head_sees_full_cohort_not_per_chunk():
+    """A row-COUPLING head (the ``z.sum()`` term mixes all rows) yields the SAME deltas
+    whether the roster is one chunk or split, proving the head runs ONCE over the FULL
+    cohort. A regression to a per-chunk head call would change the NUMBERS (each chunk's
+    z.sum() would cover only its own rows), not merely the head-call count."""
+    a = _chunk_batch(["d0", "d1"])
+    b = _chunk_batch(["d2", "d3", "d4"], offset=100.0)
+    full = _concat_chunk_batches([a, b])
+
+    ref, ref_ids = residual_ct_deltas_chunked(_FakeRowMixingModel(), [full])
+    split, split_ids = residual_ct_deltas_chunked(_FakeRowMixingModel(), [a, b])
+
+    assert ref_ids == split_ids == ["d0", "d1", "d2", "d3", "d4"]
+    np.testing.assert_allclose(split, ref)
 
 
 # --------------------------------------------------------------------------- #

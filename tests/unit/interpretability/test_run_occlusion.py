@@ -22,6 +22,7 @@ import argparse
 import json
 
 import numpy as np
+import pandas as pd
 import pytest
 import torch
 
@@ -38,6 +39,7 @@ _C = 2  # fake cell-type count (real run = 31)
 # --------------------------------------------------------------------------- #
 class _FakeCohort:
     last_region = None
+    roster = ["d0", "d1", "d2", "d3", "d4"]
 
     def __init__(self, region):
         self.region = region
@@ -46,6 +48,12 @@ class _FakeCohort:
     def from_config(cls, config_path, *, region):
         cls.last_region = region
         return cls(region)
+
+    def outcome(self, name):
+        # The chunk builder derives the full roster from
+        # list(cohort.outcome("harmonized_composite").index) (== build_seaad_region_batch
+        # donors=None); only the index (donor order) is consumed, not the values.
+        return pd.Series(range(len(self.roster)), index=list(self.roster))
 
 
 def _batch(sids):
@@ -56,9 +64,6 @@ def _batch(sids):
         "region_pseudobulk": torch.zeros(n, 6, _C, 4),
         "cognition": torch.zeros(n, 1),
     }
-
-
-_SEAAD_BATCH = _batch(["d0", "d1", "d2"])
 
 
 def _args(tmp_path, **overrides) -> argparse.Namespace:
@@ -77,6 +82,7 @@ def _args(tmp_path, **overrides) -> argparse.Namespace:
         n_folds=2,
         cohort="rosmap",
         region=None,
+        seaad_encoder_chunk=20,
         # The aggregation tests exercise the wiring, not the TabPFN-vs-cache base
         # self-check (which needs a real/synthetic OOF cache); default it OFF and turn
         # it ON explicitly in the dedicated F1 tests.
@@ -241,45 +247,70 @@ def test_seaad_ensembles_over_folds_and_keeps_rosmap_base_context(monkeypatch, t
 
     monkeypatch.setattr(mod, "_check_base_faithfulness", _no_check)
 
-    calls = {}
+    # The SEA-AD encoder runs per donor-chunk; record the per-chunk donor sublists.
+    provider_calls: list = []
 
-    def _fake_provider(region, cohort, **kwargs):
-        calls["region"] = region
-        calls["kwargs"] = kwargs
-        return _SEAAD_BATCH
+    def _fake_provider(region, cohort, *, donors, age_mean, age_std, **kwargs):
+        provider_calls.append(
+            {"region": region, "donors": list(donors),
+             "age_mean": age_mean, "age_std": age_std}
+        )
+        return _batch(donors)
 
     monkeypatch.setattr(mod, "build_seaad_region_batch", _fake_provider)
 
-    rc = mod.main(_args(tmp_path, cohort="seaad", region="MTG", check_base=True))
+    # The seaad branch uses the CHUNKED residual (NPT head ONCE over the full cohort),
+    # never the single-batch residual_ct_deltas; spy the roster it is handed.
+    res_chunked_calls: list = []
+
+    def _fake_res_chunked(model, chunk_batches, **kwargs):
+        sids = [str(s) for cb in chunk_batches for s in cb["subject_ids"]]
+        res_chunked_calls.append(sids)
+        return np.full((len(sids), _C), 1.0), sids
+
+    monkeypatch.setattr(mod, "residual_ct_deltas_chunked", _fake_res_chunked)
+
+    rc = mod.main(
+        _args(tmp_path, cohort="seaad", region="MTG", check_base=True,
+              seaad_encoder_chunk=2)
+    )
     assert rc == 0
 
-    # SEA-AD region batch built for the requested region with faithful ROSMAP age stats.
-    assert calls["region"] == "MTG"
+    # SEA-AD region batches built PER donor-chunk (roster of 5, chunk size 2 -> 3 chunks
+    # per fold, over 2 folds) for the requested region with faithful ROSMAP age stats.
+    assert [c["donors"] for c in provider_calls] == [
+        ["d0", "d1"], ["d2", "d3"], ["d4"],
+        ["d0", "d1"], ["d2", "d3"], ["d4"],
+    ]
+    assert all(c["region"] == "MTG" for c in provider_calls)
     assert _FakeCohort.last_region == "MTG"
-    assert calls["kwargs"]["age_mean"] == 70.0
-    assert calls["kwargs"]["age_std"] == 5.0
+    assert all(c["age_mean"] == 70.0 and c["age_std"] == 5.0 for c in provider_calls)
+
+    # The seaad branch feeds the CHUNKED residual the FULL roster (not residual_ct_deltas).
+    assert res_chunked_calls == [
+        ["d0", "d1", "d2", "d3", "d4"], ["d0", "d1", "d2", "d3", "d4"],
+    ]
+    assert res_calls == []  # the single-batch residual_ct_deltas is NOT used on seaad
 
     # F2: the seaad model-load must NOT build the discarded ROSMAP val dataloader.
     assert load_kwargs and all(k.get("collect_val_batches") is False for k in load_kwargs)
 
     # Base context STILL computed from ROSMAP fold-train for every fold (P4).
     assert ctx_calls == [0, 1]
-    # The base query is the SEA-AD region batch pseudobulk (3 donors, C cell types).
-    assert base_calls == [(3, _C, 4), (3, _C, 4)]
-    # The residual forward saw the SEA-AD roster, not a ROSMAP val batch.
-    assert res_calls == [["d0", "d1", "d2"], ["d0", "d1", "d2"]]
+    # The base query is the per-chunk pseudobulk CONCATENATED to the full roster (5 donors).
+    assert base_calls == [(5, _C, 4), (5, _C, 4)]
 
     npz = np.load(tmp_path / "occlusion_deltas.npz", allow_pickle=True)
-    # Ensemble over 2 folds keeps the roster size (NOT 2x): 3 donors, not 6.
-    assert list(npz["subject_ids"]) == ["d0", "d1", "d2"]
-    assert npz["base_delta"].shape == (3, _C)
-    np.testing.assert_allclose(npz["composite_delta"], 11.0)
+    # Ensemble over 2 folds keeps the roster size (NOT 2x): 5 donors.
+    assert list(npz["subject_ids"]) == ["d0", "d1", "d2", "d3", "d4"]
+    assert npz["base_delta"].shape == (5, _C)
+    np.testing.assert_allclose(npz["composite_delta"], 11.0)  # base 10 + residual 1
     assert "fold" not in npz.files  # no per-subject fold for the ensemble
 
     summary = json.loads((tmp_path / "occlusion_per_ct_importance.json").read_text())
     assert summary["cohort"] == "seaad"
     assert summary["region"] == "MTG"
-    assert summary["n_subjects"] == 3
+    assert summary["n_subjects"] == 5
     assert summary["n_folds"] == 2
 
 

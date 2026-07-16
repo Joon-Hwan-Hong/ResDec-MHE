@@ -227,6 +227,16 @@ def _load_donor_sample(
     }
 
 
+def seaad_region_roster(cohort: "SeaadCohort") -> list[str]:
+    """The full SEA-AD donor roster for a region, in batch row order.
+
+    Single source of truth for ``build_seaad_region_batch(donors=None)`` and any chunked
+    caller: the roster is the cohort outcome index (construct-independent; == the donor
+    ``.pt`` stems).
+    """
+    return list(cohort.outcome(_DEFAULT_COGNITION_OUTCOME).index)
+
+
 def build_seaad_region_batch(
     region: str,
     cohort: "SeaadCohort",
@@ -296,7 +306,7 @@ def build_seaad_region_batch(
     """
     cognition_series = cohort.outcome(cognition_outcome)
     if donors is None:
-        donors = list(cognition_series.index)
+        donors = seaad_region_roster(cohort)
     else:
         donors = list(donors)
     if not donors:
@@ -344,4 +354,5 @@ __all__ = [
     "DEFAULT_LIANA_ROOT",
     "DEFAULT_PSEUDOBULK_ROOT",
     "build_seaad_region_batch",
+    "seaad_region_roster",
 ]

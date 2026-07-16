@@ -264,6 +264,105 @@ def residual_ct_deltas(
 
 
 # --------------------------------------------------------------------------- #
+# RESIDUAL occlusion (chunked): encoder per donor-chunk, NPT head over the cohort
+# --------------------------------------------------------------------------- #
+def deployed_residual_forward_chunked(model, chunk_batches: list[dict]) -> np.ndarray:
+    """Run the DEPLOYED forward with the encoder computed PER CHUNK; return f_hat_1.
+
+    Structurally faithful (identical encoder/head call sequence) to
+    :func:`deployed_residual_forward` / ``ResDecLightningModule.forward`` but the ENCODER
+    is run one donor-chunk at a time: for each chunk the encoder produces
+    ``attended`` (``model.encoder(**model._batch_to_encoder_kwargs(cb))``) and its per-donor
+    embedding + FiLM ``metadata`` are collected, then the head runs ONCE over the
+    concatenated full-cohort embeddings (``model.head(z_full, meta_full)``). The result is
+    identical (to float32 noise) to a single full-batch forward because the encoder is
+    per-sample-INDEPENDENT (a donor's ``attended`` does not depend on the batch it rides in)
+    and the head (an NPT that attends across subjects) still sees the FULL cohort. Chunking
+    therefore bounds only the encoder's peak memory (e.g. the HGT edge step) without
+    changing the head's full-cohort context.
+
+    ``chunk_batches`` are processed in order; the returned ``[N_total]`` predictions are in
+    chunk-concatenation order. Each chunk batch is assumed to ALREADY be on device.
+    """
+    z_list: list[torch.Tensor] = []
+    meta_list: list[torch.Tensor] = []
+    with torch.no_grad():
+        for cb in chunk_batches:
+            enc = model.encoder(**model._batch_to_encoder_kwargs(cb))
+            z = enc["attended"]  # [chunk, d_subject]
+            z_list.append(z)
+            meta_list.append(model._get_metadata(cb, z.shape[0]))
+        z_full = torch.cat(z_list, dim=0)  # [N_total, d_subject]
+        meta_full = torch.cat(meta_list, dim=0)  # [N_total, d_metadata]
+        head_out = model.head(z_full, meta_full)  # NPT head, ONCE, over the full cohort
+    return head_out["prediction"].detach().cpu().numpy().reshape(-1)
+
+
+def residual_ct_deltas_chunked(
+    model, chunk_batches: list[dict]
+) -> tuple[np.ndarray, list[str]]:
+    """Per-(subject, CT) residual occlusion deltas over a chunked full-cohort roster.
+
+    The memory-safe counterpart to :func:`residual_ct_deltas`: instead of one full-roster
+    batch, the roster is supplied as donor-chunks and every forward runs through
+    :func:`deployed_residual_forward_chunked` (encoder per chunk, NPT head ONCE over the
+    full cohort). Forwards the unoccluded roster once, then, for each cell type ``c``,
+    forwards the roster with CT ``c`` occluded in EVERY chunk
+    (``occlude_ct_in_batch`` on each chunk: pseudobulk + region_pseudobulk row c zeroed,
+    all else fixed). ``Delta[:, c] = f_hat_1(occ) - f_hat_1(unocc)``.
+
+    Because the head still attends over the full cohort, the deltas are identical (to
+    float32 noise) to :func:`residual_ct_deltas` on the equivalent single full-roster
+    batch; the only difference is that the encoder never sees the whole roster at once.
+
+    Parameters
+    ----------
+    model
+        A loaded ``ResDecLightningModule`` (exposes ``encoder`` /
+        ``_batch_to_encoder_kwargs`` / ``_get_metadata`` / ``head``).
+    chunk_batches
+        The full region roster split into donor-chunks, each a collated model batch
+        (``build_seaad_region_batch`` output) ALREADY on device. The chunk order defines
+        the row order of the returned deltas + subject ids. All chunks must carry the same
+        ``pseudobulk`` cell-type count.
+
+    Returns
+    -------
+    tuple
+        ``(deltas [N_total, n_cell_types] float64, subject_ids)`` where ``subject_ids`` is
+        the chunk-concatenated donor id list (matching the delta row order).
+    """
+    if not chunk_batches:
+        raise ValueError("chunk_batches is empty; nothing to occlude")
+    n_cell_types = int(chunk_batches[0]["pseudobulk"].shape[1])
+    mismatched = [
+        int(cb["pseudobulk"].shape[1])
+        for cb in chunk_batches
+        if int(cb["pseudobulk"].shape[1]) != n_cell_types
+    ]
+    if mismatched:
+        raise ValueError(
+            "all chunk_batches must share the pseudobulk cell-type count; "
+            f"reference {n_cell_types}, mismatched {mismatched}"
+        )
+
+    unocc = np.asarray(
+        deployed_residual_forward_chunked(model, chunk_batches), dtype=np.float64
+    )
+    n = unocc.shape[0]
+    deltas = np.empty((n, n_cell_types), dtype=np.float64)
+    for c in range(n_cell_types):
+        occ_chunks = [occlude_ct_in_batch(cb, c) for cb in chunk_batches]
+        occ = np.asarray(
+            deployed_residual_forward_chunked(model, occ_chunks), dtype=np.float64
+        )
+        deltas[:, c] = occ - unocc
+
+    subject_ids = [str(s) for cb in chunk_batches for s in cb["subject_ids"]]
+    return deltas, subject_ids
+
+
+# --------------------------------------------------------------------------- #
 # COMPOSITE (= base + residual, aligned by subject) + aggregation
 # --------------------------------------------------------------------------- #
 def composite_ct_deltas(base_deltas: np.ndarray, residual_deltas: np.ndarray) -> np.ndarray:
@@ -385,9 +484,11 @@ __all__ = [
     "base_ct_deltas",
     "composite_ct_deltas",
     "deployed_residual_forward",
+    "deployed_residual_forward_chunked",
     "ensemble_mean_over_folds",
     "occlude_ct_in_batch",
     "per_ct_importance_from_deltas",
     "residual_ct_deltas",
+    "residual_ct_deltas_chunked",
     "zero_ct_pseudobulk",
 ]

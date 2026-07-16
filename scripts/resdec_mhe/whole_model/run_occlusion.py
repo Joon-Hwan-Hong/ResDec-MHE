@@ -70,7 +70,10 @@ if str(_WORKTREE_ROOT) not in sys.path:
     sys.path.insert(0, str(_WORKTREE_ROOT))
 
 from src.analysis.replication.base_transport import select_top_k
-from src.analysis.whole_model.batch_provider import build_seaad_region_batch
+from src.analysis.whole_model.batch_provider import (
+    build_seaad_region_batch,
+    seaad_region_roster,
+)
 from src.analysis.whole_model.occlusion import (
     align_deltas_by_subject,
     base_ct_deltas,
@@ -78,6 +81,7 @@ from src.analysis.whole_model.occlusion import (
     ensemble_mean_over_folds,
     per_ct_importance_from_deltas,
     residual_ct_deltas,
+    residual_ct_deltas_chunked,
 )
 from src.data.cohorts.seaad import SeaadCohort
 from src.data.constants import CELL_TYPE_ORDER
@@ -236,22 +240,38 @@ def _load_base_context(args: argparse.Namespace, fold: int, splits: dict):
     return select_top_k(X_ctx_full, indices), y_ctx, indices
 
 
-def _seaad_region_batch(args: argparse.Namespace, cfg, fold: int, splits: dict) -> dict:
-    """SEA-AD region batch for THIS fold (full roster), mirroring the loco/captum seam.
+def _seaad_chunk_batches(
+    args: argparse.Namespace, cfg, fold: int, splits: dict
+) -> list[dict]:
+    """SEA-AD region batches for THIS fold, one per donor-chunk (encoder memory only).
 
     Sources the FiLM ``age_mean`` / ``age_std`` from the ROSMAP fold-train split
     (``compute_age_stats_from_training`` on ``splits["folds"][fold]["train"]``, never a
-    leaked SEA-AD statistic), builds the region ``SeaadCohort``, and returns the
-    ``build_seaad_region_batch`` batch (real CCC edges). ``splits`` is loaded once in
-    ``main()`` and threaded through (no per-fold re-read).
+    leaked SEA-AD statistic) and builds the region ``SeaadCohort`` exactly as the
+    full-roster build would, then returns ONE ``build_seaad_region_batch`` batch PER
+    donor-chunk (chunk size ``args.seaad_encoder_chunk``) instead of a single full-roster
+    batch. The roster is ``seaad_region_roster(cohort)`` (== the donors
+    ``build_seaad_region_batch`` batches when ``donors=None``, the shared single source of
+    truth), split into CONTIGUOUS chunks, so the chunk-concatenated donor order is
+    byte-identical to the full-roster batch. Chunking bounds ONLY the encoder's
+    per-forward GPU memory (e.g. the HGT edge step); ``residual_ct_deltas_chunked`` still
+    runs the NPT head ONCE over the full-cohort embeddings, so the deltas are identical to
+    a single full-roster forward. ``splits`` is loaded once in ``main()`` and threaded
+    through (no per-fold re-read).
     """
     train_ids = splits["folds"][int(fold)]["train"]
     metadata_csv = Path(cfg.data.metadata_path) / "metadata.csv"
     age_mean, age_std = compute_age_stats_from_training(metadata_csv, train_ids)
     cohort = SeaadCohort.from_config(_SEAAD_COHORT_CONFIG, region=args.region)
-    return build_seaad_region_batch(
-        args.region, cohort, age_mean=age_mean, age_std=age_std,
-    )
+    roster = seaad_region_roster(cohort)
+    chunk_size = max(1, int(args.seaad_encoder_chunk))
+    chunks = [roster[i : i + chunk_size] for i in range(0, len(roster), chunk_size)]
+    return [
+        build_seaad_region_batch(
+            args.region, cohort, donors=chunk, age_mean=age_mean, age_std=age_std,
+        )
+        for chunk in chunks
+    ]
 
 
 def process_fold(
@@ -260,9 +280,11 @@ def process_fold(
     """Compute per-(subject, CT) base / residual / composite deltas for one fold.
 
     Loads the fold checkpoint (cohort-independent), selects the batch source (ROSMAP val
-    dataloader or the SEA-AD region batch), computes the residual encoder-forward deltas
-    and the base TabPFN occlusion deltas (fit-once-predict-many), aligns them by subject
-    id, and sums for the composite. On the ROSMAP path with ``--check-base``, the
+    dataloader; or, on SEA-AD, the full region roster split into donor-chunks so the
+    encoder's memory stays bounded while the NPT head still attends over the whole
+    cohort), computes the residual encoder-forward deltas and the base TabPFN occlusion
+    deltas (fit-once-predict-many), aligns them by subject id, and sums for the composite.
+    On the ROSMAP path with ``--check-base``, the
     recomputed unoccluded base is verified against the deployed OOF cache
     (:func:`_check_base_faithfulness`). Returns ``{"subject_ids", "base", "residual",
     "composite"}`` with each delta array shaped ``[n_fold_subjects, 31]``.
@@ -287,15 +309,39 @@ def process_fold(
         assert_canonical_batching=True,
         collect_val_batches=(args.cohort == "rosmap"),
     )
-    if args.cohort == "seaad":
-        # Only the batch SOURCE changes: the ROSMAP-checkpoint model-load is
-        # cohort-independent; on seaad we score the SEA-AD region roster. The batch is
-        # structurally identical to a ROSMAP val batch, so the residual forward + base
-        # occlusion run unchanged.
-        val_batches = [_seaad_region_batch(args, fold_cfg, fold, splits)]
-
     # Base context is ALWAYS the ROSMAP fold-train (P4), on both cohorts.
     X_ctx_topk, y_ctx, top_k_indices = _load_base_context(args, fold, splits)
+
+    if args.cohort == "seaad":
+        # SEA-AD: score the FULL region roster, but compute the ENCODER per donor-chunk so
+        # its HGT-edge GPU memory stays bounded (MEC OOMs at full roster). The NPT head
+        # still attends over the FULL cohort -- residual_ct_deltas_chunked concatenates the
+        # per-chunk embeddings before the single head call -- so the deltas are identical
+        # (to float32 noise) to a single full-roster forward. There is NO base self-check
+        # on seaad (the OOF cache is keyed by ROSMAP donors).
+        chunk_batches = [
+            move_batch_to_device(cb, device)
+            for cb in _seaad_chunk_batches(args, fold_cfg, fold, splits)
+        ]
+        residual, sids = residual_ct_deltas_chunked(model, chunk_batches)  # [N, 31]
+        # Base query = the per-chunk pseudobulk concatenated in the SAME roster order as
+        # the residual (byte-faithful to the deployed base flatten), so align is identity.
+        query_pb = np.concatenate(
+            [cb["pseudobulk"].detach().cpu().numpy() for cb in chunk_batches], axis=0
+        )
+        base = base_ct_deltas(
+            query_pb, X_ctx_topk, y_ctx, top_k_indices,
+            seed=args.seed, device=str(device),
+        )  # [N, 31]
+        base_al, res_al, common = align_deltas_by_subject(base, sids, residual, sids)
+        composite = composite_ct_deltas(base_al, res_al)
+        del model
+        return {
+            "subject_ids": list(common),
+            "base": base_al,
+            "residual": res_al,
+            "composite": composite,
+        }
 
     # The base self-check (unoccluded base vs the deployed OOF cache) is a ROSMAP-only
     # invariant: the OOF cache is keyed by ROSMAP donors (no SEA-AD equivalent).
@@ -503,6 +549,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--region", default=None,
         help="SEA-AD region (e.g. DFC/MTG/MEC). Required when --cohort=seaad.",
+    )
+    p.add_argument(
+        "--seaad-encoder-chunk", type=int, default=20,
+        help="Donor-chunk size for the SEA-AD encoder sub-batching. The encoder is "
+             "computed one donor-chunk at a time to bound its HGT-edge GPU memory (a "
+             "large roster like MEC OOMs at full batch), then the NPT head runs ONCE over "
+             "the full-cohort embeddings. Affects ONLY the SEA-AD encoder's peak memory, "
+             "NOT the results (the encoder is per-sample-independent and the head still "
+             "sees the full roster). Ignored on --cohort rosmap.",
     )
     return p
 
