@@ -222,6 +222,34 @@ def deployed_residual_forward(model, batch: dict) -> np.ndarray:
     return out["prediction"].detach().cpu().numpy().reshape(-1)
 
 
+def deployed_residual_forward_cached(
+    model, batch: dict, cell_emb: torch.Tensor, metadata: torch.Tensor
+) -> np.ndarray:
+    """Run the DEPLOYED forward reusing a cached cell-branch embedding; return f_hat_1 ``[n]``.
+
+    The cached counterpart of :func:`deployed_residual_forward`. The cell branch
+    (``model.encoder.compute_cell_emb_only``) and the FiLM ``metadata`` (``model._get_metadata``)
+    are computed ONCE by the caller from the un-perturbed batch and passed in; here only the
+    rest of the encoder + head run, reusing ``cell_emb``. Structurally faithful to
+    ``ResDecLightningModule.forward`` (encoder -> ``attended`` -> head with the FiLM metadata):
+    ``model.encoder.forward_with_cached_cell_emb(batch, cell_emb)["attended"]`` reproduces
+    ``model.encoder(**_batch_to_encoder_kwargs(batch))["attended"]`` and
+    ``model.head(attended, metadata)["prediction"]`` reproduces ``model(batch)["prediction"]``.
+
+    This is EXACT (to float32 noise) for a pseudobulk-only perturbation because the cell
+    branch consumes ONLY ``cell_data`` / ``cell_offsets`` (unchanged across the perturbation)
+    and the FiLM metadata is constant, so caching them and reusing across many perturbations
+    changes nothing but avoids recomputing the ~1.3M-cell CellTransformer every call (D20:
+    measured cached-vs-naive max|diff| 1.2e-7, ~5x faster; the model's public
+    ``compute_cell_emb_only`` / ``forward_with_cached_cell_emb`` boundary sanctions exactly
+    this "reuse across many region_pseudobulk perturbations" use).
+    """
+    with torch.no_grad():
+        out = model.encoder.forward_with_cached_cell_emb(batch, cell_emb)
+        head_out = model.head(out["attended"], metadata)
+    return head_out["prediction"].detach().cpu().numpy().reshape(-1)
+
+
 def residual_ct_deltas(
     model,
     batch: dict,
@@ -294,6 +322,37 @@ def deployed_residual_forward_chunked(model, chunk_batches: list[dict]) -> np.nd
             meta_list.append(model._get_metadata(cb, z.shape[0]))
         z_full = torch.cat(z_list, dim=0)  # [N_total, d_subject]
         meta_full = torch.cat(meta_list, dim=0)  # [N_total, d_metadata]
+        head_out = model.head(z_full, meta_full)  # NPT head, ONCE, over the full cohort
+    return head_out["prediction"].detach().cpu().numpy().reshape(-1)
+
+
+def deployed_residual_forward_chunked_cached(
+    model,
+    chunk_batches: list[dict],
+    cell_embs: list[torch.Tensor],
+    meta_full: torch.Tensor,
+) -> np.ndarray:
+    """Chunked DEPLOYED forward reusing per-chunk cached cell embeddings; return f_hat_1.
+
+    The cached counterpart of :func:`deployed_residual_forward_chunked`: for chunk ``i`` the
+    encoder's non-cell path runs via ``forward_with_cached_cell_emb(chunk_i, cell_embs[i])``
+    (the cell branch is NOT recomputed; ``cell_embs[i]`` was computed once from chunk ``i``'s
+    un-perturbed ``cell_data`` / ``cell_offsets``), the per-chunk ``attended`` are
+    concatenated, and the NPT head runs ONCE over the full-cohort embeddings with the
+    precomputed ``meta_full`` (the chunk-concatenated FiLM metadata). Identical (to float32
+    noise) to :func:`deployed_residual_forward_chunked` because the encoder is
+    per-sample-INDEPENDENT and the head still attends over the whole cohort; caching only
+    avoids recomputing the CellTransformer per perturbation (D20). ``chunk_batches`` and
+    ``cell_embs`` must be in the same chunk order; the returned ``[N_total]`` predictions are
+    in chunk-concatenation order. Each chunk batch + cell_emb is assumed to ALREADY be on
+    device.
+    """
+    z_list: list[torch.Tensor] = []
+    with torch.no_grad():
+        for cb, cell_emb in zip(chunk_batches, cell_embs):
+            out = model.encoder.forward_with_cached_cell_emb(cb, cell_emb)
+            z_list.append(out["attended"])  # [chunk, d_subject]
+        z_full = torch.cat(z_list, dim=0)  # [N_total, d_subject]
         head_out = model.head(z_full, meta_full)  # NPT head, ONCE, over the full cohort
     return head_out["prediction"].detach().cpu().numpy().reshape(-1)
 
@@ -484,7 +543,9 @@ __all__ = [
     "base_ct_deltas",
     "composite_ct_deltas",
     "deployed_residual_forward",
+    "deployed_residual_forward_cached",
     "deployed_residual_forward_chunked",
+    "deployed_residual_forward_chunked_cached",
     "ensemble_mean_over_folds",
     "occlude_ct_in_batch",
     "per_ct_importance_from_deltas",
