@@ -74,13 +74,13 @@ DEFAULT_OUT_ROOT = _ROOT / "outputs" / "replication" / "seaad" / "pseudobulk"
 
 # Region -> {h5ad, parquet, region_slot}. The h5ad carries raw UMI counts in
 # layers['UMIs']; X is normalized and must NOT be used. region_slot is the
-# REGION_ORDER index the region maps to for the efficacy transport (documented
-# metadata only; NOT load-bearing for the pseudobulk math). DFC->PFC(0),
-# MTG->MTC(2), MEC->EC(3); AnG->AG(1), ITG/STG->MTC(2), LEC->EC(3), HIP->HC(4).
-# V1C + FI are pure OOD (no model slot; whole-model interp design 2026-07-14
-# section 7) -> _OOD_REGION_SLOT, an out-of-range sentinel that errors loudly if
-# ever mis-indexed (unlike -1's silent wrap to TH). region_slot is write-only
-# metadata, never used to route this program's single-region-PFC feed.
+# REGION_ORDER index the region maps to (NOT load-bearing for the pseudobulk math
+# computed here). DFC->PFC(0), MTG->MTC(2), MEC->EC(3); AnG->AG(1), ITG/STG->MTC(2),
+# LEC->EC(3), HIP->HC(4). V1C + FI are pure OOD (no model slot; whole-model interp
+# design 2026-07-14 section 7) -> _OOD_REGION_SLOT, an out-of-range sentinel that
+# errors loudly if ever mis-indexed (unlike -1's silent wrap to TH). This field IS
+# read and used for routing by src/analysis/whole_model/batch_provider.py (D28,
+# docs/handoffs/whole-model-goal-decisions.md); it is written here, consumed there.
 _OOD_REGION_SLOT: int = len(REGION_ORDER)  # =6, one past the 6 real slots (0-5)
 REGION_INPUTS: dict[str, dict] = {
     "DFC": {

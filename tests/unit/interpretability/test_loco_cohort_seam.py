@@ -114,6 +114,7 @@ def _args(tmp_path, **overrides) -> argparse.Namespace:
         cohort="rosmap",
         region=None,
         seaad_encoder_chunk=2,
+        bracket="raw",
     )
     base.update(overrides)
     return argparse.Namespace(**base)

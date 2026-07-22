@@ -80,6 +80,33 @@ _SEAAD_COHORT_CONFIG = "configs/cohorts/seaad.yaml"
 logger = logging.getLogger(__name__)
 
 
+def _route_region_pseudobulk_per_row(
+    pseudobulk: torch.Tensor, batch_mask: torch.Tensor | None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Build ``region_pseudobulk``/``region_mask`` from ``pseudobulk``, per donor row.
+
+    Each row lands in its OWN active slot, read from ``batch_mask`` when EVERY row
+    has exactly one active slot (SEA-AD's single-region-per-batch regime, D28: a
+    region's real native anatomical slot, e.g. EC for MEC/LEC). Falls back to
+    ``PFC_REGION_IDX`` for every row when ``batch_mask`` is ``None`` or ANY row has
+    zero/multiple active slots (the deployed multi-region ROSMAP regime) --
+    byte-identical to the original PFC-only reconstruction in that case.
+    """
+    B, n_ct, n_genes = pseudobulk.shape
+    device, dtype = pseudobulk.device, pseudobulk.dtype
+    region_pseudobulk = torch.zeros(B, N_REGIONS, n_ct, n_genes, device=device, dtype=dtype)
+    region_mask = torch.zeros(B, N_REGIONS, dtype=torch.bool, device=device)
+    if torch.is_tensor(batch_mask) and bool(torch.all(batch_mask.sum(dim=1) == 1).item()):
+        rows = torch.arange(B, device=device)
+        slots = batch_mask.long().argmax(dim=1)
+        region_pseudobulk[rows, slots, :, :] = pseudobulk
+        region_mask[rows, slots] = True
+    else:
+        region_pseudobulk[:, PFC_REGION_IDX, :, :] = pseudobulk
+        region_mask[:, PFC_REGION_IDX] = True
+    return region_pseudobulk, region_mask
+
+
 def _patch_pathology_attention_for_grad(pa_module: torch.nn.Module) -> None:
     """Monkey-patch ``pa_module.forward`` to expose attention scores in the autograd graph.
 
@@ -297,12 +324,10 @@ def attribute_one_fold(args: argparse.Namespace, fold: int,
         sids_all.extend(sids)
         batch_d = move_batch_to_device(batch, device, cast_float=True)
         pseudobulk = batch_d["pseudobulk"]
-        B, n_ct, n_genes = pseudobulk.shape
-        region_pseudobulk = torch.zeros(
-            B, N_REGIONS, n_ct, n_genes, device=device, dtype=pseudobulk.dtype)
-        region_pseudobulk[:, PFC_REGION_IDX, :, :] = pseudobulk
-        region_mask = torch.zeros(B, N_REGIONS, dtype=torch.bool, device=device)
-        region_mask[:, PFC_REGION_IDX] = True
+        B = pseudobulk.shape[0]
+        region_pseudobulk, region_mask = _route_region_pseudobulk_per_row(
+            pseudobulk, batch_d.get("region_mask"),
+        )
 
         kwargs = {
             "ccc_edge_index": batch_d.get("ccc_edge_index"),

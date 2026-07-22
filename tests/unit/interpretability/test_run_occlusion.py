@@ -83,6 +83,7 @@ def _args(tmp_path, **overrides) -> argparse.Namespace:
         cohort="rosmap",
         region=None,
         seaad_encoder_chunk=20,
+        bracket="raw",
         # The aggregation tests exercise the wiring, not the TabPFN-vs-cache base
         # self-check (which needs a real/synthetic OOF cache); default it OFF and turn
         # it ON explicitly in the dedicated F1 tests.

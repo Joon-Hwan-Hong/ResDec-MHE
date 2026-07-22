@@ -5,12 +5,14 @@ outputs, a batch dict STRUCTURALLY IDENTICAL to a ROSMAP
 ``collate_for_hgt_multiregion`` batch (the val-dataloader collate), so the deployed
 attribution code runs unchanged on SEA-AD. The CCC edges must come from
 ``build_subject_ccc_features`` on the RAW LIANA parquet (no magnitude_rank
-threshold), and every source region must land in the PFC slot 0 (design section 7:
-region is never a privileged slot).
+threshold), and each source region must land in ITS OWN native anatomical slot
+(D28: DFC->PFC, AnG->AG, MTG/ITG/STG->MTC, MEC/LEC->EC, HIP->HC; V1C/FI, with no
+anatomical analog, fall back to the PFC slot with a logged caveat).
 
-LEC (34 donors) is the small test region; MTG is a second region used only to show
-the source region does not change the slot. Real Phase-0 outputs are required, so
-these tests skip cleanly if the substrate is absent.
+LEC (34 donors) is the small test region; MTG is a second region used to show a
+different source region lands in a DIFFERENT native slot (not the same slot, and
+not PFC). Real Phase-0 outputs are required, so these tests skip cleanly if the
+substrate is absent.
 """
 from __future__ import annotations
 
@@ -139,15 +141,26 @@ def test_cell_offsets_flat_invariant(lec_batch):
     assert torch.all(torch.diff(flat) >= 0)
 
 
-def test_region_pseudobulk_pfc_slot_only(lec_batch):
+def _native_slot(region: str, donor: str) -> int:
+    """The region_slot Phase 0 stamped into a donor's pseudobulk .pt (D28)."""
+    pt = torch.load(
+        DEFAULT_PSEUDOBULK_ROOT / region / f"{donor}.pt", weights_only=False
+    )
+    return int(pt["region_slot"])
+
+
+def test_region_pseudobulk_native_slot_only(lec_batch, lec_donors):
+    """LEC's own region_slot (EC) is populated; every other slot is exactly zero."""
     b = lec_batch
     rpb = b["region_pseudobulk"]
     rmask = b["region_mask"]
     B = rpb.shape[0]
-    # PFC slot == pseudobulk; every other slot is exactly zero.
-    assert torch.equal(rpb[:, PFC_REGION_IDX], b["pseudobulk"])
+    native = _native_slot("LEC", lec_donors[0])
+    assert native != PFC_REGION_IDX  # LEC routes to EC, not PFC (D28)
+    assert all(_native_slot("LEC", d) == native for d in lec_donors)
+    assert torch.equal(rpb[:, native], b["pseudobulk"])
     for s in range(N_REGIONS):
-        if s == PFC_REGION_IDX:
+        if s == native:
             assert torch.all(rmask[:, s])
         else:
             assert not torch.any(rmask[:, s])
@@ -211,34 +224,55 @@ def test_ccc_faithful_to_build_subject_ccc_features(lec_batch, lec_donors):
         assert np.all(f0["edge_attr"] >= 0.0) and np.all(f0["edge_attr"] <= 1.0)
 
 
-def test_region_never_privileged_slot_is_hardcoded_zero(lec_batch):
-    """LEC .pt carries region_slot=3, yet the batch places it in slot 0, not slot 3."""
+def test_region_lands_in_its_own_native_slot(lec_batch, lec_donors):
+    """LEC .pt carries region_slot=EC, and the batch places it there (D28), not PFC."""
     b = lec_batch
-    donor0 = b["subject_ids"][0]
-    pt = torch.load(
-        DEFAULT_PSEUDOBULK_ROOT / "LEC" / f"{donor0}.pt", weights_only=False
-    )
-    native_slot = int(pt["region_slot"])
+    native_slot = _native_slot("LEC", lec_donors[0])
     assert native_slot != PFC_REGION_IDX  # LEC's native slot is NOT the PFC slot
-    # The native (non-PFC) slot must be zero-filled -- the pseudobulk went to slot 0.
-    assert torch.count_nonzero(b["region_pseudobulk"][:, native_slot]) == 0
-    assert not torch.any(b["region_mask"][:, native_slot])
+    assert torch.equal(b["region_pseudobulk"][:, native_slot], b["pseudobulk"])
+    assert torch.all(b["region_mask"][:, native_slot])
+    # The PFC slot (not LEC's native slot) is the one that must be zero-filled.
+    assert torch.count_nonzero(b["region_pseudobulk"][:, PFC_REGION_IDX]) == 0
+    assert not torch.any(b["region_mask"][:, PFC_REGION_IDX])
 
 
 @pytest.mark.skipif(
     not _substrate_present("MTG"),
     reason="SEA-AD Phase-0 MTG substrate not present",
 )
-def test_second_region_also_lands_in_pfc_slot():
-    """A different source region (MTG) also lands uniformly in the PFC slot."""
+def test_second_region_lands_in_its_own_different_native_slot():
+    """A different source region (MTG->MTC) lands in ITS slot, not LEC's or PFC's."""
     donors = _roster("MTG", 2)
     cohort = _cohort("MTG")
     b = build_seaad_region_batch(
         "MTG", cohort, donors=donors, age_mean=_AGE_MEAN, age_std=_AGE_STD,
     )
+    native_slot = _native_slot("MTG", donors[0])
+    assert native_slot != PFC_REGION_IDX  # MTG routes to MTC, not PFC (D28)
+    assert native_slot != _native_slot("LEC", _roster("LEC", 1)[0])  # different region, different slot
+    assert torch.equal(b["region_pseudobulk"][:, native_slot], b["pseudobulk"])
+    assert torch.all(b["region_mask"][:, native_slot])
+    assert b["region_mask"].sum().item() == len(donors)  # only MTG's native slot True
+
+
+@pytest.mark.skipif(
+    not _substrate_present("V1C"),
+    reason="SEA-AD Phase-0 V1C substrate not present",
+)
+def test_ood_region_falls_back_to_pfc_slot_with_caveat(caplog):
+    """V1C has no anatomical analog (OOD sentinel) -> falls back to PFC, logged."""
+    donors = _roster("V1C", 2)
+    cohort = _cohort("V1C")
+    native_slot = _native_slot("V1C", donors[0])
+    assert native_slot == N_REGIONS  # the OOD sentinel, not a real 0..5 slot
+    with caplog.at_level("WARNING"):
+        b = build_seaad_region_batch(
+            "V1C", cohort, donors=donors, age_mean=_AGE_MEAN, age_std=_AGE_STD,
+        )
     assert torch.equal(b["region_pseudobulk"][:, PFC_REGION_IDX], b["pseudobulk"])
     assert torch.all(b["region_mask"][:, PFC_REGION_IDX])
-    assert b["region_mask"].sum().item() == len(donors)  # only PFC True
+    assert b["region_mask"].sum().item() == len(donors)  # only the PFC fallback True
+    assert any("OOD" in rec.message for rec in caplog.records)
 
 
 def test_missing_parquet_yields_empty_edges_without_crash(lec_donors, tmp_path):

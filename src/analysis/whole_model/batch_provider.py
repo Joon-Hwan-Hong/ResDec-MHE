@@ -15,9 +15,10 @@ How the batch is assembled
    ``.pt``; ``cell_data`` / ``cell_offsets`` from the cell-tensors ``.pt``), the
    raw LIANA parquet (CCC edges via ``build_subject_ccc_features``), and the
    cohort-sourced ``pathology`` / ``cognition`` / ``metadata`` vectors. A single
-   ``region_pseudobulk [6, 31, 4785]`` (zeros except the PFC slot 0 = this donor's
-   pseudobulk) and ``region_mask [6]`` (PFC True) are attached so the multiregion
-   collate + all downstream scripts (which read ``region_pseudobulk``) work.
+   ``region_pseudobulk [6, 31, 4785]`` (zeros except this region's NATIVE
+   anatomical slot = this donor's pseudobulk) and ``region_mask [6]`` (that slot
+   True) are attached so the multiregion collate + all downstream scripts (which
+   read ``region_pseudobulk``) work.
 2. The per-donor samples are collated with the DEPLOYED
    ``collate_for_hgt_multiregion`` (``src/data/collate.py``) -- the exact function
    the ROSMAP val dataloader uses -- so the running cell-offset and per-donor node
@@ -25,18 +26,38 @@ How the batch is assembled
    carries a pre-stacked 3-D ``region_pseudobulk``, the collate takes its
    ``pre_stacked`` fast path and ``torch.stack``s the region tensors.
 
-Region routing (design section 7): region is never a privileged slot
---------------------------------------------------------------------
-Every SEA-AD region (DFC / MTG / LEC / ... / V1C) lands in the SAME PFC slot 0.
-The pseudobulk ``.pt`` carries a native ``region_slot`` (e.g. LEC = 3), but that
-field is DELIBERATELY IGNORED: the batch hardcodes ``PFC_REGION_IDX`` (0), building
-the same PFC-only ``region_pseudobulk`` the model would form from a single-region
-``pseudobulk`` (the auto-expansion at ``full_model.py:611-620``). Because the batch
-supplies ``region_pseudobulk`` explicitly, the model consumes it through the
-region-provided branch (``full_model.py:606-610``), exactly as ROSMAP does (its
-multiregion collate likewise supplies a PFC-only ``region_pseudobulk``). The source
-region therefore does not change the slot, which is what makes a per-region
-attribution comparable across regions.
+Region routing (D28: native anatomical slot, superseding the earlier uniform-PFC
+choice) -----------------------------------------------------------------------
+Each SEA-AD region lands in ITS OWN anatomical slot of ROSMAP's 6-slot
+``region_pseudobulk`` (``src/data/constants.REGION_ORDER`` = PFC/AG/MTC/EC/HC/TH),
+read from the pseudobulk ``.pt``'s ``region_slot`` field: DFC->PFC, AnG->AG,
+MTG/ITG/STG->MTC, MEC/LEC->EC, HIP->HC (this mapping was already computed and
+stored by Phase 0's ``build_seaad_pseudobulk.py`` ``REGION_INPUTS`` table; it was
+simply not read here before D28). V1C and FI carry the pipeline's OOD sentinel
+(``region_slot == N_REGIONS``, no anatomical analog among the 6 slots) and fall
+back to the PFC slot with a logged caveat, not a claimed anatomical match. Because
+the batch supplies ``region_pseudobulk`` explicitly, the model consumes it through
+the region-provided branch (``full_model.py:606-610``), so this native routing
+reaches the encoder's HGT region-attention exactly as it would for a ROSMAP donor
+whose real data happens to live in that one slot. TH (anterior thalamus) has no
+SEA-AD analog among the 10 local regions and stays permanently unpopulated.
+
+Each SEA-AD batch remains single-region (this region's donors, this region's
+slot) -- regions are never merged into one multi-region-per-donor batch. Donor
+coverage overlap across SEA-AD's 10 regions (only 32 of 84 union donors have all
+10) is therefore irrelevant to this routing: a donor's batch membership never
+depends on what other regions that donor also has.
+
+Why this supersedes the prior uniform-PFC choice: an empirical bracket (D28,
+``docs/handoffs/whole-model-goal-decisions.md``) showed that collapsing ROSMAP's
+own real multi-slot ``region_pseudobulk`` down to PFC-only drops residual per-CT
+concordance to Spearman 0.878 against the deployed result, with the discordance
+concentrated entirely in hippocampal / cerebellar / subcortical cell types whose
+real signal lives in non-PFC anatomy -- exactly the structure uniform-PFC routing
+discarded on the SEA-AD side. The previously-documented ROSMAP-vs-SEA-AD
+input-regime asymmetry (ROSMAP multi-slot vs SEA-AD forced-PFC) is resolved by
+this change: SEA-AD now also routes through its true anatomical slot, the same
+way ROSMAP already does.
 
 Cohort-sourced vectors
 -----------------------
@@ -133,10 +154,18 @@ def _load_donor_sample(
 ) -> dict[str, torch.Tensor | str]:
     """Build the per-donor sample dict the deployed collate consumes.
 
-    Places the donor's pseudobulk in the PFC slot 0 of a single-region
-    ``region_pseudobulk [6, 31, 4785]`` (region_slot from the ``.pt`` is ignored;
-    section 7). Validates the per-donor cell-offset invariant (start 0, end
-    ``n_cells``, non-decreasing) before collation shifts it.
+    Places the donor's pseudobulk in its NATIVE anatomical slot of a single-region
+    ``region_pseudobulk [6, 31, 4785]``, read from the ``.pt``'s own ``region_slot``
+    field (D28: this was previously hardcoded to PFC slot 0 for every region,
+    discarding real anatomical routing; ``region_slot`` was already computed and
+    stored by Phase 0's ``build_seaad_pseudobulk.py`` -- DFC->PFC, AnG->AG,
+    MTG/ITG/STG->MTC, MEC/LEC->EC, HIP->HC -- and simply never read here). A
+    ``region_slot`` equal to ``N_REGIONS`` (the pipeline's OOD sentinel, currently
+    V1C and FI: neither has an anatomical analog among ROSMAP's 6 slots) falls back
+    to the PFC slot with an explicit logged caveat, so those two regions' batches
+    remain well-formed but are not claimed to be anatomically routed. Validates the
+    per-donor cell-offset invariant (start 0, end ``n_cells``, non-decreasing) before
+    collation shifts it.
     """
     pb_pt = torch.load(
         Path(pseudobulk_root) / region / f"{donor}.pt",
@@ -201,13 +230,32 @@ def _load_donor_sample(
 
     edge_index, edge_type, edge_attr = _load_ccc_edges(liana_root, region, donor)
 
-    # Single-region region_pseudobulk: PFC slot 0 only (section 7). Mirrors the
-    # PrecomputedDataset template's available_regions=[PFC_REGION_IDX] path and the
-    # model's single-region auto-expansion; region_slot in the .pt is not used.
+    # Single-region region_pseudobulk: the region's NATIVE anatomical slot (D28),
+    # read from the .pt's own region_slot (written by build_seaad_pseudobulk.py's
+    # REGION_INPUTS table). N_REGIONS (one past the 6 real slots) is that table's
+    # OOD sentinel for V1C/FI (no anatomical analog among PFC/AG/MTC/EC/HC/TH) --
+    # those fall back to the PFC slot, logged, rather than routed.
+    region_slot_native = int(pb_pt.get("region_slot", N_REGIONS))
+    if region_slot_native == N_REGIONS:
+        logger.warning(
+            "region %s has no anatomical model slot (OOD; donor %s) -- routing its "
+            "pseudobulk into the PFC slot as a documented fallback, not a claimed "
+            "anatomical match",
+            region, donor,
+        )
+        native_slot = PFC_REGION_IDX
+    elif 0 <= region_slot_native < N_REGIONS:
+        native_slot = region_slot_native
+    else:
+        raise ValueError(
+            f"donor {donor} (region {region}) has an invalid region_slot "
+            f"{region_slot_native} (expected 0..{N_REGIONS - 1} or the OOD sentinel "
+            f"{N_REGIONS})"
+        )
     region_pb = torch.zeros(N_REGIONS, N_CELL_TYPES, _N_GENES_CHECKPOINT, dtype=torch.float32)
-    region_pb[PFC_REGION_IDX] = pseudobulk
+    region_pb[native_slot] = pseudobulk
     region_mask = torch.zeros(N_REGIONS, dtype=torch.bool)
-    region_mask[PFC_REGION_IDX] = True
+    region_mask[native_slot] = True
 
     return {
         "subject_id": donor,
@@ -261,8 +309,10 @@ def build_seaad_region_batch(
     ``ccc_edge_attr [E, 1]``, ``cell_data [total, 4785]``, ``cell_offsets [B, 32]``,
     ``region_pseudobulk [B, 6, 31, 4785]``, ``region_mask [B, 6]``, ``metadata
     [B, 8]``, ``subject_ids``, ``batch_size``), so the deployed attribution code runs
-    unchanged. Region routing follows design section 7: every region lands in the
-    PFC slot 0.
+    unchanged. Region routing (D28): this region's donors land in ITS NATIVE
+    anatomical slot (DFC->PFC, AnG->AG, MTG/ITG/STG->MTC, MEC/LEC->EC, HIP->HC);
+    V1C/FI (OOD, no anatomical analog) fall back to the PFC slot with a logged
+    caveat.
 
     Parameters
     ----------

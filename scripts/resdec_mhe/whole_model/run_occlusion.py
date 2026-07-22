@@ -23,6 +23,12 @@ Cohort seam (``--cohort`` / ``--region``):
     base uses the ROSMAP-context -> SEA-AD-query path (EXP-074 base arm). The base
     context is ALWAYS the ROSMAP fold-train (P4) on BOTH cohorts.
 
+Bracket seam (``--bracket``, P13): ``raw`` (default, PRIMARY) attributes the native
+encoder inputs; ``scale-align`` (SEA-AD only) first rescales the SEA-AD encoder inputs
+onto the ROSMAP fold-train per-gene mean/std with the REUSED EXP-074 full-stack
+scale-align and writes under ``<out-dir>/scale_align/``. The base arm's TabPFN query
+stays RAW under both brackets (the EXP-074 bracket governs the encoder inputs only).
+
 The base query is read from the batch's ``pseudobulk`` tensor, which is byte-faithful to
 the deployed base flatten (``src/data/tabpfn_input.flatten_pseudobulk`` = the same
 ``pt["pseudobulk"].float()`` the base flattens), so base + residual are on the SAME
@@ -73,6 +79,14 @@ from src.analysis.replication.base_transport import select_top_k
 from src.analysis.whole_model.batch_provider import (
     build_seaad_region_batch,
     seaad_region_roster,
+)
+from src.analysis.whole_model.brackets import (
+    BRACKETS,
+    BRACKET_NOTE,
+    RAW,
+    bracket_out_dir,
+    prepare_seaad_batches,
+    validate_bracket,
 )
 from src.analysis.whole_model.occlusion import (
     align_deltas_by_subject,
@@ -275,7 +289,8 @@ def _seaad_chunk_batches(
 
 
 def process_fold(
-    args: argparse.Namespace, cfg, fold: int, device: torch.device, splits: dict
+    args: argparse.Namespace, cfg, fold: int, device: torch.device, splits: dict,
+    scale_align_state: dict | None = None,
 ) -> dict:
     """Compute per-(subject, CT) base / residual / composite deltas for one fold.
 
@@ -319,15 +334,29 @@ def process_fold(
         # per-chunk embeddings before the single head call -- so the deltas are identical
         # (to float32 noise) to a single full-roster forward. There is NO base self-check
         # on seaad (the OOF cache is keyed by ROSMAP donors).
-        chunk_batches = [
-            move_batch_to_device(cb, device)
-            for cb in _seaad_chunk_batches(args, fold_cfg, fold, splits)
-        ]
+        # P13 bracket seam: on --bracket raw the CPU chunks pass through untouched; on
+        # --bracket scale-align the ENCODER inputs are rescaled onto the ROSMAP
+        # fold-train per-gene mean/std (EXP-074 transform, applied on CPU before the
+        # device move) and the RAW pseudobulk is handed back for the base query.
+        cpu_chunks, raw_query_pb = prepare_seaad_batches(
+            _seaad_chunk_batches(args, fold_cfg, fold, splits),
+            args.bracket,
+            precomputed_dir=args.precomputed_dir,
+            train_ids=splits["folds"][int(fold)]["train"],
+            stats_cache=scale_align_state,
+        )
+        chunk_batches = [move_batch_to_device(cb, device) for cb in cpu_chunks]
         residual, sids = residual_ct_deltas_chunked(model, chunk_batches)  # [N, 31]
         # Base query = the per-chunk pseudobulk concatenated in the SAME roster order as
         # the residual (byte-faithful to the deployed base flatten), so align is identity.
-        query_pb = np.concatenate(
-            [cb["pseudobulk"].detach().cpu().numpy() for cb in chunk_batches], axis=0
+        # It stays RAW under every bracket (the EXP-074 bracket governs the encoder
+        # inputs only; the deployed head residualizes against the raw-scale base).
+        query_pb = (
+            raw_query_pb
+            if raw_query_pb is not None
+            else np.concatenate(
+                [cb["pseudobulk"].detach().cpu().numpy() for cb in chunk_batches], axis=0
+            )
         )
         base = base_ct_deltas(
             query_pb, X_ctx_topk, y_ctx, top_k_indices,
@@ -431,7 +460,8 @@ def _aggregate_seaad(per_fold: list[dict]) -> dict:
 # Output
 # --------------------------------------------------------------------------- #
 def _write_outputs(
-    out_dir: Path, agg: dict, args: argparse.Namespace, n_folds: int, elapsed_min: float
+    out_dir: Path, agg: dict, args: argparse.Namespace, n_folds: int, elapsed_min: float,
+    scale_align_provenance: dict | None = None,
 ) -> None:
     subject_ids = np.array(agg["subject_ids"], dtype=object)
     npz_payload = {
@@ -459,6 +489,8 @@ def _write_outputs(
     summary = {
         "cohort": args.cohort,
         "region": args.region if args.cohort == "seaad" else None,
+        "bracket": args.bracket,
+        "bracket_note": BRACKET_NOTE,
         "targets": list(_TARGETS),
         "n_subjects": int(subject_ids.shape[0]),
         "n_folds": n_folds,
@@ -474,6 +506,10 @@ def _write_outputs(
         "caveat": _PSEUDOBULK_ONLY_CAVEAT,
         "provenance": {
             "git_commit": git_sha(_WORKTREE_ROOT),
+            "bracket": args.bracket,
+            # Auditable scale-align parameters (donor / fold-train counts behind the two
+            # per-gene stat sets, the ROSMAP source dir, the std floor); None on raw.
+            "scale_align": scale_align_provenance,
             "seed": int(args.seed),
             "top_k": int(args.top_k),
             "pred_root": str(args.pred_root),
@@ -551,6 +587,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="SEA-AD region (e.g. DFC/MTG/MEC). Required when --cohort=seaad.",
     )
     p.add_argument(
+        "--bracket", choices=list(BRACKETS), default=RAW,
+        help="Input bracket (P13). 'raw' (default, PRIMARY) attributes the native "
+             "log1p(CP10k) encoder inputs. 'scale-align' (SEA-AD only) first rescales the "
+             "SEA-AD encoder inputs onto the ROSMAP fold-train per-gene mean/std with the "
+             "EXP-074 full-stack scale-align, and writes under <out-dir>/scale_align/ so it "
+             "never overwrites the raw result. Rejected on --cohort rosmap (ROSMAP is the "
+             "reference cohort).",
+    )
+    p.add_argument(
         "--seaad-encoder-chunk", type=int, default=20,
         help="Donor-chunk size for the SEA-AD encoder sub-batching. The encoder is "
              "computed one donor-chunk at a time to bound its HGT-edge GPU memory (a "
@@ -564,10 +609,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _resolve_out_dir(args: argparse.Namespace) -> Path:
     if args.out_dir is not None:
-        return Path(args.out_dir)
-    if args.cohort == "seaad":
-        return _SEAAD_OUT_ROOT / args.region
-    return _ROSMAP_DEFAULT_OUT
+        base = Path(args.out_dir)
+    elif args.cohort == "seaad":
+        base = _SEAAD_OUT_ROOT / args.region
+    else:
+        base = _ROSMAP_DEFAULT_OUT
+    # raw keeps the pre-bracket path; a bracket arm gets its own subdirectory.
+    return bracket_out_dir(base, args.bracket)
 
 
 def main(args: argparse.Namespace) -> int:
@@ -576,6 +624,7 @@ def main(args: argparse.Namespace) -> int:
             "--region is required when --cohort=seaad (the SEA-AD region to occlude, "
             "e.g. DFC/MTG/MEC); got --region=None."
         )
+    validate_bracket(args.bracket, args.cohort)
 
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s"
@@ -603,8 +652,12 @@ def main(args: argparse.Namespace) -> int:
     splits = load_splits(str(args.splits_path))
 
     t_start = time.time()
+    # Threaded across folds: memoizes the fold-INDEPENDENT SEA-AD per-gene stats (only
+    # the ROSMAP reference stats are per-fold) and collects the scale-align audit block.
+    scale_align_state: dict = {}
     per_fold = [
-        process_fold(args, cfg, fold, device, splits) for fold in range(args.n_folds)
+        process_fold(args, cfg, fold, device, splits, scale_align_state)
+        for fold in range(args.n_folds)
     ]
 
     if args.cohort == "seaad":
@@ -613,7 +666,8 @@ def main(args: argparse.Namespace) -> int:
         agg = _aggregate_rosmap(per_fold)
 
     _write_outputs(
-        out_dir, agg, args, args.n_folds, (time.time() - t_start) / 60.0
+        out_dir, agg, args, args.n_folds, (time.time() - t_start) / 60.0,
+        scale_align_state.get("provenance"),
     )
     return 0
 

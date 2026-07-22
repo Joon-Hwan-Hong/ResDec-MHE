@@ -242,6 +242,44 @@ def _resolve_encoder(model: torch.nn.Module):
     return getattr(model, "_orig_mod", model)
 
 
+def _resolve_region_slot(batch: dict) -> int:
+    """The ONE region slot every row in ``batch`` shares, or ``PFC_REGION_IDX``.
+
+    D28 follow-up: this orchestrator perturbs a single region slot per run (all
+    subjects in one invocation share it -- ``--cohort seaad --region R`` batches
+    only donors of region R, D28-routed into R's own native anatomical slot;
+    e.g. EC for MEC/LEC). When ``batch["region_mask"]`` shows every row sharing
+    exactly one active slot, that slot is used -- correctly generalizing beyond
+    the hardcoded PFC assumption for a non-PFC-native SEA-AD region.
+
+    Two DISTINCT reasons fall back to ``PFC_REGION_IDX`` (byte-identical to the
+    original hardcoded behavior), and they are not equally expected:
+      * mask absent, or ANY row has zero/multiple active slots -- the deployed
+        multi-region ROSMAP regime, where this orchestrator perturbs the PFC
+        slice BY DESIGN regardless of a subject's other real region data. This
+        is the ROUTINE case and returns silently.
+      * every row has exactly one active slot, but they DISAGREE across rows --
+        this should never happen given ``--region`` is fixed per run (every
+        SEA-AD donor in one invocation shares one region, hence one slot), so
+        it signals a violated precondition rather than an expected regime. A
+        warning is logged (not raised: a possible future multi-region-per-run
+        mode could legitimately hit this) so a silent PFC-baseline substitution
+        does not hide a broken assumption if one is ever introduced.
+    """
+    mask = batch.get("region_mask")
+    if torch.is_tensor(mask) and bool(torch.all(mask.sum(dim=1) == 1).item()):
+        slots = mask.long().argmax(dim=1)
+        if bool(torch.all(slots == slots[0]).item()):
+            return int(slots[0].item())
+        logger.warning(
+            "_resolve_region_slot: single-active-slot rows DISAGREE on which "
+            "slot (%s) -- expected all subjects in one run to share one region "
+            "(D28); falling back to PFC_REGION_IDX rather than guessing.",
+            slots.tolist(),
+        )
+    return PFC_REGION_IDX
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Per-subject closure (legacy single-subject path, preserved for cross-
 # validation tests). Refactored to use the cached cell-branch boundary so it's
@@ -253,15 +291,17 @@ def _build_pfc_only_closures(
     model: torch.nn.Module,
     template_batch: dict,
     device: torch.device,
+    region_slot: int = PFC_REGION_IDX,
 ):
-    """Build (f, grad_f) closures for PFC-slice-only perturbation (single subj).
+    """Build (f, grad_f) closures for single-slice perturbation (single subj).
 
     The perturbation vector ``x`` has shape (n_ct * n_gene,) and, when
-    reshaped to (1, n_ct, n_gene), is injected into region PFC of a copy
-    of the subject's ``region_pseudobulk`` tensor. Other regions retain
-    whatever values they had in the template batch (usually zero for
-    PFC-only subjects, real data for multi-region subjects). Gradient is
-    taken only with respect to the PFC slice.
+    reshaped to (1, n_ct, n_gene), is injected into ``region_slot`` (default
+    PFC, the original behavior; D28: the caller passes a SEA-AD region's own
+    native anatomical slot instead) of a copy of the subject's
+    ``region_pseudobulk`` tensor. Other regions retain whatever values they had
+    in the template batch (usually zero for PFC-only subjects, real data for
+    multi-region subjects). Gradient is taken only with respect to that slice.
 
     Optimizations applied (P1.1, P1.6, P2.5):
       * Cell-branch precomputed via ``compute_cell_emb_only`` and reused
@@ -297,9 +337,9 @@ def _build_pfc_only_closures(
     # alternative of cat()-ing each step (which also costs an extra
     # allocation but additionally fragments memory).
     rp_buf = orig_rp.clone()  # [1, n_regions, n_ct, n_gene]
-    # Zero out the PFC slice in the buffer so the +xt assignment in the
-    # closure is unambiguous (in case the original PFC slice was nonzero).
-    rp_buf[:, PFC_REGION_IDX, :, :] = 0.0
+    # Zero out the active slice in the buffer so the +xt assignment in the
+    # closure is unambiguous (in case the original slice was nonzero).
+    rp_buf[:, region_slot, :, :] = 0.0
 
     # Pre-allocate the perturbation tensor once with requires_grad=True.
     xt_buf = torch.zeros(pfc_shape, dtype=torch.float32, device=device,
@@ -337,7 +377,7 @@ def _build_pfc_only_closures(
             # graph root (non-leaf), so index assignment is allowed and
             # gradient flows back to xt_buf.
             rp = rp_buf.clone()
-            rp[:, PFC_REGION_IDX, :, :] = xt_buf
+            rp[:, region_slot, :, :] = xt_buf
             xt = xt_buf
         else:
             with torch.no_grad():
@@ -345,7 +385,7 @@ def _build_pfc_only_closures(
                     torch.from_numpy(x_np).to(device).reshape(pfc_shape)
                 )
             rp = rp_buf.clone()
-            rp[:, PFC_REGION_IDX, :, :] = xt_no_grad_buf
+            rp[:, region_slot, :, :] = xt_no_grad_buf
             xt = xt_no_grad_buf
         y = _run_head(rp)
         return y, xt
@@ -382,8 +422,14 @@ def _build_batched_pfc_only_closure(
     model: torch.nn.Module,
     merged_batch: dict,
     device: torch.device,
+    region_slot: int = PFC_REGION_IDX,
 ):
     """Build a single batched ``f_and_grad_batch`` for B subjects.
+
+    ``region_slot`` (default PFC, the original behavior; D28: the caller passes
+    a SEA-AD region's own native anatomical slot instead) is the ONE slot every
+    subject in this batch is perturbed in -- all B subjects share it (either
+    ROSMAP's fixed PFC-slice design, or one SEA-AD region's donors).
 
     The closure takes a numpy array ``X: [B, n_features]`` (each row is one
     subject's flattened PFC slice), runs ONE batched forward+backward, and
@@ -409,11 +455,11 @@ def _build_batched_pfc_only_closure(
     with torch.no_grad():
         cell_emb_const = inner.encoder.compute_cell_emb_only(merged_batch)
 
-    # Constant non-PFC region buffer for the batch.
+    # Constant non-active-slot region buffer for the batch.
     rp_buf = orig_rp.clone()  # [B, n_regions, n_ct, n_gene]
-    rp_buf[:, PFC_REGION_IDX, :, :] = 0.0
+    rp_buf[:, region_slot, :, :] = 0.0
 
-    # Pre-allocated leaf tensor [B, n_ct, n_gene] for the differentiable PFC slice.
+    # Pre-allocated leaf tensor [B, n_ct, n_gene] for the differentiable slot.
     xt_buf = torch.zeros(B, n_ct, n_gene, dtype=torch.float32, device=device,
                          requires_grad=True)
 
@@ -445,9 +491,9 @@ def _build_batched_pfc_only_closure(
                 .reshape(B, n_ct, n_gene)
             )
         # Build non-leaf rp by cloning the constant buffer and assigning the
-        # differentiable PFC slice. Gradient flows back to xt_buf.
+        # differentiable slice. Gradient flows back to xt_buf.
         rp = rp_buf.clone()
-        rp[:, PFC_REGION_IDX, :, :] = xt_buf
+        rp[:, region_slot, :, :] = xt_buf
         template_batch_copy["region_pseudobulk"] = rp
 
         enc_out = inner.encoder.forward_with_cached_cell_emb(
@@ -471,8 +517,12 @@ def _build_batched_pfc_only_closure_torch(
     model: torch.nn.Module,
     merged_batch: dict,
     device: torch.device,
+    region_slot: int = PFC_REGION_IDX,
 ):
     """On-device variant of :func:`_build_batched_pfc_only_closure`.
+
+    ``region_slot`` (default PFC; D28: a SEA-AD region's native slot) is passed
+    through identically to the numpy variant.
 
     The returned closure takes a leaf tensor ``x: [B, n_features]`` (float32,
     on ``device``, ``requires_grad=True``), runs ONE batched forward+backward,
@@ -502,9 +552,9 @@ def _build_batched_pfc_only_closure_torch(
     with torch.no_grad():
         cell_emb_const = inner.encoder.compute_cell_emb_only(merged_batch)
 
-    # Constant non-PFC region buffer for the batch.
+    # Constant non-active-slot region buffer for the batch.
     rp_buf = orig_rp.clone()  # [B, n_regions, n_ct, n_gene]
-    rp_buf[:, PFC_REGION_IDX, :, :] = 0.0
+    rp_buf[:, region_slot, :, :] = 0.0
 
     template_batch_copy = dict(merged_batch)
     metadata_const = inner._get_metadata(merged_batch, batch_size=B)
@@ -523,9 +573,9 @@ def _build_batched_pfc_only_closure_torch(
             depends on its own ``x[i]``.
         """
         # Build non-leaf rp by cloning the constant buffer and assigning the
-        # differentiable PFC slice (reshaped from the [B, n_features] leaf).
+        # differentiable slice (reshaped from the [B, n_features] leaf).
         rp = rp_buf.clone()
-        rp[:, PFC_REGION_IDX, :, :] = x.reshape(B, n_ct, n_gene)
+        rp[:, region_slot, :, :] = x.reshape(B, n_ct, n_gene)
         template_batch_copy["region_pseudobulk"] = rp
 
         enc_out = inner.encoder.forward_with_cached_cell_emb(
@@ -943,11 +993,12 @@ def _run_per_subject(
         if "region_pseudobulk" not in template_batch or template_batch["region_pseudobulk"] is None:
             logger.warning("subject %s: no region_pseudobulk; skipping", sid)
             continue
+        region_slot = _resolve_region_slot(template_batch)
         f, grad_f, f_and_grad, _n_features, _pfc_shape = _build_pfc_only_closures(
-            model, template_batch, device,
+            model, template_batch, device, region_slot=region_slot,
         )
         x_init = (
-            template_batch["region_pseudobulk"][:, PFC_REGION_IDX, :, :]
+            template_batch["region_pseudobulk"][:, region_slot, :, :]
             .detach().cpu().numpy().reshape(-1).astype(np.float64)
         )
         y_init = f(x_init)
@@ -1018,16 +1069,19 @@ def _run_batched(
 
     rp = merged["region_pseudobulk"]
     B = rp.shape[0]
+    region_slot = _resolve_region_slot(merged)
 
     if getattr(args, "on_gpu", False):
         # On-device path: optimizer state stays on `device` in float32; no
         # per-step CPU<->GPU round-trip. Same math as the numpy reference.
         f_and_grad_batch_torch, _n_features, pfc_shape = (
-            _build_batched_pfc_only_closure_torch(model, merged, device)
+            _build_batched_pfc_only_closure_torch(
+                model, merged, device, region_slot=region_slot,
+            )
         )
         # Initial x as a [B, n_features] float32 tensor on device.
         x_init_t = (
-            rp[:, PFC_REGION_IDX, :, :].detach().reshape(B, -1).to(torch.float32)
+            rp[:, region_slot, :, :].detach().reshape(B, -1).to(torch.float32)
         )
         # Initial y: ONE batched forward to determine relative-mode targets.
         xt0 = x_init_t.clone().requires_grad_(True)
@@ -1058,12 +1112,13 @@ def _run_batched(
         logger.info("batched CF search complete (on-GPU): %.1f min", elapsed_min)
     else:
         f_and_grad_batch, _n_features, pfc_shape = _build_batched_pfc_only_closure(
-            model, merged, device,
+            model, merged, device, region_slot=region_slot,
         )
 
-        # Initial x: each subject's PFC slice flattened. Stack into [B, n_features].
+        # Initial x: each subject's active-slot slice flattened. Stack into
+        # [B, n_features].
         x_init_batch = (
-            rp[:, PFC_REGION_IDX, :, :]
+            rp[:, region_slot, :, :]
             .detach().cpu().numpy().reshape(B, -1).astype(np.float64)
         )
 

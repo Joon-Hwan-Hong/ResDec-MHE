@@ -31,11 +31,13 @@ from scripts.resdec_mhe.interpretability.gradient_shap_smoothgrad_attribution im
 
 class _StubBaseWrapper(torch.nn.Module):
     """Minimal stand-in for ``_ResDecCompositeWrapper`` that exposes
-    ``_fixed_kwargs`` and a no-op ``set_fixed_inputs``."""
+    ``_fixed_kwargs`` / ``_active_slot_per_row`` and a no-op ``set_fixed_inputs``."""
 
     def __init__(self):
         super().__init__()
         self._fixed_kwargs: dict = {}
+        self._active_slot_per_row: torch.Tensor | None = None
+        self.forward_calls: list[int] = []  # records len(_active_slot_per_row) seen
 
     def set_fixed_inputs(self, batch: dict) -> None:
         # Mimic the canonical wrapper: cache the non-pseudobulk inputs.
@@ -48,9 +50,23 @@ class _StubBaseWrapper(torch.nn.Module):
             "cell_data": batch.get("cell_data"),
             "cell_offsets": batch.get("cell_offsets"),
         }
+        mask = batch.get("region_mask")
+        if torch.is_tensor(mask) and bool(torch.all(mask.sum(dim=1) == 1).item()):
+            self._active_slot_per_row = mask.long().argmax(dim=1)
+        else:
+            self._active_slot_per_row = None
 
     def forward(self, pseudobulk: torch.Tensor) -> torch.Tensor:
-        # Stub — never invoked by these tests; we test _tile_fixed directly.
+        # Record what _BatchTilingWrapper handed us, so tests can assert the
+        # slot vector was tiled to match pseudobulk's batch size (D28 follow-up).
+        if self._active_slot_per_row is not None:
+            assert len(self._active_slot_per_row) == pseudobulk.shape[0], (
+                f"_active_slot_per_row length {len(self._active_slot_per_row)} != "
+                f"pseudobulk batch {pseudobulk.shape[0]} (not tiled to match)"
+            )
+            self.forward_calls.append(self._active_slot_per_row.clone())
+        else:
+            self.forward_calls.append(None)
         return pseudobulk.sum(dim=(1, 2))
 
 
@@ -250,6 +266,51 @@ class TestTileFixedCellDataLayout:
         co_tiled = out["cell_offsets"]
         cd_tiled = out["cell_data"]
         assert int(co_tiled[:, -1].max()) <= cd_tiled.shape[0]
+
+
+class TestForwardTilesActiveSlotPerRow:
+    """D28 follow-up: ``_active_slot_per_row`` (region-slot routing) must be tiled
+    to match a Captum-replicated ``pseudobulk``, not left at its original B0 length."""
+
+    def test_tile_factor_one_leaves_slots_untiled(self):
+        base = _StubBaseWrapper()
+        wrapper = _BatchTilingWrapper(base)
+        batch = _make_synthetic_batch()
+        batch["region_mask"] = torch.zeros(2, 6, dtype=torch.bool)
+        batch["region_mask"][:, 3] = True  # both donors share slot 3 (EC)
+        wrapper.set_fixed_inputs(batch)
+        wrapper(batch["pseudobulk"])
+        torch.testing.assert_close(
+            base.forward_calls[-1], torch.tensor([3, 3])
+        )
+
+    def test_tiled_pseudobulk_tiles_the_slot_vector_to_match(self):
+        base = _StubBaseWrapper()
+        wrapper = _BatchTilingWrapper(base)
+        batch = _make_synthetic_batch()
+        batch["region_mask"] = torch.zeros(2, 6, dtype=torch.bool)
+        batch["region_mask"][0, 0] = True  # donor 0 -> PFC
+        batch["region_mask"][1, 4] = True  # donor 1 -> HC
+        wrapper.set_fixed_inputs(batch)
+        K = 3
+        tiled_pb = batch["pseudobulk"].repeat_interleave(K, dim=0)  # [2*K, ...]
+        wrapper(tiled_pb)
+        # base.forward saw a length-(2*K) slot vector, per-sample K-tiled:
+        # [0,0,0, 4,4,4] -- NOT the untiled [0, 4] (would shape-mismatch pseudobulk)
+        # and NOT a naive .repeat(K) ([0,4,0,4,0,4], wrong sample grouping).
+        expected = torch.tensor([0, 0, 0, 4, 4, 4])
+        torch.testing.assert_close(base.forward_calls[-1], expected)
+        # The original (untiled) slots are restored afterward, for the next call.
+        assert base._active_slot_per_row.tolist() == [0, 4]
+
+    def test_no_region_mask_stays_none_through_tiling(self):
+        base = _StubBaseWrapper()
+        wrapper = _BatchTilingWrapper(base)
+        batch = _make_synthetic_batch()
+        wrapper.set_fixed_inputs(batch)
+        tiled_pb = batch["pseudobulk"].repeat_interleave(3, dim=0)
+        wrapper(tiled_pb)
+        assert base.forward_calls[-1] is None
 
 
 class TestTileFixedNoneTensors:

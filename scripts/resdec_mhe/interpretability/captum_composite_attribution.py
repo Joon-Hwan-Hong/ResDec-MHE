@@ -96,10 +96,19 @@ logger = logging.getLogger(__name__)
 class _ResDecCompositeWrapper(torch.nn.Module):
     """Wraps ResDecLightningModule's encoder + head as pseudobulk → scalar.
 
-    Builds region_pseudobulk on the fly from the pseudobulk input (placing it
-    in PFC region only, matching the cohort's mostly-PFC sampling). All other
-    encoder inputs (CCC edges, cell_data, pathology, cell_type_mask) are held
-    fixed via ``set_fixed_inputs()`` so they're treated as constants by autograd.
+    Builds region_pseudobulk on the fly from the pseudobulk input, placing it, PER
+    DONOR ROW, in one region slot and zeroing every other slot for that row. The
+    per-row slot is read from ``batch["region_mask"]`` in :meth:`set_fixed_inputs`
+    when EVERY row has exactly one active slot; otherwise every row defaults to
+    ``PFC_REGION_IDX`` -- the ROSMAP behavior this class has always had
+    (byte-identical, G1-anchored, matches the cached v8 canonical
+    IG/GradientSHAP/SmoothGrad numbers, and is NOT changed here: a ROSMAP batch
+    with any multi-slot donor row falls back to all-PFC exactly as before). On
+    SEA-AD (D28: every donor row shares that region's real native anatomical
+    slot, e.g. EC for MEC/LEC) this correctly attributes into the region's real
+    slot instead of a hardcoded PFC placeholder. All other encoder inputs (CCC
+    edges, cell_data, pathology, cell_type_mask) are held fixed via
+    ``set_fixed_inputs()`` so they're treated as constants by autograd.
 
     Returns f̂_1 (the head's residual scalar) — TabPFN base is added at val
     time outside the gradient graph.
@@ -110,9 +119,20 @@ class _ResDecCompositeWrapper(torch.nn.Module):
         self.lit_module = lit_module
         self._fixed_kwargs: dict = {}
         self._d_metadata = lit_module._d_metadata
+        self._active_slot_per_row: torch.Tensor | None = None
 
     def set_fixed_inputs(self, batch: dict) -> None:
-        """Cache non-pseudobulk batch keys for the encoder forward."""
+        """Cache non-pseudobulk batch keys for the encoder forward.
+
+        Also derives the per-row active region slot from ``batch["region_mask"]``
+        for :meth:`forward`: when every donor row has exactly one active slot
+        (SEA-AD's single-region-per-batch regime, D28, or an all-PFC-only ROSMAP
+        batch), that per-row slot is used. Otherwise (mask absent, or ANY row has
+        zero/multiple active slots -- the deployed multi-region ROSMAP regime)
+        ``_active_slot_per_row`` is set to ``None``, and :meth:`forward` falls
+        back to placing every row in ``PFC_REGION_IDX`` -- the original,
+        unchanged behavior.
+        """
         self._fixed_kwargs = {
             "ccc_edge_index": batch.get("ccc_edge_index"),
             "ccc_edge_type": batch.get("ccc_edge_type"),
@@ -122,20 +142,31 @@ class _ResDecCompositeWrapper(torch.nn.Module):
             "cell_data": batch.get("cell_data"),
             "cell_offsets": batch.get("cell_offsets"),
         }
+        mask = batch.get("region_mask")
+        if torch.is_tensor(mask) and bool(torch.all(mask.sum(dim=1) == 1).item()):
+            self._active_slot_per_row = mask.long().argmax(dim=1)
+        else:
+            self._active_slot_per_row = None
 
     def forward(self, pseudobulk: torch.Tensor) -> torch.Tensor:
         """pseudobulk: [B, n_cell_types, n_genes] → scalar [B] head output."""
         B, n_ct, n_genes = pseudobulk.shape
         device, dtype = pseudobulk.device, pseudobulk.dtype
 
-        # Place pseudobulk in PFC region; all other regions zero. region_mask
-        # marks only PFC as present. This matches the cohort's mostly-PFC
-        # sampling (RegionHandler's masked softmax handles the zero regions).
+        # Place pseudobulk in each row's active slot; all other regions zero.
+        # region_mask marks only that slot as present (RegionHandler's masked
+        # softmax handles the zero regions).
         region_pseudobulk = torch.zeros(B, N_REGIONS, n_ct, n_genes,
                                         device=device, dtype=dtype)
-        region_pseudobulk[:, PFC_REGION_IDX, :, :] = pseudobulk
         region_mask = torch.zeros(B, N_REGIONS, dtype=torch.bool, device=device)
-        region_mask[:, PFC_REGION_IDX] = True
+        if self._active_slot_per_row is not None:
+            rows = torch.arange(B, device=device)
+            slots = self._active_slot_per_row.to(device)
+            region_pseudobulk[rows, slots, :, :] = pseudobulk
+            region_mask[rows, slots] = True
+        else:
+            region_pseudobulk[:, PFC_REGION_IDX, :, :] = pseudobulk
+            region_mask[:, PFC_REGION_IDX] = True
 
         kwargs = dict(self._fixed_kwargs)
         kwargs["region_pseudobulk"] = region_pseudobulk

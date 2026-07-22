@@ -47,6 +47,12 @@ full cohort) so a large roster (e.g. MEC) does not OOM.
 base context on BOTH cohorts (the SEA-AD base transport predicts the SEA-AD query from
 the ROSMAP context, EXP-074 base arm).
 
+Bracket seam (``--bracket``, P13): ``raw`` (default, PRIMARY) scores the native encoder
+inputs; ``scale-align`` (SEA-AD only) first rescales the SEA-AD encoder inputs onto the
+ROSMAP fold-train per-gene mean/std with the REUSED EXP-074 full-stack scale-align and
+writes under ``<out-dir>/scale_align/``. The base arm's TabPFN query stays RAW under both
+brackets (the EXP-074 bracket governs the encoder inputs only).
+
 Scoring subset (D19 = the EXP-074 estimand ``pseudobulk INTERSECT finite-outcome``): the
 forward + occlusion deltas stay full-roster (the NPT head needs every donor), but both
 delta_r2 and delta_spearman are scored on the FINITE-cognition subset only (the mask is
@@ -89,6 +95,14 @@ from src.analysis.replication.base_transport import select_top_k
 from src.analysis.whole_model.batch_provider import (
     build_seaad_region_batch,
     seaad_region_roster,
+)
+from src.analysis.whole_model.brackets import (
+    BRACKETS,
+    BRACKET_NOTE,
+    RAW,
+    bracket_out_dir,
+    prepare_seaad_batches,
+    validate_bracket,
 )
 from src.analysis.whole_model.occlusion import (
     base_ct_deltas,
@@ -485,6 +499,15 @@ def build_parser() -> argparse.ArgumentParser:
              "--cohort=seaad; ignored for --cohort=rosmap.",
     )
     p.add_argument(
+        "--bracket", choices=list(BRACKETS), default=RAW,
+        help="Input bracket (P13). 'raw' (default, PRIMARY) scores the native "
+             "log1p(CP10k) encoder inputs. 'scale-align' (SEA-AD only) first rescales the "
+             "SEA-AD encoder inputs onto the ROSMAP fold-train per-gene mean/std with the "
+             "EXP-074 full-stack scale-align, and writes under <out-dir>/scale_align/ so it "
+             "never overwrites the raw result. Rejected on --cohort rosmap (ROSMAP is the "
+             "reference cohort).",
+    )
+    p.add_argument(
         "--seaad-encoder-chunk", type=int, default=20,
         help="Donor-chunk size for the SEA-AD encoder sub-batching. The encoder is "
              "computed one donor-chunk at a time to bound its HGT-edge GPU memory (a large "
@@ -506,7 +529,9 @@ def main(args: argparse.Namespace) -> int:
         level=logging.INFO,
         format="%(asctime)s | %(levelname)s | %(message)s",
     )
-    out_dir = Path(args.out_dir)
+    validate_bracket(args.bracket, args.cohort)
+    # raw keeps the pre-bracket path; a bracket arm gets its own subdirectory.
+    out_dir = bracket_out_dir(args.out_dir, args.bracket)
     out_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device(args.device)
 
@@ -539,6 +564,9 @@ def main(args: argparse.Namespace) -> int:
     }
     # [n_finite_cognition, n_total] scored per fold (D19 mask provenance).
     scored_per_fold: list[list[int]] = []
+    # Threaded across folds: memoizes the fold-INDEPENDENT SEA-AD per-gene stats (only
+    # the ROSMAP reference stats are per-fold) and collects the scale-align audit block.
+    scale_align_state: dict = {}
 
     t_start = time.time()
     for fold in range(args.n_folds):
@@ -608,16 +636,31 @@ def main(args: argparse.Namespace) -> int:
                 canon_r2, canon_sp, loco_r2, loco_sp,
             )
         else:  # seaad: all 3 targets via the P4 base + chunked encoder-split forward.
-            chunk_batches = [
-                move_batch_to_device(cb, device)
-                for cb in _seaad_chunk_batches(args, fold_cfg, fold, splits)
-            ]
+            # P13 bracket seam: raw passes the CPU chunks through untouched; scale-align
+            # rescales the ENCODER inputs onto the ROSMAP fold-train per-gene mean/std
+            # (EXP-074 transform, on CPU before the device move) and hands back the RAW
+            # base query.
+            cpu_chunks, raw_query_pb = prepare_seaad_batches(
+                _seaad_chunk_batches(args, fold_cfg, fold, splits),
+                args.bracket,
+                precomputed_dir=fold_cfg.data.precomputed_dir,
+                train_ids=splits["folds"][int(fold)]["train"],
+                stats_cache=scale_align_state,
+            )
+            chunk_batches = [move_batch_to_device(cb, device) for cb in cpu_chunks]
             residual_delta, _sids = residual_ct_deltas_chunked(model, chunk_batches)
             f1_unocc = np.asarray(
                 deployed_residual_forward_chunked(model, chunk_batches), dtype=np.float64
             )
-            query_pb = np.concatenate(
-                [cb["pseudobulk"].detach().cpu().numpy() for cb in chunk_batches], axis=0
+            # The base query stays RAW under every bracket (the EXP-074 bracket governs
+            # the encoder inputs only; the head residualizes against the raw-scale base).
+            query_pb = (
+                raw_query_pb
+                if raw_query_pb is not None
+                else np.concatenate(
+                    [cb["pseudobulk"].detach().cpu().numpy() for cb in chunk_batches],
+                    axis=0,
+                )
             )
             base_delta, base_unocc = base_ct_deltas(
                 query_pb, X_ctx_topk, y_ctx, top_k_indices,
@@ -715,6 +758,11 @@ def main(args: argparse.Namespace) -> int:
     provenance = {
         "cohort": args.cohort,
         "region": args.region if args.cohort == "seaad" else None,
+        "bracket": args.bracket,
+        "bracket_note": BRACKET_NOTE,
+        # Auditable scale-align parameters (donor / fold-train counts behind the two
+        # per-gene stat sets, the ROSMAP source dir, the std floor); None on raw.
+        "scale_align": scale_align_state.get("provenance"),
         "targets": list(_TARGETS),
         "targets_note": (
             "3 SEPARATE LOCO targets (design D18, not an additive split): residual-LOCO "

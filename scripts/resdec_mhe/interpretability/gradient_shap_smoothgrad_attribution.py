@@ -251,13 +251,23 @@ class _BatchTilingWrapper(torch.nn.Module):
                 f"multiple of cached fixed batch {self._B0}; cannot tile."
             )
         tile_factor = B_in // self._B0
-        # Temporarily swap in tiled fixed kwargs.
+        # Temporarily swap in tiled fixed kwargs. ``_active_slot_per_row`` (D28: the
+        # per-donor-row active region slot the base wrapper derived from
+        # region_mask) is NOT part of _fixed_kwargs, so it needs its own tile/restore
+        # here -- otherwise a tiled pseudobulk (B0*K rows) would be indexed against
+        # an untiled B0-length slot vector and either shape-mismatch or silently
+        # misroute rows K..2K-1 etc. into donor 0's slot. repeat_interleave matches
+        # the same per-sample K-tile layout _tile_fixed uses for the other kwargs.
         saved = self.base._fixed_kwargs
+        saved_slots = self.base._active_slot_per_row
         self.base._fixed_kwargs = self._tile_fixed(tile_factor)
+        if saved_slots is not None:
+            self.base._active_slot_per_row = saved_slots.repeat_interleave(tile_factor)
         try:
             out = self.base(pseudobulk)
         finally:
             self.base._fixed_kwargs = saved
+            self.base._active_slot_per_row = saved_slots
         return out
 
 
