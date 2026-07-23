@@ -106,8 +106,11 @@ from src.analysis.whole_model.brackets import (
 )
 from src.analysis.whole_model.occlusion import (
     base_ct_deltas,
+    cache_cell_branch,
     deployed_residual_forward,
+    deployed_residual_forward_cached,
     deployed_residual_forward_chunked,
+    occlude_ct_in_batch,
     residual_ct_deltas,
     residual_ct_deltas_chunked,
 )
@@ -145,41 +148,54 @@ _TARGETS = ("residual", "base", "true_composite")
 logger = logging.getLogger(__name__)
 
 
+def _prepare_val_batches_cached(
+    model: ResDecLightningModule, val_batches: list[dict], device: torch.device,
+) -> list[tuple[dict, torch.Tensor, torch.Tensor]]:
+    """Move each val batch to device and cache its cell branch + FiLM metadata ONCE.
+
+    The cell branch (``model.encoder.compute_cell_emb_only``) and FiLM ``metadata``
+    (``model._get_metadata``) depend only on ``cell_data``/``cell_offsets`` and the
+    batch's metadata/cognition, all UNCHANGED across the canonical + 31 CT-zeroed
+    forwards a fold runs (:func:`_zero_out_and_predict` is called 32x per fold on
+    ROSMAP). Caching them here ONCE per val_batch (not per call) is the LOCO analogue of
+    ``occlusion.cache_cell_branch`` / D20 (~5x faster, exact to float32 noise). Returns a
+    list of ``(batch_d, cell_emb, meta_full)`` in ``val_batches`` order.
+    """
+    prepared = []
+    with torch.no_grad():
+        for batch in val_batches:
+            batch_d = move_batch_to_device(batch, device)
+            cell_embs, meta_full = cache_cell_branch(model, [batch_d])
+            prepared.append((batch_d, cell_embs[0], meta_full))
+    return prepared
+
+
 def _zero_out_and_predict(
     model: ResDecLightningModule,
-    val_batches: list[dict],
+    prepared_batches: list[tuple[dict, torch.Tensor, torch.Tensor]],
     ct_to_zero: int | None,
     tabpfn_outer_map: dict[str, float],
-    device: torch.device,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Run forward over val_batches with cell-type ct_to_zero zeroed.
+    """Run the cached forward over the prepared val batches with cell-type ct_to_zero zeroed.
 
     If ``ct_to_zero is None``, runs canonical (no zero). Returns
     (subject_ids, composite_preds, true_y). This is the deployed residual-LOCO cache
-    path (composite = f_hat_1 + the FIXED ``tabpfn_outer`` base) and is left UNCHANGED so
-    the ROSMAP residual-LOCO stays byte-identical to the single-target script.
+    path (composite = f_hat_1 + the FIXED ``tabpfn_outer`` base); reusing each batch's
+    cached cell branch (:func:`_prepare_val_batches_cached`) keeps it byte-identical (to
+    float32 noise, D20) to the pre-cache single-target script's per-call full forward.
     """
     sids_all: list[str] = []
     comp_all: list[float] = []
     true_all: list[float] = []
     with torch.no_grad():
-        for batch in val_batches:
-            batch_d = move_batch_to_device(batch, device)
-            if ct_to_zero is not None:
-                for key in ("pseudobulk", "region_pseudobulk"):
-                    v = batch_d.get(key)
-                    if v is None or not torch.is_tensor(v):
-                        continue
-                    v_mod = v.clone()
-                    if key == "pseudobulk":
-                        # shape [B, n_cell_types, n_genes]
-                        v_mod[:, ct_to_zero, :] = 0.0
-                    else:  # region_pseudobulk: [B, n_regions, n_cell_types, n_genes]
-                        v_mod[:, :, ct_to_zero, :] = 0.0
-                    batch_d[key] = v_mod
-            out = model(batch_d)
-            residual = out["prediction"].detach().cpu().numpy().reshape(-1)
-            for i, sid in enumerate(batch["subject_ids"]):
+        for batch_d, cell_emb, meta_full in prepared_batches:
+            occ_batch = (
+                occlude_ct_in_batch(batch_d, ct_to_zero)
+                if ct_to_zero is not None
+                else batch_d
+            )
+            residual = deployed_residual_forward_cached(model, occ_batch, cell_emb, meta_full)
+            for i, sid in enumerate(batch_d["subject_ids"]):
                 sid_str = str(sid)
                 ytab = tabpfn_outer_map.get(sid_str, np.nan)
                 composite = float(residual[i]) + float(ytab)
@@ -591,10 +607,14 @@ def main(args: argparse.Namespace) -> int:
         )
 
         if args.cohort == "rosmap":
-            # --- residual-LOCO: the deployed cache path, BYTE-IDENTICAL. ---
+            # --- residual-LOCO: the deployed cache path, BYTE-IDENTICAL (D20-cached). ---
             tabpfn_map = _load_tabpfn_outer_map(Path(args.tabpfn_dir), fold)
+            # Cache the cell branch + FiLM metadata ONCE per val_batch, reused across the
+            # canonical + all C CT-zeroed forwards below (32 forwards/fold; ~5x faster,
+            # exact to float32 noise, D20).
+            prepared_batches = _prepare_val_batches_cached(model, val_batches, device)
             _, comp_canon, true_y = _zero_out_and_predict(
-                model, val_batches, None, tabpfn_map, device,
+                model, prepared_batches, None, tabpfn_map,
             )
             # R2 stays the bare byte-identical expression (ROSMAP cognition is all-finite,
             # so the D19 mask is a no-op); Spearman is a new field routed through the
@@ -603,7 +623,7 @@ def main(args: argparse.Namespace) -> int:
             canon_sp["residual"].append(_masked_spearman(true_y, comp_canon))
             for ct in range(C):
                 _, comp_ct, true_ct = _zero_out_and_predict(
-                    model, val_batches, ct, tabpfn_map, device,
+                    model, prepared_batches, ct, tabpfn_map,
                 )
                 loco_r2["residual"][ct].append(float(r2_score(true_ct, comp_ct)))
                 loco_sp["residual"][ct].append(_masked_spearman(true_ct, comp_ct))

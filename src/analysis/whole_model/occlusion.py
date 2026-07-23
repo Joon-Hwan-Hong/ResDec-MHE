@@ -250,43 +250,72 @@ def deployed_residual_forward_cached(
     return head_out["prediction"].detach().cpu().numpy().reshape(-1)
 
 
-def residual_ct_deltas(
-    model,
-    batch: dict,
-    *,
-    residual_forward=None,
-) -> np.ndarray:
-    """Per-(subject, CT) residual occlusion deltas for one fold's batch.
+def cache_cell_branch(
+    model, chunk_batches: list[dict]
+) -> tuple[list[torch.Tensor], torch.Tensor]:
+    """Compute the per-chunk cached cell embeddings + concatenated FiLM metadata ONCE.
 
-    Forwards the unoccluded batch once, then, for each cell type ``c``, forwards
-    ``occlude_ct_in_batch(batch, c)`` (pseudobulk + region_pseudobulk row c zeroed;
-    all other inputs held fixed). ``Delta[:, c] = f_hat_1(occ) - f_hat_1(unocc)``.
+    Both the cell branch (``compute_cell_emb_only``) and the FiLM ``metadata``
+    (``_get_metadata``) depend only on ``cell_data`` / ``cell_offsets`` and the batch's
+    metadata/cognition, all UNCHANGED by a pseudobulk-only perturbation (CT occlusion,
+    gene occlusion, or gene permutation), so they are computed once here (under
+    ``no_grad``, mirroring the deployed forward) and reused for the unoccluded + every
+    perturbed forward (D20: measured cached-vs-naive max|diff| 1.2e-7, ~5x faster).
+    Returns ``(cell_embs, meta_full)``: one cached ``cell_emb`` per chunk (in chunk
+    order) and the chunk-concatenated ``[N_total, d_metadata]`` FiLM metadata. A
+    single-batch caller passes ``[batch]``.
+    """
+    with torch.no_grad():
+        cell_embs = [model.encoder.compute_cell_emb_only(cb) for cb in chunk_batches]
+        meta_full = torch.cat(
+            [model._get_metadata(cb, int(cb["pseudobulk"].shape[0])) for cb in chunk_batches],
+            dim=0,
+        )
+    return cell_embs, meta_full
+
+
+def residual_ct_deltas(model, batch: dict) -> np.ndarray:
+    """Per-(subject, CT) residual occlusion deltas for one fold's batch (cell branch cached).
+
+    Caches the cell branch + FiLM metadata ONCE from the un-occluded ``batch``
+    (:func:`cache_cell_branch`), forwards the unoccluded batch once, then, for each cell
+    type ``c``, forwards ``occlude_ct_in_batch(batch, c)`` (pseudobulk +
+    region_pseudobulk row c zeroed; all other inputs held fixed) via
+    :func:`deployed_residual_forward_cached` reusing the cached ``cell_emb``.
+    ``Delta[:, c] = f_hat_1(occ) - f_hat_1(unocc)``. Identical (to float32 noise) to the
+    naive per-CT forward (D20) because the cell branch consumes only
+    ``cell_data``/``cell_offsets`` (unchanged across a pseudobulk-only occlusion).
 
     Parameters
     ----------
     model
-        A loaded ``ResDecLightningModule`` (or any callable returning
-        ``{"prediction": [n], ...}``).
+        A loaded ``ResDecLightningModule`` exposing ``encoder.compute_cell_emb_only`` /
+        ``encoder.forward_with_cached_cell_emb`` / ``_get_metadata`` / ``head``.
     batch
         A collated model batch (ROSMAP val batch or ``build_seaad_region_batch``
         output). ``batch["pseudobulk"]`` is ``[n, n_cell_types, n_genes]``.
-    residual_forward
-        Called ``residual_forward(model, batch) -> [n]``; defaults to
-        :func:`deployed_residual_forward`. Injectable for tests.
 
     Returns
     -------
     numpy.ndarray
         ``[n, n_cell_types]`` deltas (float64).
     """
-    forward = deployed_residual_forward if residual_forward is None else residual_forward
     n_cell_types = int(batch["pseudobulk"].shape[1])
+    cell_embs, meta_full = cache_cell_branch(model, [batch])
+    cell_emb = cell_embs[0]
 
-    unocc = np.asarray(forward(model, batch), dtype=np.float64)
+    unocc = np.asarray(
+        deployed_residual_forward_cached(model, batch, cell_emb, meta_full), dtype=np.float64
+    )
     n = unocc.shape[0]
     deltas = np.empty((n, n_cell_types), dtype=np.float64)
     for c in range(n_cell_types):
-        occ_pred = np.asarray(forward(model, occlude_ct_in_batch(batch, c)), dtype=np.float64)
+        occ_pred = np.asarray(
+            deployed_residual_forward_cached(
+                model, occlude_ct_in_batch(batch, c), cell_emb, meta_full
+            ),
+            dtype=np.float64,
+        )
         deltas[:, c] = occ_pred - unocc
     return deltas
 
@@ -360,25 +389,29 @@ def deployed_residual_forward_chunked_cached(
 def residual_ct_deltas_chunked(
     model, chunk_batches: list[dict]
 ) -> tuple[np.ndarray, list[str]]:
-    """Per-(subject, CT) residual occlusion deltas over a chunked full-cohort roster.
+    """Per-(subject, CT) residual occlusion deltas over a chunked full-cohort roster
+    (cell branch cached per chunk).
 
     The memory-safe counterpart to :func:`residual_ct_deltas`: instead of one full-roster
-    batch, the roster is supplied as donor-chunks and every forward runs through
-    :func:`deployed_residual_forward_chunked` (encoder per chunk, NPT head ONCE over the
-    full cohort). Forwards the unoccluded roster once, then, for each cell type ``c``,
-    forwards the roster with CT ``c`` occluded in EVERY chunk
-    (``occlude_ct_in_batch`` on each chunk: pseudobulk + region_pseudobulk row c zeroed,
-    all else fixed). ``Delta[:, c] = f_hat_1(occ) - f_hat_1(unocc)``.
+    batch, the roster is supplied as donor-chunks. The cell branch + FiLM metadata are
+    cached ONCE per chunk (:func:`cache_cell_branch`), then every forward runs through
+    :func:`deployed_residual_forward_chunked_cached` (the encoder's non-cell path per
+    chunk reusing that chunk's cached ``cell_emb``, the NPT head ONCE over the full-cohort
+    embeddings). Forwards the unoccluded roster once, then, for each cell type ``c``,
+    forwards the roster with CT ``c`` occluded in EVERY chunk (``occlude_ct_in_batch`` on
+    each chunk: pseudobulk + region_pseudobulk row c zeroed, all else fixed).
+    ``Delta[:, c] = f_hat_1(occ) - f_hat_1(unocc)``.
 
-    Because the head still attends over the full cohort, the deltas are identical (to
-    float32 noise) to :func:`residual_ct_deltas` on the equivalent single full-roster
-    batch; the only difference is that the encoder never sees the whole roster at once.
+    Because the head still attends over the full cohort and the cell branch is
+    per-sample-independent, the deltas are identical (to float32 noise) to
+    :func:`residual_ct_deltas` on the equivalent single full-roster batch (D20); the only
+    difference is that the encoder never sees the whole roster at once.
 
     Parameters
     ----------
     model
-        A loaded ``ResDecLightningModule`` (exposes ``encoder`` /
-        ``_batch_to_encoder_kwargs`` / ``_get_metadata`` / ``head``).
+        A loaded ``ResDecLightningModule`` (exposes ``encoder.compute_cell_emb_only`` /
+        ``encoder.forward_with_cached_cell_emb`` / ``_get_metadata`` / ``head``).
     chunk_batches
         The full region roster split into donor-chunks, each a collated model batch
         (``build_seaad_region_batch`` output) ALREADY on device. The chunk order defines
@@ -405,15 +438,21 @@ def residual_ct_deltas_chunked(
             f"reference {n_cell_types}, mismatched {mismatched}"
         )
 
+    cell_embs, meta_full = cache_cell_branch(model, chunk_batches)
+
     unocc = np.asarray(
-        deployed_residual_forward_chunked(model, chunk_batches), dtype=np.float64
+        deployed_residual_forward_chunked_cached(model, chunk_batches, cell_embs, meta_full),
+        dtype=np.float64,
     )
     n = unocc.shape[0]
     deltas = np.empty((n, n_cell_types), dtype=np.float64)
     for c in range(n_cell_types):
         occ_chunks = [occlude_ct_in_batch(cb, c) for cb in chunk_batches]
         occ = np.asarray(
-            deployed_residual_forward_chunked(model, occ_chunks), dtype=np.float64
+            deployed_residual_forward_chunked_cached(
+                model, occ_chunks, cell_embs, meta_full
+            ),
+            dtype=np.float64,
         )
         deltas[:, c] = occ - unocc
 
@@ -541,6 +580,7 @@ __all__ = [
     "DEFAULT_BASE_BRACKET",
     "align_deltas_by_subject",
     "base_ct_deltas",
+    "cache_cell_branch",
     "composite_ct_deltas",
     "deployed_residual_forward",
     "deployed_residual_forward_cached",

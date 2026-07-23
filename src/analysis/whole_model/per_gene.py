@@ -77,6 +77,7 @@ from src.analysis.replication.base_transport import (
     select_top_k,
 )
 from src.analysis.whole_model.occlusion import (
+    cache_cell_branch,
     deployed_residual_forward_cached,
     deployed_residual_forward_chunked_cached,
 )
@@ -339,38 +340,17 @@ def base_per_gene_deltas(
 # perturbation changes ONLY the pseudobulk (the HGT branch); the CellTransformer branch
 # consumes ONLY cell_data/cell_offsets, IDENTICAL across all genes. So the cell branch
 # (``model.encoder.compute_cell_emb_only``) + the FiLM metadata (``model._get_metadata``)
-# are computed ONCE per batch/chunk here and reused for the unoccluded + every per-gene
-# forward via the model's sanctioned ``forward_with_cached_cell_emb`` boundary. This is an
-# EXACT efficiency optimisation (D20: measured cached-vs-naive max|diff| 1.2e-7 = float
-# noise, ~5x faster by not recomputing the ~1.3M-cell transformer per gene); it does NOT
-# change the full-cohort NPT regime (D17).
-def _cache_cell_branch(
-    model, chunk_batches: list[dict]
-) -> tuple[list[torch.Tensor], torch.Tensor]:
-    """Compute the per-chunk cached cell embeddings + concatenated FiLM metadata ONCE.
-
-    Both the cell branch (``compute_cell_emb_only``) and the FiLM ``metadata``
-    (``_get_metadata``) depend only on ``cell_data`` / ``cell_offsets`` and the batch's
-    metadata/cognition, all UNCHANGED by a pseudobulk-only gene perturbation, so they are
-    computed once here (under ``no_grad``, mirroring the deployed forward) and reused for the
-    unoccluded + every per-gene forward. Returns ``(cell_embs, meta_full)``: one cached
-    ``cell_emb`` per chunk (in chunk order) and the chunk-concatenated ``[N_total,
-    d_metadata]`` FiLM metadata. A single-batch caller passes ``[batch]``.
-    """
-    with torch.no_grad():
-        cell_embs = [model.encoder.compute_cell_emb_only(cb) for cb in chunk_batches]
-        meta_full = torch.cat(
-            [model._get_metadata(cb, int(cb["pseudobulk"].shape[0])) for cb in chunk_batches],
-            dim=0,
-        )
-    return cell_embs, meta_full
-
-
+# are computed ONCE per batch/chunk (:func:`occlusion.cache_cell_branch`, shared with the
+# per-CT occlusion/LOCO paths since D28-followup) and reused for the unoccluded + every
+# per-gene forward via the model's sanctioned ``forward_with_cached_cell_emb`` boundary.
+# This is an EXACT efficiency optimisation (D20: measured cached-vs-naive max|diff| 1.2e-7
+# = float noise, ~5x faster by not recomputing the ~1.3M-cell transformer per gene); it
+# does NOT change the full-cohort NPT regime (D17).
 def per_gene_occlusion_deltas(model, batch: dict) -> np.ndarray:
     """Per-(subject, gene) residual OCCLUSION deltas for one fold's batch (cell branch cached).
 
     Caches the cell branch + FiLM metadata ONCE from the un-occluded ``batch``
-    (:func:`_cache_cell_branch`), forwards the unoccluded batch once, then, for each gene
+    (:func:`occlusion.cache_cell_branch`), forwards the unoccluded batch once, then, for each gene
     ``g``, forwards ``zero_gene_in_batch(batch, g)`` (pseudobulk + region_pseudobulk column g
     zeroed; all other inputs held fixed) via :func:`deployed_residual_forward_cached` reusing
     the cached ``cell_emb``. ``Delta[:, g] = f_hat_1(occ) - f_hat_1(unocc)``. Identical (to
@@ -381,7 +361,7 @@ def per_gene_occlusion_deltas(model, batch: dict) -> np.ndarray:
     Returns ``[n, n_genes]`` deltas (float64).
     """
     n_genes = int(batch["pseudobulk"].shape[2])
-    cell_embs, meta_full = _cache_cell_branch(model, [batch])
+    cell_embs, meta_full = cache_cell_branch(model, [batch])
     cell_emb = cell_embs[0]
 
     unocc = np.asarray(
@@ -417,7 +397,7 @@ def per_gene_permutation_deltas(model, batch: dict, *, seed: int) -> np.ndarray:
     """
     n = int(batch["pseudobulk"].shape[0])
     n_genes = int(batch["pseudobulk"].shape[2])
-    cell_embs, meta_full = _cache_cell_branch(model, [batch])
+    cell_embs, meta_full = cache_cell_branch(model, [batch])
     cell_emb = cell_embs[0]
 
     unocc = np.asarray(
@@ -444,7 +424,7 @@ def per_gene_occlusion_deltas_chunked(
     The SEA-AD full-cohort counterpart to :func:`per_gene_occlusion_deltas`: the roster is
     supplied as a list of donor-chunks (the DEFAULT driver path passes a SINGLE full-cohort
     chunk -- see below), the cell branch + FiLM metadata are cached ONCE per chunk
-    (:func:`_cache_cell_branch`), and every forward runs through
+    (:func:`occlusion.cache_cell_branch`), and every forward runs through
     :func:`deployed_residual_forward_chunked_cached` (the encoder's non-cell path per chunk
     reusing that chunk's cached ``cell_emb``, the NPT head ONCE over the full-cohort
     embeddings). Each gene is zeroed in EVERY chunk. Because the head still attends over the
@@ -463,7 +443,7 @@ def per_gene_occlusion_deltas_chunked(
     if not chunk_batches:
         raise ValueError("chunk_batches is empty; nothing to perturb")
     n_genes = _consistent_gene_count(chunk_batches)
-    cell_embs, meta_full = _cache_cell_branch(model, chunk_batches)
+    cell_embs, meta_full = cache_cell_branch(model, chunk_batches)
 
     unocc = np.asarray(
         deployed_residual_forward_chunked_cached(model, chunk_batches, cell_embs, meta_full),
@@ -502,7 +482,7 @@ def per_gene_permutation_deltas_chunked(
     if not chunk_batches:
         raise ValueError("chunk_batches is empty; nothing to perturb")
     n_genes = _consistent_gene_count(chunk_batches)
-    cell_embs, meta_full = _cache_cell_branch(model, chunk_batches)
+    cell_embs, meta_full = cache_cell_branch(model, chunk_batches)
 
     unocc = np.asarray(
         deployed_residual_forward_chunked_cached(model, chunk_batches, cell_embs, meta_full),

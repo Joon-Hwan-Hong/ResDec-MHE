@@ -71,20 +71,48 @@ def _sum_selected(reg, X):
     return np.asarray(X, dtype=np.float64).sum(axis=1)
 
 
+class _FakeCellEncoder:
+    """Cell-branch stand-in exposing the cached-forward model API (mirrors
+    ``per_gene.py``'s test fixture): ``compute_cell_emb_only`` returns a fixed tensor (the
+    fake head ignores it), ``forward_with_cached_cell_emb`` records the batch it saw (so
+    pass-through assertions on ``cell_data``/``ccc_*`` still work) and returns
+    ``{"attended": pseudobulk}`` so a CT occlusion changes ``attended``."""
+
+    def __init__(self, parent):
+        self._parent = parent
+
+    def compute_cell_emb_only(self, batch):
+        B = int(batch["pseudobulk"].shape[0])
+        return torch.zeros(B, 1)
+
+    def forward_with_cached_cell_emb(self, batch, cell_emb):
+        self._parent.received.append(batch)
+        return {"attended": batch["pseudobulk"]}  # [B, C, G]
+
+
 class _FakeResidualModel(torch.nn.Module):
     """Encoder+head stand-in whose f_hat_1 depends ONLY on ``used_cts`` of the
-    pseudobulk (and NOT on the label / cognition)."""
+    pseudobulk (and NOT on the label / cognition). Exposes the cached
+    ``.encoder.compute_cell_emb_only`` / ``.encoder.forward_with_cached_cell_emb`` /
+    ``._get_metadata`` / ``.head`` API that :func:`occlusion.cache_cell_branch` +
+    :func:`occlusion.deployed_residual_forward_cached` call (D20)."""
 
     def __init__(self, used_cts):
         super().__init__()
         self.used_cts = list(used_cts)
         self.received: list[dict] = []
+        self.encoder = _FakeCellEncoder(self)
 
-    def forward(self, batch):
-        self.received.append(batch)
-        pb = batch["pseudobulk"]  # [B, C, G]
-        pred = pb[:, self.used_cts, :].sum(dim=(1, 2))  # [B]
-        return {"prediction": pred}
+    @staticmethod
+    def _get_metadata(batch, batch_size):
+        return batch["cognition"].reshape(batch_size, -1)
+
+    def head(self, attended, metadata):
+        pred = attended[:, self.used_cts, :].sum(dim=(1, 2))  # [B]
+        # The metadata term is CONSTANT across an occlusion (same batch, same cognition),
+        # so it cancels out of Delta = occ - unocc; included (not nulled) so
+        # test_residual_delta_ignores_label exercises that cancellation, not its absence.
+        return {"prediction": pred + metadata.sum(dim=-1)}
 
 
 def _residual_batch(n=2, C=3, G=4, R=6, *, cognition=99.0):
@@ -277,30 +305,53 @@ def test_occlude_ct_in_batch_zeros_only_pseudobulk_and_region_no_mutation():
 # --------------------------------------------------------------------------- #
 # RESIDUAL occlusion (chunked): encoder per chunk, NPT head ONCE over the cohort
 # --------------------------------------------------------------------------- #
-class _FakeChunkedModel:
-    """Stand-in exposing the 4 components the chunked residual forward calls
-    (``encoder`` / ``_batch_to_encoder_kwargs`` / ``_get_metadata`` / ``head``).
+class _FakeChunkedEncoder:
+    """Exposes BOTH the uncached callable encoder API (``encoder(**kwargs)``, used by
+    :func:`deployed_residual_forward_chunked`, still called for single un-occluded
+    forwards elsewhere) and the cached API (``compute_cell_emb_only`` /
+    ``forward_with_cached_cell_emb``, used by :func:`residual_ct_deltas_chunked`, D20).
+    Both paths derive the SAME per-donor ``attended`` from the chunk's pseudobulk
+    (``pb.sum`` over genes, ROW-INDEPENDENT), so a chunk's contribution to the
+    concatenated cohort is identical whichever path calls it."""
 
-    The encoder derives a per-donor ``attended`` from the chunk's pseudobulk
-    (``pb.sum`` over genes, ROW-INDEPENDENT), so running the roster in chunks and
-    concatenating the embeddings equals a single full-roster forward. The head is an NPT
-    stand-in that runs ONCE over the concatenated cohort embeddings + metadata
-    (``z.sum(-1) + meta.sum(-1)``). The call counters expose that the encoder runs once
-    per chunk while the head runs once per forward.
+    def __init__(self, parent):
+        self._parent = parent
+
+    def __call__(self, **kw):
+        self._parent.encoder_calls += 1
+        pb = kw["pseudobulk"]  # [B, C, G]
+        return {"attended": pb.sum(dim=2)}  # [B, C] per-donor, row-independent
+
+    def compute_cell_emb_only(self, batch):
+        self._parent.cell_emb_calls += 1
+        B = int(batch["pseudobulk"].shape[0])
+        return torch.zeros(B, 1)  # fixed; the fake head reads ``attended``, not cell_emb
+
+    def forward_with_cached_cell_emb(self, batch, cell_emb):
+        self._parent.cached_forward_calls += 1
+        pb = batch["pseudobulk"]  # [B, C, G]
+        return {"attended": pb.sum(dim=2)}  # [B, C] per-donor, row-independent
+
+
+class _FakeChunkedModel:
+    """Stand-in exposing the components the chunked residual forward calls
+    (``encoder`` / ``_batch_to_encoder_kwargs`` / ``_get_metadata`` / ``head``), BOTH the
+    uncached and D20-cached encoder APIs (see :class:`_FakeChunkedEncoder`). The head is
+    an NPT stand-in that runs ONCE over the concatenated cohort embeddings + metadata
+    (``z.sum(-1) + meta.sum(-1)``). The call counters expose that the cell branch is
+    cached ONCE per chunk (not per forward) while the head runs once per forward.
     """
 
     def __init__(self):
         self.encoder_calls = 0
+        self.cell_emb_calls = 0
+        self.cached_forward_calls = 0
         self.head_calls = 0
+        self.encoder = _FakeChunkedEncoder(self)
 
     @staticmethod
     def _batch_to_encoder_kwargs(batch):
         return batch
-
-    def encoder(self, **kw):
-        self.encoder_calls += 1
-        pb = kw["pseudobulk"]  # [B, C, G]
-        return {"attended": pb.sum(dim=2)}  # [B, C] per-donor, row-independent
 
     @staticmethod
     def _get_metadata(batch, batch_size):
@@ -379,7 +430,9 @@ def test_residual_ct_deltas_chunked_shape_and_subject_order():
 
 def test_residual_ct_deltas_chunked_runs_head_once_per_forward():
     """(iii) The NPT head runs ONCE per forward (unocc + one per CT = 1 + C), never per
-    chunk, while the encoder runs once per chunk per forward."""
+    chunk; the cell branch is cached ONCE per chunk (D20), NOT per forward, while the
+    rest-of-encoder (``forward_with_cached_cell_emb``) still runs once per chunk per
+    forward."""
     c0 = _chunk_batch(["d0", "d1"], C=3)
     c1 = _chunk_batch(["d2"], C=3, offset=100.0)
     C = 3
@@ -387,9 +440,14 @@ def test_residual_ct_deltas_chunked_runs_head_once_per_forward():
 
     residual_ct_deltas_chunked(model, [c0, c1])
 
-    # 1 unoccluded + C occluded forwards; each forward = 1 head call, n_chunks encoder calls.
+    # 1 unoccluded + C occluded forwards; each forward = 1 head call.
     assert model.head_calls == 1 + C
-    assert model.encoder_calls == (1 + C) * 2
+    # cell branch cached ONCE per chunk (2 chunks), NOT once per forward (D20's point).
+    assert model.cell_emb_calls == 2
+    # the rest-of-encoder still runs once per chunk per forward.
+    assert model.cached_forward_calls == (1 + C) * 2
+    # the uncached callable path is never used by the cached driver.
+    assert model.encoder_calls == 0
 
 
 def test_residual_ct_deltas_chunked_requires_consistent_cell_types():
@@ -402,11 +460,10 @@ def test_residual_ct_deltas_chunked_requires_consistent_cell_types():
 
 def test_residual_ct_deltas_chunked_matches_single_batch_residual_ct_deltas():
     """FAITHFULNESS: one chunk through the chunked path equals residual_ct_deltas on that
-    same batch (the head-once chunked path reduces to the full-batch path at one chunk)."""
+    same batch (the head-once chunked path reduces to the full-batch path at one chunk).
+    Both go through the SAME D20-cached API on ``_FakeChunkedModel``."""
     batch = _chunk_batch(["d0", "d1", "d2"])
-    ref = residual_ct_deltas(
-        _FakeChunkedModel(), batch, residual_forward=_single_full_forward,
-    )
+    ref = residual_ct_deltas(_FakeChunkedModel(), batch)
     got, sids = residual_ct_deltas_chunked(_FakeChunkedModel(), [batch])
     np.testing.assert_allclose(got, ref)
     assert sids == ["d0", "d1", "d2"]

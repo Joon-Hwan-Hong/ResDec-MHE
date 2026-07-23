@@ -151,6 +151,12 @@ def _install_rosmap_fakes(monkeypatch, *, val_batches=_ROSMAP_SENTINEL, load_kwa
 
     monkeypatch.setattr(mod, "load_fold_model_and_val_batches", _fake_load)
     monkeypatch.setattr(mod, "_load_tabpfn_outer_map", lambda d, fold: {})
+    # _zero_out_and_predict is separately faked in these tests, so the cached cell
+    # branch/metadata it would read are never touched: pass batches through untouched.
+    monkeypatch.setattr(
+        mod, "_prepare_val_batches_cached",
+        lambda model, val_batches, device: [(b, None, None) for b in val_batches],
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -178,7 +184,7 @@ def _make_zero_out(true_y, comp_canon, comp_by_ct):
     """A _zero_out_and_predict spy: canonical for ct=None, comp_by_ct[c] per CT."""
     true_y = np.asarray(true_y, dtype=np.float64)
 
-    def _spy(model, val_batches, ct_to_zero, tabpfn_outer_map, device):
+    def _spy(model, prepared_batches, ct_to_zero, tabpfn_outer_map):
         sids = np.array([f"s{i}" for i in range(true_y.size)], dtype=object)
         comp = comp_canon if ct_to_zero is None else comp_by_ct[ct_to_zero]
         return sids, np.asarray(comp, dtype=np.float64), true_y
@@ -246,6 +252,84 @@ def test_rosmap_residual_delta_r2_matches_cache_path(monkeypatch, tmp_path):
     assert prov["canonical_5fold_r2"] == pytest.approx([r2_canon, r2_canon])
     assert prov["cohort"] == "rosmap"
     assert prov["targets"] == ["residual", "base", "true_composite"]
+
+
+# --------------------------------------------------------------------------- #
+# INTEGRATION: the real (non-mocked) _prepare_val_batches_cached +
+# _zero_out_and_predict composition matches a naive full-forward reference.
+# --------------------------------------------------------------------------- #
+class _FakeCachedEncoder:
+    """Cell-branch stand-in exposing the cached-forward API
+    (``compute_cell_emb_only`` / ``forward_with_cached_cell_emb``) that
+    ``_prepare_val_batches_cached`` + ``_zero_out_and_predict`` call for real (neither
+    is mocked in :func:`test_zero_out_and_predict_real_composition_matches_naive_reference`)."""
+
+    def compute_cell_emb_only(self, batch):
+        B = int(batch["pseudobulk"].shape[0])
+        return torch.zeros(B, 1)  # fixed; the fake head reads ``attended``, not cell_emb
+
+    def forward_with_cached_cell_emb(self, batch, cell_emb):
+        return {"attended": batch["pseudobulk"]}  # [B, C, G]
+
+
+class _FakeCachedResidualModel:
+    """f_hat_1 = sum of ``used_ct``'s pseudobulk row + the cognition-derived FiLM sum
+    (mirrors ``ResDecLightningModule``'s ``encoder -> attended -> head`` shape, exposing
+    the real cached-path API)."""
+
+    def __init__(self, used_ct):
+        self.encoder = _FakeCachedEncoder()
+        self.used_ct = used_ct
+
+    @staticmethod
+    def _get_metadata(batch, batch_size):
+        return batch["cognition"].reshape(batch_size, -1)
+
+    def head(self, attended, metadata):
+        pred = attended[:, self.used_ct, :].sum(dim=1)  # [B]
+        return {"prediction": pred + metadata.sum(dim=-1)}
+
+
+def test_zero_out_and_predict_real_composition_matches_naive_reference():
+    """Neither ``_prepare_val_batches_cached`` nor ``_zero_out_and_predict`` is mocked
+    here (unlike every other test in this file): this proves the real composition
+    reproduces a naive full-forward reference for the canonical (ct_to_zero=None), the
+    USED CT zeroed (residual collapses to the metadata term), and an UNUSED CT zeroed
+    (prediction unchanged from canonical) -- the gap the code-reviewer flagged after the
+    D20-caching-extension refactor (every other test spies out both functions)."""
+    n, C, G = 3, 4, 5
+    used_ct = 2
+    batch = {
+        "subject_ids": ["s0", "s1", "s2"],
+        "pseudobulk": torch.arange(n * C * G, dtype=torch.float32).reshape(n, C, G) + 1.0,
+        "region_pseudobulk": torch.zeros(n, 6, C, G),
+        "cognition": torch.tensor([[1.0], [2.0], [3.0]]),
+    }
+    model = _FakeCachedResidualModel(used_ct)
+    tabpfn_map = {"s0": 10.0, "s1": 20.0, "s2": 30.0}
+
+    prepared = mod._prepare_val_batches_cached(model, [batch], torch.device("cpu"))
+
+    meta_sum = batch["cognition"].sum(dim=-1).numpy()
+    tabpfn_add = np.array([10.0, 20.0, 30.0])
+
+    # canonical: f_hat_1 = used_ct's row sum + metadata sum.
+    sids, comp_canon, true_y = mod._zero_out_and_predict(model, prepared, None, tabpfn_map)
+    naive_canon = batch["pseudobulk"][:, used_ct, :].sum(dim=1).numpy() + meta_sum
+    np.testing.assert_allclose(comp_canon, naive_canon + tabpfn_add)
+    np.testing.assert_array_equal(sids, ["s0", "s1", "s2"])
+    np.testing.assert_allclose(true_y, [1.0, 2.0, 3.0])
+
+    # the USED ct zeroed: f_hat_1 collapses to just the metadata sum.
+    _, comp_used, _ = mod._zero_out_and_predict(model, prepared, used_ct, tabpfn_map)
+    np.testing.assert_allclose(comp_used, meta_sum + tabpfn_add)
+
+    # an UNUSED ct zeroed: prediction is unchanged from canonical (proves the cached
+    # cell branch / metadata are correctly reused, not stale-zeroed across calls).
+    unused_ct = 0
+    assert unused_ct != used_ct
+    _, comp_unused, _ = mod._zero_out_and_predict(model, prepared, unused_ct, tabpfn_map)
+    np.testing.assert_allclose(comp_unused, naive_canon + tabpfn_add)
 
 
 # --------------------------------------------------------------------------- #
