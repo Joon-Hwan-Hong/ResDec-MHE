@@ -179,7 +179,7 @@ def test_rosmap_run_writes_the_full_json_contract(monkeypatch, tmp_path):
     assert isinstance(summary["scoring"], str) and summary["scoring"]
     prov = summary["provenance"]
     for key in ("git_commit", "seed", "shuffle_seed_rule", "n_perm", "elapsed_min",
-                "region_path_pfc_only_verified", "label_permutation_scheme"):
+                "region_path_single_slot_verified", "label_permutation_scheme"):
         assert key in prov
 
     assert list(_finite_scan(summary)) == []

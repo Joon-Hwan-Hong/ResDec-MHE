@@ -569,7 +569,7 @@ def build_summary(
                 if args.cohort == "seaad"
                 else "independent within-fold permutation (ROSMAP folds partition)"
             ),
-            "region_path_pfc_only_verified": bool(
+            "region_path_single_slot_verified": bool(
                 all(f["region_path_verified"] for f in per_fold)
             ),
             "pred_root": str(args.pred_root),
