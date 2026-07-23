@@ -76,11 +76,14 @@ from src.analysis.whole_model.occlusion import (
 )
 from src.analysis.replication.transport_permutation_null import _MIN_PERM
 from src.analysis.whole_model.structural_floor import (
+    REGION_SHUFFLE_SCHEMES,
     SHUFFLE_KINDS,
     label_permutation_null,
     loco_delta_r2_per_ct,
+    region_multi_slot_consistent,
     region_path_matches_pseudobulk,
     shuffle_chunk_batches,
+    shuffle_chunk_batches_multi_slot,
 )
 from src.data.constants import CELL_TYPE_ORDER
 from src.data.splits import load_splits
@@ -135,7 +138,18 @@ _SCORING = (
     "recomputes delta_r2_vs_canonical per CT from the FIXED predictions, and reports the "
     "add-one upper-tail p on the P6 score -delta_r2_vs_canonical. Random-model control = an "
     "untrained encoder (fresh init, checkpoint not loaded) for residual/composite plus a "
-    "shuffled-ROSMAP-context base (fold context labels permuted) for the base."
+    "shuffled-ROSMAP-context base (fold context labels permuted) for the base. "
+    "ROSMAP region-shuffle scheme (D29-followup, §4b): ROSMAP's REAL region_pseudobulk "
+    "carries several active region slots per donor (not SEA-AD's single-slot regime), so "
+    "each shuffle kind is additionally crossed with how its randomness is shared across a "
+    "donor's active slots. PRIMARY = 'shared' (one random key per (donor,CT), reused "
+    "across every active slot + pseudobulk; preserves cross-region gene-identity "
+    "coherence, stays in-distribution for the encoder's cross-region RegionHandler "
+    "attention) -- this populates structural_floor/input_driven above, unchanged in "
+    "shape from the SEA-AD schema. SENSITIVITY = 'independent' (a separate key per "
+    "(donor,region,CT); destroys cross-region coherence, an aggressive/possibly-"
+    "out-of-distribution null) -- reported separately in region_shuffle_sensitivity, "
+    "None on SEA-AD (no scheme ambiguity there)."
 )
 
 
@@ -327,21 +341,34 @@ def process_fold(
     else:
         batches = [move_batch_to_device(b, device) for b in val_batches]
 
-    # The floor writes the shuffled pseudobulk into the region path's ONE active slot
-    # (D28: SEA-AD's native anatomical slot, e.g. EC for MEC/LEC, not always PFC), so a
-    # nonzero slot outside the active one -- or more than one active slot (the deployed
-    # ROSMAP regime) -- would survive un-shuffled and contaminate the floor with real
-    # input structure. That is a hard STOP, not a recorded flag.
-    bad = [i for i, b in enumerate(batches) if not region_path_matches_pseudobulk(b)]
-    if bad:
-        raise ValueError(
-            f"fold {fold}: batches {bad} carry a region_pseudobulk that is not a "
-            "single-slot image of pseudobulk (the active slot's image differs from "
-            "pseudobulk, a slot outside the active one is nonzero, or more/fewer than "
-            "one slot is active). The structural floor shuffles the active slot only, "
-            "so it would leave real input structure in the encoder's region path -- "
-            "STOP and reconcile the region routing before running the floor."
-        )
+    # SEA-AD: the floor writes the shuffled pseudobulk into the region path's ONE active
+    # slot (D28: SEA-AD's native anatomical slot, e.g. EC for MEC/LEC, not always PFC),
+    # so a nonzero slot outside the active one -- or more than one active slot -- would
+    # survive un-shuffled and contaminate the floor with real input structure. That is a
+    # hard STOP, not a recorded flag. ROSMAP's REAL region_pseudobulk has SEVERAL active
+    # slots by construction (the deployed regime), so it uses the multi-slot-aware
+    # validator + shuffle instead (D29-followup, §4b) -- see below.
+    if args.cohort == "seaad":
+        bad = [i for i, b in enumerate(batches) if not region_path_matches_pseudobulk(b)]
+        if bad:
+            raise ValueError(
+                f"fold {fold}: batches {bad} carry a region_pseudobulk that is not a "
+                "single-slot image of pseudobulk (the active slot's image differs from "
+                "pseudobulk, a slot outside the active one is nonzero, or more/fewer than "
+                "one slot is active). The structural floor shuffles the active slot only, "
+                "so it would leave real input structure in the encoder's region path -- "
+                "STOP and reconcile the region routing before running the floor."
+            )
+    else:
+        bad = [i for i, b in enumerate(batches) if not region_multi_slot_consistent(b)]
+        if bad:
+            raise ValueError(
+                f"fold {fold}: batches {bad} carry a region_pseudobulk that is not a "
+                "well-formed multi-slot image (an inactive slot is nonzero, or an active "
+                "PFC slot disagrees with pseudobulk). Structural-floor shuffling would "
+                "leave real input structure un-shuffled in the encoder's region path -- "
+                "STOP and reconcile the region routing before running the floor."
+            )
 
     observed = _target_deltas(
         model, batches, X_ctx_topk, y_ctx, top_k_indices, args, device,
@@ -360,15 +387,38 @@ def process_fold(
     # (P-floor). The shuffle always runs over the fold's FULL roster (batching is an
     # execution artifact on both cohorts): see shuffle_chunk_batches for why a per-batch
     # shuffle would both mis-scope marginal_matched's moments and replicate one draw.
+    # ROSMAP additionally crosses each shuffle kind with REGION_SHUFFLE_SCHEMES (D29-
+    # followup, §4b): "shared" is PRIMARY (stored as `floor`, keeping the SEA-AD-
+    # compatible schema byte-for-byte), "independent" is a sensitivity arm stored
+    # separately (`floor_region_independent`) so nothing downstream needs to change.
     floor: dict[str, dict[str, np.ndarray]] = {}
+    floor_region_independent: dict[str, dict[str, np.ndarray]] | None = (
+        {} if args.cohort == "rosmap" else None
+    )
     for kind in SHUFFLE_KINDS:
-        shuffled = shuffle_chunk_batches(batches, kind, seed=fold)
+        if args.cohort == "rosmap":
+            shuffled = shuffle_chunk_batches_multi_slot(
+                batches, kind, scheme="shared", seed=fold
+            )
+        else:
+            shuffled = shuffle_chunk_batches(batches, kind, seed=fold)
         res = _target_deltas(
             model, shuffled, X_ctx_topk, y_ctx, top_k_indices, args, device,
             chunked=chunked,
         )
         floor[kind] = {t: res[t] for t in TARGETS}
         logger.info("fold %d: floor '%s' done", fold, kind)
+
+        if args.cohort == "rosmap":
+            shuffled_indep = shuffle_chunk_batches_multi_slot(
+                batches, kind, scheme="independent", seed=fold
+            )
+            res_indep = _target_deltas(
+                model, shuffled_indep, X_ctx_topk, y_ctx, top_k_indices, args, device,
+                chunked=chunked,
+            )
+            floor_region_independent[kind] = {t: res_indep[t] for t in TARGETS}
+            logger.info("fold %d: floor '%s' (region-independent) done", fold, kind)
 
     # RANDOM-MODEL CONTROL: untrained encoder (residual/composite) + shuffled-ROSMAP-
     # context base (EXP-074 negative control: permute the fold's context labels).
@@ -381,7 +431,7 @@ def process_fold(
     )
     del rand_model
 
-    return {
+    out = {
         "subject_ids": list(observed["subject_ids"]),
         "observed": {t: observed[t] for t in TARGETS},
         "floor": floor,
@@ -389,6 +439,9 @@ def process_fold(
         "loco": _loco_predictions(observed, args, fold, args.cohort),
         "region_path_verified": True,
     }
+    if floor_region_independent is not None:
+        out["floor_region_independent"] = floor_region_independent
+    return out
 
 
 # --------------------------------------------------------------------------- #
@@ -519,6 +572,32 @@ def build_summary(
         for kind in SHUFFLE_KINDS
     }
 
+    # ROSMAP region-shuffle SENSITIVITY arm (D29-followup, §4b): the "independent"
+    # region_shuffle_scheme, reported alongside the PRIMARY "shared" scheme above
+    # (which populates `structural_floor`/`input_driven` unchanged) rather than as a
+    # silent substitute. Absent entirely on SEA-AD (single active slot, no scheme
+    # ambiguity -- `floor_region_independent` is never populated in process_fold there).
+    region_sensitivity = None
+    if args.cohort == "rosmap" and "floor_region_independent" in per_fold[0]:
+        floors_indep = {
+            kind: _aggregate_block(per_fold, ("floor_region_independent", kind), args.cohort)
+            for kind in SHUFFLE_KINDS
+        }
+        floor_ct_indep = {kind: _per_ct(agg) for kind, agg in floors_indep.items()}
+        region_sensitivity = {
+            "region_shuffle_scheme": "independent",
+            "structural_floor": {
+                kind: {"per_ct_importance": floor_ct_indep[kind]} for kind in SHUFFLE_KINDS
+            },
+            "input_driven": {
+                kind: {
+                    t: (np.asarray(obs_ct[t]) - np.asarray(floor_ct_indep[kind][t])).tolist()
+                    for t in TARGETS
+                }
+                for kind in SHUFFLE_KINDS
+            },
+        }
+
     nulls = _loco_nulls(per_fold, args.n_perm, args.seed, args.cohort)
     n_cell_types = int(observed[TARGETS[0]].shape[1])
     ct_names = list(CELL_TYPE_ORDER[:n_cell_types])
@@ -538,6 +617,7 @@ def build_summary(
             kind: {"per_ct_importance": floor_ct[kind]} for kind in SHUFFLE_KINDS
         },
         "input_driven": input_driven,
+        "region_shuffle_sensitivity": region_sensitivity,
         "random_model_control": {"per_ct_importance": _per_ct(control)},
         "label_permutation_null": {
             "loco": {
@@ -571,6 +651,12 @@ def build_summary(
             ),
             "region_path_single_slot_verified": bool(
                 all(f["region_path_verified"] for f in per_fold)
+            ),
+            "region_shuffle_scheme": (
+                "shared (PRIMARY) per (donor,CT) across every active region slot + "
+                "pseudobulk; the independent-scheme sensitivity arm is reported "
+                "separately in region_shuffle_sensitivity (D29-followup, §4b)"
+                if args.cohort == "rosmap" else None
             ),
             "pred_root": str(args.pred_root),
             "splits_path": str(args.splits_path),

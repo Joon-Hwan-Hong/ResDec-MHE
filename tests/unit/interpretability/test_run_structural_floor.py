@@ -321,6 +321,74 @@ def _rosmap_batch(sids, c=3, g=5, seed=0, loc=0.0):
             "region_mask": mask, "cognition": torch.zeros(n, 1)}
 
 
+def _rosmap_multi_slot_batch(sids, c=3, g=5, seed=0):
+    """A ROSMAP batch with a SECOND real active region slot (D29-followup, §4b), unlike
+    ``_rosmap_batch``'s PFC-only fixture. PFC's slot is independently drawn, NOT copied
+    from ``pseudobulk`` -- matching real multi-region ROSMAP donors, where ``pseudobulk``
+    (whole-donor pooled) and the PFC region slot (PFC-only pooled) are different
+    quantities by construction (verified against real data)."""
+    n = len(sids)
+    rng = np.random.default_rng(seed)
+    pb = torch.as_tensor((rng.random((n, c, g))).astype(np.float32))
+    rpb = torch.zeros(n, 6, c, g)
+    rpb[:, PFC_REGION_IDX] = torch.as_tensor((rng.random((n, c, g)) * 3.0).astype(np.float32))
+    other = 1
+    rpb[:, other] = torch.as_tensor((rng.random((n, c, g)) * 5.0).astype(np.float32))
+    mask = torch.zeros(n, 6, dtype=torch.bool)
+    mask[:, PFC_REGION_IDX] = True
+    mask[:, other] = True
+    return {"subject_ids": list(sids), "pseudobulk": pb, "region_pseudobulk": rpb,
+            "region_mask": mask, "cognition": torch.zeros(n, 1)}
+
+
+def test_process_fold_computes_both_region_shuffle_schemes_on_real_multi_slot_rosmap(
+    monkeypatch,
+):
+    """D29-followup (§4b): a genuinely multi-slot ROSMAP batch (2 active regions, not
+    the PFC-only fixture every other test uses) does NOT hit the contamination stop, and
+    ``process_fold`` returns BOTH the primary (shared) and sensitivity (independent)
+    region-shuffle floors."""
+    batches = [_rosmap_multi_slot_batch([f"a{i}" for i in range(6)], seed=2)]
+    out, seen, _checks = _run_process_fold(monkeypatch, batches)
+    assert len(seen) == 6  # observed + 2 kinds x 2 schemes + control
+    assert "floor_region_independent" in out
+    assert set(out["floor_region_independent"]) == set(mod.SHUFFLE_KINDS)
+    for kind in mod.SHUFFLE_KINDS:
+        for t in mod.TARGETS:
+            assert t in out["floor"][kind]
+            assert t in out["floor_region_independent"][kind]
+
+
+def test_build_summary_reports_region_shuffle_sensitivity_for_rosmap(monkeypatch):
+    """The sensitivity block appears in the final JSON, additive (structural_floor /
+    input_driven above it keep the SEA-AD-compatible schema unchanged)."""
+    batches = [_rosmap_multi_slot_batch([f"a{i}" for i in range(6)], seed=3)]
+    out, _seen, _checks = _run_process_fold(monkeypatch, batches)
+    args = argparse.Namespace(**vars(_args(_WORKTREE_ROOT / "unused")))
+    summary, _nulls = mod.build_summary([out], args, elapsed_min=0.1)
+    sens = summary["region_shuffle_sensitivity"]
+    assert sens is not None
+    assert sens["region_shuffle_scheme"] == "independent"
+    for kind in mod.SHUFFLE_KINDS:
+        assert kind in sens["structural_floor"]
+        assert kind in sens["input_driven"]
+        for t in mod.TARGETS:
+            assert all(np.isfinite(v) for v in sens["input_driven"][kind][t])
+    assert summary["provenance"]["region_shuffle_scheme"] is not None
+
+
+def test_build_summary_region_shuffle_sensitivity_is_none_on_seaad(monkeypatch, tmp_path):
+    """SEA-AD's single-slot regime has no scheme ambiguity: the sensitivity block is
+    explicitly None, not silently omitted. Uses the main()-level SEA-AD fixture
+    (``_install``/``_fake_fold``), whose payload never carries
+    ``floor_region_independent`` -- exactly what SEA-AD's real ``process_fold`` produces."""
+    _install(monkeypatch, shared_roster=True)
+    assert mod.main(_args(tmp_path, cohort="seaad", region="MTG")) == 0
+    s = json.loads((tmp_path / "structural_floor.json").read_text())
+    assert s["region_shuffle_sensitivity"] is None
+    assert s["provenance"]["region_shuffle_scheme"] is None
+
+
 def _install_process_fold_stubs(monkeypatch, batches, seen, *, check_calls=None):
     monkeypatch.setattr(mod, "pick_max_r2_ckpt", lambda p: tmp_ckpt())
     monkeypatch.setattr(
@@ -404,9 +472,11 @@ def test_floor_marginal_matched_is_matched_to_the_roster_not_the_batch(monkeypat
     full = np.concatenate([b["pseudobulk"].numpy() for b in batches], axis=0)
     _out, seen, _checks = _run_process_fold(monkeypatch, batches)
 
-    # calls: observed, floor[gene_axis], floor[marginal_matched], random-model control
-    assert len(seen) == 4
-    marginal = seen[2]
+    # calls (ROSMAP, D29-followup/§4b): observed, floor[gene_axis](shared),
+    # floor[gene_axis](independent), floor[marginal_matched](shared),
+    # floor[marginal_matched](independent), random-model control.
+    assert len(seen) == 6
+    marginal = seen[3]
     assert [a.shape[0] for a in marginal] == [24, 24, 7]  # batch split restored
 
     # the roster's per-(CT,gene) moments are preserved exactly
@@ -460,7 +530,7 @@ def test_process_fold_stops_on_a_contaminated_region_path(monkeypatch):
     batches = [_rosmap_batch([f"a{i}" for i in range(6)], seed=1)]
     other = next(r for r in range(6) if r != PFC_REGION_IDX)
     batches[0]["region_pseudobulk"][:, other] = 1.0
-    with pytest.raises(ValueError, match="single-slot image"):
+    with pytest.raises(ValueError, match="multi-slot image"):
         _run_process_fold(monkeypatch, batches)
 
 

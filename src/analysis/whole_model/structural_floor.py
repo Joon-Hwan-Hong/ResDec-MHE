@@ -63,12 +63,35 @@ from src.data.constants import PFC_REGION_IDX
 
 SHUFFLE_KINDS = ("gene_axis", "marginal_matched")
 
+# D29-followup (§4b): ROSMAP's REAL region_pseudobulk carries several populated slots per
+# donor (not the SEA-AD single-slot regime region_path_matches_pseudobulk was written
+# for). The gene-axis/marginal-matched shuffle kinds are pinned (P-floor); HOW their
+# randomness is shared across a donor's several active region slots is not, so both
+# readings are computed and reported rather than picking one silently:
+#   "shared"      -- PRIMARY. One shared random key (permutation order / z-draw) per
+#                    (donor, CT), reused identically across every active region slot
+#                    (and pseudobulk). Preserves cross-region gene-identity coherence
+#                    after the shuffle -- a shuffled gene keeps the SAME new identity in
+#                    every region slot the donor has. Stays in-distribution for
+#                    RegionHandler's cross-region attention (full_model.py's
+#                    ``region_handler`` mixes across a donor's region embeddings), so it
+#                    is the more conservative, more defensible null.
+#   "independent" -- SENSITIVITY arm. A separate random key per (donor, region, CT) (and
+#                    for pseudobulk). Destroys cross-region coherence entirely, which is
+#                    an input shape the encoder was never trained on (an aggressive,
+#                    possibly-out-of-distribution null). Reported alongside, not as a
+#                    silent substitute.
+REGION_SHUFFLE_SCHEMES = ("shared", "independent")
+
 __all__ = [
+    "REGION_SHUFFLE_SCHEMES",
     "SHUFFLE_KINDS",
     "label_permutation_null",
     "loco_delta_r2_per_ct",
+    "region_multi_slot_consistent",
     "region_path_matches_pseudobulk",
     "shuffle_chunk_batches",
+    "shuffle_chunk_batches_multi_slot",
     "shuffle_gene_axis_within_donor_ct",
     "shuffle_marginal_matched",
 ]
@@ -81,6 +104,17 @@ def _as_f64(x) -> np.ndarray:
     arr = x.detach().cpu().numpy() if torch.is_tensor(x) else np.asarray(x)
     if arr.ndim != 3:
         raise ValueError(f"pseudobulk must be 3-D [n, n_cell_types, n_genes]; got {arr.shape}")
+    return arr.astype(np.float64, copy=False)
+
+
+def _as_f64_region(x) -> np.ndarray:
+    """Like :func:`_as_f64` but for ``region_pseudobulk``'s 4-D ``[n, R, C, G]`` shape."""
+    arr = x.detach().cpu().numpy() if torch.is_tensor(x) else np.asarray(x)
+    if arr.ndim != 4:
+        raise ValueError(
+            f"region_pseudobulk must be 4-D [n, n_regions, n_cell_types, n_genes]; "
+            f"got {arr.shape}"
+        )
     return arr.astype(np.float64, copy=False)
 
 
@@ -260,6 +294,223 @@ def shuffle_chunk_batches(chunk_batches: Sequence[dict], kind: str, *, seed: int
     start = 0
     for cb, n in zip(chunk_batches, sizes):
         out.append(_apply_pseudobulk(cb, _like(shuffled[start : start + n], ref)))
+        start += n
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# ROSMAP multi-slot region shuffle (D29-followup, §4b)
+#
+# ROSMAP's REAL region_pseudobulk carries several populated slots per donor (the
+# deployed regime region_path_matches_pseudobulk/_apply_pseudobulk deliberately reject).
+# These functions are INTENTIONALLY separate from (do not modify or refactor) the
+# single-slot functions above: the single-slot path is G1-anchored and already used for
+# every published SEA-AD result, so it must stay byte-identical. A little duplicated
+# math here is the safer trade.
+# --------------------------------------------------------------------------- #
+def region_multi_slot_consistent(batch: dict) -> bool:
+    """True when ``region_pseudobulk`` is a well-formed MULTI-slot image (§4b).
+
+    Unlike :func:`region_path_matches_pseudobulk` (which requires EXACTLY one active
+    slot), this accepts however many slots ``region_mask`` marks active -- the deployed
+    ROSMAP regime. One invariant is checked: every INACTIVE slot is exactly zero (the
+    contamination guard -- an inactive slot secretly carrying nonzero data would survive
+    any shuffle un-shuffled).
+
+    ``pseudobulk`` is NOT required to equal ``region_pseudobulk``'s PFC slot, even when
+    PFC is active. Verified against real data (300 sampled ROSMAP donor ``.pt`` files):
+    for a genuinely multi-region donor, ``pseudobulk`` (``datasets._compute_pseudobulk``,
+    pooled over ALL of the donor's cells across every region) and ``region_0_pseudobulk``
+    (``datasets._compute_pseudobulk_by_region``, pooled over PFC's cells only) are
+    DIFFERENT quantities by construction, not a data-pipeline inconsistency -- 32/34
+    sampled multi-region donors with an explicit PFC region key differ from
+    ``pseudobulk`` by up to ~6 units on the log1p(CP10k) scale (not float noise). An
+    earlier version of this function wrongly asserted equality (a false premise inferred
+    from the single-region fallback in ``collate.py``'s ``_assemble_region_tensors``,
+    which only applies when a donor HAS no explicit PFC region key -- i.e. is
+    effectively single-region), which would hard-stop on essentially every real ROSMAP
+    batch. The shuffle itself (:func:`shuffle_multi_slot`) never assumed this equality --
+    it always draws each active region slot's moments from that slot's OWN data -- so
+    dropping the check does not change any shuffle math, only what this validator
+    accepts. ``pseudobulk`` is shuffled independently (it drives the BASE target's
+    TabPFN query on its own, whether or not PFC happens to be active for that donor).
+    """
+    rpb = batch.get("region_pseudobulk")
+    if not torch.is_tensor(rpb):
+        return True
+    mask = batch.get("region_mask")
+    if not torch.is_tensor(mask):
+        return False
+    n_regions = rpb.shape[1]
+    for r in range(n_regions):
+        inactive = ~mask[:, r]
+        if bool(inactive.any()) and not bool(torch.all(rpb[inactive, r] == 0).item()):
+            return False
+    return True
+
+
+def _gene_axis_order(shape, rng: np.random.Generator) -> np.ndarray:
+    """The independent per-(donor,CT) gene-position permutation order (argsort key)."""
+    return np.argsort(rng.random(shape), axis=2)
+
+
+def _apply_gene_axis_order(arr: np.ndarray, order: np.ndarray) -> np.ndarray:
+    """Reorder ``arr``'s gene axis by a precomputed ``order`` (own draw or a shared one)."""
+    return np.take_along_axis(arr, order, axis=2)
+
+
+def _standardize(z: np.ndarray) -> np.ndarray:
+    """Re-center/re-scale ``z`` to EXACT zero mean / unit variance over its axis-0."""
+    mu = z.mean(axis=0)
+    sd = z.std(axis=0)
+    out = z - mu
+    return np.divide(out, sd, out=np.zeros_like(out), where=sd > 0)
+
+
+def _marginal_matched_from_z(sub_arr: np.ndarray, z_subset: np.ndarray) -> np.ndarray:
+    """Rescale an EXACTLY-standardized ``z_subset`` to ``sub_arr``'s own mean/std
+    (axis-0). ``z_subset`` must already satisfy zero-mean/unit-variance over that SAME
+    axis (:func:`_standardize` applied to the matching rows), so the result preserves
+    ``sub_arr``'s per-feature mean and variance EXACTLY -- the P-floor invariant --
+    whether ``z_subset`` was freshly drawn for this subset (independent scheme) or is a
+    restandardized SLICE of a larger shared draw (shared scheme, see
+    :func:`shuffle_multi_slot`).
+    """
+    mu = sub_arr.mean(axis=0)
+    sd = sub_arr.std(axis=0)
+    return mu + sd * z_subset
+
+
+def shuffle_multi_slot(
+    pseudobulk,
+    region_pseudobulk,
+    region_mask,
+    kind: str,
+    rng: np.random.Generator,
+    *,
+    scheme: str,
+):
+    """Shuffle ``pseudobulk`` + EVERY active ``region_pseudobulk`` slot (§4b, ROSMAP).
+
+    ``region_mask`` is READ-ONLY (never shuffled: which slots are active is a donor-level
+    fact, not shuffled structure). See :data:`REGION_SHUFFLE_SCHEMES` for what "shared"
+    (one random key per (donor,CT), reused across every active slot + pseudobulk) vs
+    "independent" (a separate key per (donor,region,CT) and for pseudobulk) means, and
+    the module-level comment for why "shared" is PRIMARY.
+
+    For ``marginal_matched``, a slot's per-(CT,gene) mean/std are computed over ONLY the
+    donor rows where that slot is active (mirroring the single-slot function computing
+    moments "over the donor axis of whatever is passed" -- here, that axis is the slot's
+    own active subset). Under "shared", the one drawn z is RESTANDARDIZED to exact
+    zero-mean/unit-variance within each slot's active subset before rescaling
+    (:func:`_standardize`), so moment-preservation is exact for every slot despite the
+    z PATTERN being shared -- the same discrete-relabelling idea ``gene_axis``'s shared
+    ORDER already embodies, adapted to a continuous draw.
+
+    Returns ``(pb_new, rpb_new)`` as numpy float64 arrays (the driver re-wraps into the
+    batch's tensor container via :func:`_apply_multi_slot`).
+    """
+    if kind not in SHUFFLE_KINDS:
+        raise ValueError(f"unknown shuffle kind {kind!r}; expected one of {SHUFFLE_KINDS}")
+    if scheme not in REGION_SHUFFLE_SCHEMES:
+        raise ValueError(
+            f"unknown region_shuffle_scheme {scheme!r}; expected one of "
+            f"{REGION_SHUFFLE_SCHEMES}"
+        )
+    pb = _as_f64(pseudobulk)
+    shape = pb.shape  # [n, C, G]
+
+    if kind == "gene_axis":
+        shared_order = _gene_axis_order(shape, rng) if scheme == "shared" else None
+        pb_order = shared_order if scheme == "shared" else _gene_axis_order(shape, rng)
+        pb_new = _apply_gene_axis_order(pb, pb_order)
+    else:
+        shared_z = _standardize(rng.standard_normal(shape)) if scheme == "shared" else None
+        pb_z = shared_z if scheme == "shared" else _standardize(rng.standard_normal(shape))
+        pb_new = _marginal_matched_from_z(pb, pb_z)
+
+    if not torch.is_tensor(region_pseudobulk) or not torch.is_tensor(region_mask):
+        return pb_new, (
+            None if region_pseudobulk is None else _as_f64_region(region_pseudobulk).copy()
+        )
+
+    rpb = _as_f64_region(region_pseudobulk)
+    mask = region_mask.detach().cpu().numpy()
+    rpb_new = rpb.copy()
+    n_regions = rpb.shape[1]
+    for r in range(n_regions):
+        active = mask[:, r].astype(bool)
+        if not active.any():
+            continue
+        slot_active = rpb[active, r]  # [n_active, C, G] -- this slot's REAL data only
+        if kind == "gene_axis":
+            order = (
+                shared_order[active] if scheme == "shared"
+                else _gene_axis_order(slot_active.shape, rng)
+            )
+            rpb_new[active, r] = _apply_gene_axis_order(slot_active, order)
+        else:
+            z_local = (
+                _standardize(shared_z[active]) if scheme == "shared"
+                else _standardize(rng.standard_normal(slot_active.shape))
+            )
+            rpb_new[active, r] = _marginal_matched_from_z(slot_active, z_local)
+    return pb_new, rpb_new
+
+
+def _apply_multi_slot(batch: dict, pb_new: np.ndarray, rpb_new) -> dict:
+    """Shallow-copy ``batch`` with ``pseudobulk`` + the full ``region_pseudobulk``
+    replaced (§4b multi-slot counterpart of :func:`_apply_pseudobulk`). Every other key
+    passes through by reference, UNCHANGED; the input batch is never mutated.
+    """
+    out = dict(batch)
+    out["pseudobulk"] = _like(pb_new, batch["pseudobulk"])
+    if rpb_new is not None and torch.is_tensor(batch.get("region_pseudobulk")):
+        out["region_pseudobulk"] = _like(rpb_new, batch["region_pseudobulk"])
+    return out
+
+
+def shuffle_chunk_batches_multi_slot(
+    chunk_batches: Sequence[dict], kind: str, *, scheme: str, seed: int
+) -> list[dict]:
+    """§4b multi-slot counterpart of :func:`shuffle_chunk_batches` (ROSMAP only).
+
+    Concatenates the roster, shuffles ONCE with ``default_rng(seed)`` (the FOLD INDEX,
+    P-floor), then slices back -- identical rationale to the single-slot function (a
+    per-batch shuffle would mis-scope ``marginal_matched``'s moments and replicate one
+    draw across the roster).
+    """
+    if not chunk_batches:
+        raise ValueError("chunk_batches is empty; nothing to shuffle")
+    sizes = [int(cb["pseudobulk"].shape[0]) for cb in chunk_batches]
+    ref_pb = chunk_batches[0]["pseudobulk"]
+    ref_rpb = chunk_batches[0].get("region_pseudobulk")
+    full_pb = np.concatenate([_as_f64(cb["pseudobulk"]) for cb in chunk_batches], axis=0)
+    has_rpb = torch.is_tensor(ref_rpb)
+    full_rpb = (
+        np.concatenate([_as_f64_region(cb["region_pseudobulk"]) for cb in chunk_batches], axis=0)
+        if has_rpb else None
+    )
+    full_mask = (
+        np.concatenate(
+            [cb["region_mask"].detach().cpu().numpy() for cb in chunk_batches], axis=0
+        )
+        if has_rpb else None
+    )
+    mask_tensor = (
+        torch.as_tensor(full_mask) if full_mask is not None else None
+    )
+    pb_shuf, rpb_shuf = shuffle_multi_slot(
+        full_pb, full_rpb, mask_tensor, kind, np.random.default_rng(seed), scheme=scheme
+    )
+    out: list[dict] = []
+    start = 0
+    for cb, n in zip(chunk_batches, sizes):
+        pb_slice = _like(pb_shuf[start : start + n], ref_pb)
+        rpb_slice = (
+            _like(rpb_shuf[start : start + n], ref_rpb) if has_rpb else None
+        )
+        out.append(_apply_multi_slot(cb, pb_slice, rpb_slice))
         start += n
     return out
 

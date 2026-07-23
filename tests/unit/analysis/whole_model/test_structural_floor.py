@@ -277,6 +277,293 @@ def test_region_path_rejects_missing_region_mask():
     assert sf.region_path_matches_pseudobulk(batch) is False
 
 
+# --------------------------------------------------------------------------- #
+# ROSMAP multi-slot region shuffle (D29-followup, §4b)
+# --------------------------------------------------------------------------- #
+def _multi_batch(n=6, c=3, g=8, r=6, seed=0, active_slots=None, drop_pfc_for=()):
+    """A batch whose donors carry SEVERAL real, DISTINCT active region_pseudobulk slots
+    (the deployed ROSMAP regime), unlike ``_batch``'s single-slot fixture.
+
+    Every active slot -- INCLUDING PFC -- gets its OWN independently-drawn real data,
+    matching what real multi-region ROSMAP donors actually look like: ``pseudobulk`` is
+    the whole-donor pooled aggregate (``datasets._compute_pseudobulk``) while
+    ``region_0_pseudobulk`` is PFC-only pooled (``datasets._compute_pseudobulk_by_region``)
+    -- verified against real data to differ by design for a multi-region donor, not to
+    coincide. ``active_slots``: per-donor list of active region indices; defaults to
+    ``[PFC, 1, 2]`` cycled across donors (so every donor has >= 2 active slots, most
+    including PFC). ``drop_pfc_for``: donor indices whose active-slot list has PFC
+    removed (the empirically-confirmed no-PFC edge case, §4b).
+    """
+    rng = np.random.default_rng(seed)
+    pb = torch.as_tensor((rng.random((n, c, g)) * 10.0).astype(np.float32))
+    rpb = torch.zeros(n, r, c, g)
+    mask = torch.zeros(n, r, dtype=torch.bool)
+    default_pattern = [PFC_REGION_IDX, 1, 2]
+    for i in range(n):
+        slots = list(active_slots[i]) if active_slots is not None else list(default_pattern)
+        if i in drop_pfc_for and PFC_REGION_IDX in slots:
+            slots = [s for s in slots if s != PFC_REGION_IDX]
+        for s in slots:
+            rpb[i, s] = torch.as_tensor((rng.random((c, g)) * 10.0).astype(np.float32))
+            mask[i, s] = True
+    return {
+        "subject_ids": [f"s{i}" for i in range(n)],
+        "pseudobulk": pb,
+        "region_pseudobulk": rpb,
+        "region_mask": mask,
+        "cell_data": torch.ones(5, g),
+        "cell_offsets": torch.tensor([[0, 5]]),
+    }
+
+
+def test_region_multi_slot_consistent_true_for_well_formed_batch():
+    assert sf.region_multi_slot_consistent(_multi_batch()) is True
+
+
+def test_region_multi_slot_consistent_true_without_pfc_active():
+    """§4b edge case (empirically confirmed on real data): a donor's available_regions
+    can omit PFC entirely; the multi-slot validator does not require it."""
+    batch = _multi_batch(active_slots=[[1, 2]] * 6)
+    assert sf.region_multi_slot_consistent(batch) is True
+
+
+def test_region_multi_slot_consistent_rejects_contaminated_inactive_slot():
+    batch = _multi_batch()
+    inactive = next(r for r in range(6) if not bool(batch["region_mask"][0, r]))
+    batch["region_pseudobulk"][0, inactive] = 1.0  # nonzero but NOT marked active
+    assert sf.region_multi_slot_consistent(batch) is False
+
+
+def test_region_multi_slot_consistent_accepts_pfc_slot_differing_from_pseudobulk():
+    """Real-data fix: `pseudobulk` (whole-donor pooled) and PFC's region_pseudobulk slot
+    (PFC-only pooled) are DIFFERENT quantities by construction for a multi-region donor
+    (verified: 32/34 sampled multi-region ROSMAP donors with an explicit PFC region key
+    differ from pseudobulk by up to ~6 units, not float noise) -- an EARLIER version of
+    this validator wrongly rejected that as contamination; it must now be accepted."""
+    batch = _multi_batch()
+    assert not torch.equal(
+        batch["region_pseudobulk"][:, PFC_REGION_IDX], batch["pseudobulk"]
+    )  # the fixture already reflects real-data divergence; sanity-check that first
+    assert sf.region_multi_slot_consistent(batch) is True
+
+
+def test_region_multi_slot_consistent_missing_mask_rejected():
+    batch = _multi_batch()
+    batch.pop("region_mask")
+    assert sf.region_multi_slot_consistent(batch) is False
+
+
+def test_multi_slot_gene_axis_shared_uses_the_same_order_across_slots_and_pseudobulk():
+    """PRIMARY scheme: a shuffled gene keeps the SAME new identity in every one of a
+    donor's active slots -- verified by reconstructing the shared order from
+    pseudobulk's shuffle and checking it reproduces each active slot's shuffle exactly
+    (not merely a same-multiset coincidence)."""
+    batch = _multi_batch(n=4, c=2, g=6, active_slots=[[PFC_REGION_IDX, 1, 2]] * 4)
+    pb_new, rpb_new = sf.shuffle_multi_slot(
+        batch["pseudobulk"], batch["region_pseudobulk"], batch["region_mask"],
+        "gene_axis", np.random.default_rng(0), scheme="shared",
+    )
+    pb_orig = batch["pseudobulk"].numpy()
+    for i in range(4):
+        for ct in range(2):
+            # The order that maps pb_orig[i, ct] -> pb_new[i, ct]:
+            src = pb_orig[i, ct]
+            dst = pb_new[i, ct]
+            perm = np.array([np.where(src == v)[0][0] for v in dst])
+            for slot in (1, 2):
+                slot_orig = batch["region_pseudobulk"][i, slot].numpy()[ct]
+                slot_new = rpb_new[i, slot, ct]
+                np.testing.assert_allclose(slot_new, slot_orig[perm])
+
+
+def test_multi_slot_gene_axis_independent_uses_different_orders_across_slots():
+    """SENSITIVITY scheme: each active slot gets its OWN permutation -- the PFC and the
+    other active slots' shuffles are (with overwhelming probability, g=64 distinct
+    values) NOT related by the same reordering."""
+    batch = _multi_batch(
+        n=1, c=1, g=64, active_slots=[[PFC_REGION_IDX, 1, 2]],
+    )
+    _pb_new, rpb_new = sf.shuffle_multi_slot(
+        batch["pseudobulk"], batch["region_pseudobulk"], batch["region_mask"],
+        "gene_axis", np.random.default_rng(0), scheme="independent",
+    )
+    slot1_new = rpb_new[0, 1, 0]
+    slot2_new = rpb_new[0, 2, 0]
+    assert not np.array_equal(slot1_new, slot2_new)
+
+
+def test_multi_slot_gene_axis_preserves_row_multiset_per_active_slot():
+    batch = _multi_batch()
+    for scheme in sf.REGION_SHUFFLE_SCHEMES:
+        _pb_new, rpb_new = sf.shuffle_multi_slot(
+            batch["pseudobulk"], batch["region_pseudobulk"], batch["region_mask"],
+            "gene_axis", np.random.default_rng(1), scheme=scheme,
+        )
+        mask = batch["region_mask"].numpy()
+        rpb_orig = batch["region_pseudobulk"].numpy()
+        for r in range(6):
+            active = mask[:, r]
+            if not active.any():
+                continue
+            np.testing.assert_allclose(
+                np.sort(rpb_new[active, r], axis=-1),
+                np.sort(rpb_orig[active, r], axis=-1),
+            )
+
+
+def test_multi_slot_gene_axis_leaves_inactive_slots_zero():
+    batch = _multi_batch()
+    for scheme in sf.REGION_SHUFFLE_SCHEMES:
+        _pb_new, rpb_new = sf.shuffle_multi_slot(
+            batch["pseudobulk"], batch["region_pseudobulk"], batch["region_mask"],
+            "marginal_matched", np.random.default_rng(2), scheme=scheme,
+        )
+        mask = batch["region_mask"].numpy()
+        for r in range(6):
+            inactive = ~mask[:, r]
+            if inactive.any():
+                np.testing.assert_array_equal(rpb_new[inactive, r], 0.0)
+
+
+def test_multi_slot_marginal_matched_shared_preserves_exact_moments_per_slot():
+    """The trickiest invariant: even though "shared" reuses one z-draw PATTERN across a
+    donor's slots, each active slot's own per-(CT,gene) mean/variance must still be
+    preserved EXACTLY (P-floor), via the per-slot restandardization
+    (:func:`structural_floor._standardize`)."""
+    batch = _multi_batch(n=10, c=2, g=4, active_slots=[[PFC_REGION_IDX, 1, 3]] * 10)
+    _pb_new, rpb_new = sf.shuffle_multi_slot(
+        batch["pseudobulk"], batch["region_pseudobulk"], batch["region_mask"],
+        "marginal_matched", np.random.default_rng(3), scheme="shared",
+    )
+    mask = batch["region_mask"].numpy()
+    rpb_orig = batch["region_pseudobulk"].numpy()
+    for r in (PFC_REGION_IDX, 1, 3):
+        active = mask[:, r]
+        orig_active = rpb_orig[active, r]
+        new_active = rpb_new[active, r]
+        np.testing.assert_allclose(new_active.mean(axis=0), orig_active.mean(axis=0), atol=1e-6)
+        np.testing.assert_allclose(new_active.std(axis=0), orig_active.std(axis=0), atol=1e-6)
+
+
+def test_multi_slot_marginal_matched_independent_preserves_exact_moments_per_slot():
+    batch = _multi_batch(n=10, c=2, g=4, active_slots=[[PFC_REGION_IDX, 1, 3]] * 10)
+    _pb_new, rpb_new = sf.shuffle_multi_slot(
+        batch["pseudobulk"], batch["region_pseudobulk"], batch["region_mask"],
+        "marginal_matched", np.random.default_rng(4), scheme="independent",
+    )
+    mask = batch["region_mask"].numpy()
+    rpb_orig = batch["region_pseudobulk"].numpy()
+    for r in (PFC_REGION_IDX, 1, 3):
+        active = mask[:, r]
+        orig_active = rpb_orig[active, r]
+        new_active = rpb_new[active, r]
+        np.testing.assert_allclose(new_active.mean(axis=0), orig_active.mean(axis=0), atol=1e-6)
+        np.testing.assert_allclose(new_active.std(axis=0), orig_active.std(axis=0), atol=1e-6)
+
+
+def test_multi_slot_marginal_matched_shared_vs_independent_differ():
+    """The two schemes must actually produce DIFFERENT floors (not silently identical
+    code paths)."""
+    batch = _multi_batch(n=6, c=2, g=8, active_slots=[[PFC_REGION_IDX, 1, 2]] * 6)
+    _pb_a, rpb_shared = sf.shuffle_multi_slot(
+        batch["pseudobulk"], batch["region_pseudobulk"], batch["region_mask"],
+        "marginal_matched", np.random.default_rng(5), scheme="shared",
+    )
+    _pb_b, rpb_indep = sf.shuffle_multi_slot(
+        batch["pseudobulk"], batch["region_pseudobulk"], batch["region_mask"],
+        "marginal_matched", np.random.default_rng(5), scheme="independent",
+    )
+    assert not np.allclose(rpb_shared[:, 1], rpb_indep[:, 1])
+
+
+def test_multi_slot_pseudobulk_shuffled_independently_when_pfc_inactive():
+    """§4b edge case: a donor with no active PFC slot still gets ``pseudobulk`` shuffled
+    (it drives the BASE target on its own), with no region slot to reconcile against."""
+    batch = _multi_batch(n=3, active_slots=[[1, 2]] * 3)
+    pb_new, rpb_new = sf.shuffle_multi_slot(
+        batch["pseudobulk"], batch["region_pseudobulk"], batch["region_mask"],
+        "gene_axis", np.random.default_rng(6), scheme="shared",
+    )
+    assert not np.array_equal(pb_new, batch["pseudobulk"].numpy())
+    # PFC stays zero (never active) for every donor.
+    np.testing.assert_array_equal(rpb_new[:, PFC_REGION_IDX], 0.0)
+
+
+def test_shuffle_multi_slot_rejects_unknown_kind():
+    batch = _multi_batch()
+    with pytest.raises(ValueError, match="shuffle kind"):
+        sf.shuffle_multi_slot(
+            batch["pseudobulk"], batch["region_pseudobulk"], batch["region_mask"],
+            "bogus", np.random.default_rng(0), scheme="shared",
+        )
+
+
+def test_shuffle_multi_slot_rejects_unknown_scheme():
+    batch = _multi_batch()
+    with pytest.raises(ValueError, match="region_shuffle_scheme"):
+        sf.shuffle_multi_slot(
+            batch["pseudobulk"], batch["region_pseudobulk"], batch["region_mask"],
+            "gene_axis", np.random.default_rng(0), scheme="bogus",
+        )
+
+
+def test_shuffle_multi_slot_without_region_pseudobulk():
+    batch = _batch()
+    batch.pop("region_pseudobulk")
+    batch.pop("region_mask")
+    pb_new, rpb_new = sf.shuffle_multi_slot(
+        batch["pseudobulk"], None, None, "gene_axis", np.random.default_rng(0),
+        scheme="shared",
+    )
+    assert rpb_new is None
+    assert pb_new.shape == batch["pseudobulk"].shape
+
+
+def test_apply_multi_slot_does_not_mutate_input_and_passes_other_keys_through():
+    batch = _multi_batch(n=3)
+    pb_orig = batch["pseudobulk"].clone()
+    rpb_orig = batch["region_pseudobulk"].clone()
+    pb_new, rpb_new = sf.shuffle_multi_slot(
+        batch["pseudobulk"], batch["region_pseudobulk"], batch["region_mask"],
+        "gene_axis", np.random.default_rng(7), scheme="shared",
+    )
+    out = sf._apply_multi_slot(batch, pb_new, rpb_new)
+    assert torch.equal(batch["pseudobulk"], pb_orig)
+    assert torch.equal(batch["region_pseudobulk"], rpb_orig)
+    assert out["cell_data"] is batch["cell_data"]
+    assert out["cell_offsets"] is batch["cell_offsets"]
+    assert out["subject_ids"] == batch["subject_ids"]
+    assert not torch.equal(out["pseudobulk"], pb_orig)
+
+
+def test_shuffle_chunk_batches_multi_slot_seeded_reproducibility():
+    chunks = [_multi_batch(n=3, seed=20), _multi_batch(n=4, seed=21)]
+    out_a = sf.shuffle_chunk_batches_multi_slot(chunks, "marginal_matched", scheme="shared", seed=42)
+    out_b = sf.shuffle_chunk_batches_multi_slot(chunks, "marginal_matched", scheme="shared", seed=42)
+    for a, b in zip(out_a, out_b):
+        np.testing.assert_array_equal(a["pseudobulk"].numpy(), b["pseudobulk"].numpy())
+        np.testing.assert_array_equal(
+            a["region_pseudobulk"].numpy(), b["region_pseudobulk"].numpy()
+        )
+
+
+def test_shuffle_chunk_batches_multi_slot_marginal_matches_over_the_full_roster():
+    chunks = [_multi_batch(n=5, seed=30), _multi_batch(n=5, seed=31)]
+    full_pb = np.concatenate([c["pseudobulk"].numpy() for c in chunks], axis=0)
+    out = sf.shuffle_chunk_batches_multi_slot(
+        chunks, "marginal_matched", scheme="shared", seed=0
+    )
+    got_pb = np.concatenate([c["pseudobulk"].numpy() for c in out], axis=0)
+    np.testing.assert_allclose(got_pb.mean(axis=0), full_pb.mean(axis=0), atol=1e-4)
+    np.testing.assert_allclose(got_pb.var(axis=0), full_pb.var(axis=0), rtol=1e-3)
+    assert [len(c["subject_ids"]) for c in out] == [5, 5]
+
+
+def test_shuffle_chunk_batches_multi_slot_empty_raises():
+    with pytest.raises(ValueError, match="empty"):
+        sf.shuffle_chunk_batches_multi_slot([], "gene_axis", scheme="shared", seed=0)
+
+
 def test_shuffle_chunk_batches_marginal_matches_over_the_full_roster():
     """Marginal-matching must use the FULL-roster statistics, not per-chunk ones."""
     chunks = [_batch(n=8, seed=10), _batch(n=8, seed=11)]
