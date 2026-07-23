@@ -9,6 +9,9 @@ build/
 # Git worktrees (isolated feature-branch workspaces)
 .worktrees/
 
+# Persistent project-local scratchpad (replaces the ephemeral session /tmp scratchpad)
+.scratchpad/
+
 # Worktree-level symlinks pointing to parent repo data/outputs dirs.
 # Belong only to the worktree filesystem; never tracked.
 /data
