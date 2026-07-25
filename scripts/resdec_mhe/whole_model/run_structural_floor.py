@@ -75,6 +75,7 @@ from src.analysis.whole_model.occlusion import (
     residual_ct_deltas_chunked,
 )
 from src.analysis.replication.transport_permutation_null import _MIN_PERM
+from src.analysis.whole_model.inputs import SHUFFLE_SEED_RULE
 from src.analysis.whole_model.structural_floor import (
     REGION_SHUFFLE_SCHEMES,
     SHUFFLE_KINDS,
@@ -636,7 +637,7 @@ def build_summary(
         "provenance": {
             "git_commit": git_sha(_WORKTREE_ROOT),
             "seed": int(args.seed),
-            "shuffle_seed_rule": "np.random.default_rng(fold_index) per shuffle (P-floor)",
+            "shuffle_seed_rule": SHUFFLE_SEED_RULE,
             "random_model_seed_rule": (
                 "torch.manual_seed(seed + fold) for the untrained encoder; "
                 "np.random.default_rng(seed + fold).permutation(y_ctx) for the "

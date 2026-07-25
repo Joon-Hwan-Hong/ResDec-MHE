@@ -78,6 +78,19 @@ The smoke run aborts (sys.exit 2) if wall time exceeds ``--smoke-max-min``
 Arguments mirror ``captum_composite_attribution.py`` plus a few method-specific
 knobs (``--gs-n-samples``, ``--gs-n-baselines``, ``--gs-stdevs``,
 ``--sg-n-samples``, ``--sg-stdevs``, ``--ig-vs-path``).
+
+Write guards, also mirroring the IG producer: ``--allow-overwrite`` is required to write
+into a resolved out-dir that already holds either method's npz or summary, and
+``--allow-canonical-overwrite`` to write into a direct child of
+``outputs/canonical/interpretability/``. The second means the ``--out-dir`` DEFAULT
+below is refused without the flag, deliberately: it is the deployed v8 artifact that the
+G1 anchor, the supplementary tables and the consensus figure read.
+
+``--ig-npz-path`` is NOT redirected by the ``_shuffle_<kind>`` derivation, so on a floor
+arm it still points at whatever it was given. The IG npz's ARM is read from the summary
+beside it and must match this run's, for the same reason its COHORT must: the npz schema
+is identical across arms, so a mismatch is reported as a method-robustness rho rather
+than caught.
 """
 from __future__ import annotations
 
@@ -115,6 +128,8 @@ from src.analysis.whole_model.fold_ensemble import (  # noqa: E402
 )
 from src.analysis.whole_model.inputs import (  # noqa: E402
     INPUT_SHUFFLE_NONE,
+    refuse_canonical_interpretability_write,
+    refuse_existing_outputs,
     stamp_provenance,
 )
 from src.analysis.whole_model.structural_floor import SHUFFLE_KINDS  # noqa: E402
@@ -148,6 +163,19 @@ from scripts.resdec_mhe.interpretability.captum_composite_attribution import (  
 # existing OmegaConf.load("configs/default.yaml") convention). Only read on the
 # ``--cohort seaad`` path; the default ``rosmap`` path never touches it.
 _SEAAD_COHORT_CONFIG = "configs/cohorts/seaad.yaml"
+
+# The artifacts THIS producer writes, and therefore the ones whose presence in a
+# resolved out-dir means a previous run is about to be clobbered (contract section 9).
+# One run writes BOTH methods, so a half-written attempt that produced only the
+# GradientSHAP pair must block a resume in place just as a complete one does.
+# ``attribution_methods_comparison.json`` and the seaad-only ``_absfirst`` summaries are
+# derived from these and never exist without them.
+GS_OUTPUT_FILENAMES = (
+    "gradientshap_attributions.npz",
+    "gradientshap_attribution_summary.json",
+    "smoothgrad_attributions.npz",
+    "smoothgrad_attribution_summary.json",
+)
 
 logger = logging.getLogger(__name__)
 
@@ -576,7 +604,7 @@ def _build_comparison(
 
 
 def _load_ig_attribution(
-    ig_npz_path: Path, *, require_fold_ensembled: bool,
+    ig_npz_path: Path, *, require_fold_ensembled: bool, require_input_shuffle: str,
 ) -> np.ndarray | None:
     """Load IG attributions for cross-method Spearman comparison.
 
@@ -590,6 +618,18 @@ def _load_ig_attribution(
     method-robustness rho is a wrong conclusion rather than a missing one, so
     this raises rather than skipping: the attribution npzs are already on disk
     at this point, so no GPU work is lost by re-running with the right path.
+
+    ``require_input_shuffle`` is the same guard one axis over, and it is needed
+    for the same reason: the ARM is not encoded in the npz at all, only in the
+    sibling summary, and ``--ig-npz-path`` is NOT redirected by this run's
+    ``_shuffle_<kind>`` derivation. So on a floor arm at the default path the
+    file exists, the ``(C, G)`` check passes, and the reported rho is
+    floor-GradientSHAP against OBSERVED IG, stamped ``ig_loaded: true``. The
+    arm is read from the summary beside the npz, which is where the producers
+    stamp it; a summary that is absent, or that predates the provenance seam and
+    carries no ``input_shuffle``, is refused rather than assumed observed
+    (contract section 4 is explicit that the deployed unstamped summaries are
+    correctly refused and that this guard must not be softened for them).
     """
     if not ig_npz_path.exists():
         logger.warning("IG comparison file not found: %s — skipping IG axis.",
@@ -606,6 +646,25 @@ def _load_ig_attribution(
             "output, or pass --ig-npz-path '' to run the 2-way GS x SG "
             "comparison."
         )
+    summary_path = ig_npz_path.parent / "composite_attribution_summary.json"
+    if not summary_path.is_file():
+        raise FileNotFoundError(
+            f"--ig-npz-path {ig_npz_path} has no {summary_path.name} beside it, so "
+            "the structural-floor ARM it belongs to cannot be identified. The arm "
+            "lives only in that summary; the npz schema is identical across arms."
+        )
+    ig_shuffle = json.loads(summary_path.read_text()).get("input_shuffle")
+    if ig_shuffle != require_input_shuffle:
+        raise ValueError(
+            f"--input-shuffle {require_input_shuffle!r} but --ig-npz-path "
+            f"{ig_npz_path} belongs to arm {ig_shuffle!r} (from {summary_path}; "
+            "the DEPLOYED summaries predate the provenance seam and carry no "
+            "input_shuffle at all, which reads as None here). The npz schema is "
+            "identical across arms, so comparing them would report an arm "
+            "difference as a method-robustness rho. Point --ig-npz-path at THIS "
+            "arm's IG output, or pass --ig-npz-path '' to run the 2-way GS x SG "
+            "comparison."
+        )
     return d["attributions"]
 
 
@@ -613,6 +672,16 @@ def main(args: argparse.Namespace) -> int:
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s [%(levelname)s] %(message)s")
     out_dir = shuffle_arm_out_dir(Path(args.out_dir), args.input_shuffle)
+    # Both guards run on the RESOLVED arm directory, and BEFORE mkdir: an arm derived
+    # from a deployed --out-dir is a sibling of the deployed artifacts, so a check on
+    # the un-derived path would miss it, and a directory created before the refusal
+    # would leave a stray empty arm dir behind on every refused run.
+    refuse_canonical_interpretability_write(
+        out_dir, allow_canonical_overwrite=args.allow_canonical_overwrite,
+    )
+    refuse_existing_outputs(
+        out_dir, GS_OUTPUT_FILENAMES, allow_overwrite=args.allow_overwrite,
+    )
     out_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     logger.info("Device: %s (input_shuffle=%s)", device, args.input_shuffle)
@@ -768,6 +837,7 @@ def main(args: argparse.Namespace) -> int:
     if args.ig_npz_path:
         ig_arr = _load_ig_attribution(
             Path(args.ig_npz_path), require_fold_ensembled=ensemble,
+            require_input_shuffle=args.input_shuffle,
         )
         if ig_arr is None:
             ig_skip_reason = f"file_missing: {args.ig_npz_path}"
@@ -801,6 +871,10 @@ def main(args: argparse.Namespace) -> int:
     comparison["cohort"] = args.cohort
     comparison["region"] = args.region
     comparison["fold_ensembled"] = rows.n_folds_ensembled is not None
+    # And which structural-floor ARM. Without it the three arms' rho matrices are
+    # indistinguishable by content, and the IG axis in particular is only meaningful
+    # once it is known to have come from the same arm (see _load_ig_attribution).
+    comparison["input_shuffle"] = args.input_shuffle
     # GradientSHAP draws an input-stdev gaussian baseline distribution while
     # IG and SmoothGrad both use a fixed zero baseline. A low GS-vs-IG (or
     # GS-vs-SG) Spearman can therefore reflect this baseline difference rather
@@ -936,6 +1010,21 @@ def build_parser() -> argparse.ArgumentParser:
              "(donor, cell type) row; 'marginal_matched' redraws every (cell type, "
              "gene) feature at its own mean and variance), seeded with the FOLD "
              "INDEX, and writes to the sibling <out-dir>_shuffle_<kind>.",
+    )
+    p.add_argument(
+        "--allow-overwrite", action="store_true",
+        help="Permit writing into a resolved out-dir that already holds either "
+             "method's npz or summary. Off by default: a retry writes to a NEW "
+             "suffixed directory, so a rerun cannot silently replace an artifact a "
+             "consumer has already read.",
+    )
+    p.add_argument(
+        "--allow-canonical-overwrite", action="store_true",
+        help="Permit writing into a DIRECT CHILD of "
+             "outputs/canonical/interpretability/, the deployed v8 attribution tree "
+             "read by run_fidelity_anchor (the G1 gate), the supplementary-table "
+             "builders and the consensus figure. Off by default: regenerating those "
+             "artifacts is legitimate but must be intentional.",
     )
     return p
 

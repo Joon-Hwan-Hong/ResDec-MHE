@@ -70,6 +70,17 @@ Arguments
     --input-shuffle <kind>     Structural-floor arm: none (default) / gene_axis /
                                marginal_matched. A shuffle kind redirects the output
                                to the sibling ``<out-dir>_shuffle_<kind>``.
+    --allow-overwrite          Permit writing over this producer's own npz / summary
+                               already present in the resolved out-dir. Off by default.
+    --allow-canonical-overwrite
+                               Permit writing into a direct child of
+                               ``outputs/canonical/interpretability/``, the deployed
+                               v8 tree. Off by default, which means the ``--out-dir``
+                               DEFAULT above is refused unless this flag is passed:
+                               that default is the deployed artifact the G1 anchor
+                               and the published tables read, and regenerating it must
+                               be intentional rather than the consequence of a missing
+                               flag on one invocation.
 """
 from __future__ import annotations
 
@@ -104,7 +115,14 @@ from src.analysis.whole_model.fold_ensemble import (
     collapse_or_concat,
     stamp_fold_ensemble,
 )
-from src.analysis.whole_model.inputs import INPUT_SHUFFLE_NONE, stamp_provenance
+from src.analysis.whole_model.inputs import (
+    INPUT_SHUFFLE_NONE,
+    SHUFFLE_SEED_RULE,
+    refuse_canonical_interpretability_write,
+    refuse_existing_outputs,
+    shuffle_arm_dir_name,
+    stamp_provenance,
+)
 from src.analysis.whole_model.structural_floor import (
     SHUFFLE_KINDS,
     shuffle_chunk_batches,
@@ -128,11 +146,14 @@ from scripts.resdec_mhe.interpretability._fold_loader import (
 # ``--cohort seaad`` path; the default ``rosmap`` path never touches it.
 _SEAAD_COHORT_CONFIG = "configs/cohorts/seaad.yaml"
 
-# The ``shuffle_seed_rule`` stamp (contract section 5), describing the P-floor seeding
-# the shuffle actually uses. Defined here rather than in ``inputs.py`` because only the
-# two gradient producers write it, and the GradientSHAP + SmoothGrad producer imports
-# it from this module along with the wrapper and ``summarize``.
-SHUFFLE_SEED_RULE = "np.random.default_rng(fold_index) per shuffle (P-floor)"
+# The artifacts THIS producer writes, and therefore the ones whose presence in a
+# resolved out-dir means a previous run is about to be clobbered (contract section 9).
+# ``top_pairs_table.csv`` and the seaad-only ``_absfirst`` summary are derived from
+# these two and never exist without them, so listing them would add no coverage.
+IG_OUTPUT_FILENAMES = (
+    "composite_attributions.npz",
+    "composite_attribution_summary.json",
+)
 
 logger = logging.getLogger(__name__)
 
@@ -153,7 +174,7 @@ def shuffle_arm_out_dir(out_dir: Path, kind: str) -> Path:
             f"unknown input shuffle kind {kind!r} for out-dir {out_dir}; expected "
             f"{INPUT_SHUFFLE_NONE!r} or one of {SHUFFLE_KINDS}"
         )
-    return out_dir.parent / f"{out_dir.name}_shuffle_{kind}"
+    return out_dir.parent / shuffle_arm_dir_name(out_dir.name, kind)
 
 
 class ShuffleStamps(TypedDict):
@@ -193,6 +214,14 @@ def apply_input_shuffle(val_batches, kind: str, *, fold: int):
     ``region_pseudobulk`` and ``forward`` rebuilds the region tensor from its
     pseudobulk argument. Both halves of that premise are pinned by tests, because a
     comment cannot notice when someone caches the region tensor.
+
+    CONSEQUENCE, disclosed rather than fixed: the returned batches' ``region_pseudobulk``
+    is NOT a valid multi-slot image and must not be consumed. ``_apply_pseudobulk``
+    writes the shuffled values into each row's FIRST active slot only, so on a deployed
+    multi-slot ROSMAP batch the row's other active slots keep real unshuffled data. That
+    is inert here for exactly the reason above (the wrapper reads ``pseudobulk`` and
+    rebuilds the region tensor), and it would silently contaminate a floor for any caller
+    that read the returned region tensor instead.
 
     ``seed=fold``, matching ``run_structural_floor.py:401,404``. Inherited from the
     shipped floor, not re-derived here.
@@ -499,6 +528,16 @@ def main(args: argparse.Namespace) -> int:
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s [%(levelname)s] %(message)s")
     out_dir = shuffle_arm_out_dir(Path(args.out_dir), args.input_shuffle)
+    # Both guards run on the RESOLVED arm directory, and BEFORE mkdir: an arm derived
+    # from a deployed --out-dir is a sibling of the deployed artifacts, so a check on
+    # the un-derived path would miss it, and a directory created before the refusal
+    # would leave a stray empty arm dir behind on every refused run.
+    refuse_canonical_interpretability_write(
+        out_dir, allow_canonical_overwrite=args.allow_canonical_overwrite,
+    )
+    refuse_existing_outputs(
+        out_dir, IG_OUTPUT_FILENAMES, allow_overwrite=args.allow_overwrite,
+    )
     out_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     logger.info("Device: %s (input_shuffle=%s)", device, args.input_shuffle)
@@ -669,6 +708,21 @@ def build_parser() -> argparse.ArgumentParser:
              "(donor, cell type) row; 'marginal_matched' redraws every (cell type, "
              "gene) feature at its own mean and variance), seeded with the FOLD "
              "INDEX, and writes to the sibling <out-dir>_shuffle_<kind>.",
+    )
+    p.add_argument(
+        "--allow-overwrite", action="store_true",
+        help="Permit writing into a resolved out-dir that already holds this "
+             "producer's npz or summary. Off by default: a retry writes to a NEW "
+             "suffixed directory, so a rerun cannot silently replace an artifact a "
+             "consumer has already read.",
+    )
+    p.add_argument(
+        "--allow-canonical-overwrite", action="store_true",
+        help="Permit writing into a DIRECT CHILD of "
+             "outputs/canonical/interpretability/, the deployed v8 attribution tree "
+             "read by run_fidelity_anchor (the G1 gate), the supplementary-table "
+             "builders and the consensus figure. Off by default: regenerating those "
+             "artifacts is legitimate but must be intentional.",
     )
     return p
 

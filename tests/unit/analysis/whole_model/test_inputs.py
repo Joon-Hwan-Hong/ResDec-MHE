@@ -10,9 +10,16 @@ each literal against the artifact it governs, read back from disk.
 ``stamp_provenance`` is covered here too, beside the symbol: it writes the cohort-
 symmetric run stamps that say which ARM an artifact came from, which is artifact schema
 rather than fold ensembling.
+
+So are the three symbols the two attribution PRODUCERS and the CPU-only consumer all
+need but may not take from one another (contract rules 1 and 2 forbid either side
+importing the other, so this module is the only legal shared home): the arm-directory
+naming convention, the seed-rule stamp text, and the predicate that refuses a write into
+the deployed ``outputs/canonical/interpretability/`` attribution tree.
 """
 from __future__ import annotations
 
+import ast
 import json
 from pathlib import Path
 
@@ -26,9 +33,16 @@ from scripts.resdec_mhe.whole_model import (
 )
 from src.analysis.whole_model.fold_ensemble import ABSFIRST_ESTIMAND, PRIMARY_ESTIMAND
 from src.analysis.whole_model.inputs import (
+    CANONICAL_INTERPRETABILITY_DIR,
+    DEPLOYED_ATTRIBUTION_DIRS,
     INPUT_SHUFFLE_NONE,
     SEAAD_REGIONS,
+    SHUFFLE_SEED_RULE,
     CorruptInputError,
+    is_canonical_interpretability_child,
+    refuse_canonical_interpretability_write,
+    refuse_existing_outputs,
+    shuffle_arm_dir_name,
     stamp_provenance,
 )
 
@@ -164,12 +178,190 @@ def test_stamp_provenance_records_a_floor_arm():
     )
 
 
+# --------------------------------------------------------------------------- #
+# the arm-directory naming convention
+# --------------------------------------------------------------------------- #
+def test_shuffle_arm_dir_name_suffixes_the_kind():
+    """Contract section 4: a SIBLING directory name, never a nested path, never a
+    filename suffix. Stated as a literal here rather than reusing the f-string under
+    test, which would agree with whatever the implementation happened to produce."""
+    assert shuffle_arm_dir_name("captum_ig", "gene_axis") == "captum_ig_shuffle_gene_axis"
+    assert shuffle_arm_dir_name("captum_robustness", "marginal_matched") == (
+        "captum_robustness_shuffle_marginal_matched"
+    )
+    assert "/" not in shuffle_arm_dir_name("captum_ig", "gene_axis")
+
+
+# --------------------------------------------------------------------------- #
+# the seed-rule stamp text
+# --------------------------------------------------------------------------- #
+def test_shuffle_seed_rule_is_the_contract_literal():
+    """Three production writers stamp this string and one of them had already drifted,
+    so the value is pinned against the contract literal rather than against itself."""
+    assert SHUFFLE_SEED_RULE == "np.random.default_rng(fold_index) per shuffle (P-floor)"
+
+
+# --------------------------------------------------------------------------- #
+# the deployed-tree predicate
+# --------------------------------------------------------------------------- #
+def test_the_two_deployed_attribution_dirs_are_named_under_the_canonical_parent():
+    assert CANONICAL_INTERPRETABILITY_DIR == "outputs/canonical/interpretability"
+    assert DEPLOYED_ATTRIBUTION_DIRS == (
+        "outputs/canonical/interpretability/captum_ig",
+        "outputs/canonical/interpretability/captum_robustness",
+    )
+
+
+@pytest.mark.parametrize("name", ["captum_ig", "captum_robustness"])
+def test_the_deployed_dirs_are_direct_children(tmp_path, name):
+    """The two dirs holding the deployed v8 npzs and summaries."""
+    root = tmp_path / "outputs/canonical/interpretability"
+    assert is_canonical_interpretability_child(root / name)
+
+
+@pytest.mark.parametrize("kind", ["gene_axis", "marginal_matched"])
+def test_a_stray_shuffle_arm_beside_them_is_a_direct_child_too(tmp_path, kind):
+    """One rule covers both hazards: an arm derived from a deployed --out-dir lands
+    beside the artifacts it must not go near."""
+    root = tmp_path / "outputs/canonical/interpretability"
+    assert is_canonical_interpretability_child(
+        root / shuffle_arm_dir_name("captum_ig", kind)
+    )
+
+
+def test_the_pilots_own_root_is_not_a_direct_child(tmp_path):
+    """The pilot writes three levels deeper, so it is unaffected by the guard."""
+    pilot = (
+        tmp_path
+        / "outputs/canonical/interpretability/whole_model/gradient_trio/rosmap/captum_ig"
+    )
+    assert not is_canonical_interpretability_child(pilot)
+
+
+def test_the_fidelity_anchor_root_is_not_a_direct_child(tmp_path):
+    """``run_fidelity_anchor`` re-runs both producers into
+    ``outputs/canonical/interpretability/_fidelity_anchor/<subdir>``. That is a
+    GRANDchild, so the G1 gate keeps working without the flag."""
+    anchor = tmp_path / "outputs/canonical/interpretability/_fidelity_anchor/captum_ig"
+    assert not is_canonical_interpretability_child(anchor)
+
+
+def test_an_unrelated_tree_is_not_a_direct_child(tmp_path):
+    """The cogn-residual variant pipelines write
+    ``outputs/canonical/cogn_residual/<variant>/interpretability/captum_ig``."""
+    variant = (
+        tmp_path
+        / "outputs/canonical/cogn_residual/multi_axis/interpretability/captum_ig"
+    )
+    assert not is_canonical_interpretability_child(variant)
+
+
+def test_a_relative_out_dir_resolves_against_the_cwd(tmp_path, monkeypatch):
+    """The producers are run from the repo root and their defaults are RELATIVE, so a
+    predicate that only understood absolute paths would never fire in production."""
+    (tmp_path / "outputs/canonical/interpretability").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    assert is_canonical_interpretability_child(Path("outputs/canonical/interpretability/captum_ig"))
+    assert not is_canonical_interpretability_child(Path("outputs/somewhere/else"))
+
+
+def test_a_short_path_is_not_a_direct_child():
+    """``parts[-3:]`` on a path with fewer than three components must not index-error."""
+    assert not is_canonical_interpretability_child(Path("/"))
+    assert not is_canonical_interpretability_child(Path("captum_ig"))
+
+
+def test_refuse_canonical_write_names_the_path_and_the_flag(tmp_path):
+    target = tmp_path / "outputs/canonical/interpretability/captum_ig"
+    with pytest.raises(ValueError, match="--allow-canonical-overwrite") as excinfo:
+        refuse_canonical_interpretability_write(
+            target, allow_canonical_overwrite=False,
+        )
+    assert str(target) in str(excinfo.value)
+
+
+def test_refuse_canonical_write_lets_the_flag_through(tmp_path):
+    """Regenerating the deployed artifacts is legitimate, it just must be intentional."""
+    target = tmp_path / "outputs/canonical/interpretability/captum_ig"
+    refuse_canonical_interpretability_write(target, allow_canonical_overwrite=True)
+
+
+def test_refuse_canonical_write_passes_an_unrelated_dir(tmp_path):
+    refuse_canonical_interpretability_write(
+        tmp_path / "outputs/canonical/interpretability/whole_model/gradient_trio/rosmap/captum_ig",
+        allow_canonical_overwrite=False,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# the clobber guard
+# --------------------------------------------------------------------------- #
+_OUTPUTS = ("composite_attributions.npz", "composite_attribution_summary.json")
+
+
+def test_refuse_existing_outputs_passes_an_empty_directory(tmp_path):
+    refuse_existing_outputs(tmp_path, _OUTPUTS, allow_overwrite=False)
+
+
+def test_refuse_existing_outputs_passes_a_directory_that_does_not_exist(tmp_path):
+    refuse_existing_outputs(tmp_path / "fresh", _OUTPUTS, allow_overwrite=False)
+
+
+@pytest.mark.parametrize("existing", _OUTPUTS)
+def test_refuse_existing_outputs_names_the_offending_path(tmp_path, existing):
+    """Contract section 9: retries write to a NEW suffixed directory, and every raise
+    names the PATH because up to 99 candidate files share one message."""
+    (tmp_path / existing).write_text("{}")
+    with pytest.raises(FileExistsError, match="--allow-overwrite") as excinfo:
+        refuse_existing_outputs(tmp_path, _OUTPUTS, allow_overwrite=False)
+    assert str(tmp_path / existing) in str(excinfo.value)
+
+
+def test_refuse_existing_outputs_lets_the_flag_through(tmp_path):
+    for name in _OUTPUTS:
+        (tmp_path / name).write_text("{}")
+    refuse_existing_outputs(tmp_path, _OUTPUTS, allow_overwrite=True)
+
+
+def test_refuse_existing_outputs_ignores_an_unlisted_neighbour(tmp_path):
+    """Only this producer's own artifacts block it; a sibling method's do not."""
+    (tmp_path / "top_pairs_table.csv").write_text("a,b\n")
+    refuse_existing_outputs(tmp_path, _OUTPUTS, allow_overwrite=False)
+
+
+# --------------------------------------------------------------------------- #
+# the dependency rule
+# --------------------------------------------------------------------------- #
+_BANNED_IMPORT_ROOTS = {
+    "numpy",
+    "torch",
+    "captum",
+    # A dynamic ``importlib.import_module("torch")`` is invisible to an
+    # Import/ImportFrom walk, so the machinery that would enable it is banned too.
+    "importlib",
+}
+
+
 def test_inputs_stays_free_of_numpy_torch_and_captum():
     """The CPU-only consumer imports this module to get the schema without paying for
-    a producer's dependencies, and an added import breaks it non-obviously."""
-    source = (
+    a producer's dependencies, and an added import breaks it non-obviously.
+
+    Parsed rather than substring-scanned: a scan for ``"import numpy"`` passes
+    ``from numpy import ndarray``, which is the same dependency.
+    """
+    source_path = (
         Path(__file__).resolve().parents[4]
         / "src/analysis/whole_model/inputs.py"
-    ).read_text()
-    for banned in ("import numpy", "import torch", "import captum"):
-        assert banned not in source
+    )
+    roots: set[str] = set()
+    for node in ast.walk(ast.parse(source_path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            roots.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module is not None:
+            roots.add(node.module.split(".")[0])
+
+    assert not (roots & _BANNED_IMPORT_ROOTS), (
+        f"{source_path} imports {sorted(roots & _BANNED_IMPORT_ROOTS)}"
+    )
+    # The walk must actually have found the imports it is filtering.
+    assert "pathlib" in roots

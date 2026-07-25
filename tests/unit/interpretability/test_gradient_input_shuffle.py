@@ -20,7 +20,11 @@ What each test is here to catch:
     entirely structural", a specific wrong conclusion rather than an absence a
     reader would question.
   * the arm's output directory carries the shuffle name, so no two arms can
-    overwrite one another and the observed directory is not touched at all.
+    overwrite one another and the observed directory is not touched at all, and the
+    name the PRODUCER writes is the one the CONSUMER's path builder resolves. The two
+    implemented that convention independently, and contract rules 1 and 2 forbid either
+    importing the other, so the shared definition lives in ``inputs.py`` and a
+    divergence has to be caught by comparing the two ends.
   * the SINGLE-slot primitive used on both cohorts agrees on ``pseudobulk`` with the
     multi-slot variant under ``scheme="shared"``, which is the premise that lets the
     gradient scripts use the single-slot function on a deployed multi-slot ROSMAP
@@ -33,10 +37,15 @@ What each test is here to catch:
   * the summary JSON stamps carry the real kind and the real seed rule, on both
     producers.
 
-They are GPU-free: the checkpoint load, the wrapper and the captum attributors are
-replaced by fakes, and the fake attributor returns the INPUT it was handed, so an arm
-that failed to shuffle lands on the observed attribution and the difference test can
-see it.
+Every seam test runs on BOTH cohorts. The seam sits after the cohort's batch source is
+chosen, so on ``--cohort seaad`` it is reached through ``_seaad_val_batches`` rather than
+``dm.val_dataloader()``, and that is where 10 of the pilot's 11 roots and the bulk of its
+GPU time go. Reading the placement off the source is not a guard.
+
+They are GPU-free: the checkpoint load, the wrapper, the captum attributors and the
+SEA-AD batch build are replaced by fakes, and the fake attributor returns the INPUT it
+was handed, so an arm that failed to shuffle lands on the observed attribution and the
+difference test can see it.
 """
 from __future__ import annotations
 
@@ -54,6 +63,7 @@ from scripts.resdec_mhe.interpretability import (
 from scripts.resdec_mhe.interpretability import (
     gradient_shap_smoothgrad_attribution as gs_mod,
 )
+from scripts.resdec_mhe.whole_model import run_gradient_trio_transport as consumer_mod
 from src.analysis.whole_model.inputs import INPUT_SHUFFLE_NONE
 from src.analysis.whole_model.structural_floor import (
     SHUFFLE_KINDS,
@@ -82,6 +92,20 @@ _UNIVERSAL_STAMPS = {
 }
 _ROSMAP_SUMMARY_KEYS = _BASE_SUMMARY_KEYS | _UNIVERSAL_STAMPS
 _SEAAD_ONLY_STAMPS = {"fold_ensembled", "n_folds_ensembled", "folds_ensembled"}
+_SEAAD_SUMMARY_KEYS = _ROSMAP_SUMMARY_KEYS | _SEAAD_ONLY_STAMPS
+
+_ROSMAP_NPZ_KEYS = {"subject_ids", "attributions", "predictions_residual", "fold"}
+_SEAAD_NPZ_KEYS = _ROSMAP_NPZ_KEYS | {"n_folds_ensembled", "folds_ensembled"}
+
+_COHORTS = ("rosmap", "seaad")
+
+
+def _summary_keys(cohort: str) -> set[str]:
+    return _SEAAD_SUMMARY_KEYS if cohort == "seaad" else _ROSMAP_SUMMARY_KEYS
+
+
+def _npz_keys(cohort: str) -> set[str]:
+    return _SEAAD_NPZ_KEYS if cohort == "seaad" else _ROSMAP_NPZ_KEYS
 
 
 # --------------------------------------------------------------------------- #
@@ -128,16 +152,24 @@ def _one_batch(donors: list[str], pseudobulk: torch.Tensor) -> dict:
     }
 
 
-def _fold_donors(fold: int) -> list[str]:
+def _fold_donors(fold: int, cohort: str = "rosmap") -> list[str]:
+    """ROSMAP's folds PARTITION the cohort; every SEA-AD fold attributes the SAME roster.
+
+    A fold-varying seaad roster would fail ``average_over_folds``' full-roster invariant
+    inside the collapse, so the run would raise for a reason unrelated to the seam under
+    test and the seam would go uncovered.
+    """
+    if cohort == "seaad":
+        return [f"d{i}" for i in range(_N_DONORS_PER_FOLD)]
     return [f"f{fold}d{i}" for i in range(_N_DONORS_PER_FOLD)]
 
 
-def _ig_fold_batches(fold: int) -> list[dict]:
+def _ig_fold_batches(fold: int, cohort: str = "rosmap") -> list[dict]:
     """One multi-donor batch per fold, the canonical IG batching."""
-    return [_one_batch(_fold_donors(fold), _fold_pseudobulk(fold))]
+    return [_one_batch(_fold_donors(fold, cohort), _fold_pseudobulk(fold))]
 
 
-def _gs_fold_batches(fold: int) -> list[dict]:
+def _gs_fold_batches(fold: int, cohort: str = "rosmap") -> list[dict]:
     """One SINGLE-donor batch per donor, the batching GradientSHAP requires.
 
     Several batches per fold also make the roster-wide shuffle contract visible:
@@ -146,8 +178,14 @@ def _gs_fold_batches(fold: int) -> list[dict]:
     pseudobulk = _fold_pseudobulk(fold)
     return [
         _one_batch([donor], pseudobulk[i : i + 1])
-        for i, donor in enumerate(_fold_donors(fold))
+        for i, donor in enumerate(_fold_donors(fold, cohort))
     ]
+
+
+def _batches_for(module, cohort: str):
+    """The per-fold batch fixture for one producer on one cohort."""
+    build = _ig_fold_batches if module is ig_mod else _gs_fold_batches
+    return lambda fold: build(int(fold), cohort)
 
 
 class _CountingIterable:
@@ -220,6 +258,8 @@ def _ig_args(out_dir, **overrides) -> argparse.Namespace:
         "cohort": "rosmap",
         "region": None,
         "input_shuffle": INPUT_SHUFFLE_NONE,
+        "allow_overwrite": False,
+        "allow_canonical_overwrite": False,
     }
     base.update(overrides)
     return argparse.Namespace(**base)
@@ -250,9 +290,21 @@ def _gs_args(out_dir, **overrides) -> argparse.Namespace:
         "cohort": "rosmap",
         "region": None,
         "input_shuffle": INPUT_SHUFFLE_NONE,
+        "allow_overwrite": False,
+        "allow_canonical_overwrite": False,
     }
     base.update(overrides)
     return argparse.Namespace(**base)
+
+
+def _cohort_args(module, out_dir, cohort: str, **overrides) -> argparse.Namespace:
+    """Driver args for one producer on one cohort. ``--region`` is required on seaad."""
+    build = _ig_args if module is ig_mod else _gs_args
+    return build(
+        out_dir, cohort=cohort,
+        region="MTG" if cohort == "seaad" else None,
+        **overrides,
+    )
 
 
 def _install_fakes(monkeypatch, module, batches_for_fold) -> dict[int, _FakeDataModule]:
@@ -260,6 +312,11 @@ def _install_fakes(monkeypatch, module, batches_for_fold) -> dict[int, _FakeData
 
     The loader SELECTION, the shuffle seam, the batch device move and the per-batch
     loop all stay real, so this covers the wiring rather than only the helpers.
+
+    ``_seaad_val_batches`` is faked rather than left alone so the seaad BRANCH reaches
+    the same seam: it builds a real ``SeaadCohort`` off disk and re-reads the ROSMAP
+    splits and metadata, none of which a unit test has. Without this, every test here
+    would silently be a rosmap-only test.
     """
     monkeypatch.chdir(_WORKTREE_ROOT)
     loaders: dict[int, _FakeDataModule] = {}
@@ -271,6 +328,10 @@ def _install_fakes(monkeypatch, module, batches_for_fold) -> dict[int, _FakeData
 
     monkeypatch.setattr(module, "pick_max_r2_ckpt", lambda d: d / "best-fake.ckpt")
     monkeypatch.setattr(module, "load_fold_model_and_val_batches", _fake_load)
+    monkeypatch.setattr(
+        module, "_seaad_val_batches",
+        lambda args, cfg, fold: list(batches_for_fold(int(fold))),
+    )
     monkeypatch.setattr(module, "_ResDecCompositeWrapper", _FakeWrapper)
     monkeypatch.setattr(module, "IntegratedGradients", _FakeAttributor)
     monkeypatch.setattr(
@@ -365,14 +426,19 @@ def test_a_shuffle_arm_hands_the_wrapper_a_replaced_tensor(monkeypatch, tmp_path
 # --------------------------------------------------------------------------- #
 # 2. each kind reaches the pinned primitive with a fold-index seed
 # --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("cohort", _COHORTS)
 @pytest.mark.parametrize("kind", SHUFFLE_KINDS)
 @pytest.mark.parametrize("module", [ig_mod, gs_mod])
 def test_each_kind_calls_the_pinned_primitive_with_the_fold_index_seed(
-    monkeypatch, tmp_path, kind, module
+    monkeypatch, tmp_path, kind, module, cohort
 ):
-    """Contract section 7: single-slot primitive, ``seed=fold``, once per fold."""
-    batches_for_fold = _ig_fold_batches if module is ig_mod else _gs_fold_batches
-    _install_fakes(monkeypatch, module, batches_for_fold)
+    """Contract section 7: single-slot primitive, ``seed=fold``, once per fold.
+
+    Run on both cohorts because the seam sits AFTER the batch-source branch, so the
+    seaad path reaches it through a different source and 10 of the 11 pilot roots are
+    seaad.
+    """
+    _install_fakes(monkeypatch, module, _batches_for(module, cohort))
 
     calls: list[tuple[str, int, int]] = []
 
@@ -384,13 +450,36 @@ def test_each_kind_calls_the_pinned_primitive_with_the_fold_index_seed(
     # both and pins that they share it.
     monkeypatch.setattr(ig_mod, "shuffle_chunk_batches", _spy)
 
-    args = (_ig_args if module is ig_mod else _gs_args)(
-        tmp_path, input_shuffle=kind,
-    )
+    args = _cohort_args(module, tmp_path, cohort, input_shuffle=kind)
     assert module.main(args) == 0
 
     expected_n_batches = 1 if module is ig_mod else _N_DONORS_PER_FOLD
     assert calls == [(kind, fold, expected_n_batches) for fold in range(_N_FOLDS)]
+
+
+@pytest.mark.parametrize("kind", SHUFFLE_KINDS)
+def test_two_seeds_produce_two_different_shuffles(kind):
+    """The call spy above is the only thing standing between a fold-index seed and a
+    CONSTANT one, and a spy asserts the argument rather than its effect.
+
+    A constant seed hands every fold the identical permutation matrix or standardised
+    draw, which is the exact defect ``shuffle_chunk_batches``' own docstring warns about
+    (``structural_floor.py:275-278``): the floor's sampling spread is understated because
+    one shuffle is replicated across the roster instead of five being drawn. That reads
+    as a tighter floor, not as an error. Asserted on the VALUES, with no mock involved.
+    """
+    batches = _ig_fold_batches(0)
+
+    first = ig_mod.apply_input_shuffle(batches, kind, fold=0)
+    second = ig_mod.apply_input_shuffle(batches, kind, fold=1)
+
+    first_pb = torch.cat([b["pseudobulk"] for b in first])
+    second_pb = torch.cat([b["pseudobulk"] for b in second])
+    assert not torch.equal(first_pb, second_pb)
+    # And neither is the observed input, so "different" is not two no-ops disagreeing.
+    observed = torch.cat([b["pseudobulk"] for b in batches])
+    assert not torch.equal(first_pb, observed)
+    assert not torch.equal(second_pb, observed)
 
 
 # --------------------------------------------------------------------------- #
@@ -466,6 +555,35 @@ def test_a_shuffle_arm_is_a_suffixed_sibling_directory(tmp_path, kind):
     arm = ig_mod.shuffle_arm_out_dir(base, kind)
     assert arm == tmp_path / f"captum_ig_shuffle_{kind}"
     assert arm.parent == base.parent
+
+
+def test_an_unknown_kind_is_refused_by_the_arm_resolver(tmp_path):
+    """Unreachable from the CLI, where argparse ``choices`` filters first, so this
+    branch exists for the programmatic caller and is only covered here."""
+    with pytest.raises(ValueError, match="unknown input shuffle kind"):
+        ig_mod.shuffle_arm_out_dir(tmp_path / "captum_ig", "donor_axis")
+
+
+@pytest.mark.parametrize("kind", SHUFFLE_KINDS)
+@pytest.mark.parametrize(
+    ("method", "subdir"),
+    [("ig", "captum_ig"),
+     ("gradientshap", "captum_robustness"),
+     ("smoothgrad", "captum_robustness")],
+)
+def test_the_producer_and_the_consumer_agree_on_the_arm_directory_name(
+    tmp_path, kind, method, subdir
+):
+    """The producer WRITES an arm directory and the consumer RESOLVES one, and contract
+    rules 1 and 2 forbid either importing the other, so the two implemented the
+    ``_shuffle_<kind>`` convention independently. They now share ``inputs.py``'s
+    definition; this compares the two ENDS so a future divergence fails here rather
+    than as an empty read across 99 candidate files."""
+    produced = ig_mod.shuffle_arm_out_dir(tmp_path / subdir, kind)
+    resolved = consumer_mod.summary_path(tmp_path, method, shuffle=kind).parent
+
+    assert produced.name == resolved.name
+    assert produced == resolved
 
 
 def test_the_three_arms_write_to_three_directories(monkeypatch, tmp_path):
@@ -564,6 +682,13 @@ def test_the_two_primitives_agree_to_float64_rounding_in_a_float64_container(kin
     differ by one to two ulp of float64, which the deployed float32 container
     absorbs entirely (the test above). Pinned here so the difference is a recorded
     fact rather than something a future float64 caller rediscovers as a failure.
+
+    The measured disagreement is 6.66e-16 max absolute on this toy fixture and
+    1.776e-15 at deployed shapes (31 cell types x 4785 genes), both on UNIT-SCALE
+    standard-normal data. ``atol=1e-14`` therefore assumes that scale: it is an
+    absolute tolerance, so data an order of magnitude larger would need a
+    correspondingly larger one, and ``rtol=1e-12`` is what carries the check where
+    values are not near zero.
     """
     single = shuffle_chunk_batches(
         _multi_slot_batches(torch.float64), kind, seed=1,
@@ -574,6 +699,12 @@ def test_the_two_primitives_agree_to_float64_rounding_in_a_float64_container(kin
     single_pb = torch.cat([b["pseudobulk"] for b in single]).numpy()
     multi_pb = torch.cat([b["pseudobulk"] for b in multi]).numpy()
     np.testing.assert_allclose(single_pb, multi_pb, rtol=1e-12, atol=1e-14)
+    # A shuffle that was a no-op would trivially satisfy the closeness above, and this
+    # test was verified to stay green with both primitives stubbed to identity.
+    observed = torch.cat(
+        [b["pseudobulk"] for b in _multi_slot_batches(torch.float64)]
+    ).numpy()
+    assert not np.array_equal(single_pb, observed)
 
 
 # --------------------------------------------------------------------------- #
@@ -609,51 +740,56 @@ def test_set_fixed_inputs_does_not_cache_region_pseudobulk():
 # --------------------------------------------------------------------------- #
 # 7. the summary stamps carry the real kind and seed rule
 # --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("cohort", _COHORTS)
 @pytest.mark.parametrize("kind", SHUFFLE_KINDS)
-def test_ig_summary_stamps_the_real_kind_and_seed_rule(monkeypatch, tmp_path, kind):
-    _install_fakes(monkeypatch, ig_mod, _ig_fold_batches)
+def test_ig_summary_stamps_the_real_kind_and_seed_rule(
+    monkeypatch, tmp_path, kind, cohort
+):
+    _install_fakes(monkeypatch, ig_mod, _batches_for(ig_mod, cohort))
     base = tmp_path / "captum_ig"
 
-    assert ig_mod.main(_ig_args(base, input_shuffle=kind)) == 0
+    assert ig_mod.main(_cohort_args(ig_mod, base, cohort, input_shuffle=kind)) == 0
 
     summary = json.loads(
         (ig_mod.shuffle_arm_out_dir(base, kind) / "composite_attribution_summary.json")
         .read_text()
     )
-    assert set(summary) == _ROSMAP_SUMMARY_KEYS
-    assert not (_SEAAD_ONLY_STAMPS & set(summary))
+    assert set(summary) == _summary_keys(cohort)
     assert summary["input_shuffle"] == kind
     assert summary["shuffle_seed_rule"] == _SEED_RULE
-    assert summary["cohort"] == "rosmap"
-    assert summary["region"] is None
+    assert summary["cohort"] == cohort
+    assert summary["region"] == ("MTG" if cohort == "seaad" else None)
     # Contract section 6: a floor arm changes the VALUES, never the npz key set.
     npz = _ig_attributions(ig_mod.shuffle_arm_out_dir(base, kind))
-    assert set(npz.files) == {
-        "subject_ids", "attributions", "predictions_residual", "fold",
-    }
+    assert set(npz.files) == _npz_keys(cohort)
 
 
-def test_ig_observed_summary_still_stamps_none_and_no_seed_rule(monkeypatch, tmp_path):
-    _install_fakes(monkeypatch, ig_mod, _ig_fold_batches)
+@pytest.mark.parametrize("cohort", _COHORTS)
+def test_ig_observed_summary_still_stamps_none_and_no_seed_rule(
+    monkeypatch, tmp_path, cohort
+):
+    _install_fakes(monkeypatch, ig_mod, _batches_for(ig_mod, cohort))
     base = tmp_path / "captum_ig"
 
-    assert ig_mod.main(_ig_args(base)) == 0
+    assert ig_mod.main(_cohort_args(ig_mod, base, cohort)) == 0
 
     summary = json.loads((base / "composite_attribution_summary.json").read_text())
-    assert set(summary) == _ROSMAP_SUMMARY_KEYS
+    assert set(summary) == _summary_keys(cohort)
     assert summary["input_shuffle"] == INPUT_SHUFFLE_NONE == "none"
     assert summary["shuffle_seed_rule"] is None
-    assert set(np.load(base / "composite_attributions.npz", allow_pickle=True).files) == {
-        "subject_ids", "attributions", "predictions_residual", "fold",
-    }
+    npz = np.load(base / "composite_attributions.npz", allow_pickle=True)
+    assert set(npz.files) == _npz_keys(cohort)
 
 
+@pytest.mark.parametrize("cohort", _COHORTS)
 @pytest.mark.parametrize("kind", SHUFFLE_KINDS)
-def test_gs_summaries_stamp_the_real_kind_and_seed_rule(monkeypatch, tmp_path, kind):
-    _install_fakes(monkeypatch, gs_mod, _gs_fold_batches)
+def test_gs_summaries_stamp_the_real_kind_and_seed_rule(
+    monkeypatch, tmp_path, kind, cohort
+):
+    _install_fakes(monkeypatch, gs_mod, _batches_for(gs_mod, cohort))
     base = tmp_path / "captum_robustness"
 
-    assert gs_mod.main(_gs_args(base, input_shuffle=kind)) == 0
+    assert gs_mod.main(_cohort_args(gs_mod, base, cohort, input_shuffle=kind)) == 0
 
     arm = gs_mod.shuffle_arm_out_dir(base, kind)
     for name in (
@@ -661,16 +797,19 @@ def test_gs_summaries_stamp_the_real_kind_and_seed_rule(monkeypatch, tmp_path, k
         "smoothgrad_attribution_summary.json",
     ):
         summary = json.loads((arm / name).read_text())
-        assert set(summary) == _ROSMAP_SUMMARY_KEYS, name
+        assert set(summary) == _summary_keys(cohort), name
         assert summary["input_shuffle"] == kind, name
         assert summary["shuffle_seed_rule"] == _SEED_RULE, name
+    comparison = json.loads((arm / "attribution_methods_comparison.json").read_text())
+    assert comparison["input_shuffle"] == kind
 
 
-def test_gs_observed_summaries_still_stamp_none(monkeypatch, tmp_path):
-    _install_fakes(monkeypatch, gs_mod, _gs_fold_batches)
+@pytest.mark.parametrize("cohort", _COHORTS)
+def test_gs_observed_summaries_still_stamp_none(monkeypatch, tmp_path, cohort):
+    _install_fakes(monkeypatch, gs_mod, _batches_for(gs_mod, cohort))
     base = tmp_path / "captum_robustness"
 
-    assert gs_mod.main(_gs_args(base)) == 0
+    assert gs_mod.main(_cohort_args(gs_mod, base, cohort)) == 0
 
     for name in (
         "gradientshap_attribution_summary.json",
@@ -679,6 +818,10 @@ def test_gs_observed_summaries_still_stamp_none(monkeypatch, tmp_path):
         summary = json.loads((base / name).read_text())
         assert summary["input_shuffle"] == INPUT_SHUFFLE_NONE
         assert summary["shuffle_seed_rule"] is None
+    comparison = json.loads(
+        (base / "attribution_methods_comparison.json").read_text()
+    )
+    assert comparison["input_shuffle"] == INPUT_SHUFFLE_NONE
 
 
 # --------------------------------------------------------------------------- #

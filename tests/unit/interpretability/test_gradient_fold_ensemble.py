@@ -158,6 +158,8 @@ def _ig_args(out_dir, **overrides) -> argparse.Namespace:
         "cohort": "seaad",
         "region": "MTG",
         "input_shuffle": "none",
+        "allow_overwrite": False,
+        "allow_canonical_overwrite": False,
     }
     base.update(overrides)
     return argparse.Namespace(**base)
@@ -378,6 +380,8 @@ def _gs_args(out_dir, **overrides) -> argparse.Namespace:
         "cohort": "seaad",
         "region": "MTG",
         "input_shuffle": "none",
+        "allow_overwrite": False,
+        "allow_canonical_overwrite": False,
     }
     base.update(overrides)
     return argparse.Namespace(**base)
@@ -467,6 +471,19 @@ def _assert_gs_collapsed(out_dir, n_folds: int, folds_ensembled: list[int]) -> N
     assert comparison["fold_ensembled"] is True
 
 
+def _write_observed_arm_summary(out_dir) -> None:
+    """The sibling summary ``_load_ig_attribution``'s ARM guard reads.
+
+    Written on the OBSERVED arm in both tests below so that guard cannot fire, and the
+    COHORT guard each test is actually about is the only one left that can. A
+    presence-only check has already been found here passing its own tests because a
+    different guard fired first.
+    """
+    (out_dir / "composite_attribution_summary.json").write_text(
+        json.dumps({"input_shuffle": "none"})
+    )
+
+
 def test_seaad_refuses_a_non_ensembled_ig_npz(tmp_path):
     """The default --ig-npz-path is the ROSMAP IG tree, and the caller's shape
     check compares only (C, G), which matches across cohorts. Loading it on a
@@ -476,12 +493,17 @@ def test_seaad_refuses_a_non_ensembled_ig_npz(tmp_path):
              attributions=np.zeros((1, _N_CT, _N_GENES), dtype=np.float32),
              predictions_residual=np.zeros(1, dtype=np.float32),
              fold=np.zeros(1, dtype=np.int32))
+    _write_observed_arm_summary(tmp_path)
 
     with pytest.raises(ValueError, match="not a fold-ensembled SEA-AD IG"):
-        gs_mod._load_ig_attribution(rosmap_ig, require_fold_ensembled=True)
+        gs_mod._load_ig_attribution(
+            rosmap_ig, require_fold_ensembled=True, require_input_shuffle="none",
+        )
 
     # The same file is fine on the ROSMAP path, which is what it belongs to.
-    arr = gs_mod._load_ig_attribution(rosmap_ig, require_fold_ensembled=False)
+    arr = gs_mod._load_ig_attribution(
+        rosmap_ig, require_fold_ensembled=False, require_input_shuffle="none",
+    )
     assert arr is not None
     assert arr.shape == (1, _N_CT, _N_GENES)
 
@@ -495,8 +517,11 @@ def test_seaad_accepts_an_ensembled_ig_npz(tmp_path):
              fold=np.full(1, -1, dtype=np.int32),
              n_folds_ensembled=np.array(5, dtype=np.int32),
              folds_ensembled=np.arange(5, dtype=np.int32))
+    _write_observed_arm_summary(tmp_path)
 
-    arr = gs_mod._load_ig_attribution(seaad_ig, require_fold_ensembled=True)
+    arr = gs_mod._load_ig_attribution(
+        seaad_ig, require_fold_ensembled=True, require_input_shuffle="none",
+    )
     assert arr is not None
     assert arr.shape == (1, _N_CT, _N_GENES)
 

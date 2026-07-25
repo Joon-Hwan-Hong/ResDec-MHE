@@ -233,9 +233,22 @@ def _apply_pseudobulk(batch: dict, pb_new) -> dict:
     input batch is never mutated. ``region_pseudobulk``'s active slot (per donor row,
     from ``region_mask`` -- D28: the region's native anatomical slot, not always PFC)
     carries the donor's pseudobulk, so it is updated with the same shuffled values to
-    keep the encoder's region path consistent with its pseudobulk path. Only called
-    after :func:`region_path_matches_pseudobulk` has confirmed exactly one active slot
-    per row, so ``region_mask`` is trusted here without re-validating.
+    keep the encoder's region path consistent with its pseudobulk path.
+
+    TWO callers, with different licences, and only the first gets a valid
+    ``region_pseudobulk`` back. The occlusion floor driver calls
+    :func:`region_path_matches_pseudobulk` first and hard-stops on False, so by the time
+    it reaches here exactly one slot per row is active and ``region_mask`` is trusted
+    without re-validating. The gradient-trio producers
+    (``captum_composite_attribution.apply_input_shuffle``) call
+    :func:`shuffle_chunk_batches` on DEPLOYED multi-slot ROSMAP batches with no such
+    precondition: each returned batch's ``region_pseudobulk`` then has only its FIRST
+    active slot overwritten (``argmax`` picks one) while its other active slots keep real
+    UNSHUFFLED data. That is licensed there, and only there, because the gradient wrapper
+    reads ``pseudobulk`` alone and rebuilds the region tensor from it
+    (``_ResDecCompositeWrapper.set_fixed_inputs`` never caches ``region_pseudobulk``,
+    pinned by a test). Any future caller that CONSUMES the returned
+    ``region_pseudobulk`` must establish the single-slot precondition first.
     """
     out = dict(batch)
     out["pseudobulk"] = pb_new
