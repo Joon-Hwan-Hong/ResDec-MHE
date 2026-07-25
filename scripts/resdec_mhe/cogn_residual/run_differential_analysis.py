@@ -43,8 +43,22 @@ from src.utils.gene_names import load_gene_names  # noqa: E402
 
 
 def _per_fold_mean_abs(arr_per_subj: np.ndarray, folds: np.ndarray) -> np.ndarray:
-    """Stack per-fold mean |attribution| → shape (n_folds, *attribution_shape)."""
+    """Stack per-fold mean |attribution| → shape (n_folds, *attribution_shape).
+
+    A fold-ensembled npz (the SEA-AD gradient-trio path) carries the sentinel
+    fold ``-1`` on every row, because its rows are per-donor means over folds
+    rather than per-(fold, donor). Grouping by that column would yield a single
+    group and hand the caller's paired per-fold statistic an n of 1 while
+    looking exactly like a real result, so refuse it here.
+    """
     fold_ids = sorted(set(int(f) for f in folds))
+    if fold_ids == [-1]:
+        raise ValueError(
+            "every row carries fold == -1, the fold-ensembled sentinel: this "
+            "npz holds per-donor means with no per-fold structure left, so a "
+            "per-fold statistic over it would run at n_folds=1. Use a "
+            "per-(fold, donor) npz (the ROSMAP path) for this comparison."
+        )
     out = []
     for fid in fold_ids:
         mask = folds == fid
@@ -181,8 +195,8 @@ def main() -> int:
                 continue
             n_ct = canon_attn[key].shape[1]
             if n_ct > len(CELL_TYPE_ORDER):
-            raise ValueError(f"n_ct={n_ct} exceeds CELL_TYPE_ORDER length {len(CELL_TYPE_ORDER)}")
-        ct_names = list(CELL_TYPE_ORDER)[:n_ct]
+                raise ValueError(f"n_ct={n_ct} exceeds CELL_TYPE_ORDER length {len(CELL_TYPE_ORDER)}")
+            ct_names = list(CELL_TYPE_ORDER)[:n_ct]
             canonical_ranks[key] = _ct_ranking_from_per_subject_per_ct(canon_attn[key], ct_names)
             variant_ranks[key] = _ct_ranking_from_per_subject_per_ct(var_attn[key], ct_names)
             print(f"  DCR registered for attention method {key}")
@@ -217,8 +231,8 @@ def main() -> int:
         if canon_pf.shape == var_pf.shape:
             n_folds, n_ct, n_ct2 = canon_pf.shape
             if n_ct > len(CELL_TYPE_ORDER):
-            raise ValueError(f"n_ct={n_ct} exceeds CELL_TYPE_ORDER length {len(CELL_TYPE_ORDER)}")
-        ct_names = list(CELL_TYPE_ORDER)[:n_ct]
+                raise ValueError(f"n_ct={n_ct} exceeds CELL_TYPE_ORDER length {len(CELL_TYPE_ORDER)}")
+            ct_names = list(CELL_TYPE_ORDER)[:n_ct]
             dcci = differential_ccc_importance(canon_pf, var_pf, ct_names=ct_names)
             dcci_path = args.out_dir / f"dcci_canonical_vs_{args.variant_name}.csv"
             dcci.to_csv(dcci_path, index=False)

@@ -43,20 +43,35 @@ import json
 import numpy as np
 import pytest
 
-from tests.conftest import WORKTREE_ROOT as _WORKTREE_ROOT
-
 from scripts.resdec_mhe.interpretability import (
     captum_composite_attribution as ig_mod,
 )
 from scripts.resdec_mhe.interpretability import (
     gradient_shap_smoothgrad_attribution as gs_mod,
 )
+from tests.conftest import WORKTREE_ROOT as _WORKTREE_ROOT
 
 # Deliberately UNSORTED so a collapse that preserves arrival order rather than
 # sorting by donor id is caught.
 _SEAAD_ROSTER = ["dB", "dA", "dC"]
 _N_CT, _N_GENES = 2, 3
 _GENE_NAMES = [f"g{i}" for i in range(_N_GENES)]
+
+# Contract section 5. The universal stamps go on BOTH cohorts so a consumer can
+# identify the arm without first knowing the cohort; the three ensemble keys are
+# SEA-AD only, because the PRESENCE of fold_ensembled is the content-derived
+# cohort discriminator and would die silently if it ever appeared on ROSMAP.
+_BASE_SUMMARY_KEYS = {
+    "n_subjects", "n_cell_types", "n_genes", "top_global_genes",
+    "top_genes_per_cell_type", "top_cell_type_gene_pairs",
+    "cell_types_ranked_by_total_attribution", "_no_gene_names",
+}
+_UNIVERSAL_STAMPS = {
+    "cohort", "region", "input_shuffle", "shuffle_seed_rule", "smoke", "estimand",
+}
+_SEAAD_ONLY_STAMPS = {"fold_ensembled", "n_folds_ensembled", "folds_ensembled"}
+_ROSMAP_SUMMARY_KEYS = _BASE_SUMMARY_KEYS | _UNIVERSAL_STAMPS
+_SEAAD_SUMMARY_KEYS = _ROSMAP_SUMMARY_KEYS | _SEAAD_ONLY_STAMPS
 
 
 def _rosmap_donors(fold: int) -> list[str]:
@@ -127,88 +142,6 @@ def _expected_prediction(donor: str, n_folds: int) -> float:
 
 
 # --------------------------------------------------------------------------- #
-# The shared collapse helper, driven directly
-# --------------------------------------------------------------------------- #
-def test_collapse_helper_averages_over_folds():
-    """2 folds x 3 donors collapse to one sorted row per donor, equal to the mean."""
-    per_fold = {f: _fold_arrays(_SEAAD_ROSTER, f, ("attributions",)) for f in range(2)}
-
-    out = ig_mod.ensemble_folds_by_donor(
-        per_fold, ("attributions", "predictions_residual"), expected_n_folds=2
-    )
-
-    assert list(out["subject_ids"]) == sorted(_SEAAD_ROSTER)
-    assert out["attributions"].shape == (len(_SEAAD_ROSTER), _N_CT, _N_GENES)
-    for i, donor in enumerate(sorted(_SEAAD_ROSTER)):
-        np.testing.assert_allclose(
-            out["attributions"][i], _expected_attribution(donor, 0, 2), rtol=1e-6
-        )
-    # predictions_residual is one scalar per donor per fold; it must come back
-    # 1-D rather than as a [N, 1] column.
-    assert out["predictions_residual"].ndim == 1
-    assert out["predictions_residual"].shape == (len(_SEAAD_ROSTER),)
-    np.testing.assert_allclose(
-        out["predictions_residual"],
-        [_expected_prediction(d, 2) for d in sorted(_SEAAD_ROSTER)],
-        rtol=1e-6,
-    )
-    np.testing.assert_array_equal(out["fold"], np.full(len(_SEAAD_ROSTER), -1))
-    assert out["fold"].dtype == np.int32
-    assert int(out["n_folds_ensembled"]) == 2
-
-
-def test_collapse_helper_rejects_wrong_fold_count():
-    """A truncated run must not pass as whole: 2 folds where 5 were intended raises.
-
-    Matched on the fold-count sentence specifically. The duplicate-donor,
-    row-count, rank and roster messages all contain the word "fold", so a bare
-    ``match="fold"`` would go green on any of those wrong-reason failures.
-    """
-    per_fold = {f: _fold_arrays(_SEAAD_ROSTER, f, ("attributions",)) for f in range(2)}
-    with pytest.raises(ValueError, match=r"expected 5 fold\(s\) to ensemble"):
-        ig_mod.ensemble_folds_by_donor(
-            per_fold, ("attributions", "predictions_residual"), expected_n_folds=5
-        )
-
-
-def test_collapse_helper_rejects_duplicate_donor():
-    """A donor listed twice in one fold would be silently dropped by id-keying."""
-    per_fold = {f: _fold_arrays(_SEAAD_ROSTER, f, ("attributions",)) for f in range(2)}
-    per_fold[1]["subject_ids"] = np.array(["dA", "dA", "dC"], dtype=object)
-    with pytest.raises(ValueError, match="more than once"):
-        ig_mod.ensemble_folds_by_donor(
-            per_fold, ("attributions", "predictions_residual"), expected_n_folds=2
-        )
-
-
-def test_collapse_helper_rejects_empty_array_keys():
-    """Collapsing nothing would skip the roster and fold-count checks entirely."""
-    per_fold = {f: _fold_arrays(_SEAAD_ROSTER, f, ("attributions",)) for f in range(2)}
-    with pytest.raises(ValueError, match="array_keys is empty"):
-        ig_mod.ensemble_folds_by_donor(per_fold, (), expected_n_folds=2)
-
-
-def test_collapse_helper_rejects_row_count_mismatch():
-    """Rows and subject ids must correspond, else donors are misaligned by id."""
-    per_fold = {f: _fold_arrays(_SEAAD_ROSTER, f, ("attributions",)) for f in range(2)}
-    per_fold[1]["attributions"] = per_fold[1]["attributions"][:2]
-    with pytest.raises(ValueError, match=r"row\(s\) but"):
-        ig_mod.ensemble_folds_by_donor(
-            per_fold, ("attributions", "predictions_residual"), expected_n_folds=2
-        )
-
-
-def test_collapse_helper_rejects_rank_mismatch_across_folds():
-    """A key that is 1-D in one fold and 3-D in another is not one quantity."""
-    per_fold = {f: _fold_arrays(_SEAAD_ROSTER, f, ("attributions",)) for f in range(2)}
-    per_fold[1]["attributions"] = np.zeros(len(_SEAAD_ROSTER), dtype=np.float32)
-    with pytest.raises(ValueError, match="different rank"):
-        ig_mod.ensemble_folds_by_donor(
-            per_fold, ("attributions", "predictions_residual"), expected_n_folds=2
-        )
-
-
-# --------------------------------------------------------------------------- #
 # captum_composite_attribution.main
 # --------------------------------------------------------------------------- #
 def _ig_args(out_dir, **overrides) -> argparse.Namespace:
@@ -263,19 +196,97 @@ def test_ig_seaad_collapses_to_one_row_per_donor(monkeypatch, tmp_path):
     )
     np.testing.assert_array_equal(npz["fold"], np.full(len(_SEAAD_ROSTER), -1))
     assert int(npz["n_folds_ensembled"]) == 5
+    np.testing.assert_array_equal(npz["folds_ensembled"], [0, 1, 2, 3, 4])
+    # Pin the whole key inventory: an asymmetry where a stamp reaches the
+    # summary JSON but not the npz, the primary data artifact, hides otherwise.
+    assert set(npz.files) == {
+        "subject_ids", "attributions", "predictions_residual", "fold",
+        "n_folds_ensembled", "folds_ensembled",
+    }
     # The mean accumulates in float64, but the written arrays must keep the
     # per-fold float32 so a collapsed npz matches the ROSMAP one's schema.
     # assert_allclose is dtype-blind, so without these the cast is uncovered.
     assert npz["attributions"].dtype == np.float32
     assert npz["predictions_residual"].dtype == np.float32
+    # Donor IDS, not row positions.
+    assert all(isinstance(s, str) for s in npz["subject_ids"])
 
     summary = json.loads(
         (tmp_path / "composite_attribution_summary.json").read_text()
     )
+    assert set(summary) == _SEAAD_SUMMARY_KEYS
     assert summary["fold_ensembled"] is True
     assert summary["n_folds_ensembled"] == 5
     assert summary["folds_ensembled"] == [0, 1, 2, 3, 4]
+    assert summary["smoke"] is False
+    assert summary["estimand"] == "signed_mean_then_abs"
+    assert summary["cohort"] == "seaad"
+    assert summary["region"] == "MTG"
+    assert summary["input_shuffle"] == "none"
+    assert summary["shuffle_seed_rule"] is None
     assert summary["n_subjects"] == len(_SEAAD_ROSTER)
+
+    absfirst = json.loads(
+        (tmp_path / "composite_attribution_summary_absfirst.json").read_text()
+    )
+    assert set(absfirst) == _SEAAD_SUMMARY_KEYS
+    assert absfirst["estimand"] == "abs_first"
+
+
+def _opposite_sign_fold(fold: int, keys: tuple[str, ...]) -> dict:
+    """One donor, two folds whose attributions are exact sign flips.
+
+    Fold 0 is ``+v`` and fold 1 is ``-v``, so ``|mean_f attr|`` cancels to zero
+    while ``mean_f |attr|`` keeps ``|v|``. A fixture where the folds agree in
+    sign makes the two estimands coincide and proves nothing.
+    """
+    signed = np.array([[[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]], dtype=np.float32)
+    out: dict[str, np.ndarray] = {
+        "subject_ids": np.array(["dA"], dtype=object),
+        "fold": np.full(1, fold, dtype=np.int32),
+        "predictions_residual": np.array([1.0], dtype=np.float32),
+    }
+    for key in keys:
+        out[key] = signed if fold == 0 else -signed
+    return out
+
+
+def test_ig_seaad_emits_both_estimands_and_they_differ(monkeypatch, tmp_path):
+    """Opposite-sign folds: primary cancels to 0, sensitivity keeps the magnitude."""
+    _install_ig_fakes(
+        monkeypatch,
+        lambda fold: _opposite_sign_fold(fold, ("attributions",)),
+    )
+    monkeypatch.setattr(ig_mod, "N_FOLDS", 2)
+
+    assert ig_mod.main(_ig_args(tmp_path)) == 0
+
+    primary = json.loads(
+        (tmp_path / "composite_attribution_summary.json").read_text()
+    )
+    absfirst = json.loads(
+        (tmp_path / "composite_attribution_summary_absfirst.json").read_text()
+    )
+    assert primary["estimand"] == "signed_mean_then_abs"
+    assert absfirst["estimand"] == "abs_first"
+
+    def _per_ct(summary):
+        return {
+            row["cell_type"]: row["total_abs_attribution"]
+            for row in summary["cell_types_ranked_by_total_attribution"]
+        }
+
+    primary_ct, absfirst_ct = _per_ct(primary), _per_ct(absfirst)
+    assert set(primary_ct) == set(absfirst_ct)
+    # The whole point of the arm: the two estimands DISAGREE per cell type.
+    assert primary_ct != absfirst_ct
+    # |mean(+v, -v)| == 0 for every cell type.
+    assert all(v == pytest.approx(0.0) for v in primary_ct.values())
+    # mean(|+v|, |-v|) == |v|, summed over genes: 1+2+3 and 4+5+6.
+    assert sorted(absfirst_ct.values()) == [pytest.approx(6.0), pytest.approx(15.0)]
+    # The npz keeps the PRIMARY (signed) collapse, not the sensitivity array.
+    npz = np.load(tmp_path / "composite_attributions.npz", allow_pickle=True)
+    np.testing.assert_allclose(npz["attributions"][0], np.zeros((2, 3)), atol=1e-7)
 
 
 def test_ig_rosmap_still_concatenates(monkeypatch, tmp_path):
@@ -298,7 +309,12 @@ def test_ig_rosmap_still_concatenates(monkeypatch, tmp_path):
     np.testing.assert_array_equal(
         npz["fold"], np.repeat(np.arange(5), 2).astype(np.int32)
     )
-    assert "n_folds_ensembled" not in npz.files
+    # The collapse-only keys must not appear, and the ROSMAP inventory is
+    # exactly what it was before the seaad path existed.
+    assert set(npz.files) == {
+        "subject_ids", "attributions", "predictions_residual", "fold",
+    }
+    assert not (tmp_path / "composite_attribution_summary_absfirst.json").exists()
     # Values, not just ids and shapes: a path that mis-sourced these arrays
     # would otherwise be invisible. Rows are raw per-fold values, NOT means.
     np.testing.assert_allclose(
@@ -319,8 +335,15 @@ def test_ig_rosmap_still_concatenates(monkeypatch, tmp_path):
     summary = json.loads(
         (tmp_path / "composite_attribution_summary.json").read_text()
     )
-    assert "fold_ensembled" not in summary
-    assert "n_folds_ensembled" not in summary
+    # ROSMAP carries the universal stamps and NONE of the seaad-only trio.
+    assert set(summary) == _ROSMAP_SUMMARY_KEYS
+    assert not (_SEAAD_ONLY_STAMPS & set(summary))
+    assert summary["cohort"] == "rosmap"
+    assert summary["region"] is None
+    assert summary["input_shuffle"] == "none"
+    assert summary["shuffle_seed_rule"] is None
+    assert summary["smoke"] is False
+    assert summary["estimand"] == "signed_mean_then_abs"
 
 
 # --------------------------------------------------------------------------- #
@@ -390,22 +413,107 @@ def _assert_gs_collapsed(out_dir, n_folds: int, folds_ensembled: list[int]) -> N
         )
         np.testing.assert_array_equal(npz["fold"], np.full(len(_SEAAD_ROSTER), -1))
         assert int(npz["n_folds_ensembled"]) == n_folds
+        np.testing.assert_array_equal(npz["folds_ensembled"], folds_ensembled)
+        # Pin the whole key inventory: an asymmetry where a stamp reaches the
+        # summary JSON but not the npz, the primary artifact, hides otherwise.
+        assert set(npz.files) == {
+            "subject_ids", "attributions", "predictions_residual", "fold",
+            "n_folds_ensembled", "folds_ensembled",
+        }
         # The mean accumulates in float64, but the written arrays must keep the
         # per-fold float32 so a collapsed npz matches the ROSMAP one's schema.
         # assert_allclose is dtype-blind, so without these the cast is uncovered.
         assert npz["attributions"].dtype == np.float32
         assert npz["predictions_residual"].dtype == np.float32
+        # Donor IDS, not row positions.
+        assert all(isinstance(s, str) for s in npz["subject_ids"])
 
     for summary_name in [
         "gradientshap_attribution_summary.json",
         "smoothgrad_attribution_summary.json",
     ]:
         summary = json.loads((out_dir / summary_name).read_text())
+        assert set(summary) == _SEAAD_SUMMARY_KEYS
+        assert summary["cohort"] == "seaad"
+        assert summary["region"] == "MTG"
+        assert summary["input_shuffle"] == "none"
+        assert summary["shuffle_seed_rule"] is None
         assert summary["fold_ensembled"] is True
         assert summary["n_folds_ensembled"] == n_folds
         # WHICH folds, not just how many: a smoke artifact is otherwise
         # shape-identical to a full run bar the count.
         assert summary["folds_ensembled"] == folds_ensembled
+        assert summary["estimand"] == "signed_mean_then_abs"
+
+    # The sensitivity arm is written beside each primary and self-labels.
+    for absfirst_name in [
+        "gradientshap_attribution_summary_absfirst.json",
+        "smoothgrad_attribution_summary_absfirst.json",
+    ]:
+        absfirst = json.loads((out_dir / absfirst_name).read_text())
+        assert set(absfirst) == _SEAAD_SUMMARY_KEYS
+        assert absfirst["estimand"] == "abs_first"
+        assert absfirst["fold_ensembled"] is True
+
+    # The rho matrix must say which cohort and region it describes, and whether
+    # the rows behind it are per-donor means.
+    comparison = json.loads(
+        (out_dir / "attribution_methods_comparison.json").read_text()
+    )
+    assert comparison["cohort"] == "seaad"
+    assert comparison["region"] == "MTG"
+    assert comparison["fold_ensembled"] is True
+
+
+def test_seaad_refuses_a_non_ensembled_ig_npz(tmp_path):
+    """The default --ig-npz-path is the ROSMAP IG tree, and the caller's shape
+    check compares only (C, G), which matches across cohorts. Loading it on a
+    seaad run would report a cohort difference as a method-robustness rho."""
+    rosmap_ig = tmp_path / "composite_attributions.npz"
+    np.savez(rosmap_ig, subject_ids=np.array(["r1"], dtype=object),
+             attributions=np.zeros((1, _N_CT, _N_GENES), dtype=np.float32),
+             predictions_residual=np.zeros(1, dtype=np.float32),
+             fold=np.zeros(1, dtype=np.int32))
+
+    with pytest.raises(ValueError, match="not a fold-ensembled SEA-AD IG"):
+        gs_mod._load_ig_attribution(rosmap_ig, require_fold_ensembled=True)
+
+    # The same file is fine on the ROSMAP path, which is what it belongs to.
+    arr = gs_mod._load_ig_attribution(rosmap_ig, require_fold_ensembled=False)
+    assert arr is not None
+    assert arr.shape == (1, _N_CT, _N_GENES)
+
+
+def test_seaad_accepts_an_ensembled_ig_npz(tmp_path):
+    """A real SEA-AD IG artifact carries the ensemble stamp and is accepted."""
+    seaad_ig = tmp_path / "composite_attributions.npz"
+    np.savez(seaad_ig, subject_ids=np.array(["dA"], dtype=object),
+             attributions=np.zeros((1, _N_CT, _N_GENES), dtype=np.float32),
+             predictions_residual=np.zeros(1, dtype=np.float32),
+             fold=np.full(1, -1, dtype=np.int32),
+             n_folds_ensembled=np.array(5, dtype=np.int32),
+             folds_ensembled=np.arange(5, dtype=np.int32))
+
+    arr = gs_mod._load_ig_attribution(seaad_ig, require_fold_ensembled=True)
+    assert arr is not None
+    assert arr.shape == (1, _N_CT, _N_GENES)
+
+
+def test_per_fold_consumer_refuses_a_fold_ensembled_npz():
+    """The differential driver groups rows by the npz ``fold`` column. A collapsed
+    npz carries only the -1 sentinel, so that grouping would hand its paired
+    per-fold statistic a single group while looking like a real result."""
+    from scripts.resdec_mhe.cogn_residual.run_differential_analysis import (
+        _per_fold_mean_abs,
+    )
+
+    attr = np.zeros((3, _N_CT, _N_GENES), dtype=np.float32)
+    with pytest.raises(ValueError, match="fold-ensembled sentinel"):
+        _per_fold_mean_abs(attr, np.full(3, -1, dtype=np.int32))
+
+    # A real per-(fold, donor) npz still groups as before.
+    out = _per_fold_mean_abs(attr, np.array([0, 0, 1], dtype=np.int32))
+    assert out.shape == (2, _N_CT, _N_GENES)
 
 
 def test_gs_seaad_collapses_to_one_row_per_donor(monkeypatch, tmp_path):
@@ -460,7 +568,11 @@ def test_gs_rosmap_still_concatenates(monkeypatch, tmp_path):
         np.testing.assert_array_equal(
             npz["fold"], np.repeat(np.arange(5), 2).astype(np.int32)
         )
-        assert "n_folds_ensembled" not in npz.files
+        # The collapse-only keys must not appear, and the ROSMAP inventory is
+        # exactly what it was before the seaad path existed.
+        assert set(npz.files) == {
+            "subject_ids", "attributions", "predictions_residual", "fold",
+        }
         # Values, not just ids and shapes: a path that mis-sourced these arrays
         # would otherwise be invisible. Rows are raw per-fold values, NOT means.
         np.testing.assert_allclose(npz["predictions_residual"], expected_preds,
@@ -476,6 +588,12 @@ def test_gs_rosmap_still_concatenates(monkeypatch, tmp_path):
         "smoothgrad_attribution_summary.json",
     ]:
         summary = json.loads((tmp_path / summary_name).read_text())
-        assert "fold_ensembled" not in summary
-        assert "n_folds_ensembled" not in summary
-        assert "folds_ensembled" not in summary
+        # ROSMAP carries the universal stamps and NONE of the seaad-only trio.
+        assert set(summary) == _ROSMAP_SUMMARY_KEYS
+        assert not (_SEAAD_ONLY_STAMPS & set(summary))
+        assert summary["cohort"] == "rosmap"
+        assert summary["region"] is None
+        assert summary["input_shuffle"] == "none"
+        assert summary["shuffle_seed_rule"] is None
+    # The ROSMAP path has no collapse, so it gains no sensitivity arm either.
+    assert not list(tmp_path.glob("*_absfirst.json"))

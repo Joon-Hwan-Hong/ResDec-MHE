@@ -22,8 +22,8 @@ unchanged) the 5 folds PARTITION the ROSMAP cohort, so concatenating them gives 
 npz one out-of-fold row per subject. On ``--cohort seaad`` every fold model attributes
 the FULL SEA-AD region roster (one single-donor batch per donor, matching this script's
 ``batch_size=1`` single-subject baseline contract), so the per-fold rows are collapsed
-to one per-donor MEAN row by ``ensemble_folds_by_donor``, ordered by sorted donor id
-rather than by fold.
+to one per-donor MEAN row by ``fold_ensemble.collapse_or_concat``, ordered by sorted
+donor id rather than by fold.
 
 Output (default ``outputs/canonical/interpretability/captum_robustness/``):
   - gradientshap_attributions.npz       — keys: subject_ids [N], attributions
@@ -31,9 +31,16 @@ Output (default ``outputs/canonical/interpretability/captum_robustness/``):
                                           predictions_residual [N], fold [N]. On the
                                           fold-ensembled seaad path ``fold`` is the
                                           sentinel -1 (no single fold owns a collapsed
-                                          row) and the scalar ``n_folds_ensembled``
-                                          is added.
+                                          row) and both ``n_folds_ensembled`` (0-d)
+                                          and ``folds_ensembled`` [n_folds] are added:
+                                          the count alone cannot say WHICH folds ran.
   - smoothgrad_attributions.npz         — same schema
+  - {gradientshap,smoothgrad}_attribution_summary_absfirst.json
+                                        — seaad only. The SENSITIVITY estimand,
+                                          mean_f |attr|, beside the PRIMARY
+                                          |mean_f attr| summaries. The two agree only
+                                          where folds agree in sign; each file stamps
+                                          its own ``estimand``.
   - attribution_methods_comparison.json — per-method top-K lists +
                                           Spearman ρ matrix between IG /
                                           GradientSHAP / SmoothGrad rankings
@@ -88,6 +95,15 @@ sys.path.insert(0, str(_WORKTREE_ROOT))
 
 import captum  # noqa: E402  - for provenance version stamp
 from src.analysis.whole_model.batch_provider import build_seaad_region_batch  # noqa: E402
+from src.analysis.whole_model.fold_ensemble import (  # noqa: E402
+    ABSFIRST_ESTIMAND,
+    N_FOLDS,
+    PRIMARY_ESTIMAND,
+    average_rows_over_folds,
+    collapse_or_concat,
+    stamp_fold_ensemble,
+    stamp_provenance,
+)
 from src.data.cohorts.seaad import SeaadCohort  # noqa: E402
 from src.data.constants import CELL_TYPE_ORDER  # noqa: E402
 from src.data.feature_loaders import compute_age_stats_from_training  # noqa: E402
@@ -106,7 +122,6 @@ from scripts.resdec_mhe.interpretability._fold_loader import (  # noqa: E402
 from scripts.resdec_mhe.interpretability.captum_composite_attribution import (  # noqa: E402
     _ResDecCompositeWrapper,
     _load_gene_names,
-    ensemble_folds_by_donor,
     summarize,
 )
 
@@ -332,7 +347,8 @@ def _seaad_val_batches(args: argparse.Namespace, cfg, fold: int) -> list[dict]:
     with ``donors=[donor]``, so the fold GS+SG loop below is unchanged.
 
     Returns the FULL region roster for THIS fold (all donors, one batch each);
-    ``main`` collapses the resulting per-(fold, donor) rows to one per-donor mean.
+    ``main`` collapses the resulting per-(fold, donor) rows to one per-donor mean,
+    and derives the abs-first sensitivity arm from the same signed rows.
     The ROSMAP ``splits`` / ``metadata.csv`` are re-read here (a small JSON + the same
     CSV the model-load already used) so the age stats are guaranteed identical to the
     loaded fold model's -- a negligible re-read, kept for that faithfulness guarantee.
@@ -417,9 +433,10 @@ def attribute_one_fold(
         # ROSMAP folds PARTITION the cohort (one out-of-fold attribution per donor),
         # but every ROSMAP-trained fold model attributes the FULL SEA-AD roster here,
         # so this function returns one row per (fold, donor). The across-fold collapse
-        # to a per-donor mean is main()'s job (ensemble_folds_by_donor), deliberately
-        # NOT done inside this seam: a fold's rows must stay separable until every
-        # fold has been attributed.
+        # to a per-donor mean is main()'s job (fold_ensemble.collapse_or_concat),
+        # deliberately NOT done inside this seam: a fold's rows must stay separable
+        # until every fold has been attributed, and the abs-first sensitivity arm
+        # needs those same signed per-fold rows.
         val_loader = _seaad_val_batches(args, cfg, fold)
     else:
         val_loader = dm.val_dataloader()
@@ -533,16 +550,37 @@ def _build_comparison(
     }
 
 
-def _load_ig_attribution(ig_npz_path: Path) -> np.ndarray | None:
+def _load_ig_attribution(
+    ig_npz_path: Path, *, require_fold_ensembled: bool,
+) -> np.ndarray | None:
     """Load IG attributions for cross-method Spearman comparison.
 
     Returns ``None`` if the file is missing — comparison just skips IG.
+
+    ``require_fold_ensembled`` refuses a ROSMAP IG npz on a seaad run. The
+    default ``--ig-npz-path`` points at the ROSMAP IG tree, and the caller's
+    shape check compares only ``(C, G)``, which matches across cohorts, so the
+    comparison would otherwise correlate SEA-AD GradientSHAP/SmoothGrad against
+    ROSMAP IG and stamp ``ig_loaded: true``. A cross-cohort rho reported as a
+    method-robustness rho is a wrong conclusion rather than a missing one, so
+    this raises rather than skipping: the attribution npzs are already on disk
+    at this point, so no GPU work is lost by re-running with the right path.
     """
     if not ig_npz_path.exists():
         logger.warning("IG comparison file not found: %s — skipping IG axis.",
                        ig_npz_path)
         return None
     d = np.load(ig_npz_path, allow_pickle=True)
+    if require_fold_ensembled and "n_folds_ensembled" not in d.files:
+        raise ValueError(
+            f"--cohort seaad but --ig-npz-path {ig_npz_path} carries no "
+            "n_folds_ensembled key, so it is not a fold-ensembled SEA-AD IG "
+            "artifact (the default path is the ROSMAP IG tree). Comparing "
+            "across cohorts would report a cohort difference as a "
+            "method-robustness rho. Point --ig-npz-path at this region's IG "
+            "output, or pass --ig-npz-path '' to run the 2-way GS x SG "
+            "comparison."
+        )
     return d["attributions"]
 
 
@@ -555,7 +593,7 @@ def main(args: argparse.Namespace) -> int:
     logger.info("Device: %s", device)
 
     # Smoke mode: one fold, abort if wall too long.
-    folds = [0] if args.smoke else list(range(5))
+    folds = [0] if args.smoke else list(range(N_FOLDS))
     logger.info("Running folds: %s (smoke=%s)", folds, args.smoke)
 
     t0 = time.time()
@@ -575,37 +613,36 @@ def main(args: argparse.Namespace) -> int:
             )
             return 2
 
-    n_folds_ensembled: int | None = None
-    folds_ensembled: list[int] = []
-    if args.cohort == "seaad":
-        # Every ROSMAP-trained fold model attributed the FULL roster, so
-        # concatenating would carry one row per (fold, donor). Collapse to the
-        # per-donor mean; rows come back sorted by donor id, not fold order.
-        # ``folds`` is what this run intended (one fold under --smoke, five
-        # otherwise), so a fold that never ran cannot pass as a whole ensemble.
-        ensembled = ensemble_folds_by_donor(
-            per_fold,
-            ("gradientshap", "smoothgrad", "predictions_residual"),
-            expected_n_folds=len(folds),
+    ensemble = args.cohort == "seaad"
+    context = f"cohort={args.cohort} region={args.region} out_dir={out_dir}"
+    rows = collapse_or_concat(
+        per_fold, folds, ("gradientshap", "smoothgrad", "predictions_residual"),
+        ensemble=ensemble, context=context,
+    )
+    sids = rows.arrays["subject_ids"]
+    gs = rows.arrays["gradientshap"]
+    sg = rows.arrays["smoothgrad"]
+    preds = rows.arrays["predictions_residual"]
+    fold_arr = rows.arrays["fold"]
+
+    # SENSITIVITY arm (seaad only): summarize() takes |.| AFTER the collapse, so
+    # the primary per-cell-type score is |mean_f attr| while a single-fold ROSMAP
+    # row gives |attr|. Where folds disagree in sign the collapsed magnitude
+    # shrinks, cell-type-dependently, and Spearman is not invariant to that. The
+    # per-fold rows are gone once written, so the alternative estimand has to be
+    # computed here or re-run on the whole GPU grid.
+    absfirst: dict[str, np.ndarray] = {}
+    if ensemble:
+        logger.info("Ensembled folds %s -> %d donor(s)",
+                    [int(f) for f in rows.require_stamps()[1]], len(sids))
+        absfirst = average_rows_over_folds(
+            per_fold, ("gradientshap", "smoothgrad"), expected_n_folds=len(folds),
+            context=context, per_fold_transform=np.abs,
         )
-        sids = ensembled["subject_ids"]
-        gs = ensembled["gradientshap"]
-        sg = ensembled["smoothgrad"]
-        preds = ensembled["predictions_residual"]
-        fold_arr = ensembled["fold"]
-        n_folds_ensembled = int(ensembled["n_folds_ensembled"])
-        folds_ensembled = [int(f) for f in ensembled["folds_ensembled"]]
-        logger.info("Ensembled folds %s -> %d donor(s)", folds_ensembled, len(sids))
-    else:
-        # ROSMAP folds PARTITION the cohort: concatenating is already one
-        # out-of-fold row per subject. Iterate ``folds``, the SAME sequence the
-        # fold loop above used, so the published row order is fixed by that loop
-        # rather than coinciding with it.
-        sids = np.concatenate([per_fold[f]["subject_ids"] for f in folds])
-        gs = np.concatenate([per_fold[f]["gradientshap"] for f in folds], axis=0)
-        sg = np.concatenate([per_fold[f]["smoothgrad"] for f in folds], axis=0)
-        preds = np.concatenate([per_fold[f]["predictions_residual"] for f in folds])
-        fold_arr = np.concatenate([per_fold[f]["fold"] for f in folds])
+    # per_fold pins the full per-(fold, donor) stack for BOTH methods, and
+    # everything below (two summaries, the config reload, the Spearman matrix)
+    # allocates on top of it.
+    del per_fold
 
     n_subj, n_ct, n_genes = gs.shape
     logger.info(
@@ -618,14 +655,15 @@ def main(args: argparse.Namespace) -> int:
     sg_npz = out_dir / "smoothgrad_attributions.npz"
 
     def _write_attributions(path: Path, attributions: np.ndarray) -> None:
-        """Write one method's npz, adding the ensemble count only when collapsed."""
-        if n_folds_ensembled is None:
+        """Write one method's npz, adding the ensemble stamps only when collapsed."""
+        if rows.n_folds_ensembled is None:
             np.savez(path, subject_ids=sids, attributions=attributions,
                      predictions_residual=preds, fold=fold_arr)
         else:
+            n_folds_arr, fold_ids_arr = rows.require_stamps()
             np.savez(path, subject_ids=sids, attributions=attributions,
                      predictions_residual=preds, fold=fold_arr,
-                     n_folds_ensembled=np.array(n_folds_ensembled, dtype=np.int32))
+                     n_folds_ensembled=n_folds_arr, folds_ensembled=fold_ids_arr)
 
     _write_attributions(gs_npz, gs)
     _write_attributions(sg_npz, sg)
@@ -660,17 +698,37 @@ def main(args: argparse.Namespace) -> int:
     sg_summary["_no_gene_names"] = not used_real_gene_names
     # Stamp the fold ensemble so a consumer can tell a collapsed per-donor row
     # from a raw per-(fold, donor) one without inspecting the fold sentinel.
-    if n_folds_ensembled is not None:
-        for summary in (gs_summary, sg_summary):
-            summary["fold_ensembled"] = True
-            summary["n_folds_ensembled"] = n_folds_ensembled
-            summary["folds_ensembled"] = folds_ensembled
+    smoke = bool(getattr(args, "smoke", False))
+    for summary in (gs_summary, sg_summary):
+        # Run provenance goes on BOTH cohorts: a consumer must be able to
+        # identify the arm without first knowing the cohort.
+        stamp_provenance(summary, cohort=args.cohort, region=args.region,
+                         smoke=smoke, estimand=PRIMARY_ESTIMAND)
+        # The fold-ensemble stamps are SEA-AD ONLY, deliberately. The presence
+        # of ``fold_ensembled`` is the content-derived cohort discriminator
+        # downstream, so tidying these into both branches would kill that guard.
+        if rows.n_folds_ensembled is not None:
+            stamp_fold_ensemble(summary, rows)
     (out_dir / "gradientshap_attribution_summary.json").write_text(
         json.dumps(gs_summary, indent=2),
     )
     (out_dir / "smoothgrad_attribution_summary.json").write_text(
         json.dumps(sg_summary, indent=2),
     )
+
+    # SENSITIVITY summaries: same summarize() over the abs-first arrays.
+    for method, npz_path in (("gradientshap", gs_npz), ("smoothgrad", sg_npz)):
+        if method not in absfirst:
+            continue
+        summary = summarize(npz_path, ct_names, gene_names,
+                            top_k=int(args.top_k), attr=absfirst[method])
+        summary["_no_gene_names"] = not used_real_gene_names
+        stamp_provenance(summary, cohort=args.cohort, region=args.region,
+                         smoke=smoke, estimand=ABSFIRST_ESTIMAND)
+        stamp_fold_ensemble(summary, rows)
+        absfirst_path = out_dir / f"{method}_attribution_summary_absfirst.json"
+        absfirst_path.write_text(json.dumps(summary, indent=2))
+        logger.info("Wrote %s", absfirst_path)
 
     # Cross-method comparison — load IG if available so we get a 3-method
     # rho matrix instead of just GradientSHAP × SmoothGrad.
@@ -681,7 +739,9 @@ def main(args: argparse.Namespace) -> int:
     ig_loaded = False
     ig_skip_reason: str | None = None
     if args.ig_npz_path:
-        ig_arr = _load_ig_attribution(Path(args.ig_npz_path))
+        ig_arr = _load_ig_attribution(
+            Path(args.ig_npz_path), require_fold_ensembled=ensemble,
+        )
         if ig_arr is None:
             ig_skip_reason = f"file_missing: {args.ig_npz_path}"
         else:
@@ -708,6 +768,12 @@ def main(args: argparse.Namespace) -> int:
     # is 2-way (GS × SG only) rather than the canonical 3-way (with IG).
     comparison["ig_loaded"] = bool(ig_loaded)
     comparison["ig_skip_reason"] = ig_skip_reason
+    # Which cohort/region these rho values describe, and whether the rows behind
+    # them are per-donor means or per-(fold, donor). Without this the JSON is
+    # indistinguishable across the 11 region roots.
+    comparison["cohort"] = args.cohort
+    comparison["region"] = args.region
+    comparison["fold_ensembled"] = rows.n_folds_ensembled is not None
     # GradientSHAP draws an input-stdev gaussian baseline distribution while
     # IG and SmoothGrad both use a fixed zero baseline. A low GS-vs-IG (or
     # GS-vs-SG) Spearman can therefore reflect this baseline difference rather

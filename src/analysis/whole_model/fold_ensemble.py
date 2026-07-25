@@ -5,27 +5,25 @@ cohort they carry no holdout meaning: every ROSMAP-trained fold attributes the
 FULL SEA-AD donor roster, and each generalized attribution script therefore
 emits roughly one row per (fold, donor).
 
-Two reductions in this package collapse those rows, and they are not
-interchangeable. This one is the DICT-KEYED form: donors are aligned by id, the
-full-roster invariant is enforced inside the reduction, and the result is pinned
-to float64. ``occlusion.ensemble_mean_over_folds`` is the ARRAY-POSITIONAL
-sibling, used by the occlusion and per-gene-faithfulness drivers: it takes one
-dense ``[n_roster, ...]`` array per fold (the second axis is cell types for the
-occlusion driver and genes for the per-gene-faithfulness one), aligns donors by
-ROW ORDER, pins no dtype, and leaves roster integrity to its caller. Reach for the sibling when the
-producer already holds a dense per-fold matrix whose row order is guaranteed
-identical across folds, and for this one when scores arrive keyed by donor id,
-so that alignment and the roster check are the reduction's job rather than
-something each caller repeats.
+Three reductions in this package collapse those rows, and they are not
+interchangeable. ``average_over_folds`` is the DICT-KEYED form: donors are
+aligned by id, the full-roster invariant is enforced inside the reduction, and
+the result is pinned to float64. ``occlusion.ensemble_mean_over_folds`` is the
+ARRAY-POSITIONAL sibling, used by the occlusion and per-gene-faithfulness
+drivers: it takes one dense ``[n_roster, ...]`` array per fold (the second axis
+is cell types for the occlusion driver and genes for the per-gene-faithfulness
+one), aligns donors by ROW ORDER, pins no dtype, and leaves roster integrity to
+its caller. ``average_rows_over_folds`` is the ROW-KEYED adapter used by the
+gradient-trio attribution scripts: dense per-fold arrays in, dense array out,
+but aligned by each fold's own ``subject_ids`` and delegating the mean and every
+invariant to ``average_over_folds``.
 
-A third form, ``captum_composite_attribution.ensemble_folds_by_donor``, lives
-outside this package with the gradient-trio attribution scripts that share it.
-It is an ADAPTER over this one rather than a fourth reduction: it converts each
-fold's dense ``[n_rows, ...]`` array into the dict-keyed form using that fold's
-``subject_ids``, delegates the mean and every invariant here, then stacks the
-result back into an array and casts it to the per-fold input dtype. So the
-float64 pin below is the pin on the ACCUMULATION, not a guarantee about what
-that adapter's caller ultimately writes to disk.
+Reach for the positional sibling when the producer already holds a dense
+per-fold matrix whose row order is guaranteed identical across folds, for the
+row-keyed adapter when it holds dense arrays plus the ids that label their rows,
+and for the dict-keyed form when scores already arrive keyed by donor id, so
+that alignment and the roster check are the reduction's job rather than
+something each caller repeats.
 
 The unweighted per-donor mean itself matches the prediction ensembling of the
 EXP-074 efficacy-transport driver
@@ -35,14 +33,56 @@ with ``fold_preds.mean(axis=0)``).
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
+from typing import NamedTuple
 
 import numpy as np
 import numpy.typing as npt
 
-__all__ = ["average_over_folds"]
+__all__ = [
+    "ABSFIRST_ESTIMAND",
+    "INPUT_SHUFFLE_NONE",
+    "N_FOLDS",
+    "PRIMARY_ESTIMAND",
+    "FoldRows",
+    "average_over_folds",
+    "average_rows_over_folds",
+    "collapse_or_concat",
+    "stamp_fold_ensemble",
+    "stamp_provenance",
+]
 
 _ID_LIST_LIMIT = 10
+
+# The canonical cross-validation fold count, shared by the gradient-trio
+# attribution drivers so their fold loop and the count they ask this module to
+# enforce cannot drift apart in one script without the other.
+# PUBLIC AND LOAD-BEARING: the attribution producers import it, and so does the
+# CPU-only consumer scripts/resdec_mhe/whole_model/run_gradient_trio_transport.py
+# (its EXPECTED_FOLDS and --expected-folds default). Do not privatise or move it.
+N_FOLDS = 5
+
+# Keys this module writes itself. A caller cannot ask for them as score keys:
+# the collapsed values would be computed and then silently overwritten by the
+# module's own stamps on the way out.
+_RESERVED_KEYS = frozenset({"subject_ids", "fold", "n_folds_ensembled",
+                            "folds_ensembled"})
+
+# The two estimands the collapse creates. A downstream per-cell-type score takes
+# the absolute value AFTER the mean, so it reads |mean_f attr|, whereas an
+# uncollapsed single-fold row reads |attr|. Taking |.| per fold FIRST is the
+# sensitivity alternative; the two agree only where the folds agree in sign, and
+# they diverge cell-type-dependently, which a rank correlation does not absorb.
+# Named here so a producer cannot stamp one file with the other's label.
+PRIMARY_ESTIMAND = "signed_mean_then_abs"
+ABSFIRST_ESTIMAND = "abs_first"
+
+# Value of the ``input_shuffle`` stamp for an OBSERVED (unshuffled) arm. The
+# producers stamp this key on every run, including before any shuffle arm
+# exists, so that adding the floor arms later changes a VALUE rather than
+# introducing a key. A key that only appears later forces every consumer guard
+# to stay lenient in the meantime, and lenient guards do not get tightened.
+INPUT_SHUFFLE_NONE = "none"
 
 
 def _format_ids(ids: list[str]) -> str:
@@ -190,3 +230,356 @@ def average_over_folds(
             "shapes rather than assuming the named donors are the faulty ones."
         )
     return averaged
+
+
+def _in_context(message: str, context: str) -> str:
+    """Append the caller's run identity to an error message.
+
+    The gradient-trio drivers run the same reduction across 11 region roots and
+    3 attribution arms, so a message naming only a fold and a donor does not say
+    which artifact to go and look at.
+    """
+    return f"{message} [{context}]" if context else message
+
+
+def average_rows_over_folds(
+    per_fold: Mapping[int, Mapping[str, npt.NDArray]],
+    array_keys: Sequence[str],
+    *,
+    expected_n_folds: int,
+    context: str = "",
+    per_fold_transform: Callable[[npt.NDArray], npt.NDArray] | None = None,
+) -> dict[str, npt.NDArray]:
+    """Mean over folds of dense per-fold row blocks, aligned by ``subject_ids``.
+
+    The ROW-KEYED adapter over :func:`average_over_folds`: it converts each
+    fold's dense ``[n_rows, ...]`` array into the dict-keyed form using that
+    fold's own ``subject_ids``, delegates the mean and every invariant, then
+    writes the result back into one dense array per key. Rows come out SORTED BY
+    DONOR ID (``average_over_folds``'s contract), which is NOT the fold-then-
+    arrival order a plain concatenation produces.
+
+    Dtype is an explicit contract rather than a promotion. Every fold must carry
+    the same dtype for a given key and it must be floating: a mixed float32 /
+    float64 input would otherwise widen silently and defeat the purpose of the
+    cast, and an integer input would floor the float64 mean with a truncation of
+    up to 0.5 and no warning. The mean itself always accumulates in float64
+    inside ``average_over_folds``; only the write-back is in the input dtype.
+
+    ``per_fold_transform`` is applied to each fold's rows BEFORE the mean, so it
+    changes the estimand rather than rescaling the result. Passing ``np.abs``
+    turns ``|mean_f x_f|`` into ``mean_f |x_f|``, which is the abs-first
+    sensitivity arm: the two agree only where the folds agree in sign.
+
+    Parameters
+    ----------
+    per_fold
+        ``{fold_id: {"subject_ids": [n_rows], key: [n_rows, ...], ...}}``.
+    array_keys
+        Score keys to collapse. Must be unique and must not name one of this
+        module's own output keys.
+    expected_n_folds
+        Fold count the caller intends to ensemble; a different count is an
+        error.
+    context
+        Free-text run identity (cohort, region, output directory) appended to
+        every error message raised here.
+    per_fold_transform
+        Optional elementwise transform applied to each fold's rows before the
+        mean. Must be elementwise, so that applying it to a block and to that
+        block's rows agree.
+
+    Returns
+    -------
+    dict[str, numpy.typing.NDArray]
+        ``subject_ids`` (sorted donor ids), one collapsed array per requested
+        key in the input dtype, a ``fold`` sentinel of ``-1`` (no single fold
+        owns a collapsed row), the 0-d ``n_folds_ensembled`` and the 1-D
+        ``folds_ensembled`` ids. The count alone cannot say WHICH folds
+        contributed, so a one-fold smoke artifact and a resumed run that lost a
+        fold would otherwise be indistinguishable.
+
+    Raises
+    ------
+    ValueError
+        If ``array_keys`` is empty, holds a duplicate, or names a reserved key;
+        if a fold lists a donor twice; if a key is 0-d, differs in rank across
+        folds, or has a row count disagreeing with that fold's subject ids; or
+        if a key's dtype differs across folds or is not floating. The roster,
+        fold-count and score-shape failures come from ``average_over_folds``.
+    """
+    if not array_keys:
+        raise ValueError(_in_context(
+            "array_keys is empty: there is nothing to collapse, and the roster "
+            "and fold-count invariants would go unchecked.", context,
+        ))
+    duplicate_keys = sorted({k for k, n in Counter(array_keys).items() if n > 1})
+    if duplicate_keys:
+        raise ValueError(_in_context(
+            f"array_keys repeats {duplicate_keys}: each key is collapsed once "
+            "and written once, so a repeat is a caller mistake.", context,
+        ))
+    reserved = sorted(set(array_keys) & _RESERVED_KEYS)
+    if reserved:
+        raise ValueError(_in_context(
+            f"array_keys names reserved output key(s) {reserved}: this "
+            "reduction writes those itself, so the collapsed values would be "
+            f"computed and then silently discarded. Reserved: "
+            f"{sorted(_RESERVED_KEYS)}.", context,
+        ))
+
+    fold_ids = sorted(per_fold)
+    rosters: dict[int, list[str]] = {}
+    for fold_id in fold_ids:
+        roster = [str(sid) for sid in per_fold[fold_id]["subject_ids"]]
+        duplicates = sorted({d for d, n in Counter(roster).items() if n > 1})
+        if duplicates:
+            raise ValueError(_in_context(
+                f"fold {fold_id} lists donor(s) {duplicates} more than once. "
+                "Donors are keyed by id for the per-fold alignment, so a "
+                "duplicate would silently drop all but one of that donor's rows.",
+                context,
+            ))
+        rosters[fold_id] = roster
+    donor_order = sorted({donor for roster in rosters.values() for donor in roster})
+
+    collapsed: dict[str, npt.NDArray] = {}
+    for key in array_keys:
+        blocks = {fid: np.asarray(per_fold[fid][key]) for fid in fold_ids}
+        ranks_by_fold = {fid: arr.ndim for fid, arr in blocks.items()}
+        dtypes_by_fold = {fid: arr.dtype for fid, arr in blocks.items()}
+
+        # Rank BEFORE row count: a 0-d value has no rows, so the row-count check
+        # would fail on a bare IndexError instead of naming the real problem.
+        zero_d = sorted(fid for fid, rank in ranks_by_fold.items() if rank < 1)
+        if zero_d:
+            raise ValueError(_in_context(
+                f"key {key!r} is 0-d in fold(s) {zero_d}: a scalar carries no "
+                "donor rows to align. Expected an at least 1-D block.", context,
+            ))
+        if len(set(ranks_by_fold.values())) > 1:
+            raise ValueError(_in_context(
+                f"key {key!r} has a different rank in different folds: rank by "
+                f"fold {ranks_by_fold}.", context,
+            ))
+        for fold_id, arr in blocks.items():
+            if arr.shape[0] != len(rosters[fold_id]):
+                raise ValueError(_in_context(
+                    f"fold {fold_id} key {key!r} has {arr.shape[0]} row(s) but "
+                    f"{len(rosters[fold_id])} subject id(s); rows and ids must "
+                    "correspond.", context,
+                ))
+        if len(set(dtypes_by_fold.values())) > 1:
+            raise ValueError(_in_context(
+                f"key {key!r} has a different dtype in different folds: dtype "
+                f"by fold {dtypes_by_fold}. Promoting them would silently widen "
+                "the written array and defeat the input-dtype write-back.",
+                context,
+            ))
+        out_dtype = dtypes_by_fold[fold_ids[0]]
+        if out_dtype.kind != "f":
+            raise ValueError(_in_context(
+                f"key {key!r} has non-floating dtype {out_dtype}: the mean "
+                "accumulates in float64 and writing it back to an integer "
+                "dtype would truncate every row by up to 0.5 with no warning.",
+                context,
+            ))
+
+        rank = ranks_by_fold[fold_ids[0]]
+        scores: dict[int, Mapping[str, npt.ArrayLike]] = {}
+        for fold_id in fold_ids:
+            rows = blocks.pop(fold_id)
+            if rank == 1:
+                # One scalar per donor. Keep it a shape-(1,) vector so it clears
+                # average_over_folds' 0-d rejection; squeezed back below.
+                rows = rows.reshape(len(rosters[fold_id]), 1)
+            if per_fold_transform is not None:
+                rows = per_fold_transform(rows)
+            scores[fold_id] = dict(zip(rosters[fold_id], rows, strict=True))
+        del blocks
+
+        try:
+            averaged = average_over_folds(scores, expected_n_folds=expected_n_folds)
+        except ValueError as exc:
+            # The delegated roster / fold-count / shape failures are the ones an
+            # operator hits most, and they name neither the key nor the run.
+            raise ValueError(_in_context(f"key {key!r}: {exc}", context)) from exc
+        del scores
+        row_shape = averaged[donor_order[0]].shape
+        # Preallocate in the OUTPUT dtype and fill row by row, popping each
+        # donor as it is consumed. Stacking first would hold a second full-size
+        # float64 copy alongside the float64 means before casting down.
+        out = np.empty((len(donor_order), *row_shape), dtype=out_dtype)
+        for i, donor in enumerate(donor_order):
+            out[i] = averaged.pop(donor)
+        del averaged
+        collapsed[key] = out[:, 0] if rank == 1 else out
+
+    return {
+        "subject_ids": np.array(donor_order, dtype=object),
+        **collapsed,
+        "fold": np.full(len(donor_order), -1, dtype=np.int32),
+        "n_folds_ensembled": np.array(len(fold_ids), dtype=np.int32),
+        "folds_ensembled": np.array(fold_ids, dtype=np.int32),
+    }
+
+
+class FoldRows(NamedTuple):
+    """Per-donor rows plus the stamps that say how they were produced.
+
+    ``n_folds_ensembled`` and ``folds_ensembled`` are ``None`` on the
+    concatenated path, which is the signal that no collapse happened and that
+    the ``fold`` column still carries real per-row fold ids.
+    """
+
+    arrays: dict[str, npt.NDArray]
+    n_folds_ensembled: npt.NDArray | None
+    folds_ensembled: npt.NDArray | None
+
+    def require_stamps(self) -> tuple[npt.NDArray, npt.NDArray]:
+        """The ``(count, fold ids)`` stamps, or an error if these rows were concatenated.
+
+        The two stamps are set and cleared together, but they are separate
+        attributes, so a caller that tested only one of them would still be
+        handling an optional. This is the single narrowing point.
+        """
+        if self.n_folds_ensembled is None or self.folds_ensembled is None:
+            raise ValueError(
+                "these rows were concatenated, not fold-ensembled: there is no "
+                "ensemble to describe, and claiming one would misdescribe a "
+                "per-fold artifact as a per-donor one."
+            )
+        return self.n_folds_ensembled, self.folds_ensembled
+
+
+def collapse_or_concat(
+    per_fold: Mapping[int, Mapping[str, npt.NDArray]],
+    folds: Sequence[int],
+    array_keys: Sequence[str],
+    *,
+    ensemble: bool,
+    context: str = "",
+) -> FoldRows:
+    """Collapse per-fold rows to one per donor, or concatenate them in fold order.
+
+    The two cohort paths of the gradient-trio attribution drivers, in one place
+    so they cannot diverge per script. ROSMAP's folds PARTITION the cohort, so
+    concatenating in ``folds`` order already yields one out-of-fold row per
+    subject and that order is the published, G1-anchored property. On an
+    external cohort every fold model attributes the FULL roster, so the same
+    concatenation would yield one row per (fold, donor) and every downstream
+    per-donor statistic would count a donor once per fold.
+
+    ``expected_n_folds`` is taken from ``folds``, the same sequence the caller's
+    fold loop used. Within a single driver run that equality holds by
+    construction, so this is a contract restatement at the call site rather than
+    a resume-or-crash guard: the driver builds ``per_fold`` from ``folds``
+    itself. The check earns its keep for callers that assemble ``per_fold`` from
+    elsewhere, and the artifact-level version of it is the ``n_folds_ensembled``
+    stamp a consumer reads back off the npz.
+
+    Parameters
+    ----------
+    per_fold
+        ``{fold_id: fold_dict}``, each fold dict carrying ``subject_ids``,
+        ``fold`` and one dense array per key.
+    folds
+        The fold ids the run intended, in the order the concatenated path must
+        preserve.
+    array_keys
+        Score keys to reduce or concatenate.
+    ensemble
+        Collapse to one row per donor when true, concatenate when false.
+    context
+        Free-text run identity forwarded to the reduction's error messages.
+
+    Returns
+    -------
+    FoldRows
+        ``arrays`` holds ``subject_ids``, each requested key and ``fold``. The
+        two stamps are ``None`` on the concatenated path.
+    """
+    if ensemble:
+        out = average_rows_over_folds(
+            per_fold, array_keys, expected_n_folds=len(folds), context=context,
+        )
+        stamps = (out.pop("n_folds_ensembled"), out.pop("folds_ensembled"))
+        return FoldRows(out, *stamps)
+
+    arrays: dict[str, npt.NDArray] = {
+        "subject_ids": np.concatenate([per_fold[f]["subject_ids"] for f in folds]),
+    }
+    for key in array_keys:
+        arrays[key] = np.concatenate([per_fold[f][key] for f in folds], axis=0)
+    arrays["fold"] = np.concatenate([per_fold[f]["fold"] for f in folds])
+    return FoldRows(arrays, None, None)
+
+
+def stamp_fold_ensemble(summary: dict, rows: FoldRows) -> None:
+    """Record IN PLACE how a collapsed summary was produced.
+
+    SEA-AD ONLY, by design. The PRESENCE of ``fold_ensembled`` is the
+    content-derived cohort discriminator downstream, so these keys must never
+    appear on a ROSMAP summary: writing them there would make every consumer
+    that distinguishes the cohorts by content silently agree with whatever it
+    was handed. Cohort-symmetric run provenance belongs in
+    :func:`stamp_provenance` instead.
+
+    Writes the count AND the fold ids, because the count alone cannot say which
+    folds contributed: a one-fold ``--smoke`` artifact and a resumed run that
+    lost a fold both report a count with no way to tell them apart. The npz
+    keeps the int32 arrays; only these JSON stamps become Python ints.
+
+    Raises
+    ------
+    ValueError
+        Via :meth:`FoldRows.require_stamps`, if ``rows`` came from the
+        concatenated path, which has no ensemble to describe and whose ``fold``
+        column still carries real per-row fold ids.
+    """
+    n_folds, fold_ids = rows.require_stamps()
+    summary["fold_ensembled"] = True
+    summary["n_folds_ensembled"] = int(n_folds)
+    summary["folds_ensembled"] = [int(f) for f in fold_ids]
+
+
+def stamp_provenance(
+    summary: dict,
+    *,
+    cohort: str,
+    region: str | None,
+    smoke: bool,
+    estimand: str,
+    input_shuffle: str = INPUT_SHUFFLE_NONE,
+    shuffle_seed_rule: str | None = None,
+) -> None:
+    """Record IN PLACE which run produced a summary, on EITHER cohort.
+
+    Written flat rather than as a nested provenance block, matching the existing
+    ``_no_gene_names`` convention.
+
+    Unlike the fold-ensemble stamps this is cohort-symmetric: a consumer must be
+    able to identify the arm a summary came from without first knowing its
+    cohort, and the seaad-only keys cannot serve that purpose precisely because
+    their absence is what identifies ROSMAP.
+
+    ``region`` is forced to ``None`` off the seaad path. Both producers accept
+    ``--region`` unconditionally and document it as ignored on rosmap, so
+    normalising here keeps a stray flag from stamping a region onto a ROSMAP
+    artifact that has no region.
+
+    ``estimand`` is ``PRIMARY_ESTIMAND`` on ROSMAP too. There is no fold
+    collapse there, so the per-cell-type score reads ``|attr|`` of one
+    out-of-fold row, which is the one-fold case of mean-then-abs rather than a
+    different estimand.
+
+    ``input_shuffle`` and ``shuffle_seed_rule`` describe the floor arm. They are
+    stamped on every run, with ``"none"`` / ``None`` on an observed arm, so a
+    consumer's arm-identity guard can be strict from the start.
+    """
+    summary["cohort"] = cohort
+    summary["region"] = region if cohort == "seaad" else None
+    summary["input_shuffle"] = input_shuffle
+    summary["shuffle_seed_rule"] = shuffle_seed_rule
+    summary["smoke"] = smoke
+    summary["estimand"] = estimand
