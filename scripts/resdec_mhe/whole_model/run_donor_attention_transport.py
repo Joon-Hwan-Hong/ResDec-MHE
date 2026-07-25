@@ -138,6 +138,7 @@ from src.analysis.whole_model.donor_attention_transport import (
     retrieval_array_names,
     retrieval_null,
 )
+from src.analysis.whole_model.inputs import SEAAD_REGIONS
 from src.analysis.whole_model.transport_concordance import (
     concordance,
     concordance_detail,
@@ -146,7 +147,12 @@ from src.utils.provenance import git_sha
 
 logger = logging.getLogger("run_donor_attention_transport")
 
-REGIONS = ("AnG", "DFC", "FI", "HIP", "ITG", "LEC", "MEC", "MTG", "STG", "V1C")
+# The SET of regions is single-sourced; the ORDER is deliberately LOCAL. This driver's
+# committed donor_attention_transport.json lays its per-region blocks out
+# alphabetically, so the order is part of an existing artifact and reordering it would
+# silently permute that file's blocks. Deriving it by sorting keeps the membership tied
+# to the shared roster while pinning the order here on purpose.
+REGIONS = tuple(sorted(SEAAD_REGIONS))
 
 # The deployed roots are the 'raw' BASE bracket, which is Task B1's primary arm; the
 # bracket is a path component there, so another bracket is reached by pointing the root

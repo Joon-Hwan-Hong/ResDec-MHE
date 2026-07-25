@@ -103,6 +103,7 @@ from src.analysis.replication.transport_metrics import (
 )
 from src.analysis.replication.transport_permutation_null import permutation_null
 from src.analysis.replication.within_seaad_ceiling import within_seaad_ceiling
+from src.analysis.whole_model.inputs import SEAAD_REGIONS
 from src.data.cohorts.seaad import SeaadCohort
 from src.data.feature_loaders import load_flat_features, load_targets
 from src.data.splits import load_splits
@@ -130,8 +131,8 @@ DEFAULT_WHOLE_MODEL_OUT_DIR = (
 DEFAULT_BRACKETS = ["raw", "light"]
 
 # The ten SEA-AD regions with a built pseudobulk substrate (same set as
-# reannotate_seaad.py / build_seaad_pseudobulk.py).
-SEAAD_REGIONS = ("DFC", "MTG", "MEC", "AnG", "FI", "HIP", "ITG", "LEC", "STG", "V1C")
+# reannotate_seaad.py / build_seaad_pseudobulk.py) now come from the shared roster.
+# Used here only as argparse ``choices``, so nothing positional depends on the order.
 
 
 class FoldContext(NamedTuple):

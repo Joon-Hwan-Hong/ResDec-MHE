@@ -21,6 +21,7 @@ They pin:
 from __future__ import annotations
 
 import json
+import re
 import zlib
 
 import numpy as np
@@ -31,6 +32,7 @@ from scripts.resdec_mhe.interpretability.make_consensus_heatmap_figure import (
 )
 from scripts.resdec_mhe.whole_model import run_gradient_trio_transport as mod
 from src.analysis.cohort_inference.fdr import bh_fdr
+from src.analysis.replication.transport_metrics import spearman
 from src.analysis.whole_model import transport_concordance as tc
 from src.analysis.whole_model.transport_concordance import (
     align_scores,
@@ -315,7 +317,100 @@ def test_a_rosmap_summary_copied_into_a_seaad_floor_directory_raises(tmp_path):
         tmp_path / "seaad" / "DFC", "ig", shuffle="gene_axis"
     )
     target.write_text(_summary_path(tmp_path / "rosmap", "ig").read_text())
-    _expect_raise(tmp_path, mod.CorruptInputError, str(target))
+    _expect_raise(tmp_path, mod.CorruptInputError, re.escape(str(target)))
+
+
+def _restamp_folds(path, folds):
+    payload = json.loads(path.read_text())
+    payload["n_folds_ensembled"] = len(folds)
+    payload["folds_ensembled"] = list(folds)
+    path.write_text(json.dumps(payload))
+
+
+def _restamp_every_arm(tmp_path, region, method, folds):
+    """Restamp ALL of one region's arms, so the cross-input agreement check stays happy.
+
+    That isolates the PER-INPUT roster check: with every arm on the same wrong roster,
+    the agreement backstop cannot fire and only the per-input comparison against
+    ``--expected-folds`` can catch it.
+    """
+    for shuffle in (None, *mod.SHUFFLE_KINDS):
+        _restamp_folds(
+            _summary_path(tmp_path / "seaad" / region, method, shuffle=shuffle), folds
+        )
+
+
+def test_a_one_fold_smoke_artifact_is_rejected(tmp_path):
+    """A ``--smoke`` producer run stamps fold_ensembled=True over a SINGLE fold.
+
+    Presence of the stamp alone cannot tell that apart from the real five-fold ensemble,
+    and the concordance against a one-fold attribution would look entirely plausible.
+    """
+    _write_tree(tmp_path, ["ig"], ["DFC"], _random_scores)
+    _restamp_every_arm(tmp_path, "DFC", "ig", [0])
+    with pytest.raises(mod.CorruptInputError) as excinfo:
+        mod.build_summary(_args(tmp_path, regions=["DFC"], methods=["ig"]))
+    message = str(excinfo.value)
+    assert "was ensembled over folds" in message, "the PER-INPUT roster check must fire"
+    assert str(_summary_path(tmp_path / "seaad" / "DFC", "ig")) in message
+    assert "[0]" in message and "[0, 1, 2, 3, 4]" in message
+
+
+def test_a_resumed_run_missing_one_fold_is_rejected(tmp_path):
+    """Same shape as a legal roster, but the IDS are what is checked."""
+    _write_tree(tmp_path, ["ig"], ["DFC"], _random_scores)
+    _restamp_every_arm(tmp_path, "DFC", "ig", [0, 1, 2, 3])
+    with pytest.raises(mod.CorruptInputError) as excinfo:
+        mod.build_summary(_args(tmp_path, regions=["DFC"], methods=["ig"]))
+    message = str(excinfo.value)
+    assert "was ensembled over folds" in message, "the PER-INPUT roster check must fire"
+    assert "[0, 1, 2, 3]" in message
+
+
+def test_a_seaad_summary_without_a_fold_roster_is_rejected(tmp_path):
+    _write_tree(tmp_path, ["ig"], ["DFC"], _random_scores)
+    unrostered = _summary_path(tmp_path / "seaad" / "DFC", "ig")
+    payload = json.loads(unrostered.read_text())
+    payload.pop("folds_ensembled")
+    unrostered.write_text(json.dumps(payload))
+    _expect_raise(tmp_path, mod.CorruptInputError, "carries no 'folds_ensembled' roster")
+
+
+def test_the_observed_fold_roster_is_recorded_in_provenance(tmp_path):
+    _write_tree(tmp_path, ["ig"], ["DFC"], _random_scores)
+    summary, _ = mod.build_summary(_args(tmp_path, regions=["DFC"], methods=["ig"]))
+    provenance = summary["provenance"]
+    assert provenance["expected_folds"] == [0, 1, 2, 3, 4]
+    observed = provenance["folds_ensembled_observed"]
+    # one entry per SEA-AD input actually read: observed plus both shuffle arms
+    assert len(observed) == 1 + len(mod.SHUFFLE_KINDS)
+    assert all(v == [0, 1, 2, 3, 4] for v in observed.values())
+    assert str(_summary_path(tmp_path / "seaad" / "DFC", "ig")) in observed
+
+
+def test_regions_ensembled_over_different_fold_rosters_are_rejected(tmp_path):
+    """Two regions on different rosters make the region matrix incomparable."""
+    _write_tree(tmp_path, ["ig"], ["DFC", "MTG"], _random_scores)
+    for shuffle in (None, *mod.SHUFFLE_KINDS):
+        _restamp_folds(
+            _summary_path(tmp_path / "seaad" / "MTG", "ig", shuffle=shuffle), [0, 1]
+        )
+    _expect_raise(
+        tmp_path, mod.CorruptInputError, "expects", regions=("DFC", "MTG")
+    )
+
+
+def test_check_fold_agreement_rejects_disagreeing_rosters():
+    """The backstop as a unit.
+
+    End to end the per-input ``--expected-folds`` check fires first, so this invariant
+    is currently unreachable through ``build_summary``. It is asserted directly because
+    it is the property the region matrix depends on, and it is what would still catch a
+    future relaxation of the per-input check to a count or a presence test.
+    """
+    mod.check_fold_agreement({"a": [0, 1, 2, 3, 4], "b": [0, 1, 2, 3, 4]})
+    with pytest.raises(mod.CorruptInputError, match="disagree on the fold roster"):
+        mod.check_fold_agreement({"a": [0, 1, 2, 3, 4], "b": [0, 1]})
 
 
 def test_an_unknown_expected_cohort_raises_rather_than_expecting_no_stamp(tmp_path):
@@ -332,34 +427,53 @@ def test_a_seaad_summary_copied_into_a_rosmap_floor_directory_raises(tmp_path):
     target.write_text(
         _summary_path(tmp_path / "seaad" / "DFC", "ig").read_text()
     )
-    _expect_raise(tmp_path, mod.CorruptInputError, str(target))
+    _expect_raise(tmp_path, mod.CorruptInputError, re.escape(str(target)))
 
 
 # --------------------------------------------------------------------------- #
 # the fill=None pin
 # --------------------------------------------------------------------------- #
+def _blank_one_cell_type(path):
+    payload = json.loads(path.read_text())
+    payload["top_genes_per_cell_type"][_CTS[0]] = []
+    path.write_text(json.dumps(payload))
+
+
 def test_an_observed_cell_type_asymmetry_raises_under_the_fill_none_pin(tmp_path):
     """``gradient_per_ct_scores`` drops an empty-top-gene CT, so this is reachable.
 
     Under ``fill=None`` the unit-set difference is the wiring error it is and raises.
     Were the pin flipped to a fill, the pair would be unioned and a silently wrong rho
-    reported instead.
+    reported instead. The raise must NAME the comparison and both files: this is the
+    failure most likely to fire on real data, where a rare cell type in a small region
+    yields an empty top-gene list.
     """
     _write_tree(tmp_path, ["ig"], ["DFC"], _random_scores)
-    path = _summary_path(tmp_path / "seaad" / "DFC", "ig")
-    payload = json.loads(path.read_text())
-    payload["top_genes_per_cell_type"][_CTS[0]] = []
-    path.write_text(json.dumps(payload))
-    _expect_raise(tmp_path, ValueError, "identical unit sets")
+    region_path = _summary_path(tmp_path / "seaad" / "DFC", "ig")
+    _blank_one_cell_type(region_path)
+    with pytest.raises(mod.CorruptInputError) as excinfo:
+        mod.build_summary(_args(tmp_path, regions=["DFC"], methods=["ig"]))
+    message = str(excinfo.value)
+    assert "identical unit sets" in message
+    assert "method='ig'" in message and "region='DFC'" in message
+    assert "arm='observed'" in message
+    assert str(region_path) in message
+    assert str(_summary_path(tmp_path / "rosmap", "ig")) in message
 
 
 def test_a_floor_cell_type_asymmetry_raises_under_the_fill_none_pin(tmp_path):
     _write_tree(tmp_path, ["ig"], ["DFC"], _random_scores)
-    path = _summary_path(tmp_path / "seaad" / "DFC", "ig", shuffle="gene_axis")
-    payload = json.loads(path.read_text())
-    payload["top_genes_per_cell_type"][_CTS[0]] = []
-    path.write_text(json.dumps(payload))
-    _expect_raise(tmp_path, ValueError, "identical unit sets")
+    region_path = _summary_path(tmp_path / "seaad" / "DFC", "ig", shuffle="gene_axis")
+    _blank_one_cell_type(region_path)
+    with pytest.raises(mod.CorruptInputError) as excinfo:
+        mod.build_summary(_args(tmp_path, regions=["DFC"], methods=["ig"]))
+    message = str(excinfo.value)
+    assert "identical unit sets" in message
+    assert "arm='gene_axis'" in message
+    assert str(region_path) in message
+    assert (
+        str(_summary_path(tmp_path / "rosmap", "ig", shuffle="gene_axis")) in message
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -383,6 +497,34 @@ def test_an_all_empty_summary_raises_instead_of_reporting_nan(tmp_path):
     _expect_raise(tmp_path, mod.DegenerateResultError, "non-finite")
 
 
+def test_an_empty_family_raises_rather_than_writing_a_complete_looking_file(tmp_path):
+    """Producing nothing at all must not read as producing nothing wrong."""
+    _write_tree(tmp_path, ["ig"], ["DFC"], _random_scores)
+    args = _args(tmp_path, regions=["DFC"], methods=["ig"])
+    args.regions = []
+    with pytest.raises(mod.DegenerateResultError, match="empty family"):
+        mod.build_summary(args)
+
+
+def test_two_identical_floor_arms_are_recorded_as_suspicious(tmp_path):
+    """One arm's summary copied into the other's directory leaves no independent floor."""
+    _write_tree(tmp_path, ["ig"], ["DFC"], _random_scores)
+    for base in (tmp_path / "rosmap", tmp_path / "seaad" / "DFC"):
+        source = _summary_path(base, "ig", shuffle="gene_axis")
+        _summary_path(base, "ig", shuffle="marginal_matched").write_text(
+            source.read_text()
+        )
+    summary, _ = mod.build_summary(_args(tmp_path, regions=["DFC"], methods=["ig"]))
+    assert len(summary["suspicious"]) == 1
+    assert "gene_axis" in summary["suspicious"][0]
+    assert "marginal_matched" in summary["suspicious"][0]
+    # a clean tree records nothing
+    clean = tmp_path / "clean"
+    _write_tree(clean, ["ig"], ["DFC"], _random_scores)
+    clean_summary, _ = mod.build_summary(_args(clean, regions=["DFC"], methods=["ig"]))
+    assert clean_summary["suspicious"] == []
+
+
 def test_a_truncated_summary_raises_on_the_expected_unit_count(tmp_path):
     """A finite Spearman over the WRONG support is the harder failure to spot."""
     _write_tree(tmp_path, ["ig"], ["DFC"], _random_scores)
@@ -395,6 +537,46 @@ def test_a_truncated_summary_raises_on_the_expected_unit_count(tmp_path):
             path.write_text(json.dumps(payload))
     # the two cohorts still AGREE on their (reduced) unit set, so fill=None is happy
     _expect_raise(tmp_path, mod.DegenerateResultError, r"n_units=11 \(expected 12\)")
+
+
+@pytest.mark.parametrize("field", ["methods", "regions"])
+def test_duplicate_entries_are_rejected(tmp_path, field):
+    """A repeat does the work twice and enters the BH family twice."""
+    _write_tree(tmp_path, ["ig"], ["DFC"], _random_scores)
+    args = _args(tmp_path, regions=["DFC"], methods=["ig"])
+    setattr(args, field, getattr(args, field) * 2)
+    with pytest.raises(ValueError, match=f"--{field} contains duplicate"):
+        mod.build_summary(args)
+
+
+def test_overriding_the_unit_roster_warns(tmp_path, caplog):
+    """The flag is an escape hatch that lets a truncated run pass."""
+    _write_tree(tmp_path, ["ig"], ["DFC"], _random_scores)
+    with caplog.at_level("WARNING"):
+        mod.main(_args(tmp_path, regions=["DFC"], methods=["ig"]))
+    assert any("--expected-n-units" in r.getMessage() for r in caplog.records)
+
+
+# --------------------------------------------------------------------------- #
+# the shared-permutation claim the output text makes
+# --------------------------------------------------------------------------- #
+def test_one_seed_is_reused_so_every_comparison_shares_its_permutation_orders(tmp_path):
+    """``_SCORING`` tells the reader the nulls are dependent across regions.
+
+    That is a claim about the BH adjustment's validity, so it is pinned: two regions
+    given IDENTICAL observed vectors must return byte-identical null draws.
+    """
+    shared = _random_scores("shared")
+    _write_tree(
+        tmp_path,
+        ["ig"],
+        ["DFC", "MTG"],
+        lambda cohort, method, arm: shared
+        if (cohort in {"DFC", "MTG"} and arm == "observed")
+        else _random_scores(cohort, method, arm),
+    )
+    _, nulls = mod.build_summary(_args(tmp_path, regions=["DFC", "MTG"], methods=["ig"]))
+    np.testing.assert_array_equal(nulls["ig__DFC"], nulls["ig__MTG"])
 
 
 # --------------------------------------------------------------------------- #
@@ -419,6 +601,8 @@ def test_end_to_end_on_the_deployed_directory_layout(tmp_path):
     assert len(out["bh_family"]["members"]) == len(methods) * len(regions)
 
     nulls = np.load(tmp_path / "out" / "gradient_trio_transport_nulls.npz")
+    # every family member has its draws on disk, and nothing else does
+    assert set(out["bh_family"]["members"]) == set(nulls.files)
 
     # BH spans the WHOLE family (methods x regions), not one method at a time
     family_p = [
@@ -456,6 +640,14 @@ def test_end_to_end_on_the_deployed_directory_layout(tmp_path):
             assert 0.0 < block["observed"]["p"] <= 1.0
             assert np.isfinite(block["observed"]["p_bh"])
             assert nulls[f"{method}__{region}"].shape == (1000,)
+
+            # the null permutes the REGION labels with ROSMAP held fixed, from ONE
+            # seed: recomputing it pins the argument order and the seed together
+            rng = np.random.default_rng(7)
+            expected_null = [
+                spearman(a, rng.permutation(b)) for _ in range(1000)
+            ]
+            np.testing.assert_allclose(nulls[f"{method}__{region}"], expected_null)
 
             for kind in mod.SHUFFLE_KINDS:
                 reg_floor = _disk_scores(base / f"{subdir}_shuffle_{kind}" / filename)
@@ -506,7 +698,7 @@ def test_a_missing_shuffle_arm_fails_loudly_naming_the_path(tmp_path):
         / "composite_attribution_summary.json"
     )
     missing.unlink()
-    with pytest.raises(FileNotFoundError, match=str(missing)):
+    with pytest.raises(FileNotFoundError, match=re.escape(str(missing))):
         mod.build_summary(_args(tmp_path, regions=["DFC"], methods=["ig"]))
 
 
@@ -514,7 +706,7 @@ def test_a_missing_observed_input_fails_loudly_naming_the_path(tmp_path):
     _write_tree(tmp_path, ["ig"], ["DFC"], _random_scores)
     missing = tmp_path / "rosmap" / "captum_ig" / "composite_attribution_summary.json"
     missing.unlink()
-    with pytest.raises(FileNotFoundError, match=str(missing)):
+    with pytest.raises(FileNotFoundError, match=re.escape(str(missing))):
         mod.build_summary(_args(tmp_path, regions=["DFC"], methods=["ig"]))
 
 
@@ -528,7 +720,7 @@ def test_a_malformed_input_fails_loudly_naming_the_path(tmp_path):
         / "composite_attribution_summary.json"
     )
     broken.write_text('{"top_genes_per_cell_type": {')
-    with pytest.raises(mod.CorruptInputError, match=str(broken)):
+    with pytest.raises(mod.CorruptInputError, match=re.escape(str(broken))):
         mod.build_summary(_args(tmp_path, regions=["DFC"], methods=["ig"]))
 
 
@@ -539,7 +731,7 @@ def test_a_schema_invalid_input_fails_loudly_naming_the_path(tmp_path):
     wrong_schema.write_text(
         json.dumps({"fold_ensembled": True, "cell_types_ranked_by_total_attribution": []})
     )
-    _expect_raise(tmp_path, mod.CorruptInputError, str(wrong_schema))
+    _expect_raise(tmp_path, mod.CorruptInputError, re.escape(str(wrong_schema)))
 
 
 # --------------------------------------------------------------------------- #
@@ -558,7 +750,9 @@ _REAL_ROSMAP_PATHS = {
 def test_loader_reads_the_real_committed_rosmap_summary(method):
     """The only case in the file that touches a real full-roster attribution vector."""
     path = _REAL_ROSMAP_PATHS[method]
-    scores = mod.load_ct_scores(path, expected_cohort="rosmap")
-    assert len(scores) == mod.EXPECTED_N_UNITS == 31
-    assert all(np.isfinite(v) for v in scores.values())
-    assert scores == _p6_reference(json.loads(path.read_text()))
+    loaded = mod.load_ct_scores(path, expected_cohort="rosmap")
+    assert len(loaded.scores) == mod.EXPECTED_N_UNITS == 31
+    assert all(np.isfinite(v) for v in loaded.scores.values())
+    assert loaded.scores == _p6_reference(json.loads(path.read_text()))
+    # the deployed ROSMAP summaries partition their folds, so they carry no roster
+    assert loaded.folds_ensembled is None
