@@ -1,9 +1,13 @@
 """Unit tests for the base-internal in-context donor attention layer (Task B1).
 
-GPU-free by construction: every test builds a TINY synthetic attention module with the
+GPU-free by construction. Most tests build a TINY synthetic attention module with the
 same attribute surface as the deployed ``AlongColumnAttention`` (separate
 ``q_projection`` / ``k_projection`` / ``v_projection``), so the recompute math is
-exercised without loading TabPFN.
+exercised without TabPFN at all. Some tests do instantiate real tabpfn classes on CPU,
+always with RANDOM weights and never a downloaded checkpoint: the oracle tests that pin
+the recompute against the deployed ``AlongColumnAttention.forward``, and the package
+contract that builds a whole ``TabPFNV2p6`` at toy width to check the context outcome
+reaches the hooked sample-axis attention.
 """
 from __future__ import annotations
 
@@ -11,6 +15,7 @@ import argparse
 import json
 import math
 import pickle
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -37,6 +42,7 @@ from src.analysis.whole_model.donor_attention import (
     estimator_consistency,
     extract_donor_attention,
     mean_over_heads,
+    permute_context_labels,
     project_qk,
     query_row_dispersion,
     recompute_column_attention,
@@ -1481,10 +1487,16 @@ def test_driver_out_dir_puts_the_bracket_in_the_path():
     """Both base brackets must be addressable at once, so neither can overwrite the
     other (D30/D-open-1 computes BOTH)."""
     raw = driver.resolve_out_dir(
-        argparse.Namespace(out_dir=None, cohort="seaad", region="MTG", base_bracket="raw")
+        argparse.Namespace(
+            out_dir=None, cohort="seaad", region="MTG", base_bracket="raw",
+            negative_control=False,
+        )
     )
     light = driver.resolve_out_dir(
-        argparse.Namespace(out_dir=None, cohort="seaad", region="MTG", base_bracket="light")
+        argparse.Namespace(
+            out_dir=None, cohort="seaad", region="MTG", base_bracket="light",
+            negative_control=False,
+        )
     )
     assert raw != light
     assert raw.name == "MTG" and raw.parent.name == "raw"
@@ -1500,7 +1512,7 @@ def _sweep_args(tmp_path=None, **overrides):
         splits_path="splits.json", metadata_path="meta", precomputed_dir="pre",
         top_k_dir="topk", config="cfg.yaml", outcome="harmonized_composite",
         device="cuda:0", out_dir=tmp_path, overwrite=False, ignore_checkpoints=False,
-        n_folds=1,
+        n_folds=1, negative_control=False,
     )
     for key, value in overrides.items():
         setattr(args, key, value)
@@ -1636,3 +1648,350 @@ def test_driver_rosmap_payload_reports_a_null_region(tmp_path):
     assert "region" in payload and payload["region"] is None
     assert payload["is_primary_arm"] is False
     assert payload["provenance"]["seaad_config"] is None
+
+
+# --------------------------------------------------------------------------- #
+# random-model negative control (permuted ROSMAP context labels)
+#
+# The query-shuffle STRUCTURAL floor and this control answer different questions and
+# must stay separable: the floor asks what the frozen model does to an input with no
+# feature identity, the control asks what it does with a context that carries no real
+# cognition signal. Their seeds are deliberately different rules, so these tests pin
+# both against each other.
+# --------------------------------------------------------------------------- #
+def _tiny_real_tabpfn():
+    """A REAL ``TabPFNV2p6`` at toy width with random weights, on CPU.
+
+    No checkpoint is downloaded and nothing is fitted: the contract below is about
+    DATAFLOW (does the context outcome reach the hooked module), which random weights
+    exercise exactly as well as trained ones.
+    """
+    from tabpfn.architectures.tabpfn_v2_6 import TabPFNV2p6, TabPFNV2p6Config
+
+    config = TabPFNV2p6Config(
+        max_num_classes=0, num_buckets=8, name="donor-attention-contract", emsize=16,
+        nlayers=2, nhead=2, features_per_group=1, num_thinking_rows=2,
+        encoder_type="linear", encoder_mlp_hidden_dim=16,
+    )
+    return TabPFNV2p6(config=config, task_type="regression", n_out=8, device="cpu").eval()
+
+
+def _hooked_block_inputs(model, x, ys):
+    """The tensor the FIRST block's sample-axis attention receives, once per ``y``."""
+    seen = []
+    handle = model.blocks[0].per_column_attention_between_cells.register_forward_pre_hook(
+        lambda _module, args: seen.append(args[0].detach().clone())
+    )
+    try:
+        with torch.no_grad():
+            for y in ys:
+                model(x, y)
+    finally:
+        handle.remove()
+    return seen
+
+
+def test_permuted_context_labels_reach_the_hooked_attention_in_the_real_tabpfn():
+    """PACKAGE CONTRACT the negative control rests on, asserted BEHAVIOURALLY.
+
+    Permuting the context labels is only a control because the outcome reaches the
+    hooked sample-axis attention. If an upstream release broke that dataflow, the
+    attention would stop depending on the labels and every control run would silently
+    reproduce the observed numbers under a control label, with nothing raising. That is
+    an EXTERNAL package fact this project does not control, so it is asserted rather
+    than assumed (the same standing this driver gives SUBSAMPLE_SAMPLES).
+
+    Asserted by running the real architecture rather than by reading its source: a
+    source-text check passes whenever the statements keep their ORDER, so it misses
+    every other way the dataflow can break, and it fails on reformatting, renaming and
+    loop restructuring that change nothing.
+    """
+    torch.manual_seed(40)
+    model = _tiny_real_tabpfn()
+    x = torch.randn(8, 1, 3)
+    y = torch.arange(6, dtype=torch.float32)
+
+    permuted = _hooked_block_inputs(model, x, [y, y.flip(0)])
+    repeated = _hooked_block_inputs(model, x, [y, y.clone()])
+
+    assert len(permuted) == 2 and len(repeated) == 2, "the hook did not fire per forward"
+    # The same features under a DIFFERENT label order must reach the attention
+    # differently, or permuting the context labels is a no-op on this method.
+    assert not torch.equal(permuted[0], permuted[1])
+    # ...and the same features under the SAME labels must reach it identically, so the
+    # difference above is the labels rather than nondeterminism in the forward.
+    assert torch.equal(repeated[0], repeated[1])
+
+
+def test_permute_context_labels_preserves_the_multiset_and_changes_the_order():
+    y = np.arange(24, dtype=np.float32)
+    out = permute_context_labels(y, np.random.default_rng(0))
+
+    np.testing.assert_array_equal(np.sort(out), y)
+    assert not np.array_equal(out, y)
+    assert out.dtype == y.dtype
+    # The caller keeps its TRUE labels: they are still the covariates C_q is built from.
+    np.testing.assert_array_equal(y, np.arange(24, dtype=np.float32))
+
+
+def test_permute_context_labels_rejects_a_non_1d_input():
+    with pytest.raises(ValueError, match="1-D"):
+        permute_context_labels(np.zeros((2, 3)), np.random.default_rng(0))
+
+
+def test_negative_control_seed_rule_is_seed_plus_fold_not_the_floors_fold_index():
+    """The two nulls must never be unified onto one seed rule: the control is
+    default_rng(seed + fold), the query-shuffle floor is default_rng(fold)."""
+    y = np.arange(24, dtype=np.float32)
+    args = _sweep_args(seed=42, negative_control=True)
+
+    for fold in range(3):
+        got = driver.context_labels_for_fit(args, {"y": y}, fold)
+        np.testing.assert_array_equal(
+            got, permute_context_labels(y, np.random.default_rng(42 + fold))
+        )
+        assert not np.array_equal(
+            got, permute_context_labels(y, np.random.default_rng(fold))
+        )
+
+    # The seed is genuinely part of the rule, not decoration.
+    other_seed = _sweep_args(seed=7, negative_control=True)
+    assert not np.array_equal(
+        driver.context_labels_for_fit(args, {"y": y}, 0),
+        driver.context_labels_for_fit(other_seed, {"y": y}, 0),
+    )
+
+
+def test_context_labels_for_fit_returns_the_true_labels_by_default():
+    y = np.arange(24, dtype=np.float32)
+    got = driver.context_labels_for_fit(_sweep_args(), {"y": y}, 1)
+    np.testing.assert_array_equal(got, y)
+    # Seed-INVARIANT with the flag off, which no permuting path can be: the permutation
+    # machinery does not run at all rather than running and being discarded.
+    np.testing.assert_array_equal(
+        driver.context_labels_for_fit(_sweep_args(seed=7), {"y": y}, 1),
+        driver.context_labels_for_fit(_sweep_args(seed=42), {"y": y}, 1),
+    )
+
+
+def test_negative_control_refuses_seed_zero_which_collides_with_the_floor():
+    """At seed 0 the control's default_rng(seed + fold) IS the floor's default_rng(fold)
+    at every fold, so the two nulls would silently share one stream."""
+    with pytest.raises(ValueError, match="--seed 0"):
+        driver.validate_seed(_sweep_args(seed=0, negative_control=True))
+    # Only the control cares: the floor's own rule does not involve the seed.
+    driver.validate_seed(_sweep_args(seed=0, negative_control=False))
+
+
+# NOT parametrized on the name "seed": the autouse set_random_seeds fixture in
+# tests/conftest.py consumes a fixture of that name, and a negative parametrized value
+# reaches np.random.seed and errors in SETUP, before the test body runs.
+@pytest.mark.parametrize("bad_seed", [-1, -42])
+def test_negative_seed_is_refused_up_front(bad_seed):
+    """np.random.default_rng rejects a negative seed, which without this guard surfaces
+    only after fold 0's context load."""
+    with pytest.raises(ValueError, match="must be >= 0"):
+        driver.validate_seed(_sweep_args(seed=bad_seed, negative_control=True))
+    with pytest.raises(ValueError, match="must be >= 0"):
+        driver.validate_seed(_sweep_args(seed=bad_seed, negative_control=False))
+
+
+def test_control_out_dir_refuses_an_already_control_root():
+    """main() logs the RESOLVED root, so pasting it back with the flag still set would
+    otherwise nest a second segment and recompute instead of resuming."""
+    args = argparse.Namespace(
+        out_dir=Path("/x/y/negative_control"), cohort="rosmap", region=None,
+        base_bracket="raw", negative_control=True,
+    )
+    with pytest.raises(ValueError, match="already ends in"):
+        driver.resolve_out_dir(args)
+
+    # Without the flag it is an ordinary root: re-reading a control run's outputs, or
+    # writing an observed run beneath one, must both stay possible.
+    args.negative_control = False
+    assert driver.resolve_out_dir(args) == Path("/x/y/negative_control")
+
+
+_CTL_N_CONTEXT = 12
+_CTL_N_QUERIES = 3
+_CTL_N_FEATURES = 5
+_CTL_FOLD = 1
+
+
+class _RecordingRegressor(_FakeRegressor):
+    """``_FakeRegressor`` that captures what ``process_fold`` fits and scores.
+
+    The control changes ONE input to ONE call (the labels handed to ``fit``), so the
+    only way to pin that it changes nothing else is to record every array the driver
+    submits to the regressor.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fit_X = None
+        self.fit_y = None
+        self.predict_X = []
+
+    def fit(self, X, y):
+        self.fit_X = np.array(X, copy=True)
+        self.fit_y = np.array(y, copy=True)
+
+    def predict(self, X, output_type=None, quantiles=None):
+        self.predict_X.append(np.array(X, copy=True))
+        return super().predict(X, output_type=output_type, quantiles=quantiles)
+
+
+def _control_fixture():
+    rng = np.random.default_rng(99)
+    return {
+        "X_ctx": rng.normal(size=(_CTL_N_CONTEXT, _CTL_N_FEATURES)).astype(np.float32),
+        # Distinct ascending values, so any reordering is detectable.
+        "y_ctx": np.arange(_CTL_N_CONTEXT, dtype=np.float32) * 1.5,
+        "X_query": rng.normal(size=(_CTL_N_QUERIES, _CTL_N_FEATURES)).astype(np.float32),
+    }
+
+
+def _run_process_fold(monkeypatch, fixture, *, negative_control):
+    """One real ``process_fold`` pass over a tiny CPU model, loaders stubbed out."""
+    torch.manual_seed(30)
+    context = {
+        "X_topk": fixture["X_ctx"],
+        "y": fixture["y_ctx"],
+        "ids": [f"C{i}" for i in range(_CTL_N_CONTEXT)],
+        "top_k_indices": np.arange(_CTL_N_FEATURES),
+        "covariates": {"cogn_global": np.arange(_CTL_N_CONTEXT, dtype=np.float64)},
+        "covariate_n_missing": {"cogn_global": 0},
+    }
+    query = {
+        "X_topk": fixture["X_query"],
+        "ids": [f"Q{i}" for i in range(_CTL_N_QUERIES)],
+        "y": np.arange(_CTL_N_QUERIES, dtype=np.float64),
+    }
+    reg = _RecordingRegressor(
+        TinyTabPFNBatched(n_layers=3, n_thinking=1),
+        n_estimators=2,
+        n_context=_CTL_N_CONTEXT,
+        n_queries=_CTL_N_QUERIES,
+    )
+    monkeypatch.setattr(driver, "load_base_context", lambda *a, **k: context)
+    monkeypatch.setattr(driver, "build_regressor", lambda **k: reg)
+
+    args = _sweep_args(
+        cohort="rosmap", region=None, base_bracket="raw", column_reduction=["target"],
+        donor_mass=["renormalize"], rollout_alpha=[1.0], device="cpu",
+        context_covariates=["cogn_global"], seed=42, negative_control=negative_control,
+    )
+    record = driver.process_fold(args, _CTL_FOLD, {}, query)
+    return reg, record
+
+
+def test_negative_control_permutes_the_context_labels_and_nothing_else(monkeypatch):
+    fixture = _control_fixture()
+    true_y = fixture["y_ctx"].copy()
+
+    control, _ = _run_process_fold(monkeypatch, fixture, negative_control=True)
+    plain, _ = _run_process_fold(monkeypatch, fixture, negative_control=False)
+
+    # LABELS: permuted, and only in the control arm. Pinned to the EXACT expected draw,
+    # so a wrong fold index (or a wrong seed rule) cannot pass as "some permutation".
+    np.testing.assert_array_equal(
+        control.fit_y,
+        permute_context_labels(true_y, np.random.default_rng(42 + _CTL_FOLD)),
+    )
+    np.testing.assert_array_equal(np.sort(control.fit_y), np.sort(true_y))
+    assert not np.array_equal(control.fit_y, true_y)
+    np.testing.assert_array_equal(plain.fit_y, true_y)
+
+    # CONTEXT FEATURES: identical in both arms.
+    np.testing.assert_array_equal(control.fit_X, plain.fit_X)
+    np.testing.assert_array_equal(control.fit_X, fixture["X_ctx"])
+
+    # QUERY: both scored passes (observed, then the query-shuffle floor) are identical.
+    assert len(control.predict_X) == 2
+    for got, want in zip(control.predict_X, plain.predict_X, strict=True):
+        np.testing.assert_array_equal(got, want)
+    np.testing.assert_array_equal(control.predict_X[0], fixture["X_query"])
+    # The floor keeps its OWN seed rule (the fold index) under the control.
+    np.testing.assert_array_equal(
+        control.predict_X[1],
+        shuffle_query_features(
+            fixture["X_query"], np.random.default_rng(_CTL_FOLD)
+        ).astype(np.float32),
+    )
+
+    # The caller's labels are not permuted in place: C_q is built from the TRUE values.
+    np.testing.assert_array_equal(fixture["y_ctx"], true_y)
+
+
+def test_negative_control_changes_the_checkpoint_fingerprint(tmp_path):
+    """A control checkpoint reloading into a non-control run would relabel the control
+    numbers as observed, which is the one cross-load that must never happen silently."""
+    plain = _sweep_args(tmp_path)
+    control = _sweep_args(tmp_path, negative_control=True)
+
+    assert "negative_control" in driver.fingerprint_mismatch(
+        driver.run_fingerprint(plain), driver.run_fingerprint(control)
+    )
+
+    driver.save_fold_checkpoint(tmp_path, 0, {"fold": 0}, driver.run_fingerprint(plain))
+    with pytest.raises(ValueError, match="negative_control"):
+        driver.load_fold_checkpoint(tmp_path, 0, driver.run_fingerprint(control))
+
+
+@pytest.mark.parametrize(("cohort", "region"), [("rosmap", None), ("seaad", "MTG")])
+def test_negative_control_is_a_path_segment_above_the_arm_directory(cohort, region):
+    def _root(flag, out_dir=None):
+        return driver.resolve_out_dir(
+            argparse.Namespace(
+                out_dir=out_dir, cohort=cohort, region=region, base_bracket="raw",
+                negative_control=flag,
+            )
+        )
+
+    plain, control = _root(False), _root(True)
+    assert "negative_control" not in plain.parts
+    assert control == plain / "negative_control"
+    assert driver.arm_out_dir(control, "target", "renormalize", 1.0).parts[-4] == (
+        "negative_control"
+    )
+    # An explicit root gets the segment too, so no two runs can share a directory.
+    assert _root(True, out_dir=Path("/x/y")) == Path("/x/y/negative_control")
+    assert _root(False, out_dir=Path("/x/y")) == Path("/x/y")
+
+
+@pytest.mark.parametrize("flag", [False, True])
+def test_negative_control_is_stamped_in_both_the_json_and_the_npz(tmp_path, flag):
+    per_fold = [_fold_record(0, ["D1", "D2"], [1.0, 2.0], ["C1"], [10.0, 20.0], [1.0])]
+    args = _sweep_args(
+        tmp_path, column_reduction=["target"], donor_mass=["renormalize"],
+        rollout_alpha=[1.0], negative_control=flag,
+    )
+
+    written = driver.write_outputs(tmp_path, per_fold, args, 1.0)
+
+    payload = json.loads((written[0] / "donor_attention.json").read_text())
+    assert payload["negative_control"] is flag
+    npz = np.load(written[0] / "donor_attention.npz", allow_pickle=True)
+    assert bool(npz["negative_control"]) == flag
+
+
+def test_manifest_guard_refuses_a_control_run_in_a_non_control_root(tmp_path):
+    driver.write_manifest(tmp_path, _sweep_args(tmp_path), elapsed_min=1.0)
+    with pytest.raises(ValueError, match="negative_control"):
+        driver.check_manifest_compatible(
+            tmp_path, _sweep_args(tmp_path, negative_control=True)
+        )
+
+
+def test_manifest_guard_reads_a_manifest_without_the_key_as_non_control(tmp_path):
+    """A manifest carrying no negative_control key cannot have come from a control run,
+    so its absence must not read as a difference and refuse a plain re-run."""
+    args = _sweep_args(tmp_path)
+    driver.write_manifest(tmp_path, args, elapsed_min=1.0)
+
+    manifest = json.loads((tmp_path / "sweep_manifest.json").read_text())
+    del manifest["negative_control"]
+    del manifest["fingerprint"]["negative_control"]
+    (tmp_path / "sweep_manifest.json").write_text(json.dumps(manifest))
+
+    driver.check_manifest_compatible(tmp_path, args)

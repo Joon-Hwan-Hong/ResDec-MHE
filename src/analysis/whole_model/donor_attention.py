@@ -186,6 +186,7 @@ __all__ = [
     "estimator_consistency",
     "extract_donor_attention",
     "mean_over_heads",
+    "permute_context_labels",
     "project_qk",
     "query_row_dispersion",
     "recompute_column_attention",
@@ -614,6 +615,32 @@ def shuffle_query_features(x_query, rng: np.random.Generator) -> np.ndarray:
         raise ValueError(f"query must be 2-D [n_queries, n_features]; got {arr.shape}")
     order = np.argsort(rng.random(arr.shape), axis=1)
     return np.take_along_axis(arr, order, axis=1)
+
+
+def permute_context_labels(y_context, rng: np.random.Generator) -> np.ndarray:
+    """RANDOM-MODEL CONTROL: permute the context OUTCOME LABELS across context donors.
+
+    The design (section 6) pins two forms of the random-model control, an untrained
+    encoder for the residual/composite and a shuffled ROSMAP context for the base
+    (mirroring the EXP-074 negative control). Donor attention is a BASE method, so the
+    shuffled-context clause is the one that applies: the context keeps its donors, its
+    feature matrix and its label MULTISET, and only the correspondence between them is
+    destroyed, so no donor's features carry that donor's own outcome. The outcome is
+    embedded as an extra column of every row before the transformer blocks run
+    (``tabpfn_v2_6.py:689``, pinned behaviourally by a package-contract test), so the
+    permutation reaches the sample-axis attention itself rather than only the read-out.
+
+    Distinct from :func:`shuffle_query_features`, which reorders values INSIDE each
+    query row and leaves the context untouched: that is the STRUCTURAL floor, this is
+    the negative control, and the two answer different questions.
+
+    Returns a COPY: the caller's true labels stay available as the covariates the
+    retrieval estimand ``C_q`` is computed against.
+    """
+    arr = np.asarray(y_context)
+    if arr.ndim != 1:
+        raise ValueError(f"context labels must be 1-D [n_context]; got {arr.shape}")
+    return rng.permutation(arr)
 
 
 # --------------------------------------------------------------------------- #

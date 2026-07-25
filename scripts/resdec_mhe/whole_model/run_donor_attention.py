@@ -14,6 +14,17 @@ observed and once on the query-shuffle STRUCTURAL FLOOR. Both are reported side 
 never the observed value alone -- Phase 2's per-CT transport concordance read +0.951 and
 dissolved to ~0 once its floor was subtracted.
 
+``--negative-control`` runs the design's RANDOM-MODEL CONTROL (section 6, the
+shuffled-ROSMAP-context base clause) instead: the fold's context OUTCOME LABELS are
+permuted before the fit and the identical downstream chain then runs, so no context
+donor's features correspond to its own outcome while the feature matrix and the label
+multiset are both unchanged. It is a SEPARATE invocation writing under its own
+``negative_control/`` root, never an extra column inside an observed run, so a control
+number can never be read as an observed one. It does not replace the structural floor,
+which every run still computes: the floor destroys the QUERY's feature identity, the
+control destroys the CONTEXT's feature-to-outcome correspondence. How to read the pair
+is stated once, in the ``negative_control_note`` the outputs carry.
+
 Cohort seam (``--cohort`` / ``--region``), matching run_occlusion / run_pathway_gsea:
   * ``rosmap`` (default) -- the 5 folds PARTITION the cohort; each subject is queried in
     the ONE fold where it is validation (out-of-fold), and the per-query readouts are
@@ -127,6 +138,7 @@ from src.analysis.whole_model.donor_attention import (
     donor_influence,
     estimator_consistency,
     extract_donor_attention,
+    permute_context_labels,
     query_row_dispersion,
     shuffle_query_features,
     slice_donor_block,
@@ -175,6 +187,11 @@ _SEAAD_OUT_ROOT = (
     _WORKTREE_ROOT / "outputs/replication/seaad/whole_model/donor_attention"
 )
 
+# The random-model control is a PATH component, like the bracket and the arm: a control
+# run and an observed run of the same cohort/bracket must be able to coexist, and
+# neither may land where the other's consumer looks for it.
+_NEGATIVE_CONTROL_DIR = "negative_control"
+
 _SCORING = (
     "In-context donor attention of the frozen TabPFN V2_6 base. The sample-axis "
     "AlongColumnAttention is hooked per layer and softmax(QK^T/sqrt(d)) is recomputed "
@@ -213,18 +230,39 @@ _FLOOR_CAVEAT = (
     "back, which mitigates but cannot remove the contraction."
 )
 
-# Emitted INSIDE the peakedness and donor_mass blocks, because those two blocks are
-# byte-identical between the two donor_mass arms and a reader diffing the arms would
-# otherwise have nothing explaining why.
+# Emitted INSIDE the peakedness and donor_mass blocks, which behave DIFFERENTLY across
+# the two donor_mass arms, so a reader diffing the arms needs both halves stated.
 _DONOR_MASS_INVARIANT_NOTE = (
-    "This block is IDENTICAL across the two donor_mass arms BY CONSTRUCTION, so a diff "
-    "between the renormalize and raw arms showing no change here is expected and is not "
-    "evidence the arm flag failed to take effect. attention_peakedness renormalises the "
-    "donor block to a distribution internally (entropy is only defined on one), so "
-    "entropy / effective_n_donors and their floors do not depend on the mode; and "
-    "slice_donor_block returns the SAME pre-renormalisation donor_mass under both modes "
-    "by design, since the discarded thinking-row mass must be reportable either way. The "
-    "donor_mass axis moves C_q and the primary_retrieval block, not these two."
+    "donor_mass block: IDENTICAL across the two donor_mass arms BY CONSTRUCTION, so a "
+    "diff between the renormalize and raw arms showing no change THERE is expected and is "
+    "not evidence the arm flag failed to take effect. slice_donor_block returns the SAME "
+    "pre-renormalisation donor_mass under both modes by design, since the discarded "
+    "thinking-row mass must be reportable either way. peakedness block: NOT identical "
+    "across the arms. attention_peakedness renormalises the donor block to a distribution "
+    "internally (entropy is only defined on one), so it is mode-invariant when applied to "
+    "a SINGLE matrix; but this driver applies the mode in slice_donor_block PER ESTIMATOR, "
+    "before average_over_estimators, and mean-then-normalise is not normalise-then-mean. "
+    "entropy / effective_n_donors and their floors therefore differ between the arms, "
+    "small in absolute terms but far above float64 round-off, and the same ordering makes "
+    "donor_influence arm-dependent as well. The donor_mass axis moves C_q and the "
+    "primary_retrieval block most, but donor_mass is the only block it leaves untouched."
+)
+
+# Emitted beside the floor caveat in EVERY payload, control or not. The control arm's
+# reader needs it because the flag alone would leave a non-zero control looking like a
+# failure; the observed arm's reader needs it because it is what tells them the
+# subtraction exists and which run to pair this one with. Written from the observed
+# side, since that payload is the one a consumer reaches first.
+_NEGATIVE_CONTROL_NOTE = (
+    "A negative_control run permutes the fold's CONTEXT OUTCOME LABELS across the "
+    "context donors before the fit (np.random.default_rng(seed + fold)), so no donor's "
+    "features carry that donor's own outcome; the context feature matrix, the label "
+    "multiset and the C_q covariates are all left UNCHANGED. A control C_q can "
+    "therefore still track y_q through feature-similarity retrieval alone, so a "
+    "NON-ZERO control is EXPECTED and is not a bug. The reportable quantity is observed "
+    "minus control, which isolates the context-label channel. That is a DIFFERENT "
+    "subtraction from observed minus the query-shuffle floor, which isolates the "
+    "query-input channel, and neither substitutes for the other."
 )
 
 # Emitted on the LAST_LAYER view, which is byte-identical across the rollout_alpha arms.
@@ -562,6 +600,12 @@ def run_fingerprint(args: argparse.Namespace) -> dict:
         "cohort": args.cohort,
         "region": args.region if args.cohort == "seaad" else None,
         "base_bracket": args.base_bracket,
+        # THIRD line of defence, not the only one. The path segment (resolve_out_dir)
+        # keeps a control run's outputs out of the observed tree; the manifest guard
+        # refuses a root already holding the other arm; this refuses a cross-loaded
+        # CHECKPOINT, which is the one case a path cannot catch because a pickle can be
+        # copied. Each covers what the others do not, so none is redundant.
+        "negative_control": bool(args.negative_control),
         "arms": [list(a) for a in _manifest_arms(args)],
         "context_covariates": list(args.context_covariates),
         "top_k": int(args.top_k),
@@ -646,6 +690,18 @@ def read_manifest(root: Path) -> dict | None:
         return None
 
 
+# Read for a manifest identity field the marker does not carry. A manifest with no
+# negative_control key cannot have come from a control run, so treating its absence as a
+# difference would refuse every plain re-run into an existing root.
+#
+# Deliberately MANIFEST-ONLY: fingerprint_mismatch stays a bare comparison, so a
+# key-less CHECKPOINT still reads as changed. Nothing is lost by that, because the
+# fingerprint also carries git_commit, which already invalidates every retained
+# checkpoint the moment this file is committed. Manifests carry no commit and would
+# otherwise refuse re-runs forever.
+_IDENTITY_DEFAULTS = {"negative_control": False}
+
+
 def check_manifest_compatible(root: Path, args: argparse.Namespace) -> None:
     """Refuse to write into a root whose previous sweep covered arms this one does not.
 
@@ -680,10 +736,11 @@ def check_manifest_compatible(root: Path, args: argparse.Namespace) -> None:
             "so that run died partway and its arm directories may be partial. Choose a "
             "fresh --out-dir or pass --overwrite."
         )
-    identity = {"cohort", "region", "base_bracket", "n_folds"}
+    identity = {"cohort", "region", "base_bracket", "n_folds", "negative_control"}
+    fingerprint = run_fingerprint(args)
     differing = sorted(
         k for k in identity
-        if previous.get(k) != run_fingerprint(args).get(k)
+        if previous.get(k, _IDENTITY_DEFAULTS.get(k)) != fingerprint.get(k)
     )
     if differing:
         raise ValueError(
@@ -728,6 +785,7 @@ def write_manifest(
                 "cohort": args.cohort,
                 "region": args.region if args.cohort == "seaad" else None,
                 "base_bracket": args.base_bracket,
+                "negative_control": bool(args.negative_control),
                 "arms": [list(a) for a in _manifest_arms(args)],
                 "primary_arm": dict(PRIMARY_ARM),
                 "n_folds": int(args.n_folds),
@@ -808,6 +866,29 @@ def _donor_blocks(
     return blocks, masses
 
 
+def context_labels_for_fit(
+    args: argparse.Namespace, context: dict, fold: int
+) -> np.ndarray:
+    """The outcome labels this fold's TabPFN context is fitted on.
+
+    Under ``--negative-control`` they are permuted across the context donors, seeded
+    ``np.random.default_rng(args.seed + fold)``. That is the sibling's rule for the
+    y-permutation control (``run_structural_floor.py``, EXP-074), and it is deliberately
+    NOT the query-shuffle floor's ``default_rng(fold)``: the two are different objects
+    and sharing one stream would tie the control's draw to the floor's.
+
+    ``context["covariates"]`` is left alone, so ``C_q`` keeps measuring retrieval against
+    the donors' TRUE cognition under both arms. Permuting the covariates too would make
+    ``C_q = sum_d a_q(d) cov(pi(d))`` collapse toward the covariate mean by arithmetic,
+    whatever the model did, giving a control that can never bite.
+    """
+    if not args.negative_control:
+        return context["y"]
+    return permute_context_labels(
+        context["y"], np.random.default_rng(args.seed + fold)
+    )
+
+
 def process_fold(args: argparse.Namespace, fold: int, splits: dict, query: dict | None) -> dict:
     """Fit the fold's TabPFN context ONCE, then score the query observed and shuffled.
 
@@ -827,8 +908,8 @@ def process_fold(args: argparse.Namespace, fold: int, splits: dict, query: dict 
     # Seeded with the FOLD INDEX ALONE, the pinned P-floor rule for an INPUT shuffle
     # (structural_floor.py:23; run_structural_floor.py records the same
     # "np.random.default_rng(fold_index) per shuffle (P-floor)"). Deliberately NOT
-    # seed+fold: that is the sibling's rule for the y-permutation NEGATIVE CONTROL, a
-    # different object.
+    # seed+fold: that is the y-permutation NEGATIVE CONTROL's rule, a different object,
+    # applied in context_labels_for_fit above (and in run_structural_floor.py:427).
     shuffled_raw = shuffle_query_features(
         query["X_topk"], np.random.default_rng(fold)
     ).astype(np.float32)
@@ -850,12 +931,15 @@ def process_fold(args: argparse.Namespace, fold: int, splits: dict, query: dict 
         ignore_pretraining_limits=False,
         model_version="V2_6",
     )
-    reg.fit(X_ctx, context["y"])
+    reg.fit(X_ctx, context_labels_for_fit(args, context, fold))
     _assert_context_rows_are_stable(reg)
     logger.info(
-        "fold %d: fit on %d context donors x %d features; scoring %d queries "
+        "fold %d: fit on %d context donors x %d features%s; scoring %d queries "
         "(observed + query-shuffle floor) over %d estimators",
-        fold, X_ctx.shape[0], X_ctx.shape[1], X_query.shape[0], int(reg.n_estimators_),
+        fold, X_ctx.shape[0], X_ctx.shape[1],
+        " with PERMUTED context labels (negative control)" if args.negative_control
+        else "",
+        X_query.shape[0], int(reg.n_estimators_),
     )
     n_context = int(X_ctx.shape[0])
     observed, base_prediction = attention_per_estimator(reg, X_query, n_context, args)
@@ -868,7 +952,10 @@ def process_fold(args: argparse.Namespace, fold: int, splits: dict, query: dict 
         "context_ids": context["ids"],
         "n_estimators": int(reg.n_estimators_),
         # The base prediction the hooked forward actually produced. Free (predict drives
-        # the hooks anyway) and the cheapest cross-check against the deployed OOF cache.
+        # the hooks anyway) and the cheapest cross-check against the deployed OOF cache,
+        # EXCEPT under --negative-control, where the fit saw permuted labels: that run's
+        # predictions are not expected to match the cache and a mismatch is the control
+        # working, not a fault.
         "base_prediction": base_prediction,
         "covariate_n_missing": context["covariate_n_missing"],
         "batch_size": observed[0].get("batch_size") if observed else None,
@@ -1258,6 +1345,7 @@ def write_arm_outputs(
         args.region if args.cohort == "seaad" else "", dtype=object
     )
     npz_payload["base_bracket"] = np.array(args.base_bracket)
+    npz_payload["negative_control"] = np.array(bool(args.negative_control))
     npz_payload["column_reduction"] = np.array(column_reduction)
     npz_payload["donor_mass"] = np.array(donor_mass)
     npz_payload["rollout_alpha"] = np.array(rollout_alpha)
@@ -1268,6 +1356,9 @@ def write_arm_outputs(
         "cohort": args.cohort,
         "region": args.region if args.cohort == "seaad" else None,
         "base_bracket": args.base_bracket,
+        # True = the context labels were permuted before the fit, so every readout below
+        # is the random-model control rather than the observed result.
+        "negative_control": bool(args.negative_control),
         # This payload's OWN arm, then the sweep's primary arm, then whether they match.
         # A consumer must never have to infer the arm from the path.
         "arm": {
@@ -1301,6 +1392,7 @@ def write_arm_outputs(
         ],
         "scoring": _SCORING,
         "caveat": _FLOOR_CAVEAT,
+        "negative_control_note": _NEGATIVE_CONTROL_NOTE,
         "deferred_readouts": _DEFERRED_READOUTS_NOTE,
         "fidelity_note": _G1_EXEMPTION,
         "provenance": {
@@ -1308,9 +1400,9 @@ def write_arm_outputs(
             "tabpfn_model_version": "V2_6",
             "seed": int(args.seed),
             "shuffle_seed_rule": (
-                "np.random.default_rng(fold_index) per query-shuffle (P-floor); the "
-                "FOLD INDEX alone, not seed+fold (that is the sibling's rule for the "
-                "y-permutation negative control, a different object)"
+                "np.random.default_rng(fold_index) per query-shuffle (P-floor), the "
+                "FOLD INDEX alone; the --negative-control context-label permutation "
+                "uses default_rng(seed + fold). See negative_control_note."
             ),
             # The donor-axis-order precondition, asserted at runtime per fold by
             # _assert_context_rows_are_stable and stamped here so it is auditable from
@@ -1401,6 +1493,17 @@ def build_parser() -> argparse.ArgumentParser:
              "overwrite each other.",
     )
     p.add_argument(
+        "--negative-control", action="store_true",
+        help="Run the design section 6 RANDOM-MODEL CONTROL: permute the fold's CONTEXT "
+             "OUTCOME LABELS before the fit (np.random.default_rng(seed + fold), the "
+             "EXP-074 shuffled-ROSMAP-context base), then run the identical downstream "
+             "chain. Off by default. A control run is a separate invocation writing "
+             f"under its own {_NEGATIVE_CONTROL_DIR}/ root, and its arm outputs are "
+             "structurally identical to an observed run's, so the pair is comparable "
+             "readout for readout. Independent of the query-shuffle structural floor, "
+             "which every run computes.",
+    )
+    p.add_argument(
         "--context-covariates", nargs="+", choices=list(_PINNED_CONTEXT_COVARIATES),
         default=list(_PINNED_CONTEXT_COVARIATES),
         help="ROSMAP metadata columns used as the context-donor covariate in "
@@ -1464,18 +1567,58 @@ def build_parser() -> argparse.ArgumentParser:
              "Default root: "
              "outputs/canonical/interpretability/whole_model/donor_attention/<bracket> "
              "for rosmap; outputs/replication/seaad/whole_model/donor_attention/"
-             "<bracket>/<region> for seaad.",
+             "<bracket>/<region> for seaad. --negative-control appends a "
+             f"{_NEGATIVE_CONTROL_DIR}/ segment to whichever root applies, including "
+             "this one.",
     )
     return p
 
 
+def validate_seed(args: argparse.Namespace) -> None:
+    """Reject the two seeds that make the run's RNG rules wrong rather than merely odd.
+
+    Checked up front because both otherwise surface deep inside fold 0, after the
+    context load has already been paid for.
+    """
+    if args.seed < 0:
+        raise ValueError(
+            f"--seed must be >= 0; got {args.seed}. np.random.default_rng rejects a "
+            "negative seed, so this run would fail inside the first fold."
+        )
+    if args.negative_control and args.seed == 0:
+        raise ValueError(
+            "--seed 0 with --negative-control: the control permutation is seeded "
+            "default_rng(seed + fold) and the query-shuffle floor is seeded "
+            "default_rng(fold), so at seed 0 the two nulls draw from the SAME stream "
+            "in every fold. They are different objects and must not share a draw. Use "
+            "a non-zero seed (the deployed runs use 42)."
+        )
+
+
 def resolve_out_dir(args: argparse.Namespace) -> Path:
-    """The cohort/region/bracket ROOT; the arm subdirectories hang off it."""
+    """The cohort/region/bracket ROOT; the arm subdirectories hang off it.
+
+    The control segment is appended to an explicit ``--out-dir`` as well, so a control
+    run and an observed run pointed at the same root still cannot collide.
+    """
     if args.out_dir is not None:
-        return Path(args.out_dir)
-    if args.cohort == "seaad":
-        return _SEAAD_OUT_ROOT / args.base_bracket / args.region
-    return _ROSMAP_OUT_ROOT / args.base_bracket
+        root = Path(args.out_dir)
+        if args.negative_control and root.name == _NEGATIVE_CONTROL_DIR:
+            # main() logs the RESOLVED root, which for a control run already carries the
+            # segment. Pasting it back with the flag still set is the likely operator
+            # round-trip, and nesting a second segment would quietly recompute the run
+            # into a new directory instead of resuming the one they meant.
+            raise ValueError(
+                f"--out-dir {root} already ends in {_NEGATIVE_CONTROL_DIR!r} and "
+                "--negative-control would append a second segment. Pass the parent "
+                f"({root.parent}) with --negative-control, or drop the flag to write "
+                "into this directory as given."
+            )
+    elif args.cohort == "seaad":
+        root = _SEAAD_OUT_ROOT / args.base_bracket / args.region
+    else:
+        root = _ROSMAP_OUT_ROOT / args.base_bracket
+    return root / _NEGATIVE_CONTROL_DIR if args.negative_control else root
 
 
 def main(args: argparse.Namespace) -> int:
@@ -1492,6 +1635,7 @@ def main(args: argparse.Namespace) -> int:
         )
     if args.column_chunk < 1:
         raise ValueError(f"--column-chunk must be >= 1; got {args.column_chunk}")
+    validate_seed(args)
     for flag, values in (
         ("--column-reduction", args.column_reduction),
         ("--donor-mass", args.donor_mass),
