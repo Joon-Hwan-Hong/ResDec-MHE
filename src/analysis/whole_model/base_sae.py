@@ -88,6 +88,7 @@ __all__ = [
     "BASE_SAE_K_VALUES",
     "DEFAULT_EVAL_FOLD",
     "DEFAULT_N_PATCH_FEATURES",
+    "DEFAULT_SAE_SEED",
     "DISSOLUTION_CRITERIA",
     "QUERY_EMBEDDING_DIM",
     "BaseSAEArchitecture",
@@ -124,6 +125,12 @@ DISSOLUTION_CRITERIA = ("fve", "cross_seed_stability", "random_null", "causal_pa
 # The ROSMAP fold whose queries are held out of SAE training. One fold, not a rotation:
 # a rotation would cost five sweeps for a held-out reconstruction number.
 DEFAULT_EVAL_FOLD = 0
+
+# The REFERENCE optimiser seed. The sweep grid is (architecture, expansion, k); the seed
+# is a REPLICATION axis, and every downstream artifact (the null cell, the causal-patch
+# report) is built against this seed. Bound once so the sweep's default and the
+# dissolve stage's reference cannot drift apart and de-pair those artifacts.
+DEFAULT_SAE_SEED = 0
 
 # How many features the causal patch intervenes on by default. Matched to
 # ``run_sae_causal_patching.py``'s inherited control count so the patched set and the

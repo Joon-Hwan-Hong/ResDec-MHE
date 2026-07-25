@@ -78,6 +78,7 @@ from src.analysis.whole_model.base_sae import (
     BASE_SAE_K_VALUES,
     DEFAULT_EVAL_FOLD,
     DEFAULT_N_PATCH_FEATURES,
+    DEFAULT_SAE_SEED,
     DISSOLUTION_CRITERIA,
     QUERY_EMBEDDING_DIM,
     BaseSAEArchitecture,
@@ -711,17 +712,28 @@ def gather_cells(root: Path) -> list[dict]:
     return rows
 
 
-def _best_by(rows: list[dict], fve_column: str) -> list[dict]:
-    """The inherited best-config rule, evaluated on ``fve_column``.
+def _best_by(rows: list[dict], fve_column: str, *, reference_seed: int) -> list[dict]:
+    """The inherited best-config rule over the grid axes, at the REFERENCE seed only.
 
     ``select_best_per_arch_layer`` (``aggregate_sae_sweep.py:118``) is used verbatim:
     max FVE subject to ``dead_fraction < 0.5`` and ``L0 / dictionary_size < 0.5``,
     falling back to max FVE when nothing passes. Only WHICH FVE feeds it differs
     between the two calls, and the caller records that.
+
+    The seed is filtered out of the competition rather than left to the rule, because
+    the sweep grid is (architecture, expansion, k) and the extra seeds exist ONLY to
+    measure cross-seed stability of the chosen config. Letting a replicate win does
+    three things, all bad: it selects on seed noise, it inflates the reported FVE by
+    seed-max in the same direction as the gate is testing, and it de-pairs the primary
+    from the null cell and the causal-patch report, which are built at the reference
+    seed. ``reference_seed`` is keyword-only and required so no caller can select
+    across seeds by omission.
     """
     import pandas as pd
 
-    frame = pd.DataFrame(rows)
+    frame = pd.DataFrame(
+        [r for r in rows if int(r["seed"]) == int(reference_seed)]
+    )
     if frame.empty:
         return []
     frame = frame.assign(fve_full=frame[fve_column])
@@ -950,8 +962,10 @@ def stage_dissolve(args: argparse.Namespace) -> int:
     # a NaN reaching min/max would make the whole FVE summary unreadable.
     finite = [r for r in rows if np.isfinite(r["fve_held_out"])]
     non_finite = [r for r in rows if not np.isfinite(r["fve_held_out"])]
-    best_held_out = _best_by(rows, "fve_held_out")
-    best_full = _best_by(rows, "fve_full")
+    reference_seed = int(args.reference_seed)
+    seeds_present = sorted({int(r["seed"]) for r in rows})
+    best_held_out = _best_by(rows, "fve_held_out", reference_seed=reference_seed)
+    best_full = _best_by(rows, "fve_full", reference_seed=reference_seed)
     finite_best = [r for r in best_held_out if np.isfinite(r["selection_fve"])]
     # Cells split under different folds are not comparable, which is why the fold is
     # reported as a set. Naming a best config across them would rank FVEs measured on
@@ -962,12 +976,21 @@ def stage_dissolve(args: argparse.Namespace) -> int:
         None if mixed_eval_folds or not finite_best
         else max(finite_best, key=lambda r: r["selection_fve"])
     )
-    primary_absent_reason = (
-        f"cells were swept under mixed held-out folds {eval_folds}; their held-out FVEs "
-        "cover different queries and cannot be ranked against each other"
-        if mixed_eval_folds
-        else "no cell has a finite held-out FVE"
-    )
+    if mixed_eval_folds:
+        primary_absent_reason = (
+            f"cells were swept under mixed held-out folds {eval_folds}; their held-out "
+            "FVEs cover different queries and cannot be ranked against each other"
+        )
+    elif reference_seed not in seeds_present:
+        # An explicit unavailability, never a fallback to a max over whatever seeds
+        # happen to be present: that fallback IS the replicate-competes-for-best bug.
+        primary_absent_reason = (
+            f"no cell was swept at reference seed {reference_seed}; the seeds present "
+            f"are {seeds_present}, and those are replicates that inform cross-seed "
+            "stability rather than candidates for best config"
+        )
+    else:
+        primary_absent_reason = "no cell at the reference seed has a finite held-out FVE"
 
     null_root = _resolve(args.null_root) if args.null_root else None
     patch_path = root / _PATCH_REPORT_FILE
@@ -987,6 +1010,12 @@ def stage_dissolve(args: argparse.Namespace) -> int:
         "cells": rows,
         "best_config": {
             "selected_on": "fve_held_out",
+            "reference_seed": reference_seed,
+            "replicate_seeds_present": [s for s in seeds_present if s != reference_seed],
+            "selected_over": (
+                f"architecture x expansion x k at seed {reference_seed}; additional "
+                "seeds are replicates that inform cross-seed stability only"
+            ),
             "per_architecture": best_held_out,
             "primary": primary,
             "per_architecture_selected_on_full_fve": best_full,
@@ -1544,7 +1573,13 @@ def build_parser() -> argparse.ArgumentParser:
     sweep = sub.add_parser("sweep", help="Train the 30-cell grid on the extracted embeddings.")
     _add_common(sweep)
     _add_eval_fold(sweep)
-    sweep.add_argument("--seed", type=int, default=0, help="SAE optimiser seed.")
+    sweep.add_argument(
+        "--seed", type=int, default=DEFAULT_SAE_SEED,
+        help=f"SAE optimiser seed, default {DEFAULT_SAE_SEED}. This is the "
+             "REFERENCE seed the best config is selected at and every downstream "
+             "artifact is built against. Other seeds are replicates: sweep one "
+             "cell at each via the --only-* filters to feed cross-seed stability.",
+    )
     sweep.add_argument("--n-steps", type=int, default=50_000)
     sweep.add_argument("--batch-size", type=int, default=64)
     sweep.add_argument("--learning-rate", type=float, default=1e-4)
@@ -1588,6 +1623,14 @@ def build_parser() -> argparse.ArgumentParser:
     dissolve.add_argument(
         "--seeds", type=int, nargs="+", default=[0, 1, 2],
         help="SAE optimiser seeds to look for when computing cross-seed stability.",
+    )
+    dissolve.add_argument(
+        "--reference-seed", type=int, default=DEFAULT_SAE_SEED,
+        help=f"The seed best-config selection runs over, default {DEFAULT_SAE_SEED}, "
+             "bound to the sweep's --seed default so the two cannot drift. Replicate "
+             "seeds inform cross-seed stability and never compete for best config: a "
+             "replicate winning on seed noise would de-pair the primary from the null "
+             "cell and the causal-patch report built at this seed.",
     )
     dissolve.add_argument(
         "--null-root", type=Path, default=None,

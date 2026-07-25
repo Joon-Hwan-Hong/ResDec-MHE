@@ -42,6 +42,7 @@ from src.analysis.whole_model.base_sae import (
     BASE_SAE_K_VALUES,
     DEFAULT_EVAL_FOLD,
     DEFAULT_N_PATCH_FEATURES,
+    DEFAULT_SAE_SEED,
     QUERY_EMBEDDING_DIM,
     assert_null_matches_trained,
     extract_query_embeddings,
@@ -1205,14 +1206,68 @@ def test_dissolution_refuses_a_primary_when_cells_mix_held_out_folds(tmp_path):
     assert payload["best_config"]["primary"] is None
 
 
+def test_best_config_ignores_replicate_seeds(tmp_path):
+    """The seed is a REPLICATION axis, so it must not compete for best config.
+
+    The two rows are the SAME configuration, and the replicate wins on a gap far
+    inside seed noise. Selecting it would also de-pair the primary from the null and
+    patch artifacts, which are built at the reference seed.
+    """
+    _write_cell(tmp_path, "batch_topk", 8, 64, 0, fve_full=0.99,
+                fve_held_out=0.99527862780962)
+    _write_cell(tmp_path, "batch_topk", 8, 64, 2, fve_full=0.99,
+                fve_held_out=0.9953044065817911)
+    rows = gather_cells(tmp_path)
+
+    best = _best_by(rows, "fve_held_out", reference_seed=0)
+
+    assert [r["seed"] for r in best] == [0]
+    assert best[0]["selection_fve"] == pytest.approx(0.99527862780962)
+
+
+def test_dissolution_names_the_reference_seed_and_the_replicates(tmp_path):
+    _write_cell(tmp_path, "batch_topk", 8, 64, 0, fve_full=0.99, fve_held_out=0.995)
+    _write_cell(tmp_path, "batch_topk", 8, 64, 2, fve_full=0.99, fve_held_out=0.996)
+    args = build_parser().parse_args(["dissolve", "--out-dir", str(tmp_path)])
+    assert stage_dissolve(args) == 0
+
+    payload = json.loads((tmp_path / "base_sae_dissolution.json").read_text())
+    best = payload["best_config"]
+    assert best["reference_seed"] == 0
+    assert best["replicate_seeds_present"] == [2]
+    assert best["primary"]["seed"] == 0
+
+
+def test_dissolution_reports_no_primary_when_no_cell_used_the_reference_seed(tmp_path):
+    """A grid swept only at other seeds is a real unavailability.
+
+    Falling back to a max over whatever seeds are present would silently reintroduce
+    the replicate-competes-for-best defect.
+    """
+    _write_cell(tmp_path, "batch_topk", 8, 64, 5, fve_full=0.99, fve_held_out=0.995)
+    args = build_parser().parse_args(["dissolve", "--out-dir", str(tmp_path)])
+    assert stage_dissolve(args) == 0
+
+    payload = json.loads((tmp_path / "base_sae_dissolution.json").read_text())
+    assert payload["best_config"]["primary"] is None
+    assert "reference seed 0" in payload["best_config"]["primary_absent_reason"]
+
+
+def test_the_sweep_seed_and_the_dissolve_reference_seed_cannot_drift():
+    """One constant, two stages: a drift would de-pair every downstream artifact."""
+    sweep_seed = build_parser().parse_args(["sweep"]).seed
+    reference = build_parser().parse_args(["dissolve"]).reference_seed
+    assert sweep_seed == reference == DEFAULT_SAE_SEED
+
+
 def test_best_config_follows_the_fve_column_it_is_selected_on(tmp_path):
     """Cell A wins in sample and loses out of sample; the selection must track that."""
     _write_cell(tmp_path, "topk", 8, 4, 0, fve_full=0.99, fve_held_out=0.10)
     _write_cell(tmp_path, "topk", 8, 8, 0, fve_full=0.80, fve_held_out=0.70)
     rows = gather_cells(tmp_path)
 
-    best_held_out = _best_by(rows, "fve_held_out")
-    best_full = _best_by(rows, "fve_full")
+    best_held_out = _best_by(rows, "fve_held_out", reference_seed=0)
+    best_full = _best_by(rows, "fve_full", reference_seed=0)
 
     assert [r["k"] for r in best_held_out] == [8]
     assert [r["k"] for r in best_full] == [4]
