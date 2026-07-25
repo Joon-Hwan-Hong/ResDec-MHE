@@ -34,6 +34,9 @@ Unit vectors
 * per-CT -- ``per_ct_importance[target]`` from the Task-2.1 occlusion json, keyed by the
   json's own ``cell_types`` list. Both cohorts must carry the SAME cell-type set (they
   are both the Siletti-31 order); a mismatch raises rather than silently intersecting.
+* per-CT, gradient methods -- the IG / GradientSHAP / SmoothGrad summaries carry no
+  ``per_ct_importance`` block, so :func:`gradient_per_ct_scores` adapts their own schema
+  to the same cell-type-name keying with the P6 consensus score.
 * per-gene -- ``per_gene_importance[target]`` from the Task-2.3 json. That json records
   ``n_genes`` but no gene names, and both cohorts are scored on the one committed 4785
   HVG panel in panel order, so alignment is by PANEL INDEX with the panel length checked
@@ -87,6 +90,7 @@ __all__ = [
     "concordance",
     "concordance_detail",
     "concordance_with_null",
+    "gradient_per_ct_scores",
     "input_driven",
     "pathway_scores",
     "per_ct_scores",
@@ -293,6 +297,38 @@ def per_ct_scores(occlusion_json: Mapping, target: str) -> dict[str, float]:
             f"has {len(names)}"
         )
     return {str(name): float(v) for name, v in zip(names, values)}
+
+
+def gradient_per_ct_scores(summary: Mapping) -> dict[str, float]:
+    """Per-CT unit map from a gradient-attribution summary json, keyed by CELL-TYPE NAME.
+
+    Score = the mean of ``mean_abs_attribution`` over the cell type's retained top-K
+    gene list. This is the P6 consensus definition, ported from
+    ``scripts/resdec_mhe/interpretability/make_consensus_heatmap_figure.py``
+    (``_ct_score_from_captum``), so a cell type is scored identically here and in the
+    deployed cross-method consensus figure. The gradient summaries carry no
+    ``per_ct_importance``/``cell_types`` block, so :func:`per_ct_scores` cannot read
+    them; this is the adapter for the IG / GradientSHAP / SmoothGrad schema.
+
+    The same summary also carries ``cell_types_ranked_by_total_attribution`` with a
+    ``total_abs_attribution`` field. That is a DIFFERENT statistic, a SUM over the whole
+    gene panel rather than a mean over the retained top-K, and it is deliberately NOT
+    read here: substituting it would silently depart from the P6 definition while still
+    producing a plausible per-CT vector.
+
+    A cell type whose top-gene list is EMPTY is absent from the returned map rather than
+    scored 0, exactly as in the source. Combined with the per-CT ``fill=None`` alignment
+    contract, a cohort-to-cohort asymmetry therefore raises instead of being filled.
+    """
+    top_genes = _require(summary, "top_genes_per_cell_type")
+    scores: dict[str, float] = {}
+    for cell_type, genes in top_genes.items():
+        if not genes:
+            continue
+        scores[str(cell_type)] = float(
+            np.mean([g["mean_abs_attribution"] for g in genes])
+        )
+    return scores
 
 
 def per_gene_scores(per_gene_json: Mapping, target: str) -> dict[str, float]:
