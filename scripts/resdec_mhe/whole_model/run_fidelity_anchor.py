@@ -31,6 +31,29 @@ EXEMPT (NOT anchored): Wasserstein and CMI are model-free (no frozen model in th
 loop), so Task 1.2 did not seam them and they have no --cohort rosmap re-run to
 fidelity-check here. They are validated elsewhere (P12 label-perm null), not by G1.
 
+Cross-method IG source: the gradshap re-run's ``--ig-npz-path`` is pointed at THIS
+run's own ``<anchor-root>/captum_ig/composite_attributions.npz``, never the deployed
+one. Two reasons. The deployed summary predates the provenance seam and carries no
+``input_shuffle``, so the producer's arm-identity guard correctly refuses it (contract
+section 4 is explicit that guard must not be softened for it). And correlating a FRESH
+GradientSHAP against a DEPLOYED IG folds a cross-run difference into a number read as
+method robustness, whereas the anchor's own IG comes from the same session, the same
+checkpoints and the same device. That path feeds only
+``attribution_methods_comparison.json``, a side diagnostic: the G1 verdict reads the
+gradientshap and smoothgrad summaries alone (see the gradshap job's ``comparisons``),
+so this cannot move the gate. It does make the ig job a PREREQUISITE of the gradshap
+job, which run_rerun_stage checks explicitly rather than leaning on the JOBS order.
+
+Fresh tree per run: the re-run stage refuses to start when any selected job's out-dir
+already holds files, and names them plus the two ways out (a new --anchor-root, or
+--allow-overwrite). This is the driver's own pre-flight rather than the producers'
+FileExistsError because it fires before any GPU time, it names the whole populated set
+at once instead of one directory per failed attempt, and it also covers the attention
+and LOCO scripts, which have no write guard of their own. Minting a timestamped
+anchor-root per run was the alternative and was rejected: --skip-run exists to resume
+the compare stage against an already-materialized tree, which needs a stable path the
+operator can name, and each anchor tree is roughly a gigabyte of per-subject npz.
+
 Gate: writes a report JSON (per-method Spearman + n_shared_CTs + pass) plus a human
 summary, and exits NONZERO with a clear "GATE FAIL" line if ANY anchored method's
 per-CT Spearman < 0.99.
@@ -83,6 +106,11 @@ GATE_THRESHOLD = 0.99
 # the cached captum summary's n_subjects=516), whereas data/canonical holds ZERO R*.pt.
 ROSMAP_METADATA_PATH = "data/metadata_ROSMAP"
 ROSMAP_PRECOMPUTED_DIR = "data/precomputed"
+# The per-subject IG array the ig job writes (captum_composite_attribution.py:585) and
+# the gradshap job cross-correlates. Named here rather than imported because importing
+# the producer would pull torch and captum into a driver that has a --dry-run and a
+# compare-only mode.
+IG_NPZ_FILENAME = "composite_attributions.npz"
 # Spearman over <3 points is rank-ill-defined; flag rather than trust it. Every real
 # method has 31 CTs, so this only guards a degenerate JSON.
 MIN_SHARED_CTS = 3
@@ -126,6 +154,14 @@ class _RerunJob:
     out_subdir: str  # subdir under BOTH anchor-root and cached-root
     extra_args: tuple[str, ...]  # the exact v8 args (minus --out-dir / --cohort)
     comparisons: tuple[_Comparison, ...]
+    # Needs THIS run's IG npz as the third axis of its cross-method Spearman, so
+    # --ig-npz-path is injected at runtime (it depends on --anchor-root) and the ig job
+    # becomes a prerequisite. See anchor_ig_npz_path / require_anchor_ig_npz.
+    needs_anchor_ig_npz: bool = False
+    # Only the two captum producers define --allow-overwrite; handing it to the
+    # attention or LOCO script is an argparse error, so the anchor-level flag is
+    # forwarded per job rather than to all four.
+    supports_allow_overwrite: bool = False
 
 
 # The v8 args below reproduce the deployed run exactly:
@@ -159,6 +195,7 @@ JOBS: tuple[_RerunJob, ...] = (
         comparisons=(
             _Comparison("IG", "composite_attribution_summary.json", _ct_score_from_captum),
         ),
+        supports_allow_overwrite=True,
     ),
     _RerunJob(
         name="gradshap",
@@ -186,6 +223,8 @@ JOBS: tuple[_RerunJob, ...] = (
                 "SmoothGrad", "smoothgrad_attribution_summary.json", _ct_score_from_captum
             ),
         ),
+        needs_anchor_ig_npz=True,
+        supports_allow_overwrite=True,
     ),
     _RerunJob(
         name="attention",
@@ -260,12 +299,92 @@ def _select_jobs(jobs: list[str] | None) -> list[_RerunJob]:
 # --------------------------------------------------------------------------- #
 # Re-run stage (heavy, GPU) -- the driver ORCHESTRATES; the controller runs it
 # --------------------------------------------------------------------------- #
+def anchor_ig_npz_path(anchor_root: str | Path) -> Path:
+    """The IG per-subject npz THIS anchor run produces, under its own root.
+
+    Derived from the ig job's ``out_subdir`` rather than restating "captum_ig", so the
+    producer's write target and the gradshap job's read target cannot drift apart.
+    """
+    return Path(anchor_root) / _JOBS_BY_NAME["ig"].out_subdir / IG_NPZ_FILENAME
+
+
+def require_anchor_ig_npz(anchor_root: str | Path) -> Path:
+    """Fail before launching gradshap if this run's own IG npz is not on disk yet.
+
+    Ordering is load-bearing: gradshap's third comparison axis is the ig job's output.
+    The JOBS tuple happens to put ig first, but that is incidental, and ``--methods
+    gradshap`` on a fresh anchor-root defeats it. Neither silent fallback is acceptable:
+    the deployed npz would be refused by the producer's arm-identity guard anyway (its
+    summary predates the provenance seam), and dropping the IG axis would quietly turn
+    the 3-way cross-method comparison into a 2-way one.
+
+    Presence is all this checks. An anchor tree written BEFORE the provenance seam has
+    the npz but an unstamped summary beside it, and the producer refuses that on the
+    same arm-identity rule, which is where that rule lives and must stay. The fix there
+    is a fresh --anchor-root with the ig job re-run into it, not --allow-overwrite on
+    the stale one.
+    """
+    npz = anchor_ig_npz_path(anchor_root)
+    if npz.is_file():
+        return npz
+    raise FileNotFoundError(
+        f"the gradshap re-run needs THIS run's own IG npz at {npz}, and it is not "
+        "there. The ig job writes it, so run ig first (drop --methods, or pass "
+        "--methods ig,gradshap). The deployed "
+        "outputs/canonical/interpretability/captum_ig npz is deliberately NOT a "
+        "fallback: its summary predates the provenance seam and carries no "
+        "input_shuffle, so the producer's arm-identity guard refuses it, and a "
+        "fresh-vs-deployed rho would report a cross-run difference as method "
+        "robustness."
+    )
+
+
+def refuse_populated_job_dirs(
+    anchor_root: str | Path,
+    jobs: list[str] | None = None,
+    *,
+    allow_overwrite: bool,
+) -> None:
+    """Refuse to re-run into an anchor tree that already holds output.
+
+    Checked for every selected job up front, before any mkdir and before any GPU time.
+    A populated out-dir means a previous attempt's files are about to be replaced, and
+    on a partial replacement the compare stage would Spearman a mix of two runs. The
+    ig and gradshap producers refuse this themselves, but only after the anchor has
+    already spent hours on whichever jobs ran first, and the attention and LOCO scripts
+    do not refuse it at all.
+
+    Raises
+    ------
+    FileExistsError
+        Naming every populated directory and both ways forward.
+    """
+    if allow_overwrite:
+        return
+    populated = [
+        str(d)
+        for d in (Path(anchor_root) / job.out_subdir for job in _select_jobs(jobs))
+        if d.is_dir() and any(d.iterdir())
+    ]
+    if not populated:
+        return
+    raise FileExistsError(
+        f"refusing to re-run into a populated anchor tree: {', '.join(populated)}. "
+        "Each anchor run must land in a FRESH tree, or the G1 Spearman is computed "
+        "against whatever a previous attempt left behind. Choose one: pass "
+        "--anchor-root <a new directory>, or pass --allow-overwrite to replace the "
+        "existing tree on purpose. (--skip-run compares an existing tree without "
+        "re-running it.)"
+    )
+
+
 def build_rerun_commands(
     anchor_root: str | Path,
     python_exe: str | None = None,
     jobs: list[str] | None = None,
     metadata_path: str = ROSMAP_METADATA_PATH,
     precomputed_dir: str = ROSMAP_PRECOMPUTED_DIR,
+    allow_overwrite: bool = False,
 ) -> list[tuple[str, list[str]]]:
     """Build the exact ROSMAP subprocess invocations, one per re-run job.
 
@@ -276,6 +395,12 @@ def build_rerun_commands(
     the anchor tree so the cached v8 JSONs are never overwritten; --cohort rosmap is the
     default, passed explicitly to make the fidelity path self-documenting. Returns
     ``[(job_name, argv), ...]``.
+
+    Two flags are per-job rather than universal, and both depend on runtime state so
+    neither can live in the static ``extra_args``: ``--ig-npz-path`` is injected on the
+    job that needs it, resolved under THIS ``anchor_root`` (see the module docstring for
+    why not the deployed npz), and ``--allow-overwrite`` is forwarded only to the
+    producers that define it.
     """
     python_exe = python_exe or sys.executable
     cmds: list[tuple[str, list[str]]] = []
@@ -290,6 +415,10 @@ def build_rerun_commands(
             "--out-dir", out_dir,
             "--cohort", "rosmap",
         ]
+        if job.needs_anchor_ig_npz:
+            argv += ["--ig-npz-path", str(anchor_ig_npz_path(anchor_root))]
+        if allow_overwrite and job.supports_allow_overwrite:
+            argv.append("--allow-overwrite")
         cmds.append((job.name, argv))
     return cmds
 
@@ -316,16 +445,26 @@ def run_rerun_stage(
     env: dict | None = None,
     metadata_path: str = ROSMAP_METADATA_PATH,
     precomputed_dir: str = ROSMAP_PRECOMPUTED_DIR,
+    allow_overwrite: bool = False,
 ) -> list[dict]:
     """Subprocess each re-run job on ROSMAP into the anchor tree. Raises on the first
     nonzero exit (STOP condition: a method cannot be cleanly re-run). Returns per-job
-    ``{name, returncode}``."""
+    ``{name, returncode}``.
+
+    Two pre-flights, both fatal and both naming the offending path: the anchor tree must
+    be fresh (refuse_populated_job_dirs, once up front), and a job that consumes this
+    run's IG npz must not start before the ig job produced it (require_anchor_ig_npz,
+    re-checked at the moment that job is launched, since the ig job may be earlier in
+    THIS same call)."""
     cmds = build_rerun_commands(
-        anchor_root, python_exe, jobs, metadata_path, precomputed_dir
+        anchor_root, python_exe, jobs, metadata_path, precomputed_dir, allow_overwrite
     )
+    refuse_populated_job_dirs(anchor_root, jobs, allow_overwrite=allow_overwrite)
     run_env = _rerun_env(env)
     results: list[dict] = []
     for name, argv in cmds:
+        if _JOBS_BY_NAME[name].needs_anchor_ig_npz:
+            require_anchor_ig_npz(anchor_root)
         out_dir = argv[argv.index("--out-dir") + 1]
         Path(out_dir).mkdir(parents=True, exist_ok=True)
         logger.info("[fidelity-anchor] re-run job %r -> %s", name, out_dir)
@@ -506,6 +645,11 @@ def _build_parser() -> argparse.ArgumentParser:
                         "fresh tree (resume / compare-only).")
     p.add_argument("--dry-run", action="store_true",
                    help="Print the subprocess invocations and exit (no run, no compare).")
+    p.add_argument("--allow-overwrite", action="store_true",
+                   help="Re-run into an anchor tree that already holds output, "
+                        "replacing it. Off by default: an anchor run lands in a FRESH "
+                        "tree so the G1 Spearman cannot mix two attempts. Also "
+                        "forwarded to the producers that define the same flag.")
     p.add_argument("--threshold", type=float, default=GATE_THRESHOLD,
                    help="G1 per-CT Spearman floor (default 0.99).")
     p.add_argument("--report-path", default=None,
@@ -534,6 +678,7 @@ def main(argv: list[str] | None = None) -> int:
         for name, cmd in build_rerun_commands(
             args.anchor_root, args.python, jobs,
             args.rosmap_metadata_path, args.rosmap_precomputed_dir,
+            args.allow_overwrite,
         ):
             print(f"# job: {name}")
             print(" ".join(cmd))
@@ -544,6 +689,7 @@ def main(argv: list[str] | None = None) -> int:
             args.anchor_root, args.python, jobs,
             metadata_path=args.rosmap_metadata_path,
             precomputed_dir=args.rosmap_precomputed_dir,
+            allow_overwrite=args.allow_overwrite,
         )
 
     report = run_compare_stage(

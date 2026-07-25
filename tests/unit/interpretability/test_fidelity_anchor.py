@@ -375,6 +375,176 @@ def test_rosmap_data_paths_are_overridable():
 
 
 # --------------------------------------------------------------------------- #
+# --ig-npz-path: the gradshap cross-method axis reads THIS run's own IG output
+# --------------------------------------------------------------------------- #
+# The DEPLOYED v8 attribution tree. Written literally rather than imported from
+# src.analysis.whole_model.inputs so this test states the invariant it is protecting
+# instead of re-deriving it from a constant the driver does not use.
+_DEPLOYED_ATTRIBUTION_DIRS = (
+    "outputs/canonical/interpretability/captum_ig",
+    "outputs/canonical/interpretability/captum_robustness",
+)
+
+
+@pytest.mark.parametrize(
+    "anchor_root",
+    ["ANCHOR", "/abs/anchor/root", mod.ANCHOR_DEFAULT_ROOT],
+)
+def test_gradshap_ig_npz_path_is_under_the_anchor_root(anchor_root):
+    """The cross-method IG axis must be the anchor's OWN IG npz, for ANY --anchor-root.
+
+    Pointing it at the deployed npz makes the run fail outright (that summary predates
+    the provenance seam, so the producer's arm-identity guard refuses it) and, if the
+    guard were softened, would report a fresh-vs-deployed cross-run difference as a
+    method-robustness rho.
+    """
+    cmds = dict(mod.build_rerun_commands(anchor_root, python_exe="PY"))
+    ig_npz = _pair(cmds["gradshap"], "--ig-npz-path")
+    assert ig_npz == str(
+        Path(anchor_root) / "captum_ig" / "composite_attributions.npz"
+    )
+    for deployed in _DEPLOYED_ATTRIBUTION_DIRS:
+        assert not ig_npz.startswith(f"{deployed}/")
+
+
+def test_only_the_gradshap_job_carries_ig_npz_path():
+    """The other three scripts do not define --ig-npz-path; passing it is an argparse
+    error, so the injection must be per-job."""
+    for name, argv in mod.build_rerun_commands("ANCHOR", python_exe="PY"):
+        assert ("--ig-npz-path" in argv) is (name == "gradshap")
+
+
+def test_no_command_writes_into_the_deployed_attribution_tree():
+    """No job may name a DEPLOYED directory as a write target, on the default
+    anchor-root or any other. The deployed tree is the G1 REFERENCE plus the input of
+    the supplementary-table builders and the consensus figure."""
+    for anchor_root in (mod.ANCHOR_DEFAULT_ROOT, "ANCHOR", "/abs/anchor/root"):
+        for name, argv in mod.build_rerun_commands(anchor_root, python_exe="PY"):
+            out_dir = _pair(argv, "--out-dir")
+            assert out_dir.startswith(str(Path(anchor_root))), name
+            assert out_dir not in _DEPLOYED_ATTRIBUTION_DIRS, name
+            for token in argv:
+                for deployed in _DEPLOYED_ATTRIBUTION_DIRS:
+                    assert token != deployed, (name, token)
+                    assert not token.startswith(f"{deployed}/"), (name, token)
+
+
+def test_missing_anchor_ig_npz_raises_naming_the_path(tmp_path):
+    """The ordering guard names the exact path it wanted (contract section 9: an
+    unnamed failure is not actionable)."""
+    expected = tmp_path / "captum_ig" / "composite_attributions.npz"
+    with pytest.raises(FileNotFoundError) as exc:
+        mod.require_anchor_ig_npz(tmp_path)
+    assert str(expected) in str(exc.value)
+    assert "ig job" in str(exc.value)
+
+
+def test_present_anchor_ig_npz_passes_the_ordering_guard(tmp_path):
+    npz = tmp_path / "captum_ig" / "composite_attributions.npz"
+    npz.parent.mkdir(parents=True)
+    npz.write_bytes(b"")
+    assert mod.require_anchor_ig_npz(tmp_path) == npz
+
+
+class _Res:
+    """A successful CompletedProcess stand-in."""
+
+    returncode = 0
+
+
+def _recording_run(calls: list[list[str]]):
+    """A subprocess.run stand-in that SUCCEEDS and records its argv.
+
+    Deliberately not a raising mock: a guard under test must fail because the run was
+    not refused, not because the stand-in blew up once it was reached.
+    """
+
+    def _run(argv, **kwargs):
+        calls.append(argv)
+        return _Res()
+
+    return _run
+
+
+def test_rerun_stage_refuses_gradshap_without_the_anchor_ig_npz(tmp_path, monkeypatch):
+    """gradshap alone on a fresh anchor-root: the ig job never ran, so the guard must
+    fire BEFORE any subprocess is launched rather than falling back to the deployed
+    npz or silently dropping the IG axis."""
+    calls: list[list[str]] = []
+    monkeypatch.setattr(mod.subprocess, "run", _recording_run(calls))
+    with pytest.raises(FileNotFoundError) as exc:
+        mod.run_rerun_stage(tmp_path, python_exe="PY", jobs=["gradshap"])
+    assert str(tmp_path / "captum_ig" / "composite_attributions.npz") in str(exc.value)
+    assert calls == []
+
+
+def test_ig_job_unblocks_gradshap_within_one_rerun_call(tmp_path, monkeypatch):
+    """The dependency is real, not tuple-order luck: the ig job's write is what lets
+    the gradshap job start in the SAME call."""
+    calls: list[list[str]] = []
+    record = _recording_run(calls)
+
+    def _fake_run(argv, **kwargs):
+        out_dir = Path(_pair(argv, "--out-dir"))
+        if out_dir.name == "captum_ig":  # what the real ig job writes
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / mod.IG_NPZ_FILENAME).write_bytes(b"")
+        return record(argv, **kwargs)
+
+    monkeypatch.setattr(mod.subprocess, "run", _fake_run)
+    results = mod.run_rerun_stage(tmp_path, python_exe="PY", jobs=["ig", "gradshap"])
+    assert [r["name"] for r in results] == ["ig", "gradshap"]
+    assert len(calls) == 2
+
+
+# --------------------------------------------------------------------------- #
+# Fresh-tree pre-flight (the producers' --allow-overwrite refusal, surfaced here)
+# --------------------------------------------------------------------------- #
+def test_rerun_stage_refuses_a_populated_anchor_tree(tmp_path, monkeypatch):
+    """A populated out-dir means a previous attempt is about to be replaced. The
+    driver's own pre-flight fires before any GPU time and names the directory, rather
+    than letting a producer die with a bare FileExistsError hours in."""
+    stale = tmp_path / "attention_attribution"
+    stale.mkdir(parents=True)
+    (stale / "attention_attribution_summary.json").write_text("{}")
+    calls: list[list[str]] = []
+    monkeypatch.setattr(mod.subprocess, "run", _recording_run(calls))
+    with pytest.raises(FileExistsError) as exc:
+        mod.run_rerun_stage(tmp_path, python_exe="PY", jobs=["attention"])
+    assert str(stale) in str(exc.value)
+    assert "--anchor-root" in str(exc.value)
+    assert "--allow-overwrite" in str(exc.value)
+    assert calls == []
+
+
+def test_empty_or_absent_job_dirs_pass_the_freshness_preflight(tmp_path):
+    (tmp_path / "captum_ig").mkdir()  # created but empty -> nothing to clobber
+    mod.refuse_populated_job_dirs(tmp_path, allow_overwrite=False)
+
+
+def test_allow_overwrite_is_forwarded_only_to_the_producers_that_define_it():
+    """run_attention_attribution.py and run_loco_zero_out.py have no --allow-overwrite;
+    handing it to them is an argparse error."""
+    cmds = dict(mod.build_rerun_commands("ANCHOR", python_exe="PY", allow_overwrite=True))
+    assert "--allow-overwrite" in cmds["ig"]
+    assert "--allow-overwrite" in cmds["gradshap"]
+    assert "--allow-overwrite" not in cmds["attention"]
+    assert "--allow-overwrite" not in cmds["loco"]
+    off = dict(mod.build_rerun_commands("ANCHOR", python_exe="PY"))
+    assert all("--allow-overwrite" not in argv for argv in off.values())
+
+
+def test_allow_overwrite_permits_a_populated_anchor_tree(tmp_path, monkeypatch):
+    stale = tmp_path / "loco_zero_out"
+    stale.mkdir(parents=True)
+    (stale / "loco_per_celltype.json").write_text("{}")
+    calls: list[list[str]] = []
+    monkeypatch.setattr(mod.subprocess, "run", _recording_run(calls))
+    mod.run_rerun_stage(tmp_path, python_exe="PY", jobs=["loco"], allow_overwrite=True)
+    assert len(calls) == 1
+
+
+# --------------------------------------------------------------------------- #
 # run_compare_stage + gate
 # --------------------------------------------------------------------------- #
 def test_compare_stage_all_pass(tmp_path):
@@ -465,22 +635,27 @@ def test_main_full_run_invokes_subprocess_once_per_job(tmp_path, monkeypatch):
     cached = tmp_path / "cached"
     anchor = tmp_path / "anchor"
     _all_pass_tree(cached)
-    _all_pass_tree(anchor)  # pretend the (mocked) scripts already wrote fresh outputs
+    # Pretend the (mocked) scripts already wrote fresh outputs. That also POPULATES the
+    # anchor tree, which the freshness pre-flight refuses by design, so this run has to
+    # opt in the same way an operator re-running into an existing tree would.
+    _all_pass_tree(anchor)
 
-    calls = []
-
-    class _Res:
-        returncode = 0
+    calls: list[list[str]] = []
+    record = _recording_run(calls)
 
     def _fake_run(argv, **kwargs):
-        calls.append(argv)
-        return _Res()
+        out_dir = Path(_pair(argv, "--out-dir"))
+        if out_dir.name == "captum_ig":  # what the real ig job writes for gradshap
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / mod.IG_NPZ_FILENAME).write_bytes(b"")
+        return record(argv, **kwargs)
 
     monkeypatch.setattr(mod.subprocess, "run", _fake_run)
     rc = mod.main(
         [
             "--anchor-root", str(anchor),
             "--cached-root", str(cached),
+            "--allow-overwrite",
             "--report-path", str(tmp_path / "report.json"),
         ]
     )
