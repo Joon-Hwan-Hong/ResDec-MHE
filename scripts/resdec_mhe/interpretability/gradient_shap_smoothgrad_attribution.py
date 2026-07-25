@@ -18,17 +18,21 @@ Goal: confirm that the Splatter-dominant + LAMP5-LHX6 / Chandelier secondary
 findings from IG are **robust to attribution-method choice**.
 
 Cohort seam (``--cohort`` / ``--region``): on ``--cohort rosmap`` (default, byte
-unchanged) the 5 folds PARTITION the ROSMAP cohort, so each npz holds one
-out-of-fold row per subject. On ``--cohort seaad`` every fold model attributes the
-FULL SEA-AD region roster (one single-donor batch per donor, matching this script's
-``batch_size=1`` single-subject baseline contract), so the raw npz carries ~5 rows
-per donor pending Phase-3 per-donor fold-averaging -- see the seaad branch in
-``attribute_one_fold``.
+unchanged) the 5 folds PARTITION the ROSMAP cohort, so concatenating them gives each
+npz one out-of-fold row per subject. On ``--cohort seaad`` every fold model attributes
+the FULL SEA-AD region roster (one single-donor batch per donor, matching this script's
+``batch_size=1`` single-subject baseline contract), so the per-fold rows are collapsed
+to one per-donor MEAN row by ``ensemble_folds_by_donor``, ordered by sorted donor id
+rather than by fold.
 
 Output (default ``outputs/canonical/interpretability/captum_robustness/``):
   - gradientshap_attributions.npz       — keys: subject_ids [N], attributions
                                           [N, C, G] (float32),
-                                          predictions_residual [N], fold [N]
+                                          predictions_residual [N], fold [N]. On the
+                                          fold-ensembled seaad path ``fold`` is the
+                                          sentinel -1 (no single fold owns a collapsed
+                                          row) and the scalar ``n_folds_ensembled``
+                                          is added.
   - smoothgrad_attributions.npz         — same schema
   - attribution_methods_comparison.json — per-method top-K lists +
                                           Spearman ρ matrix between IG /
@@ -102,6 +106,7 @@ from scripts.resdec_mhe.interpretability._fold_loader import (  # noqa: E402
 from scripts.resdec_mhe.interpretability.captum_composite_attribution import (  # noqa: E402
     _ResDecCompositeWrapper,
     _load_gene_names,
+    ensemble_folds_by_donor,
     summarize,
 )
 
@@ -326,8 +331,8 @@ def _seaad_val_batches(args: argparse.Namespace, cfg, fold: int) -> list[dict]:
     would batch when ``donors=None``); we iterate it and build each donor's batch
     with ``donors=[donor]``, so the fold GS+SG loop below is unchanged.
 
-    Returns the FULL region roster for THIS fold (all donors, one batch each); the
-    across-fold 5-rows-per-donor reduction is a Phase-3 step (see the seaad branch).
+    Returns the FULL region roster for THIS fold (all donors, one batch each);
+    ``main`` collapses the resulting per-(fold, donor) rows to one per-donor mean.
     The ROSMAP ``splits`` / ``metadata.csv`` are re-read here (a small JSON + the same
     CSV the model-load already used) so the age stats are guaranteed identical to the
     loaded fold model's -- a negligible re-read, kept for that faithfulness guarantee.
@@ -409,12 +414,12 @@ def attribute_one_fold(
         # forces to batch_size=1), so the attributed function (f̂_1), the
         # GradientSHAP / SmoothGrad params, the baselines, the tiling wrapper, and
         # the loop below are all unchanged.
-        # NOTE (Phase-3 aggregation; applies to ALL seam'd scripts): ROSMAP folds
-        # PARTITION the cohort (one out-of-fold attribution per donor), but every
-        # ROSMAP-trained fold model attributes the FULL SEA-AD roster here, so main()'s
-        # across-fold concatenate yields ~5 rows per SEA-AD donor (one per fold). The
-        # raw seaad npz thus holds 5 rows/donor; per-donor fold-averaging (ensemble, as
-        # in EXP-074) is a Phase-3 driver step, deliberately NOT done inside this seam.
+        # ROSMAP folds PARTITION the cohort (one out-of-fold attribution per donor),
+        # but every ROSMAP-trained fold model attributes the FULL SEA-AD roster here,
+        # so this function returns one row per (fold, donor). The across-fold collapse
+        # to a per-donor mean is main()'s job (ensemble_folds_by_donor), deliberately
+        # NOT done inside this seam: a fold's rows must stay separable until every
+        # fold has been attributed.
         val_loader = _seaad_val_batches(args, cfg, fold)
     else:
         val_loader = dm.val_dataloader()
@@ -554,18 +559,10 @@ def main(args: argparse.Namespace) -> int:
     logger.info("Running folds: %s (smoke=%s)", folds, args.smoke)
 
     t0 = time.time()
-    sids_per: list[np.ndarray] = []
-    gs_per: list[np.ndarray] = []
-    sg_per: list[np.ndarray] = []
-    preds_per: list[np.ndarray] = []
-    folds_per: list[np.ndarray] = []
+    per_fold: dict[int, dict] = {}
     for f in folds:
         d = attribute_one_fold(args, f, device)
-        sids_per.append(d["subject_ids"])
-        gs_per.append(d["gradientshap"])
-        sg_per.append(d["smoothgrad"])
-        preds_per.append(d["predictions_residual"])
-        folds_per.append(d["fold"])
+        per_fold[f] = d
         elapsed_min = (time.time() - t0) / 60.0
         logger.info("fold %d done — %s GS / %s SG / elapsed %.2f min",
                     f, d["gradientshap"].shape, d["smoothgrad"].shape, elapsed_min)
@@ -578,11 +575,34 @@ def main(args: argparse.Namespace) -> int:
             )
             return 2
 
-    sids = np.concatenate(sids_per)
-    gs = np.concatenate(gs_per, axis=0)
-    sg = np.concatenate(sg_per, axis=0)
-    preds = np.concatenate(preds_per)
-    fold_arr = np.concatenate(folds_per)
+    fold_ids = sorted(per_fold)
+    n_folds_ensembled: int | None = None
+    if args.cohort == "seaad":
+        # Every ROSMAP-trained fold model attributed the FULL roster, so
+        # concatenating would carry one row per (fold, donor). Collapse to the
+        # per-donor mean; rows come back sorted by donor id, not fold order.
+        # ``folds`` is what this run intended (one fold under --smoke, five
+        # otherwise), so a fold that never ran cannot pass as a whole ensemble.
+        ensembled = ensemble_folds_by_donor(
+            per_fold,
+            ("gradientshap", "smoothgrad", "predictions_residual"),
+            expected_n_folds=len(folds),
+        )
+        sids = ensembled["subject_ids"]
+        gs = ensembled["gradientshap"]
+        sg = ensembled["smoothgrad"]
+        preds = ensembled["predictions_residual"]
+        fold_arr = ensembled["fold"]
+        n_folds_ensembled = int(ensembled["n_folds_ensembled"])
+        logger.info("Ensembled %d folds -> %d donor(s)", n_folds_ensembled, len(sids))
+    else:
+        # ROSMAP folds PARTITION the cohort: concatenating is already one
+        # out-of-fold row per subject.
+        sids = np.concatenate([per_fold[f]["subject_ids"] for f in fold_ids])
+        gs = np.concatenate([per_fold[f]["gradientshap"] for f in fold_ids], axis=0)
+        sg = np.concatenate([per_fold[f]["smoothgrad"] for f in fold_ids], axis=0)
+        preds = np.concatenate([per_fold[f]["predictions_residual"] for f in fold_ids])
+        fold_arr = np.concatenate([per_fold[f]["fold"] for f in fold_ids])
 
     n_subj, n_ct, n_genes = gs.shape
     logger.info(
@@ -593,10 +613,19 @@ def main(args: argparse.Namespace) -> int:
 
     gs_npz = out_dir / "gradientshap_attributions.npz"
     sg_npz = out_dir / "smoothgrad_attributions.npz"
-    np.savez(gs_npz, subject_ids=sids, attributions=gs,
-             predictions_residual=preds, fold=fold_arr)
-    np.savez(sg_npz, subject_ids=sids, attributions=sg,
-             predictions_residual=preds, fold=fold_arr)
+
+    def _write_attributions(path: Path, attributions: np.ndarray) -> None:
+        """Write one method's npz, adding the ensemble count only when collapsed."""
+        if n_folds_ensembled is None:
+            np.savez(path, subject_ids=sids, attributions=attributions,
+                     predictions_residual=preds, fold=fold_arr)
+        else:
+            np.savez(path, subject_ids=sids, attributions=attributions,
+                     predictions_residual=preds, fold=fold_arr,
+                     n_folds_ensembled=np.array(n_folds_ensembled, dtype=np.int32))
+
+    _write_attributions(gs_npz, gs)
+    _write_attributions(sg_npz, sg)
     logger.info("Wrote %s", gs_npz)
     logger.info("Wrote %s", sg_npz)
 
@@ -626,6 +655,12 @@ def main(args: argparse.Namespace) -> int:
     # Stamp gene-name provenance so consumers can detect placeholder use.
     gs_summary["_no_gene_names"] = not used_real_gene_names
     sg_summary["_no_gene_names"] = not used_real_gene_names
+    # Stamp the fold ensemble so a consumer can tell a collapsed per-donor row
+    # from a raw per-(fold, donor) one without inspecting the fold sentinel.
+    if n_folds_ensembled is not None:
+        for summary in (gs_summary, sg_summary):
+            summary["fold_ensembled"] = True
+            summary["n_folds_ensembled"] = n_folds_ensembled
     (out_dir / "gradientshap_attribution_summary.json").write_text(
         json.dumps(gs_summary, indent=2),
     )
@@ -784,10 +819,10 @@ def build_parser() -> argparse.ArgumentParser:
              "path, byte-unchanged. 'seaad' attributes SEA-AD region batches from "
              "build_seaad_region_batch instead of dm.val_dataloader() (requires "
              "--region), one single-donor batch per donor to keep the batch_size=1 "
-             "single-subject baseline contract; the attributed function, methods, and "
-             "outputs are identical. NOTE: on seaad every fold attributes the full "
-             "roster, so the raw npz carries ~5 rows/donor (per-donor fold-averaging "
-             "is a Phase-3 step).",
+             "single-subject baseline contract; the attributed function and methods "
+             "are identical. NOTE: on seaad every fold attributes the full roster, so "
+             "the per-fold rows are collapsed to ONE per-donor mean row, sorted by "
+             "donor id, with fold=-1 and an added n_folds_ensembled scalar.",
     )
     p.add_argument(
         "--region", default=None,

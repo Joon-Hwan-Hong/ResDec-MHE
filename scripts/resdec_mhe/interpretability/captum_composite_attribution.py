@@ -6,9 +6,10 @@ as the differentiable input and returns the head's residual scalar ``f̂_1`` (th
 neural correction on top of TabPFN). Runs Integrated Gradients with a zero
 baseline, then aggregates across all 5 folds → per-subject ``[N, n_cell_types,
 n_genes]`` attribution matrix. (On ``--cohort rosmap`` the 5 folds PARTITION the
-cohort, so this is one out-of-fold row per subject; on ``--cohort seaad`` every fold
-model attributes the FULL SEA-AD roster, so the raw output carries ~5 rows per donor
-pending Phase-3 per-donor fold-averaging -- see the seaad branch in attribute_one_fold.)
+cohort, so concatenating them is one out-of-fold row per subject; on ``--cohort
+seaad`` every fold model attributes the FULL SEA-AD roster, so the per-fold rows are
+collapsed to one per-donor MEAN row by ``ensemble_folds_by_donor``, ordered by sorted
+donor id rather than by fold.)
 
 Why we attribute ``f̂_1`` rather than the composite ``ŷ = ŷ_tabpfn + f̂_1``:
 TabPFN-2.6 predictions are pre-cached (in-context learning, not differentiable
@@ -21,7 +22,11 @@ not the composite prediction.
 
 Output (default ``outputs/canonical/interpretability/captum_ig/``):
   - composite_attributions.npz       — keys: subject_ids [N], attributions [N, C, G],
-                                        predictions_residual [N], folds [N]
+                                        predictions_residual [N], fold [N]. On the
+                                        fold-ensembled seaad path ``fold`` is the
+                                        sentinel -1 (no single fold owns a collapsed
+                                        row) and the scalar ``n_folds_ensembled``
+                                        is added.
   - composite_attribution_summary.json
                                       — global top-K genes, per-cell-type top-K,
                                         top-K (cell_type, gene) pairs
@@ -53,6 +58,8 @@ import argparse
 import json
 import logging
 import sys
+from collections import Counter
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -71,6 +78,7 @@ if not (_WORKTREE_ROOT / "src").is_dir():
 sys.path.insert(0, str(_WORKTREE_ROOT))
 
 from src.analysis.whole_model.batch_provider import build_seaad_region_batch
+from src.analysis.whole_model.fold_ensemble import average_over_folds
 from src.data.cohorts.seaad import SeaadCohort
 from src.data.constants import CELL_TYPE_ORDER, N_REGIONS, PFC_REGION_IDX
 from src.data.feature_loaders import compute_age_stats_from_training
@@ -89,6 +97,10 @@ from scripts.resdec_mhe.interpretability._fold_loader import (
 # existing OmegaConf.load("configs/default.yaml") convention). Only read on the
 # ``--cohort seaad`` path; the default ``rosmap`` path never touches it.
 _SEAAD_COHORT_CONFIG = "configs/cohorts/seaad.yaml"
+
+# The canonical fold count. Bound to one name so the fold loop and the
+# ``expected_n_folds`` the ensemble enforces cannot drift apart.
+_N_FOLDS = 5
 
 logger = logging.getLogger(__name__)
 
@@ -199,8 +211,8 @@ def _seaad_val_batches(args: argparse.Namespace, cfg, fold: int) -> list[dict]:
     used, builds the region ``SeaadCohort``, and returns a one-element list holding
     the ``build_seaad_region_batch`` batch (so the fold IG loop below is unchanged).
 
-    Returns the FULL region roster for THIS fold (all donors); the across-fold
-    5-rows-per-donor reduction is a Phase-3 step (see the seaad branch). The ROSMAP
+    Returns the FULL region roster for THIS fold (all donors); ``main`` collapses the
+    resulting per-(fold, donor) rows to one per-donor mean. The ROSMAP
     ``splits``/``metadata.csv`` are re-read here (a small JSON + the same CSV the
     model-load already used) so the age stats are guaranteed identical to the loaded
     fold model's -- a negligible re-read, kept for that faithfulness guarantee.
@@ -256,12 +268,12 @@ def attribute_one_fold(args: argparse.Namespace, fold: int,
         # Only the batch SOURCE changes: the SEA-AD region batch is structurally
         # identical to a ROSMAP val batch, so the attributed function (f̂_1, zeros
         # baseline), the wrapper, and the loop below are all unchanged.
-        # NOTE (Phase-3 aggregation; applies to ALL seam'd scripts): ROSMAP folds
-        # PARTITION the cohort (one out-of-fold attribution per donor), but every
-        # ROSMAP-trained fold model attributes the FULL SEA-AD roster here, so main()'s
-        # across-fold concatenate yields ~5 rows per SEA-AD donor (one per fold). The
-        # raw seaad npz thus holds 5 rows/donor; per-donor fold-averaging (ensemble, as
-        # in EXP-074) is a Phase-3 driver step, deliberately NOT done inside this seam.
+        # ROSMAP folds PARTITION the cohort (one out-of-fold attribution per donor),
+        # but every ROSMAP-trained fold model attributes the FULL SEA-AD roster here,
+        # so this function returns one row per (fold, donor). The across-fold collapse
+        # to a per-donor mean is main()'s job (ensemble_folds_by_donor), deliberately
+        # NOT done inside this seam: a fold's rows must stay separable until every
+        # fold has been attributed.
         val_loader = _seaad_val_batches(args, cfg, fold)
     else:
         val_loader = dm.val_dataloader()
@@ -374,6 +386,125 @@ def _load_gene_names(precomputed_dir: Path, n_genes: int) -> tuple[list[str], bo
     return _load_gene_names_util(precomputed_dir, n_genes)
 
 
+def ensemble_folds_by_donor(
+    per_fold: Mapping[int, Mapping[str, np.ndarray]],
+    array_keys: Sequence[str],
+    *,
+    expected_n_folds: int,
+) -> dict[str, np.ndarray]:
+    """Collapse per-fold attribution rows to ONE per-donor mean row.
+
+    ROSMAP's folds PARTITION the ROSMAP cohort, so concatenating the per-fold
+    outputs already gives one out-of-fold row per subject. On an external cohort
+    the folds carry no holdout meaning: every ROSMAP-trained fold model
+    attributes the FULL roster, so the same concatenation gives one row per
+    (fold, donor) and every downstream per-donor statistic counts a donor once
+    per fold. This is the array-shaped adapter over
+    ``src.analysis.whole_model.fold_ensemble.average_over_folds``, which owns the
+    unweighted mean plus the roster and fold-count invariants; it is shared by
+    the gradient-trio attribution scripts (IG here, GradientSHAP + SmoothGrad in
+    ``gradient_shap_smoothgrad_attribution``, which imports this name).
+
+    Row order is SORTED BY DONOR ID (``average_over_folds``'s contract), NOT the
+    fold-then-arrival order the ROSMAP concatenation produces. ``subject_ids``
+    and every collapsed array are built in that one order, so a consumer must
+    not assume the two cohort paths share a row order.
+
+    ``predictions_residual`` is one scalar per donor per fold, and
+    ``average_over_folds`` REJECTS a 0-d score (a scalar would otherwise stand in
+    for a whole score vector). Any 1-D per-fold array is therefore averaged as a
+    shape-``(1,)`` vector per donor and squeezed back to 1-D here, rather than
+    relaxing that guard.
+
+    The mean accumulates in float64 inside ``average_over_folds``; each collapsed
+    array is cast back to its per-fold input dtype so an ensembled npz keeps the
+    dtype of the ROSMAP one it sits beside.
+
+    Parameters
+    ----------
+    per_fold
+        ``{fold_id: fold_dict}``, each fold dict shaped as ``attribute_one_fold``
+        returns it: ``subject_ids`` plus one ``[n_rows, ...]`` array per key.
+    array_keys
+        Every key to collapse, ``predictions_residual`` included. Listing it
+        explicitly keeps the caller's schema visible at the call site.
+    expected_n_folds
+        Fold count the run intended. A different count is an error, so a
+        truncated or crashed run cannot pass as a whole one.
+
+    Returns
+    -------
+    dict[str, numpy.ndarray]
+        ``subject_ids`` (sorted donor ids), one collapsed array per requested
+        key, a ``fold`` sentinel of ``-1`` (no single fold owns a collapsed row),
+        and the scalar ``n_folds_ensembled``.
+
+    Raises
+    ------
+    ValueError
+        If ``array_keys`` is empty, if a fold lists a donor twice, if a key's
+        row count disagrees with that fold's subject-id count, or if a key's rank
+        differs across folds. The roster, fold-count and score-shape failures are
+        raised by ``average_over_folds``.
+    """
+    if not array_keys:
+        raise ValueError(
+            "array_keys is empty: there is nothing to collapse, and the roster "
+            "and fold-count invariants would go unchecked."
+        )
+
+    fold_ids = sorted(per_fold)
+    rosters: dict[int, list[str]] = {}
+    for fold_id in fold_ids:
+        roster = [str(sid) for sid in per_fold[fold_id]["subject_ids"]]
+        duplicates = sorted({d for d, n in Counter(roster).items() if n > 1})
+        if duplicates:
+            raise ValueError(
+                f"fold {fold_id} lists donor(s) {duplicates} more than once. "
+                "Donors are keyed by id for the per-fold alignment, so a "
+                "duplicate would silently drop all but one of that donor's rows."
+            )
+        rosters[fold_id] = roster
+    donor_order = sorted({donor for roster in rosters.values() for donor in roster})
+
+    collapsed: dict[str, np.ndarray] = {}
+    for key in array_keys:
+        scores: dict[int, dict[str, np.ndarray]] = {}
+        ranks: set[int] = set()
+        dtypes: list[np.dtype] = []
+        for fold_id in fold_ids:
+            arr = np.asarray(per_fold[fold_id][key])
+            roster = rosters[fold_id]
+            if arr.shape[0] != len(roster):
+                raise ValueError(
+                    f"fold {fold_id} key {key!r} has {arr.shape[0]} row(s) but "
+                    f"{len(roster)} subject id(s); rows and ids must correspond."
+                )
+            ranks.add(arr.ndim)
+            dtypes.append(arr.dtype)
+            # 1-D means one scalar per donor: keep it a shape-(1,) vector so it
+            # clears average_over_folds' 0-d rejection, then squeeze below.
+            rows = arr.reshape(len(roster), 1) if arr.ndim == 1 else arr
+            scores[fold_id] = dict(zip(roster, rows, strict=True))
+        if len(ranks) > 1:
+            raise ValueError(
+                f"key {key!r} has a different rank in different folds "
+                f"{fold_ids}: ranks {sorted(ranks)}."
+            )
+        averaged = average_over_folds(scores, expected_n_folds=expected_n_folds)
+        stacked = np.stack([averaged[donor] for donor in donor_order])
+        if ranks == {1}:
+            stacked = stacked[:, 0]
+        collapsed[key] = stacked.astype(np.result_type(*dtypes))
+
+    return {
+        "subject_ids": np.array(donor_order, dtype=object),
+        **collapsed,
+        "fold": np.full(len(donor_order), -1, dtype=np.int32),
+        "n_folds_ensembled": np.array(len(fold_ids), dtype=np.int32),
+    }
+
+
 def main(args: argparse.Namespace) -> int:
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s [%(levelname)s] %(message)s")
@@ -382,30 +513,49 @@ def main(args: argparse.Namespace) -> int:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     logger.info("Device: %s", device)
 
-    sids_per: list[np.ndarray] = []
-    attrs_per: list[np.ndarray] = []
-    preds_per: list[np.ndarray] = []
-    folds_per: list[np.ndarray] = []
-    for f in range(5):
+    per_fold: dict[int, dict] = {}
+    for f in range(_N_FOLDS):
         d = attribute_one_fold(args, f, device)
-        sids_per.append(d["subject_ids"])
-        attrs_per.append(d["attributions"])
-        preds_per.append(d["predictions_residual"])
-        folds_per.append(d["fold"])
+        per_fold[f] = d
         logger.info("fold %d: %s attributions extracted", f, d["attributions"].shape)
+    fold_ids = sorted(per_fold)
 
-    sids = np.concatenate(sids_per)
-    attr = np.concatenate(attrs_per, axis=0)
-    preds = np.concatenate(preds_per)
-    folds = np.concatenate(folds_per)
+    n_folds_ensembled: int | None = None
+    if args.cohort == "seaad":
+        # Every ROSMAP-trained fold model attributed the FULL roster, so
+        # concatenating would carry one row per (fold, donor). Collapse to the
+        # per-donor mean; rows come back sorted by donor id, not fold order.
+        ensembled = ensemble_folds_by_donor(
+            per_fold,
+            ("attributions", "predictions_residual"),
+            expected_n_folds=_N_FOLDS,
+        )
+        sids = ensembled["subject_ids"]
+        attr = ensembled["attributions"]
+        preds = ensembled["predictions_residual"]
+        folds = ensembled["fold"]
+        n_folds_ensembled = int(ensembled["n_folds_ensembled"])
+        logger.info("Ensembled %d folds -> %d donor(s)", n_folds_ensembled, len(sids))
+    else:
+        # ROSMAP folds PARTITION the cohort: concatenating is already one
+        # out-of-fold row per subject.
+        sids = np.concatenate([per_fold[f]["subject_ids"] for f in fold_ids])
+        attr = np.concatenate([per_fold[f]["attributions"] for f in fold_ids], axis=0)
+        preds = np.concatenate([per_fold[f]["predictions_residual"] for f in fold_ids])
+        folds = np.concatenate([per_fold[f]["fold"] for f in fold_ids])
 
     n_subj, n_ct, n_genes = attr.shape
     logger.info("Total: %d subjects × %d cell types × %d genes (%.1f MB)",
                 n_subj, n_ct, n_genes, attr.nbytes / 1e6)
 
     out_npz = out_dir / "composite_attributions.npz"
-    np.savez(out_npz, subject_ids=sids, attributions=attr,
-             predictions_residual=preds, fold=folds)
+    if n_folds_ensembled is None:
+        np.savez(out_npz, subject_ids=sids, attributions=attr,
+                 predictions_residual=preds, fold=folds)
+    else:
+        np.savez(out_npz, subject_ids=sids, attributions=attr,
+                 predictions_residual=preds, fold=folds,
+                 n_folds_ensembled=np.array(n_folds_ensembled, dtype=np.int32))
     logger.info("Wrote %s", out_npz)
 
     # Cell-type names from constants (truncate / pad to actual n_ct).
@@ -429,6 +579,11 @@ def main(args: argparse.Namespace) -> int:
     # ``gene_<i>`` placeholders were used (the summary is then unreadable
     # without re-running with a real sidecar).
     summary["_no_gene_names"] = not used_real_gene_names
+    # Stamp the fold ensemble so a consumer can tell a collapsed per-donor row
+    # from a raw per-(fold, donor) one without inspecting the fold sentinel.
+    if n_folds_ensembled is not None:
+        summary["fold_ensembled"] = True
+        summary["n_folds_ensembled"] = n_folds_ensembled
     summary_path = out_dir / "composite_attribution_summary.json"
     summary_path.write_text(json.dumps(summary, indent=2))
     logger.info("Wrote %s", summary_path)
@@ -480,9 +635,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Cohort to attribute. 'rosmap' (default) is the deployed ROSMAP val "
              "path, byte-unchanged. 'seaad' attributes the SEA-AD region batch from "
              "build_seaad_region_batch instead of dm.val_dataloader() (requires "
-             "--region); the attributed function, wrapper, and outputs are identical. "
-             "NOTE: on seaad every fold attributes the full roster, so the raw npz "
-             "carries ~5 rows/donor (per-donor fold-averaging is a Phase-3 step).",
+             "--region); the attributed function and wrapper are identical. NOTE: on "
+             "seaad every fold attributes the full roster, so the per-fold rows are "
+             "collapsed to ONE per-donor mean row, sorted by donor id, with fold=-1 "
+             "and an added n_folds_ensembled scalar.",
     )
     p.add_argument(
         "--region", default=None,
