@@ -9,8 +9,10 @@ batches from ``build_seaad_region_batch``). These tests prove:
   * ``_seaad_val_batches`` sources ONE batch PER donor from
     ``build_seaad_region_batch`` (``donors=[donor]``) for the requested region,
     keeping each batch single-subject (the ``dm.batch_size=1`` contract).
-  * the seaad branch in ``main()`` uses those per-donor batches and does NOT read the
-    residual CSV or touch ``dm.val_dataloader()``.
+  * the seaad branch in ``main()`` uses those per-donor batches and does NOT touch
+    ``dm.val_dataloader()``. Its subject SELECTION, from the SEA-AD residual CSV, has
+    its own file (``test_cf_seaad_selection.py``); here the CSV is only present so the
+    branch reaches the batch provider.
   * the rosmap (default) branch reads the residual CSV, uses ``dm.val_dataloader()``,
     and never calls ``build_seaad_region_batch`` (the deployed path is untouched).
 
@@ -103,6 +105,7 @@ def _args(tmp_out: Path, **overrides) -> argparse.Namespace:
         canonical_dir="outputs/canonical/p5_canonical_seed42",
         splits_path="outputs/splits.json",
         residual_csv="outputs/canonical/interpretability/residual_per_subject.csv",
+        seaad_residual_csv=None,
         device="cpu",
         out_dir=str(tmp_out),
         metadata_path="/fake",
@@ -164,9 +167,12 @@ def test_seaad_requires_region(tmp_path):
         mod.main(args)
 
 
-def test_seaad_val_batches_one_per_donor(monkeypatch, tmp_path):
-    """_seaad_val_batches builds ONE batch per donor (donors=[donor]) for the
-    requested region, passing the ROSMAP fold-train age stats through each call."""
+def test_seaad_val_batches_one_per_requested_donor(monkeypatch, tmp_path):
+    """_seaad_val_batches builds ONE batch per REQUESTED donor (donors=[donor]) for the
+    requested region, passing the ROSMAP fold-train age stats through each call.
+
+    ``cohort`` and ``donors`` are required: the caller has already built the cohort for
+    the selection and only the selected donors are worth loading."""
     monkeypatch.setattr(
         mod, "load_splits",
         lambda p: {"folds": [{"train": ["s1", "s2"]}] * 5, "holdout_test": []},
@@ -174,7 +180,6 @@ def test_seaad_val_batches_one_per_donor(monkeypatch, tmp_path):
     monkeypatch.setattr(
         mod, "compute_age_stats_from_training", lambda csv, ids: (70.0, 5.0)
     )
-    monkeypatch.setattr(mod, "SeaadCohort", _FakeCohort)
 
     provider_calls: list[dict] = []
 
@@ -186,24 +191,25 @@ def test_seaad_val_batches_one_per_donor(monkeypatch, tmp_path):
 
     args = _args(tmp_path, cohort="seaad", region="MTG")
     cfg = SimpleNamespace(data=SimpleNamespace(metadata_path="/fake"))
-    batches = mod._seaad_val_batches(args, cfg, fold=0)
+    cohort = _FakeCohort("MTG")
+    selected = ["dMTG3", "dMTG1"]
+    batches = mod._seaad_val_batches(
+        args, cfg, fold=0, cohort=cohort, donors=selected,
+    )
 
-    # One provider call per donor in the roster, each with donors=[donor].
-    assert len(batches) == len(_FakeCohort._roster)
-    assert len(provider_calls) == len(_FakeCohort._roster)
-    assert [c["region"] for c in provider_calls] == ["MTG"] * len(_FakeCohort._roster)
-    assert [c["kwargs"]["donors"] for c in provider_calls] == [
-        ["dMTG1"], ["dMTG2"], ["dMTG3"]
-    ]
-    assert _FakeCohort.last_region == "MTG"
+    # One provider call per REQUESTED donor, in the order asked for, each donors=[donor].
+    assert len(batches) == len(selected)
+    assert [c["region"] for c in provider_calls] == ["MTG"] * len(selected)
+    assert [c["kwargs"]["donors"] for c in provider_calls] == [["dMTG3"], ["dMTG1"]]
+    assert all(c["cohort"] is cohort for c in provider_calls)
     # Faithful FiLM metadata age stats were sourced and passed through every call.
     assert all(c["kwargs"]["age_mean"] == 70.0 for c in provider_calls)
     assert all(c["kwargs"]["age_std"] == 5.0 for c in provider_calls)
 
 
-def test_seaad_main_bypasses_residual_and_val_dataloader(monkeypatch, tmp_path):
-    """cohort=seaad main() sources per-donor batches from build_seaad_region_batch
-    and does NOT read the residual CSV nor call dm.val_dataloader()."""
+def test_seaad_main_uses_per_donor_batches_not_val_dataloader(monkeypatch, tmp_path):
+    """cohort=seaad main() sources one batch PER SELECTED donor from
+    build_seaad_region_batch and never calls dm.val_dataloader()."""
     monkeypatch.chdir(_WORKTREE_ROOT)
     dm = _FakeDataModule([_fake_batch()])
     _install_main_fakes(monkeypatch, dm=dm)
@@ -217,10 +223,17 @@ def test_seaad_main_bypasses_residual_and_val_dataloader(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(mod, "SeaadCohort", _FakeCohort)
 
-    def _read_csv_boom(*a, **k):
-        raise AssertionError("residual CSV must NOT be read on the seaad path")
-
-    monkeypatch.setattr(mod.pd, "read_csv", _read_csv_boom)
+    # Residuals ranking dMTG3 highest and dMTG1 lowest, so with one donor per end the
+    # selection is unambiguous. The ranking itself is tested in test_cf_seaad_selection.
+    residual_csv = tmp_path / "residual_per_subject.csv"
+    pd.DataFrame(
+        {
+            "subject_id": list(_FakeCohort._roster),
+            "target": [0.0, 0.0, 0.0],
+            "prediction": [1.0, 0.0, -1.0],
+            "residual": [-1.0, 0.0, 1.0],
+        }
+    ).to_csv(residual_csv, index=False)
 
     provider_calls: list[list[str]] = []
 
@@ -230,11 +243,16 @@ def test_seaad_main_bypasses_residual_and_val_dataloader(monkeypatch, tmp_path):
 
     monkeypatch.setattr(mod, "build_seaad_region_batch", _fake_provider)
 
-    rc = mod.main(_args(tmp_path, cohort="seaad", region="MTG"))
+    rc = mod.main(
+        _args(
+            tmp_path, cohort="seaad", region="MTG",
+            seaad_residual_csv=str(residual_csv), n_resilient=1, n_vulnerable=1,
+        )
+    )
 
     assert rc == 0
-    # One provider call per donor; the ROSMAP val dataloader was never touched.
-    assert provider_calls == [["dMTG1"], ["dMTG2"], ["dMTG3"]]
+    # One provider call per selected donor; the ROSMAP val dataloader was never touched.
+    assert provider_calls == [["dMTG3"], ["dMTG1"]]
     assert dm.val_dataloader_calls == 0
     # The per-fold JSON was still written.
     assert (tmp_path / "counterfactuals_fold0.json").is_file()

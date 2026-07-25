@@ -41,17 +41,26 @@ optimization). Compared to the legacy per-subject loop:
     soon as it hits ``|f(x) − target| ≤ tol`` (handled by
     ``find_counterfactual_mode_a_adaptive_batch``).
 
-Cohort seam (``--cohort`` / ``--region``): on ``--cohort rosmap`` (default, byte
-unchanged) subjects are selected from the ROSMAP residual CSV and their PFC slices
-are perturbed. On ``--cohort seaad`` the deployed ROSMAP-trained fold model is
-applied to a SEA-AD region instead: per-donor batches come from
-``build_seaad_region_batch`` (one single-donor batch per donor, matching the
-``dm.batch_size=1`` single-subject perturbation contract), and the ROSMAP
-residual-CSV subject-selection is bypassed. SEA-AD resilient/vulnerable SELECTION
-(from SEA-AD residuals) and per-donor fold handling are Phase-3 concerns. This seam
-attributes ALL provided SEA-AD donors under a single placeholder regime, so the
-counterfactual GD, the attributed function (``f̂_1``), ``torch.compile``, and the
-outputs are otherwise unchanged.
+Cohort seam (``--cohort`` / ``--region``): on ``--cohort rosmap`` (the default) subjects
+are selected from the ROSMAP residual CSV and their PFC slices are perturbed. The search
+itself is unchanged from the pre-seam driver; two pre-flight gates were added and DO
+apply to ROSMAP, because both catch silent data loss rather than cohort-specific
+mistakes: a residual CSV with duplicate subject ids is refused, and an ``--out-dir``
+already holding a different run's output (mode, cohort, region or target delta) is
+refused. On ``--cohort seaad`` the deployed ROSMAP-trained fold model is
+applied to a SEA-AD region instead: subjects are selected from that region's SEA-AD
+residual CSV (``--seaad-residual-csv``) by the SAME top-N-largest / top-N-smallest
+rule, and their per-donor batches come from ``build_seaad_region_batch`` (one
+single-donor batch per donor, matching the ``dm.batch_size=1`` single-subject
+perturbation contract). The counterfactual GD, the attributed function (``f̂_1``),
+``torch.compile``, and the outputs are otherwise unchanged.
+
+The two cohorts differ in what a fold means, which changes how their per-fold JSONs
+aggregate. ROSMAP's residual is a single out-of-fold value, so each fold selects a
+DIFFERENT set of held-out subjects and the 5 files are disjoint. SEA-AD's residual is
+the 5-fold mean (no fold holds SEA-AD donors out), so all 5 folds select the SAME
+donors: 5 SEA-AD files are one donor set attributed 5 times, NOT 5 disjoint sets, and
+concatenating them counts every donor 5 times.
 """
 from __future__ import annotations
 
@@ -62,6 +71,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -85,7 +95,10 @@ from src.analysis.counterfactual_resilience import (  # noqa: E402
     find_counterfactual_mode_a_adaptive_batch,
     find_counterfactual_mode_a_adaptive_batch_torch,
 )
-from src.analysis.whole_model.batch_provider import build_seaad_region_batch  # noqa: E402
+from src.analysis.whole_model.batch_provider import (  # noqa: E402
+    build_seaad_region_batch,
+    seaad_region_roster,
+)
 from src.data.cohorts.seaad import SeaadCohort  # noqa: E402
 from src.data.constants import PFC_REGION_IDX  # noqa: E402
 from src.data.feature_loaders import compute_age_stats_from_training  # noqa: E402
@@ -103,13 +116,29 @@ from scripts.resdec_mhe.interpretability._fold_loader import (  # noqa: E402
 # ``--cohort seaad`` path; the default ``rosmap`` path never touches it.
 _SEAAD_COHORT_CONFIG = "configs/cohorts/seaad.yaml"
 
-# Placeholder regime for every SEA-AD donor on the seaad path (see the seaad branch
-# in main()). The counterfactual needs a target DIRECTION per subject, and that
-# direction is exactly the resilient/vulnerable SELECTION, which is a Phase-3 step
-# sourced from SEA-AD residuals (unavailable in this seam). This label routes
-# through ``_build_target_y``'s else branch (the vulnerable / push-up direction);
-# the uniform direction is a structural stand-in, NOT a resilience claim.
-_SEAAD_PLACEHOLDER_REGIME = "unselected"
+# Region-scoped default for the SEA-AD residual CSV (``build_seaad_residual_csv.py``
+# writes it beside the composite predictions it is built from). Derived from
+# ``--region`` rather than defaulted to a literal, so the seaad path cannot silently
+# fall through to the ROSMAP ``--residual-csv`` and select ROSMAP subject ids that no
+# SEA-AD batch can satisfy.
+_SEAAD_RESIDUAL_CSV_ROOT = (
+    _WORKTREE_ROOT / "outputs/replication/seaad/whole_model/composite_predictions"
+)
+_SEAAD_RESIDUAL_CSV_NAME = "residual_per_subject.csv"
+
+# Default output roots, one per cohort. A shared default would drop SEA-AD results into
+# the ROSMAP canonical tree, which is both wrong and (once the run-identity gate sees the
+# cohort mismatch) a hard failure on the first attempt.
+_ROSMAP_OUT_DEFAULT = Path("outputs/canonical/interpretability/counterfactuals")
+_SEAAD_OUT_ROOT = Path("outputs/replication/seaad/whole_model/counterfactuals")
+
+# Stamped in every summary, on BOTH cohorts. The summary is where a reader meets the
+# word "resilient", so it is where the word has to be defined; the residual is a model
+# residual on both cohorts, which is exactly why the SEA-AD definition mirrors ROSMAP's.
+_REGIME_DEFINITION = (
+    "regime is a MODEL residual (observed cognition minus the model composite "
+    "prediction), not the RADC cognition-versus-pathology resilience residual"
+)
 
 logger = logging.getLogger(__name__)
 
@@ -597,43 +626,43 @@ def _build_batched_pfc_only_closure_torch(
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def _seaad_val_batches(args: argparse.Namespace, cfg, fold: int) -> list[dict]:
-    """SEA-AD per-donor batches that replace the ROSMAP residual-CSV subject
-    selection + ``dm.val_dataloader()`` on the seaad path.
+def _seaad_val_batches(
+    args: argparse.Namespace,
+    cfg,
+    fold: int,
+    *,
+    cohort,
+    donors: list[str],
+) -> list[dict]:
+    """SEA-AD per-donor batches that replace ``dm.val_dataloader()`` on the seaad path.
 
     Sources the ROSMAP fold-train ``age_mean`` / ``age_std`` for faithful FiLM
     metadata z-scoring exactly as ``run_fullstack_transport`` does (its
     ``fold_age_stats`` -> ``compute_age_stats_from_training`` on
     ``splits["folds"][fold]["train"]``), reads the ROSMAP ``metadata.csv`` from the
-    same ``cfg.data.metadata_path`` the shared model-load used, builds the region
-    ``SeaadCohort``, then returns ONE single-donor batch PER donor in the region
-    roster.
+    same ``cfg.data.metadata_path`` the shared model-load used, then returns ONE
+    single-donor batch PER requested donor.
 
     Per-donor (not one full-roster) batches: this orchestrator forces
-    ``dm.batch_size = 1`` (single-subject PFC perturbation), so the seaad path must
-    likewise yield one subject per batch. The roster is
-    ``cohort.outcome("harmonized_composite").index`` (== the sorted pseudobulk
-    ``.pt`` stems, the same donors ``build_seaad_region_batch`` would batch when
-    ``donors=None``); we iterate it and build each donor's batch with
-    ``donors=[donor]``.
+    ``dm.batch_size = 1`` (single-subject perturbation), so the seaad path must
+    likewise yield one subject per batch. Each batch is built with ``donors=[donor]``
+    independently of the others, so restricting ``donors`` to the SELECTED subjects
+    changes which batches are built and nothing about any one of them.
 
-    Returns the FULL region roster for THIS fold (all donors, one batch each). The
-    ROSMAP ``splits`` / ``metadata.csv`` are re-read here (a small JSON + the same
+    ``cohort`` (a :class:`SeaadCohort`, left unannotated so the duck-typed test stubs
+    the sibling drivers use type-check) and ``donors`` are REQUIRED, with no full-roster
+    default: the caller has already built the cohort to get the selection pool, and only
+    the selected donors need loading (each donor costs a pseudobulk ``.pt``, a
+    cell-tensor ``.pt`` and a LIANA parquet read).
+
+    The ROSMAP ``splits`` / ``metadata.csv`` are re-read here (a small JSON + the same
     CSV the model-load already used) so the age stats are guaranteed identical to
-    the loaded fold model's -- a negligible re-read, kept for that faithfulness
-    guarantee.
-
-    NOTE (Phase-3): SEA-AD resilient/vulnerable SELECTION (from SEA-AD residuals)
-    and per-donor fold handling are Phase-3 steps, deliberately NOT done here; this
-    seam simply attributes ALL provided SEA-AD donors (see the seaad branch in
-    ``main()`` for the placeholder regime).
+    the loaded fold model's, a negligible re-read kept for that faithfulness guarantee.
     """
     splits = load_splits(str(args.splits_path))
     train_ids = splits["folds"][int(fold)]["train"]
     metadata_csv = Path(cfg.data.metadata_path) / "metadata.csv"
     age_mean, age_std = compute_age_stats_from_training(metadata_csv, train_ids)
-    cohort = SeaadCohort.from_config(_SEAAD_COHORT_CONFIG, region=args.region)
-    donors = list(cohort.outcome("harmonized_composite").index)
     return [
         build_seaad_region_batch(
             args.region, cohort, donors=[donor],
@@ -641,6 +670,228 @@ def _seaad_val_batches(args: argparse.Namespace, cfg, fold: int) -> list[dict]:
         )
         for donor in donors
     ]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Residual-based subject selection (shared by both cohorts)
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def _resolve_out_dir(args: argparse.Namespace) -> Path:
+    """The cohort's output dir, region-scoped on seaad (mirrors ``run_occlusion``)."""
+    if args.out_dir is not None:
+        return Path(args.out_dir)
+    if args.cohort == "seaad":
+        return _SEAAD_OUT_ROOT / args.region
+    return _ROSMAP_OUT_DEFAULT
+
+
+def _resolve_seaad_residual_csv(args: argparse.Namespace) -> Path:
+    """The SEA-AD residual CSV path, defaulting to the region-scoped build output."""
+    if args.seaad_residual_csv is not None:
+        return Path(args.seaad_residual_csv)
+    return _SEAAD_RESIDUAL_CSV_ROOT / args.region / _SEAAD_RESIDUAL_CSV_NAME
+
+
+def _load_residual_csv(path: str | Path) -> pd.DataFrame:
+    """Read a residual CSV and normalize its id column to ``subject_id`` (str).
+
+    Both cohorts' CSVs carry ``target`` / ``prediction`` / ``residual``; they differ
+    only in the id column, ROSMAP naming it ``ROSMAP_IndividualID`` and the SEA-AD
+    build naming it ``subject_id``. The first-column fallback is what lets the SEA-AD
+    schema through unchanged, so its ``subject_id`` must stay the FIRST column.
+    """
+    res_df = pd.read_csv(path)
+    id_col = (
+        "ROSMAP_IndividualID" if "ROSMAP_IndividualID" in res_df.columns
+        else res_df.columns[0]
+    )
+    res_df = res_df.rename(columns={id_col: "subject_id"})
+    res_df["subject_id"] = res_df["subject_id"].astype(str)
+    if not res_df["subject_id"].is_unique:
+        repeated = sorted(
+            res_df.loc[res_df["subject_id"].duplicated(), "subject_id"].unique()
+        )
+        raise ValueError(
+            f"{path} has duplicate subject ids ({repeated}); one donor would occupy "
+            "several selection slots and be perturbed more than once."
+        )
+    # Only ``residual`` is read here, so only ``residual`` is required: a caller with a
+    # legitimate minimal CSV should not have to carry target / prediction as well. Both
+    # checks exist so a malformed CSV fails by NAME on a path whose whole purpose is to
+    # fail cheaply, instead of as a bare KeyError or a TypeError out of np.isfinite.
+    if "residual" not in res_df.columns:
+        raise ValueError(
+            f"{path} has no 'residual' column (found {list(res_df.columns)[:10]}); the "
+            "subject selection ranks on it."
+        )
+    try:
+        res_df["residual"] = pd.to_numeric(res_df["residual"], errors="raise")
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"{path} has a non-numeric 'residual' column: {exc}"
+        ) from exc
+    return res_df
+
+
+def _select_by_residual(
+    res_df: pd.DataFrame, candidate_ids, n_resilient: int, n_vulnerable: int,
+) -> tuple[list[str], list[str], dict[str, str]]:
+    """Top-N largest / smallest FINITE residual among ``candidate_ids``.
+
+    A large positive residual is a subject the model UNDER-predicted (observed
+    cognition above the composite prediction), which is the resilient end; the
+    smallest residuals are the vulnerable end. The counterfactual needs that regime to
+    fix each subject's target DIRECTION.
+
+    ``np.isfinite`` is doing more than dropping unlabelled donors: ``nlargest`` /
+    ``nsmallest`` already drop NaN themselves, so what the filter actually removes is an
+    INFINITE residual, which would otherwise take the top slot at whichever end its sign
+    points to.
+
+    When the finite pool is smaller than ``n_resilient + n_vulnerable`` the two ends
+    OVERLAP: the dict merge then labels the shared subject ``vulnerable`` and the
+    caller's ``top_res + top_vul`` order repeats it, so it is perturbed twice. The guard
+    against that lives at the SEA-AD call site rather than here, because the ROSMAP path
+    is frozen and a live test exercises exactly this tolerance on a one-row pool.
+    """
+    pool = res_df[res_df["subject_id"].isin(candidate_ids)].copy()
+    pool = pool[np.isfinite(pool["residual"])]
+    top_res = pool.nlargest(n_resilient, "residual")["subject_id"].tolist()
+    top_vul = pool.nsmallest(n_vulnerable, "residual")["subject_id"].tolist()
+    regime_map: dict[str, str] = {**{s: "resilient" for s in top_res},
+                                   **{s: "vulnerable" for s in top_vul}}
+    return top_res, top_vul, regime_map
+
+
+class _SeaadSelection(NamedTuple):
+    """The seaad path's subject selection, resolved before any checkpoint load.
+
+    ``cohort`` travels with the selection so the batch build reuses the one already
+    constructed to read the roster, rather than re-reading the donor xlsx workbooks.
+    """
+
+    cohort: SeaadCohort
+    top_res: list[str]
+    top_vul: list[str]
+    regime_map: dict[str, str]
+    residual_csv: Path
+
+
+def _select_seaad_donors(args: argparse.Namespace) -> _SeaadSelection:
+    """Resolve, read and validate the SEA-AD selection.
+
+    Depends on nothing the checkpoint load provides, so it runs FIRST: a missing,
+    foreign or too-small residual CSV then costs a second instead of a model load and a
+    torch.compile.
+
+    The candidate pool is the region's FULL donor roster, with no val-split filter. The
+    ROSMAP filter restricts the search to that fold's held-out subjects AND to subjects
+    the run can actually build a batch for; on SEA-AD ``seaad_region_roster`` satisfies
+    both at once, since it is exactly the donor ``.pt`` stems
+    ``build_seaad_region_batch`` can build, and every SEA-AD donor is already
+    out-of-sample for every ROSMAP-trained fold.
+    """
+    residual_csv = _resolve_seaad_residual_csv(args)
+    if not residual_csv.is_file():
+        raise FileNotFoundError(
+            f"SEA-AD residual CSV {residual_csv} is absent; build it with "
+            "scripts/resdec_mhe/whole_model/run_composite_predictions.py then "
+            "scripts/resdec_mhe/resilience_ops/build_seaad_residual_csv.py "
+            f"--region {args.region}."
+        )
+    cohort = SeaadCohort.from_config(_SEAAD_COHORT_CONFIG, region=args.region)
+    roster = seaad_region_roster(cohort)
+    top_res, top_vul, regime_map = _select_by_residual(
+        _load_residual_csv(residual_csv), roster, args.n_resilient, args.n_vulnerable,
+    )
+    if not regime_map:
+        raise ValueError(
+            f"no donor of SEA-AD region {args.region} ({len(roster)} in the roster) has "
+            f"a finite residual in {residual_csv}; the CSV is for a different region or "
+            "its predictions are degenerate."
+        )
+    both = sorted(set(top_res) & set(top_vul))
+    if both:
+        raise ValueError(
+            f"{len(both)} donor(s) rank in BOTH ends of the selection ({both}): "
+            f"--n-resilient {args.n_resilient} + --n-vulnerable {args.n_vulnerable} "
+            f"exceeds the finite-residual pool of SEA-AD region {args.region}. A donor "
+            "cannot be pushed in both directions in one run."
+        )
+    logger.info(
+        "seaad region %s: selected %d resilient + %d vulnerable donors from %s "
+        "(roster %d)",
+        args.region, len(top_res), len(top_vul), residual_csv, len(roster),
+    )
+    return _SeaadSelection(cohort, top_res, top_vul, regime_map, residual_csv)
+
+
+def _run_identity(args: argparse.Namespace, region: str | None) -> dict:
+    """The settings that decide what a ``counterfactuals_fold{f}.json`` MEANS."""
+    return {
+        "target_mode": args.target_mode,
+        "cohort": args.cohort,
+        "region": region,
+        "target_delta": args.target_delta,
+    }
+
+
+def _assert_out_dir_matches_run(out_dir: Path, identity: dict) -> None:
+    """Refuse to write into a directory holding a DIFFERENT run's output.
+
+    ``counterfactuals_fold{fold}.json`` is named by fold alone, so nothing in the path
+    separates one run from another and any two runs sharing an ``--out-dir`` overwrite
+    each other, per fold and across folds. That applies to every field that changes what
+    the file means, not only the Wachter mode: at 10 regions x 2 modes and 134-168 min a
+    run, two regions sharing one directory would destroy hours of work as quietly as two
+    modes would. Re-running the SAME settings overwrites only its own output and is
+    allowed.
+
+    A key ABSENT from an existing summary is not a conflict: outputs written before that
+    key was stamped carry no opinion about it.
+
+    Unreadable or non-dict files are skipped rather than fatal. This gate runs before the
+    model load on BOTH cohorts, so a stray file in a deployed ROSMAP output directory
+    must not abort the run: a truncated JSON, a non-UTF8 file and a JSON array all reach
+    here, and ``UnicodeDecodeError`` / ``JSONDecodeError`` are both ``ValueError``.
+    """
+    for path in sorted(out_dir.glob("counterfactuals_fold*.json")):
+        try:
+            payload = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        for key, value in identity.items():
+            if key in payload and payload[key] != value:
+                raise ValueError(
+                    f"{out_dir} already holds output with {key}={payload[key]!r} and "
+                    f"this run has {value!r} ({path.name}); the filename carries only "
+                    "the fold, so writing here would overwrite it. Give this run its "
+                    "own --out-dir."
+                )
+
+
+def _validate_selection_sizes(args: argparse.Namespace) -> None:
+    """Reject selection sizes that would silently produce a different run.
+
+    A negative count reaches ``nlargest`` / ``nsmallest``, which return an EMPTY frame
+    rather than raising, so ``--n-resilient -1`` drops that whole end of the selection
+    without a word. Zero on both ends yields an empty selection that the downstream
+    empty-pool guard would then mis-diagnose as "no donor has a finite residual".
+    """
+    if args.n_resilient < 0 or args.n_vulnerable < 0:
+        raise ValueError(
+            f"--n-resilient ({args.n_resilient}) and --n-vulnerable "
+            f"({args.n_vulnerable}) must be >= 0; a negative count silently selects "
+            "nothing at that end."
+        )
+    if args.n_resilient == 0 and args.n_vulnerable == 0:
+        raise ValueError(
+            "--n-resilient and --n-vulnerable are both 0, so no subject would be "
+            "selected and no counterfactual would be searched."
+        )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -676,14 +927,28 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p.add_argument(
+        "--seaad-residual-csv",
+        default=os.environ.get("CF_SEAAD_RESIDUAL_CSV", None),
+        help=(
+            "SEA-AD per-region residual CSV driving the seaad subject-selection "
+            "(build_seaad_residual_csv.py output: subject_id, target, prediction, "
+            "residual). Default: outputs/replication/seaad/whole_model/"
+            "composite_predictions/<region>/residual_per_subject.csv. Ignored for "
+            "--cohort=rosmap, which reads --residual-csv."
+        ),
+    )
+    p.add_argument(
         "--device",
         default=os.environ.get("CF_DEVICE", "cuda:0"),
     )
     p.add_argument(
         "--out-dir",
-        default=os.environ.get(
-            "CF_OUT_DIR",
-            "outputs/canonical/interpretability/counterfactuals",
+        default=os.environ.get("CF_OUT_DIR", None),
+        help=(
+            "Output dir. Default: outputs/canonical/interpretability/counterfactuals "
+            "for rosmap, outputs/replication/seaad/whole_model/counterfactuals/<region> "
+            "for seaad. Each --target-mode needs its own dir (the filename carries only "
+            "the fold); a collision is refused rather than overwritten."
         ),
     )
     p.add_argument(
@@ -764,12 +1029,10 @@ def build_parser() -> argparse.ArgumentParser:
              "the deployed path, byte-unchanged: subjects are selected from the "
              "residual CSV and their PFC slices perturbed. 'seaad' applies the "
              "ROSMAP-trained fold model to a SEA-AD region (requires --region), "
-             "sourcing per-donor batches from build_seaad_region_batch instead of "
-             "the residual-CSV subject-selection / dm.val_dataloader(); the "
-             "counterfactual GD, attributed function, and outputs are identical. "
-             "NOTE: seaad SELECTION (resilient/vulnerable, from SEA-AD residuals) "
-             "and per-donor fold handling are Phase-3 steps; this seam attributes "
-             "ALL provided donors under a single placeholder regime.",
+             "selecting subjects by the same top-N-by-residual rule over "
+             "--seaad-residual-csv and sourcing their per-donor batches from "
+             "build_seaad_region_batch instead of dm.val_dataloader(); the "
+             "counterfactual GD, attributed function, and outputs are identical.",
     )
     p.add_argument(
         "--region", default=None,
@@ -789,9 +1052,19 @@ def main(args):
         level=logging.INFO,
         format="%(asctime)s | %(levelname)s | %(message)s",
     )
-    out_dir = Path(args.out_dir)
+    out_dir = _resolve_out_dir(args)
     out_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device(args.device)
+
+    # Everything that can fail without the model runs BEFORE the model loads. The
+    # selection comes first so ``region`` has ONE source (the selection's existence)
+    # for both the output-collision gate and the summary.
+    _validate_selection_sizes(args)
+    seaad_selection = (
+        _select_seaad_donors(args) if args.cohort == "seaad" else None
+    )
+    region = args.region if seaad_selection is not None else None
+    _assert_out_dir_matches_run(out_dir, _run_identity(args, region))
 
     # Apply seed (P2.4 — actually use --seed instead of leaving it unused).
     torch.manual_seed(args.seed)
@@ -839,52 +1112,36 @@ def main(args):
         except Exception as exc:
             logger.warning("torch.compile failed (%s); using uncompiled model", exc)
 
-    if args.cohort == "seaad":
-        # SEA-AD path: bypass the ROSMAP residual-CSV subject-selection entirely.
-        # There is no SEA-AD residual CSV here (that selection is a Phase-3 step, from
-        # SEA-AD residuals), so this seam attributes ALL provided SEA-AD donors: one
-        # single-donor batch each (matching dm.batch_size=1) from
-        # build_seaad_region_batch, wrapped as (subject_id, batch) tuples exactly like
-        # the ROSMAP subject_batches below. Every donor gets a single placeholder
-        # regime so the counterfactual target DIRECTION is defined (see
-        # _SEAAD_PLACEHOLDER_REGIME); top_res / top_vul are left empty because no
-        # resilient/vulnerable SELECTION is performed, so the summary's
-        # n_resilient/n_vulnerable_targeted are 0 on the seaad path. The counterfactual
-        # GD, the attributed function (f̂_1), torch.compile, and the outputs below are
-        # otherwise unchanged. dm.val_dataloader() is NOT touched on this path.
+    # Branching on the selection object rather than re-testing args.cohort: it is
+    # non-None for exactly the seaad path, so there is no invariant here to drift.
+    if seaad_selection is not None:
+        # The selection was resolved before the model load (see _select_seaad_donors);
+        # here it only has to build the selected donors' batches. dm.val_dataloader()
+        # is NOT touched.
+        top_res = seaad_selection.top_res
+        top_vul = seaad_selection.top_vul
+        regime_map = seaad_selection.regime_map
+        residual_csv_used = str(seaad_selection.residual_csv)
+
         subject_batches: list[tuple[str, dict]] = []
-        for batch in _seaad_val_batches(args, cfg, args.fold):
+        for batch in _seaad_val_batches(
+            args, cfg, args.fold,
+            cohort=seaad_selection.cohort, donors=top_res + top_vul,
+        ):
             sids = list(batch["subject_ids"])
             assert len(sids) == 1, f"expected single-donor seaad batch; got {len(sids)}"
             per = move_batch_to_device(batch, device)
             subject_batches.append((str(sids[0]), per))
-        regime_map: dict[str, str] = {
-            sid: _SEAAD_PLACEHOLDER_REGIME for sid, _ in subject_batches
-        }
-        top_res, top_vul = [], []
-        logger.info(
-            "seaad region %s: attributing all %d donors under placeholder regime "
-            "(resilient/vulnerable selection deferred to Phase-3)",
-            args.region, len(subject_batches),
-        )
     else:
-        # Residuals for subject selection.
-        res_df = pd.read_csv(args.residual_csv)
-        id_col = (
-            "ROSMAP_IndividualID" if "ROSMAP_IndividualID" in res_df.columns
-            else res_df.columns[0]
-        )
-        res_df = res_df.rename(columns={id_col: "subject_id"})
-        res_df["subject_id"] = res_df["subject_id"].astype(str)
+        residual_csv_used = str(args.residual_csv)
+        # Residuals for subject selection, restricted to this fold's held-out subjects.
+        res_df = _load_residual_csv(args.residual_csv)
         val_subject_ids: set[str] = set()
         for batch in dm.val_dataloader():
             val_subject_ids.update(str(s) for s in batch["subject_ids"])
-        val_res = res_df[res_df["subject_id"].isin(val_subject_ids)].copy()
-        val_res = val_res[np.isfinite(val_res["residual"])]
-        top_res = val_res.nlargest(args.n_resilient, "residual")["subject_id"].tolist()
-        top_vul = val_res.nsmallest(args.n_vulnerable, "residual")["subject_id"].tolist()
-        regime_map: dict[str, str] = {**{s: "resilient" for s in top_res},
-                                       **{s: "vulnerable" for s in top_vul}}
+        top_res, top_vul, regime_map = _select_by_residual(
+            res_df, val_subject_ids, args.n_resilient, args.n_vulnerable,
+        )
         logger.info(
             "selected %d resilient + %d vulnerable val-fold subjects for CF search",
             len(top_res), len(top_vul),
@@ -926,6 +1183,8 @@ def main(args):
         "method": "Wachter et al. 2017 Mode-A literal, adaptive λ doubling",
         "loss": "L(x, λ) = ‖x - x_init‖² + λ · (f(x) - y_target)²",
         "target_mode": args.target_mode,
+        "cohort": args.cohort,
+        "region": region,
         "fold": args.fold,
         "ckpt": str(ckpt_path),
         "n_features_per_subject": n_features,
@@ -933,6 +1192,8 @@ def main(args):
         "n_subjects_processed": len(results_list),
         "n_resilient_targeted": len(top_res),
         "n_vulnerable_targeted": len(top_vul),
+        "residual_csv": residual_csv_used,
+        "regime_definition": _REGIME_DEFINITION,
         "max_steps": args.max_steps,
         "lr": args.lr,
         "tol": args.tol,
