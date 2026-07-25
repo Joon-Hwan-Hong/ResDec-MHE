@@ -30,6 +30,7 @@ from scripts.resdec_mhe.interpretability.make_consensus_heatmap_figure import (
     _ct_score_from_captum as _p6_reference,
 )
 from scripts.resdec_mhe.whole_model import run_gradient_trio_transport as mod
+from src.analysis.cohort_inference.fdr import bh_fdr
 from src.analysis.whole_model import transport_concordance as tc
 from src.analysis.whole_model.transport_concordance import (
     align_scores,
@@ -68,15 +69,19 @@ _OBSERVED_RELPATH = {
 # --------------------------------------------------------------------------- #
 # fixtures
 # --------------------------------------------------------------------------- #
-def _summary(scores: dict[str, float]) -> dict:
+def _summary(scores: dict[str, float], *, cohort: str = "rosmap") -> dict:
     """A gradient-attribution summary whose P6 per-CT score is exactly ``scores[ct]``.
 
     The two top genes average to the requested score, so the fixture exercises the
     mean rather than passing a single value straight through. The
     ``cell_types_ranked_by_total_attribution`` block is deliberately RANK-REVERSED
     against the top-gene means, so an adapter that read it would be visible.
+
+    ``cohort='seaad'`` stamps the fold-ensemble block the SEA-AD branch of the
+    attribution producers writes and the ROSMAP branch does not, so the fixtures carry
+    the same content-derived cohort identity the deployed files do.
     """
-    return {
+    payload = {
         "n_subjects": 4,
         "n_cell_types": len(scores),
         "n_genes": 2,
@@ -92,15 +97,24 @@ def _summary(scores: dict[str, float]) -> dict:
             for ct, s in scores.items()
         ],
     }
+    if cohort == "seaad":
+        payload["fold_ensembled"] = True
+        payload["n_folds_ensembled"] = 5
+        payload["folds_ensembled"] = [0, 1, 2, 3, 4]
+    return payload
 
 
-def _write_summary(base, method: str, scores: dict[str, float], *, shuffle=None):
+def _summary_path(base, method: str, *, shuffle=None):
     subdir, filename = _OBSERVED_RELPATH[method]
     if shuffle is not None:
         subdir = f"{subdir}_shuffle_{shuffle}"
-    path = base / subdir / filename
+    return base / subdir / filename
+
+
+def _write_summary(base, method: str, scores, *, shuffle=None, cohort="rosmap"):
+    path = _summary_path(base, method, shuffle=shuffle)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(_summary(scores)))
+    path.write_text(json.dumps(_summary(scores, cohort=cohort)))
     return path
 
 
@@ -114,10 +128,16 @@ def _write_tree(tmp_path, methods, regions, score_fn):
     for region in regions:
         base = tmp_path / "seaad" / region
         for method in methods:
-            _write_summary(base, method, score_fn(region, method, "observed"))
+            _write_summary(
+                base, method, score_fn(region, method, "observed"), cohort="seaad"
+            )
             for kind in mod.SHUFFLE_KINDS:
                 _write_summary(
-                    base, method, score_fn(region, method, kind), shuffle=kind
+                    base,
+                    method,
+                    score_fn(region, method, kind),
+                    shuffle=kind,
+                    cohort="seaad",
                 )
 
 
@@ -136,12 +156,21 @@ def _args(tmp_path, *, regions=("DFC", "MTG"), methods=None, n_perm=1000, seed=7
     args.methods = list(methods) if methods is not None else list(mod.METHODS)
     args.n_perm = n_perm
     args.seed = seed
+    # The fixtures carry a miniature roster; the deployed default is the real 31.
+    args.expected_n_units = len(_CTS)
     return args
 
 
 def _disk_scores(path) -> dict[str, float]:
     """Independently recomputed P6 scores, read straight off the fixture file."""
     return gradient_per_ct_scores(json.loads(path.read_text()))
+
+
+def _expect_raise(tmp_path, exc, match, *, regions=("DFC",), methods=("ig",)):
+    with pytest.raises(exc, match=match):
+        mod.build_summary(
+            _args(tmp_path, regions=list(regions), methods=list(methods))
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -256,10 +285,116 @@ def test_input_driven_is_floor_versus_floor_not_observed_versus_floor(tmp_path):
 def test_n_perm_below_1000_is_rejected(tmp_path):
     _write_tree(tmp_path, ["ig"], ["DFC"], _random_scores)
     args = _args(tmp_path, regions=["DFC"], methods=["ig"], n_perm=999)
-    with pytest.raises(ValueError, match="n_perm"):
+    # the DRIVER's own wording, not the library guard's, which would otherwise satisfy
+    # this test from inside concordance_with_null
+    with pytest.raises(ValueError, match=r"n_perm must be >= 1000"):
         mod.main(args)
-    with pytest.raises(ValueError, match="n_perm"):
+    with pytest.raises(ValueError, match=r"n_perm must be >= 1000"):
         mod.build_summary(args)
+
+
+def test_n_perm_is_rejected_before_any_input_is_read(tmp_path):
+    """Fail FAST: with no inputs at all the draw-count guard must still be what fires.
+
+    If the driver relied on the library guard inside ``concordance_with_null`` it would
+    have to load every summary first, so this run would die on a missing file instead.
+    """
+    (tmp_path / "rosmap").mkdir(parents=True)
+    args = _args(tmp_path, regions=["DFC"], methods=["ig"], n_perm=999)
+    with pytest.raises(ValueError, match=r"n_perm must be >= 1000"):
+        mod.build_summary(args)
+
+
+# --------------------------------------------------------------------------- #
+# identity: a file from the wrong cohort must not score
+# --------------------------------------------------------------------------- #
+def test_a_rosmap_summary_copied_into_a_seaad_floor_directory_raises(tmp_path):
+    """The C1 case: a mis-pathed copy would otherwise report input_driven of about 0."""
+    _write_tree(tmp_path, ["ig"], ["DFC"], _random_scores)
+    target = _summary_path(
+        tmp_path / "seaad" / "DFC", "ig", shuffle="gene_axis"
+    )
+    target.write_text(_summary_path(tmp_path / "rosmap", "ig").read_text())
+    _expect_raise(tmp_path, mod.CorruptInputError, str(target))
+
+
+def test_an_unknown_expected_cohort_raises_rather_than_expecting_no_stamp(tmp_path):
+    _write_tree(tmp_path, ["ig"], ["DFC"], _random_scores)
+    with pytest.raises(ValueError, match="unknown cohort"):
+        mod.load_ct_scores(
+            _summary_path(tmp_path / "rosmap", "ig"), expected_cohort="ROSMAP"
+        )
+
+
+def test_a_seaad_summary_copied_into_a_rosmap_floor_directory_raises(tmp_path):
+    _write_tree(tmp_path, ["ig"], ["DFC"], _random_scores)
+    target = _summary_path(tmp_path / "rosmap", "ig", shuffle="marginal_matched")
+    target.write_text(
+        _summary_path(tmp_path / "seaad" / "DFC", "ig").read_text()
+    )
+    _expect_raise(tmp_path, mod.CorruptInputError, str(target))
+
+
+# --------------------------------------------------------------------------- #
+# the fill=None pin
+# --------------------------------------------------------------------------- #
+def test_an_observed_cell_type_asymmetry_raises_under_the_fill_none_pin(tmp_path):
+    """``gradient_per_ct_scores`` drops an empty-top-gene CT, so this is reachable.
+
+    Under ``fill=None`` the unit-set difference is the wiring error it is and raises.
+    Were the pin flipped to a fill, the pair would be unioned and a silently wrong rho
+    reported instead.
+    """
+    _write_tree(tmp_path, ["ig"], ["DFC"], _random_scores)
+    path = _summary_path(tmp_path / "seaad" / "DFC", "ig")
+    payload = json.loads(path.read_text())
+    payload["top_genes_per_cell_type"][_CTS[0]] = []
+    path.write_text(json.dumps(payload))
+    _expect_raise(tmp_path, ValueError, "identical unit sets")
+
+
+def test_a_floor_cell_type_asymmetry_raises_under_the_fill_none_pin(tmp_path):
+    _write_tree(tmp_path, ["ig"], ["DFC"], _random_scores)
+    path = _summary_path(tmp_path / "seaad" / "DFC", "ig", shuffle="gene_axis")
+    payload = json.loads(path.read_text())
+    payload["top_genes_per_cell_type"][_CTS[0]] = []
+    path.write_text(json.dumps(payload))
+    _expect_raise(tmp_path, ValueError, "identical unit sets")
+
+
+# --------------------------------------------------------------------------- #
+# degeneracy
+# --------------------------------------------------------------------------- #
+def test_an_all_empty_summary_raises_instead_of_reporting_nan(tmp_path):
+    """Every top-gene list empty on BOTH sides: 0 units, NaN rho, NaN p_bh.
+
+    Symmetric emptiness passes the fill=None check (the unit sets agree, both empty),
+    so only the result-side guard stands between this and a json full of quiet blanks.
+    """
+    _write_tree(tmp_path, ["ig"], ["DFC"], _random_scores)
+    for base, shuffle in (
+        (tmp_path / "rosmap", None),
+        (tmp_path / "seaad" / "DFC", None),
+    ):
+        path = _summary_path(base, "ig", shuffle=shuffle)
+        payload = json.loads(path.read_text())
+        payload["top_genes_per_cell_type"] = {ct: [] for ct in _CTS}
+        path.write_text(json.dumps(payload))
+    _expect_raise(tmp_path, mod.DegenerateResultError, "non-finite")
+
+
+def test_a_truncated_summary_raises_on_the_expected_unit_count(tmp_path):
+    """A finite Spearman over the WRONG support is the harder failure to spot."""
+    _write_tree(tmp_path, ["ig"], ["DFC"], _random_scores)
+    dropped = _CTS[0]
+    for base, cohort in ((tmp_path / "rosmap", "rosmap"), (tmp_path / "seaad" / "DFC", "seaad")):
+        for shuffle in (None, *mod.SHUFFLE_KINDS):
+            path = _summary_path(base, "ig", shuffle=shuffle)
+            payload = json.loads(path.read_text())
+            payload["top_genes_per_cell_type"].pop(dropped)
+            path.write_text(json.dumps(payload))
+    # the two cohorts still AGREE on their (reduced) unit set, so fill=None is happy
+    _expect_raise(tmp_path, mod.DegenerateResultError, r"n_units=11 \(expected 12\)")
 
 
 # --------------------------------------------------------------------------- #
@@ -284,6 +419,20 @@ def test_end_to_end_on_the_deployed_directory_layout(tmp_path):
     assert len(out["bh_family"]["members"]) == len(methods) * len(regions)
 
     nulls = np.load(tmp_path / "out" / "gradient_trio_transport_nulls.npz")
+
+    # BH spans the WHOLE family (methods x regions), not one method at a time
+    family_p = [
+        out["results"][m]["rosmap_vs_region"][r]["observed"]["p"]
+        for m in methods
+        for r in regions
+    ]
+    expected_bh = bh_fdr(np.array(family_p, dtype=float))
+    actual_bh = [
+        out["results"][m]["rosmap_vs_region"][r]["observed"]["p_bh"]
+        for m in methods
+        for r in regions
+    ]
+    np.testing.assert_allclose(actual_bh, expected_bh)
 
     for method in methods:
         subdir, filename = _OBSERVED_RELPATH[method]
@@ -330,6 +479,19 @@ def test_end_to_end_on_the_deployed_directory_layout(tmp_path):
             for value in floors:
                 assert value != pytest.approx(block["observed"]["spearman"])
 
+        # region-invariance matrix over the same observed vectors
+        matrix_block = out["results"][method]["region_matrix"]
+        assert matrix_block["regions"] == regions
+        matrix = np.asarray(matrix_block["matrix"], dtype=float)
+        assert matrix.shape == (len(regions), len(regions))
+        np.testing.assert_allclose(np.diag(matrix), 1.0)
+        np.testing.assert_allclose(matrix, matrix.T)
+        first, second = (
+            _disk_scores(tmp_path / "seaad" / r / subdir / filename) for r in regions
+        )
+        _, ma, mb = align_scores(first, second, fill=None)
+        assert matrix[0, 1] == pytest.approx(concordance(ma, mb))
+
 
 # --------------------------------------------------------------------------- #
 # fail loudly
@@ -368,3 +530,35 @@ def test_a_malformed_input_fails_loudly_naming_the_path(tmp_path):
     broken.write_text('{"top_genes_per_cell_type": {')
     with pytest.raises(mod.CorruptInputError, match=str(broken)):
         mod.build_summary(_args(tmp_path, regions=["DFC"], methods=["ig"]))
+
+
+def test_a_schema_invalid_input_fails_loudly_naming_the_path(tmp_path):
+    """Valid json, wrong schema. The bare adapter KeyError would name no path at all."""
+    _write_tree(tmp_path, ["ig"], ["DFC"], _random_scores)
+    wrong_schema = _summary_path(tmp_path / "seaad" / "DFC", "ig", shuffle="gene_axis")
+    wrong_schema.write_text(
+        json.dumps({"fold_ensembled": True, "cell_types_ranked_by_total_attribution": []})
+    )
+    _expect_raise(tmp_path, mod.CorruptInputError, str(wrong_schema))
+
+
+# --------------------------------------------------------------------------- #
+# the real committed ROSMAP summaries
+# --------------------------------------------------------------------------- #
+_REAL_ROSMAP_PATHS = {
+    method: mod.summary_path(mod.ROSMAP_ROOT_DEFAULT, method) for method in mod.METHODS
+}
+
+
+@pytest.mark.skipif(
+    not all(p.is_file() for p in _REAL_ROSMAP_PATHS.values()),
+    reason="deployed ROSMAP gradient summaries not present in this checkout",
+)
+@pytest.mark.parametrize("method", sorted(_REAL_ROSMAP_PATHS))
+def test_loader_reads_the_real_committed_rosmap_summary(method):
+    """The only case in the file that touches a real full-roster attribution vector."""
+    path = _REAL_ROSMAP_PATHS[method]
+    scores = mod.load_ct_scores(path, expected_cohort="rosmap")
+    assert len(scores) == mod.EXPECTED_N_UNITS == 31
+    assert all(np.isfinite(v) for v in scores.values())
+    assert scores == _p6_reference(json.loads(path.read_text()))

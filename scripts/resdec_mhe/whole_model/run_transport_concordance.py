@@ -60,6 +60,7 @@ if str(_WORKTREE_ROOT) not in sys.path:
 from src.analysis.cohort_inference.fdr import bh_fdr
 from src.analysis.replication.transport_permutation_null import _MIN_PERM
 from src.analysis.whole_model.brackets import RAW, SCALE_ALIGN, bracket_out_dir
+from src.analysis.whole_model.inputs import SEAAD_REGIONS, CorruptInputError
 from src.analysis.whole_model.structural_floor import SHUFFLE_KINDS
 from src.analysis.whole_model.transport_concordance import (
     align_scores,
@@ -76,7 +77,7 @@ from src.utils.provenance import git_sha
 logger = logging.getLogger("run_transport_concordance")
 
 TARGETS = ("base", "residual", "composite")
-REGIONS = ("DFC", "MTG", "MEC", "AnG", "FI", "HIP", "ITG", "LEC", "STG", "V1C")
+REGIONS = SEAAD_REGIONS
 BRACKETS = (RAW, SCALE_ALIGN)
 
 ROSMAP_ROOT_DEFAULT = _WORKTREE_ROOT / "outputs/canonical/interpretability/whole_model"
@@ -131,10 +132,6 @@ _SCORING = (
     "between every pair of regions (region-invariance). PRIMARY reported unit = pathway "
     "(P2); per-CT is the coarse headline view and per-gene feeds pathway."
 )
-
-
-class CorruptInputError(RuntimeError):
-    """A required input json exists but could not be parsed (e.g. a partial write)."""
 
 
 # --------------------------------------------------------------------------- #

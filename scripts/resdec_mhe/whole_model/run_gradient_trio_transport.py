@@ -21,9 +21,27 @@ a cell type's retained top-K genes), shared with the deployed consensus figure.
 Alignment is by CELL-TYPE NAME with ``fill=None``: both cohorts are scored on the same
 fixed cell-type set, so a difference is a wiring error, not an absence, and it raises.
 
-Every input path is REQUIRED. A missing or unparseable summary raises with the path
-named, because a silently skipped arm would drop a floor subtraction and leave a bare
-concordance in the output.
+Every input path is REQUIRED. A missing summary, an unparseable one, one that does not
+carry the expected schema, and one whose content identifies it as the wrong COHORT all
+raise with the path named, because a silently skipped arm would drop a floor
+subtraction and leave a bare concordance in the output, and a mis-pathed file would
+manufacture a specific wrong conclusion rather than an absence a reader would question.
+
+INCOMPLETE ARM-IDENTITY CHECK (must be closed before the real run). The cohort half of
+that check is enforced from content: the SEA-AD runs ensemble the five ROSMAP-trained
+folds per donor and stamp ``fold_ensembled``, the ROSMAP runs partition and do not, so a
+summary from the wrong cohort is caught. Which ARM a summary came from (observed vs a
+shuffle kind) is still inferred from its DIRECTORY alone, so a floor directory holding a
+copy of the observed summary from the same cohort would score as a floor and report
+``input_driven`` of about 0, the "entirely structural" headline, without raising. Plan
+§1b pin 3 mandates an ``input_shuffle`` stamp on the attribution producers; the matching
+content check belongs here and must be added once that stamp lands. It is deliberately
+not written in a lenient form that passes when the key is absent, which would look
+closed while never firing.
+
+Results are verified before they are written: any non-finite reported concordance, p or
+input-driven value, and any comparison scored on the wrong number of units, raises and
+names the offenders rather than reaching the output file as a NaN.
 """
 from __future__ import annotations
 
@@ -42,6 +60,7 @@ if str(_WORKTREE_ROOT) not in sys.path:
 
 from src.analysis.cohort_inference.fdr import bh_fdr
 from src.analysis.replication.transport_permutation_null import _MIN_PERM
+from src.analysis.whole_model.inputs import SEAAD_REGIONS, CorruptInputError
 from src.analysis.whole_model.structural_floor import SHUFFLE_KINDS
 from src.analysis.whole_model.transport_concordance import (
     align_scores,
@@ -51,21 +70,32 @@ from src.analysis.whole_model.transport_concordance import (
     input_driven,
     region_matrix,
 )
+from src.data.constants import CELL_TYPE_ORDER
 from src.utils.provenance import git_sha
 
 logger = logging.getLogger("run_gradient_trio_transport")
 
-REGIONS = ("AnG", "DFC", "FI", "HIP", "ITG", "LEC", "MEC", "MTG", "STG", "V1C")
+REGIONS = SEAAD_REGIONS
 
-# method -> (subdirectory of the cohort/region root, summary filename). The shuffle
-# arms live in a SIBLING directory of the observed one, suffixed ``_shuffle_<kind>``;
-# GradientSHAP and SmoothGrad share the ``captum_robustness`` directory and are told
-# apart by filename.
+# method -> (subdirectory of the cohort/region root, summary filename). Restated from
+# ``scripts/resdec_mhe/interpretability/make_consensus_heatmap_figure.py:73-86``, which
+# is the authority for where these three jsons live, rather than imported: that module
+# imports matplotlib at module scope and this driver is CPU-only and figure-free. The
+# shuffle arms live in a SIBLING directory of the observed one, suffixed
+# ``_shuffle_<kind>``; GradientSHAP and SmoothGrad share the ``captum_robustness``
+# directory and are told apart by filename.
 METHODS: dict[str, tuple[str, str]] = {
     "ig": ("captum_ig", "composite_attribution_summary.json"),
     "gradientshap": ("captum_robustness", "gradientshap_attribution_summary.json"),
     "smoothgrad": ("captum_robustness", "smoothgrad_attribution_summary.json"),
 }
+
+# Both cohorts score the one fixed cell-type roster (the attribution producers name
+# their rows with ``pad_cell_type_names(CELL_TYPE_ORDER, n_ct)``), so a comparison built
+# on fewer units read a truncated summary and must not be reported.
+EXPECTED_N_UNITS = len(CELL_TYPE_ORDER)
+
+COHORTS = ("rosmap", "seaad")
 
 # Both cohorts are scored on the same fixed cell-type set, so a unit-set difference is
 # a wiring error and must raise rather than be unioned and filled.
@@ -78,10 +108,12 @@ BH_FAMILY_DESCRIPTION = (
     "not members of the tested family"
 )
 
+# The per-region SEA-AD mirror of the ROSMAP interpretability tree
+# (``make_consensus_heatmap_figure.py:85-86``): the region is appended to this root and
+# the SAME per-method relpaths apply beneath it, so the runs this driver scores are
+# exactly the ones the P6 consensus builder reads.
 ROSMAP_ROOT_DEFAULT = _WORKTREE_ROOT / "outputs/canonical/interpretability"
-SEAAD_ROOT_DEFAULT = (
-    _WORKTREE_ROOT / "outputs/replication/seaad/whole_model/gradient_trio"
-)
+SEAAD_ROOT_DEFAULT = _WORKTREE_ROOT / "outputs/replication/seaad/interpretability"
 OUT_DEFAULT = (
     _WORKTREE_ROOT
     / "outputs/canonical/interpretability/whole_model/gradient_trio_transport"
@@ -96,8 +128,11 @@ _SCORING = (
     "CELL-TYPE NAME over identical unit sets (fill=None, so an asymmetry raises), "
     "never by independently sorting the two vectors. The permutation null permutes the "
     "REGION score labels with ROSMAP held fixed, n >= 1000 draws, add-one upper-tail p; "
-    "ONE seed is reused across every method/region, so the comparisons share their "
-    "permutation orders. Multiplicity: p_bh is the Benjamini-Hochberg adjustment over "
+    "ONE seed is reused for every method/region, so all comparisons share the same "
+    "permutation orders (the EXP-073 shared-permutation pattern: it preserves the "
+    "cross-comparison correlation and keeps the family honestly wide, at the cost of "
+    "p-values that are dependent across regions). "
+    "Multiplicity: p_bh is the Benjamini-Hochberg adjustment over "
     "the named family '" + BH_FAMILY + "' (" + BH_FAMILY_DESCRIPTION + "), with the "
     "family size recorded as bh_family.size. Structural floor: for each shuffle kind "
     "(gene_axis, marginal_matched) the SAME Spearman is computed FLOOR-vs-FLOOR, "
@@ -105,12 +140,17 @@ _SCORING = (
     "input_driven = observed - floor. The floor is never observed-vs-floor: what is "
     "subtracted is the agreement the two cohorts retain once the input signal is "
     "destroyed on BOTH sides. region_matrix is the same statistic between every pair "
-    "of regions on the observed vectors (region-invariance)."
+    "of regions on the observed vectors (region-invariance). Every input is required "
+    "and is checked to come from the cohort its path implies (SEA-AD summaries carry "
+    "the fold_ensembled stamp, ROSMAP summaries do not); which ARM a summary came from "
+    "is still inferred from its directory, pending the input_shuffle producer stamp. "
+    "No non-finite value and no comparison scored on fewer than the full cell-type "
+    "roster reaches this file: both raise instead."
 )
 
 
-class CorruptInputError(RuntimeError):
-    """A required summary json exists but could not be parsed (e.g. a partial write)."""
+class DegenerateResultError(RuntimeError):
+    """A computed comparison is non-finite or was scored on the wrong support."""
 
 
 # --------------------------------------------------------------------------- #
@@ -134,12 +174,42 @@ def summary_path(base: Path, method: str, shuffle: str | None = None) -> Path:
     return Path(base) / subdir / filename
 
 
-def load_ct_scores(path: Path) -> dict[str, float]:
+def _check_cohort(payload: dict, path: Path, expected_cohort: str) -> None:
+    """Verify a summary came from the COHORT its path implies, from its own content.
+
+    The attribution producers ensemble the five ROSMAP-trained folds per donor on the
+    SEA-AD branch only and stamp ``fold_ensembled`` there
+    (``captum_composite_attribution.py`` and ``gradient_shap_smoothgrad_attribution.py``,
+    ``if args.cohort == "seaad"``); the ROSMAP folds partition the cohort and carry no
+    such stamp. So the presence of that key is a content-derived cohort discriminator,
+    and a payload disagreeing with its path is a copied or mis-pathed file. Left
+    unchecked it would score as whichever arm it was dropped into and manufacture a
+    plausible wrong conclusion.
+    """
+    if expected_cohort not in COHORTS:
+        # Not pedantry: the check reads as "stamped iff seaad", so an unrecognised
+        # cohort string would quietly degrade to "expect no stamp" and pass.
+        raise ValueError(
+            f"unknown cohort {expected_cohort!r}; expected one of {sorted(COHORTS)}"
+        )
+    stamped = "fold_ensembled" in payload
+    if stamped != (expected_cohort == "seaad"):
+        raise CorruptInputError(
+            f"{path} carries {'a' if stamped else 'no'} 'fold_ensembled' stamp, so its "
+            f"content says cohort={'seaad' if stamped else 'rosmap'}, but its path "
+            f"implies cohort={expected_cohort!r}; refusing to score a copied or "
+            "mis-pathed input"
+        )
+
+
+def load_ct_scores(path: Path, *, expected_cohort: str) -> dict[str, float]:
     """P6 per-CT score map from a REQUIRED gradient-attribution summary json.
 
-    A missing or unparseable file raises with the path named. Nothing here is optional:
+    A file that is missing, unparseable, from the wrong cohort, or not shaped like a
+    gradient-attribution summary raises with the PATH named. Nothing here is optional:
     an absent floor arm would silently turn an input-driven concordance into a bare
-    observed one, so it must stop the run instead.
+    observed one, and with three methods over eleven roots and three arms an unnamed
+    failure leaves up to 99 candidates to search by hand.
     """
     path = Path(path)
     if not path.is_file():
@@ -152,7 +222,14 @@ def load_ct_scores(path: Path) -> dict[str, float]:
         raise CorruptInputError(
             f"required gradient-attribution summary at {path} did not parse: {exc}"
         ) from exc
-    return gradient_per_ct_scores(payload)
+    _check_cohort(payload, path, expected_cohort)
+    try:
+        return gradient_per_ct_scores(payload)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise CorruptInputError(
+            f"required gradient-attribution summary at {path} does not carry a usable "
+            f"P6 per-cell-type block: {exc}"
+        ) from exc
 
 
 # --------------------------------------------------------------------------- #
@@ -163,10 +240,14 @@ def build_results(args: argparse.Namespace) -> tuple[dict, dict[str, np.ndarray]
     results: dict[str, dict] = {}
     null_arrays: dict[str, np.ndarray] = {}
     for method in args.methods:
-        ros_observed = load_ct_scores(summary_path(args.rosmap_root, method))
+        ros_observed = load_ct_scores(
+            summary_path(args.rosmap_root, method), expected_cohort="rosmap"
+        )
         # Built ONCE per method: the ROSMAP floor vectors do not vary by region.
         ros_floors = {
-            kind: load_ct_scores(summary_path(args.rosmap_root, method, kind))
+            kind: load_ct_scores(
+                summary_path(args.rosmap_root, method, kind), expected_cohort="rosmap"
+            )
             for kind in SHUFFLE_KINDS
         }
 
@@ -174,7 +255,9 @@ def build_results(args: argparse.Namespace) -> tuple[dict, dict[str, np.ndarray]
         observed_vectors: dict[str, dict[str, float]] = {}
         for region in args.regions:
             region_root = Path(args.seaad_root) / region
-            region_observed = load_ct_scores(summary_path(region_root, method))
+            region_observed = load_ct_scores(
+                summary_path(region_root, method), expected_cohort="seaad"
+            )
             observed_vectors[region] = region_observed
 
             _, ros_vec, reg_vec = align_scores(ros_observed, region_observed, fill=_FILL)
@@ -185,7 +268,9 @@ def build_results(args: argparse.Namespace) -> tuple[dict, dict[str, np.ndarray]
 
             floor_block: dict[str, dict] = {}
             for kind in SHUFFLE_KINDS:
-                region_floor = load_ct_scores(summary_path(region_root, method, kind))
+                region_floor = load_ct_scores(
+                    summary_path(region_root, method, kind), expected_cohort="seaad"
+                )
                 # FLOOR-vs-FLOOR: ROSMAP's floor vector against the REGION's floor
                 # vector. Pairing an observed vector with a floor vector would measure
                 # something else entirely and is the defect this wiring exists to avoid.
@@ -238,11 +323,55 @@ def attach_bh(results: dict) -> dict:
     }
 
 
+def verify_results(results: dict, expected_n_units: int) -> None:
+    """Raise naming every non-finite reported value and every wrong-support comparison.
+
+    A degenerate comparison must stop the run rather than reach the output file: a NaN
+    concordance travels through ``input_driven`` and through ``bh_fdr`` (which passes
+    non-finite p straight back) and lands in the json as a quiet blank the reader has to
+    notice. Unit counts are checked against the fixed cell-type roster in the same pass,
+    because a truncated summary yields a perfectly finite Spearman over the wrong
+    support, which is the harder failure to spot.
+    """
+    bad: list[str] = []
+
+    def check_finite(value, path: str) -> None:
+        if value is None or not np.isfinite(float(value)):
+            bad.append(f"{path}={value} (non-finite)")
+
+    def check_support(detail: dict, path: str) -> None:
+        for field in ("n_units", "n_used"):
+            if int(detail[field]) != expected_n_units:
+                bad.append(f"{path}.{field}={detail[field]} (expected {expected_n_units})")
+
+    for method, method_block in results.items():
+        for region, block in method_block["rosmap_vs_region"].items():
+            stem = f"{method}.{region}"
+            observed = block["observed"]
+            for field in ("spearman", "p", "p_bh"):
+                check_finite(observed.get(field), f"{stem}.observed.{field}")
+            check_support(observed, f"{stem}.observed")
+            for kind, arm in block["floor"].items():
+                floor = arm["floor_concordance"]
+                check_finite(floor["spearman"], f"{stem}.floor.{kind}.spearman")
+                check_support(floor, f"{stem}.floor.{kind}")
+                check_finite(
+                    arm["input_driven_concordance"],
+                    f"{stem}.floor.{kind}.input_driven_concordance",
+                )
+    if bad:
+        raise DegenerateResultError(
+            f"{len(bad)} degenerate reported value(s), refusing to write: "
+            + "; ".join(bad[:20])
+        )
+
+
 def build_summary(args: argparse.Namespace) -> tuple[dict, dict[str, np.ndarray]]:
     """The output payload + the per-comparison permutation draws for the npz."""
     _require_n_perm(args.n_perm)
     results, null_arrays = build_results(args)
     bh_family = attach_bh(results)
+    verify_results(results, int(args.expected_n_units))
     summary = {
         "methods": list(args.methods),
         "regions": list(args.regions),
@@ -254,6 +383,7 @@ def build_summary(args: argparse.Namespace) -> tuple[dict, dict[str, np.ndarray]
             "git_commit": git_sha(_WORKTREE_ROOT),
             "n_perm": int(args.n_perm),
             "seed": int(args.seed),
+            "expected_n_units": int(args.expected_n_units),
             # Overwritten by main() with the measured wall time; a direct
             # build_summary() call (tests, notebooks) reports 0.
             "elapsed_min": 0.0,
@@ -305,7 +435,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--rosmap-root", type=Path, default=ROSMAP_ROOT_DEFAULT)
     p.add_argument("--seaad-root", type=Path, default=SEAAD_ROOT_DEFAULT)
     p.add_argument("--out-dir", type=Path, default=OUT_DEFAULT)
-    p.add_argument("--regions", nargs="+", default=list(REGIONS))
+    p.add_argument(
+        "--regions", nargs="+", default=list(REGIONS), choices=list(REGIONS),
+    )
     p.add_argument(
         "--methods", nargs="+", default=list(METHODS), choices=list(METHODS),
         help="Gradient methods to score.",
@@ -313,6 +445,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--n-perm", type=int, default=1000,
         help="Label-permutation draws for the concordance null (P12 requires >= 1000).",
+    )
+    p.add_argument(
+        "--expected-n-units", type=int, default=EXPECTED_N_UNITS,
+        help="Cell types every comparison must be scored on; a comparison built on "
+             "any other number read a truncated summary and raises.",
     )
     p.add_argument("--seed", type=int, default=42)
     return p
