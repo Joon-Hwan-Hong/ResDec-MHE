@@ -20,6 +20,14 @@ by construction (it is added at val time outside the gradient graph), so
 "attribution through the model" here means the encoder + head residual only,
 not the composite prediction.
 
+Structural floor (``--input-shuffle``): the same attribution recomputed on an input
+whose biological structure has been destroyed but whose stated marginal is preserved,
+so a downstream concordance can be read as ``observed - floor`` rather than at face
+value. ``none`` (default) is the observed arm and leaves the ROSMAP source path
+untouched; ``gene_axis`` / ``marginal_matched`` are the two P-floor shuffle kinds, and
+each writes to a SIBLING output directory suffixed ``_shuffle_<kind>`` so no arm can
+overwrite another.
+
 Output (default ``outputs/canonical/interpretability/captum_ig/``):
   - composite_attributions.npz       — keys: subject_ids [N], attributions [N, C, G],
                                         predictions_residual [N], fold [N]. On the
@@ -59,6 +67,9 @@ Arguments
     --n-steps <int>            IG interpolation steps (default 50; lower = faster but noisier).
     --internal-batch-size <int> IG's micro-batch size (default 4; raise if VRAM permits).
     --top-k <int>              Top-K rows to surface in summary tables (default 50).
+    --input-shuffle <kind>     Structural-floor arm: none (default) / gene_axis /
+                               marginal_matched. A shuffle kind redirects the output
+                               to the sibling ``<out-dir>_shuffle_<kind>``.
 """
 from __future__ import annotations
 
@@ -67,6 +78,7 @@ import json
 import logging
 import sys
 from pathlib import Path
+from typing import TypedDict
 
 import numpy as np
 import pandas as pd
@@ -91,7 +103,11 @@ from src.analysis.whole_model.fold_ensemble import (
     average_rows_over_folds,
     collapse_or_concat,
     stamp_fold_ensemble,
-    stamp_provenance,
+)
+from src.analysis.whole_model.inputs import INPUT_SHUFFLE_NONE, stamp_provenance
+from src.analysis.whole_model.structural_floor import (
+    SHUFFLE_KINDS,
+    shuffle_chunk_batches,
 )
 from src.data.cohorts.seaad import SeaadCohort
 from src.data.constants import CELL_TYPE_ORDER, N_REGIONS, PFC_REGION_IDX
@@ -112,7 +128,83 @@ from scripts.resdec_mhe.interpretability._fold_loader import (
 # ``--cohort seaad`` path; the default ``rosmap`` path never touches it.
 _SEAAD_COHORT_CONFIG = "configs/cohorts/seaad.yaml"
 
+# The ``shuffle_seed_rule`` stamp (contract section 5), describing the P-floor seeding
+# the shuffle actually uses. Defined here rather than in ``inputs.py`` because only the
+# two gradient producers write it, and the GradientSHAP + SmoothGrad producer imports
+# it from this module along with the wrapper and ``summarize``.
+SHUFFLE_SEED_RULE = "np.random.default_rng(fold_index) per shuffle (P-floor)"
+
 logger = logging.getLogger(__name__)
+
+
+def shuffle_arm_out_dir(out_dir: Path, kind: str) -> Path:
+    """The output directory for one structural-floor arm (contract section 4).
+
+    The observed arm keeps ``out_dir`` exactly, which is what leaves the deployed
+    ROSMAP artifact path unchanged. Every other kind writes to a SIBLING directory
+    suffixed ``_shuffle_<kind>``, never a nested subdirectory and never a filename
+    suffix, so the consumer driver's ``summary_path`` resolves it and no two arms can
+    overwrite one another.
+    """
+    if kind == INPUT_SHUFFLE_NONE:
+        return out_dir
+    if kind not in SHUFFLE_KINDS:
+        raise ValueError(
+            f"unknown input shuffle kind {kind!r} for out-dir {out_dir}; expected "
+            f"{INPUT_SHUFFLE_NONE!r} or one of {SHUFFLE_KINDS}"
+        )
+    return out_dir.parent / f"{out_dir.name}_shuffle_{kind}"
+
+
+class ShuffleStamps(TypedDict):
+    """The two arm-identity stamps, typed per key so ``**`` unpacking stays checked."""
+
+    input_shuffle: str
+    shuffle_seed_rule: str | None
+
+
+def shuffle_stamps(kind: str) -> ShuffleStamps:
+    """The two arm-identity stamps for ``kind``, as ``stamp_provenance`` kwargs.
+
+    The seed rule is ``None`` on the observed arm: there was no draw to describe, and
+    naming one would let a copied observed summary read as a floor.
+    """
+    return {
+        "input_shuffle": kind,
+        "shuffle_seed_rule": None if kind == INPUT_SHUFFLE_NONE else SHUFFLE_SEED_RULE,
+    }
+
+
+def apply_input_shuffle(val_batches, kind: str, *, fold: int):
+    """Replace a fold's val batches with their structural-floor counterpart.
+
+    ``val_batches`` is deliberately unannotated: it is whatever the cohort branch
+    produced, a ``DataLoader`` on ROSMAP (declared optional upstream) and a list of
+    prebuilt batches on SEA-AD, and an ``Iterable[dict]`` annotation reports that
+    union as a type error rather than describing it.
+
+    Uses the SINGLE-slot ``shuffle_chunk_batches`` on BOTH cohorts (contract section
+    7), even though the committed occlusion floor branches to
+    ``shuffle_chunk_batches_multi_slot(..., scheme="shared")`` on ROSMAP
+    (``run_structural_floor.py:398-404``). That is sound here because the two agree on
+    ``pseudobulk`` for the same seed (exactly, in the float32 container the collate
+    produces) and the attributed function reads only ``pseudobulk``:
+    ``_ResDecCompositeWrapper.set_fixed_inputs`` never caches
+    ``region_pseudobulk`` and ``forward`` rebuilds the region tensor from its
+    pseudobulk argument. Both halves of that premise are pinned by tests, because a
+    comment cannot notice when someone caches the region tensor.
+
+    ``seed=fold``, matching ``run_structural_floor.py:401,404``. Inherited from the
+    shipped floor, not re-derived here.
+
+    The loader is materialized with ``list`` ONLY when a shuffle is requested:
+    ``shuffle_chunk_batches`` shuffles the whole roster at once and so needs a
+    ``Sequence``, while the observed arm must keep its streaming memory profile and
+    hand the wrapper the very tensors the loader yielded.
+    """
+    if kind == INPUT_SHUFFLE_NONE:
+        return val_batches
+    return shuffle_chunk_batches(list(val_batches), kind, seed=fold)
 
 
 class _ResDecCompositeWrapper(torch.nn.Module):
@@ -288,6 +380,12 @@ def attribute_one_fold(args: argparse.Namespace, fold: int,
         val_loader = _seaad_val_batches(args, cfg, fold)
     else:
         val_loader = dm.val_dataloader()
+    # STRUCTURAL FLOOR arm. Applied AFTER the cohort's batch source is chosen, so both
+    # cohorts get the identical treatment, and BEFORE the per-batch loop, because the
+    # shuffle must see the fold's whole roster (a per-batch call would rescope
+    # marginal_matched's moments to one batch and hand every batch of a fold the same
+    # rng stream). On the observed arm this is a pass-through.
+    val_loader = apply_input_shuffle(val_loader, args.input_shuffle, fold=fold)
     for batch in tqdm(val_loader, desc=f"fold {fold} IG", unit="batch"):
         sids = list(batch["subject_ids"])
         batch_d = move_batch_to_device(batch, device, cast_float=True)
@@ -400,10 +498,10 @@ def _load_gene_names(precomputed_dir: Path, n_genes: int) -> tuple[list[str], bo
 def main(args: argparse.Namespace) -> int:
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s [%(levelname)s] %(message)s")
-    out_dir = Path(args.out_dir)
+    out_dir = shuffle_arm_out_dir(Path(args.out_dir), args.input_shuffle)
     out_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    logger.info("Device: %s", device)
+    logger.info("Device: %s (input_shuffle=%s)", device, args.input_shuffle)
 
     fold_order = range(N_FOLDS)
     per_fold: dict[int, dict] = {}
@@ -481,7 +579,8 @@ def main(args: argparse.Namespace) -> int:
     # Run provenance goes on BOTH cohorts: a consumer must be able to identify
     # the arm without first knowing the cohort.
     stamp_provenance(summary, cohort=args.cohort, region=args.region,
-                     smoke=smoke, estimand=PRIMARY_ESTIMAND)
+                     smoke=smoke, estimand=PRIMARY_ESTIMAND,
+                     **shuffle_stamps(args.input_shuffle))
     # The fold-ensemble stamps are SEA-AD ONLY, deliberately. The presence of
     # ``fold_ensembled`` is the content-derived cohort discriminator downstream,
     # so tidying these into both branches would silently kill that guard.
@@ -496,7 +595,8 @@ def main(args: argparse.Namespace) -> int:
                              top_k=int(args.top_k), attr=attr_absfirst)
         absfirst["_no_gene_names"] = not used_real_gene_names
         stamp_provenance(absfirst, cohort=args.cohort, region=args.region,
-                         smoke=smoke, estimand=ABSFIRST_ESTIMAND)
+                         smoke=smoke, estimand=ABSFIRST_ESTIMAND,
+                         **shuffle_stamps(args.input_shuffle))
         stamp_fold_ensemble(absfirst, rows)
         absfirst_path = out_dir / "composite_attribution_summary_absfirst.json"
         absfirst_path.write_text(json.dumps(absfirst, indent=2))
@@ -558,6 +658,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--region", default=None,
         help="SEA-AD region to attribute (e.g. DFC/MTG/MEC). Required when "
              "--cohort=seaad; ignored for --cohort=rosmap.",
+    )
+    p.add_argument(
+        "--input-shuffle", choices=[INPUT_SHUFFLE_NONE, *SHUFFLE_KINDS],
+        default=INPUT_SHUFFLE_NONE,
+        help="Structural-floor arm. 'none' (default) is the observed arm and writes "
+             "to --out-dir unchanged. A shuffle kind recomputes the SAME attribution "
+             "on an input whose biological structure is destroyed but whose stated "
+             "marginal is preserved ('gene_axis' permutes the gene axis within each "
+             "(donor, cell type) row; 'marginal_matched' redraws every (cell type, "
+             "gene) feature at its own mean and variance), seeded with the FOLD "
+             "INDEX, and writes to the sibling <out-dir>_shuffle_<kind>.",
     )
     return p
 

@@ -41,7 +41,6 @@ import numpy.typing as npt
 
 __all__ = [
     "ABSFIRST_ESTIMAND",
-    "INPUT_SHUFFLE_NONE",
     "N_FOLDS",
     "PRIMARY_ESTIMAND",
     "FoldRows",
@@ -49,7 +48,6 @@ __all__ = [
     "average_rows_over_folds",
     "collapse_or_concat",
     "stamp_fold_ensemble",
-    "stamp_provenance",
 ]
 
 _ID_LIST_LIMIT = 10
@@ -76,13 +74,6 @@ _RESERVED_KEYS = frozenset({"subject_ids", "fold", "n_folds_ensembled",
 # Named here so a producer cannot stamp one file with the other's label.
 PRIMARY_ESTIMAND = "signed_mean_then_abs"
 ABSFIRST_ESTIMAND = "abs_first"
-
-# Value of the ``input_shuffle`` stamp for an OBSERVED (unshuffled) arm. The
-# producers stamp this key on every run, including before any shuffle arm
-# exists, so that adding the floor arms later changes a VALUE rather than
-# introducing a key. A key that only appears later forces every consumer guard
-# to stay lenient in the meantime, and lenient guards do not get tightened.
-INPUT_SHUFFLE_NONE = "none"
 
 
 def _format_ids(ids: list[str]) -> str:
@@ -523,7 +514,8 @@ def stamp_fold_ensemble(summary: dict, rows: FoldRows) -> None:
     appear on a ROSMAP summary: writing them there would make every consumer
     that distinguishes the cohorts by content silently agree with whatever it
     was handed. Cohort-symmetric run provenance belongs in
-    :func:`stamp_provenance` instead.
+    ``inputs.stamp_provenance`` instead: artifact provenance and fold ensembling
+    are different concerns and live in different modules.
 
     Writes the count AND the fold ids, because the count alone cannot say which
     folds contributed: a one-fold ``--smoke`` artifact and a resumed run that
@@ -541,45 +533,3 @@ def stamp_fold_ensemble(summary: dict, rows: FoldRows) -> None:
     summary["fold_ensembled"] = True
     summary["n_folds_ensembled"] = int(n_folds)
     summary["folds_ensembled"] = [int(f) for f in fold_ids]
-
-
-def stamp_provenance(
-    summary: dict,
-    *,
-    cohort: str,
-    region: str | None,
-    smoke: bool,
-    estimand: str,
-    input_shuffle: str = INPUT_SHUFFLE_NONE,
-    shuffle_seed_rule: str | None = None,
-) -> None:
-    """Record IN PLACE which run produced a summary, on EITHER cohort.
-
-    Written flat rather than as a nested provenance block, matching the existing
-    ``_no_gene_names`` convention.
-
-    Unlike the fold-ensemble stamps this is cohort-symmetric: a consumer must be
-    able to identify the arm a summary came from without first knowing its
-    cohort, and the seaad-only keys cannot serve that purpose precisely because
-    their absence is what identifies ROSMAP.
-
-    ``region`` is forced to ``None`` off the seaad path. Both producers accept
-    ``--region`` unconditionally and document it as ignored on rosmap, so
-    normalising here keeps a stray flag from stamping a region onto a ROSMAP
-    artifact that has no region.
-
-    ``estimand`` is ``PRIMARY_ESTIMAND`` on ROSMAP too. There is no fold
-    collapse there, so the per-cell-type score reads ``|attr|`` of one
-    out-of-fold row, which is the one-fold case of mean-then-abs rather than a
-    different estimand.
-
-    ``input_shuffle`` and ``shuffle_seed_rule`` describe the floor arm. They are
-    stamped on every run, with ``"none"`` / ``None`` on an observed arm, so a
-    consumer's arm-identity guard can be strict from the start.
-    """
-    summary["cohort"] = cohort
-    summary["region"] = region if cohort == "seaad" else None
-    summary["input_shuffle"] = input_shuffle
-    summary["shuffle_seed_rule"] = shuffle_seed_rule
-    summary["smoke"] = smoke
-    summary["estimand"] = estimand

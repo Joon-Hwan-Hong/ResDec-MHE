@@ -4,14 +4,10 @@ import numpy as np
 import pytest
 
 from src.analysis.whole_model.fold_ensemble import (
-    ABSFIRST_ESTIMAND,
-    INPUT_SHUFFLE_NONE,
-    PRIMARY_ESTIMAND,
     average_over_folds,
     average_rows_over_folds,
     collapse_or_concat,
     stamp_fold_ensemble,
-    stamp_provenance,
 )
 
 
@@ -400,7 +396,8 @@ def test_stamp_fold_ensemble_refuses_concatenated_rows():
 
 
 def test_stamp_fold_ensemble_records_count_and_ids():
-    """SEA-AD-only keys. Run mode and cohort belong to stamp_provenance."""
+    """SEA-AD-only keys. Run mode and cohort belong to ``inputs.stamp_provenance``,
+    whose own tests live beside it in ``test_inputs.py``."""
     per_fold = {0: _rows(0)}
     rows = collapse_or_concat(per_fold, [0], ("attributions",), ensemble=True)
     summary: dict = {}
@@ -410,39 +407,3 @@ def test_stamp_fold_ensemble_records_count_and_ids():
         "n_folds_ensembled": 1,
         "folds_ensembled": [0],
     }
-
-
-def test_stamp_provenance_seaad_keeps_region():
-    summary: dict = {}
-    stamp_provenance(summary, cohort="seaad", region="MTG", smoke=False,
-                     estimand=PRIMARY_ESTIMAND)
-    assert summary == {
-        "cohort": "seaad",
-        "region": "MTG",
-        "input_shuffle": "none",
-        "shuffle_seed_rule": None,
-        "smoke": False,
-        "estimand": "signed_mean_then_abs",
-    }
-
-
-def test_stamp_provenance_nulls_region_off_seaad():
-    """--region is accepted but documented as ignored on rosmap, so a stray flag
-    must not stamp a region onto an artifact that has none."""
-    summary: dict = {}
-    stamp_provenance(summary, cohort="rosmap", region="MTG", smoke=True,
-                     estimand=ABSFIRST_ESTIMAND)
-    assert summary["region"] is None
-    assert summary["cohort"] == "rosmap"
-    assert summary["smoke"] is True
-    assert summary["estimand"] == "abs_first"
-
-
-def test_stamp_provenance_writes_shuffle_keys_on_an_observed_arm():
-    """The floor keys exist BEFORE any shuffle arm does, so the shuffle task
-    changes a value rather than introducing a key a consumer must tolerate."""
-    summary: dict = {}
-    stamp_provenance(summary, cohort="seaad", region="DFC", smoke=False,
-                     estimand=PRIMARY_ESTIMAND)
-    assert summary["input_shuffle"] == INPUT_SHUFFLE_NONE == "none"
-    assert summary["shuffle_seed_rule"] is None

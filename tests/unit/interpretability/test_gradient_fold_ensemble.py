@@ -157,6 +157,7 @@ def _ig_args(out_dir, **overrides) -> argparse.Namespace:
         "precomputed_dir": None,
         "cohort": "seaad",
         "region": "MTG",
+        "input_shuffle": "none",
     }
     base.update(overrides)
     return argparse.Namespace(**base)
@@ -376,6 +377,7 @@ def _gs_args(out_dir, **overrides) -> argparse.Namespace:
         "attribution_batch_size": 1,
         "cohort": "seaad",
         "region": "MTG",
+        "input_shuffle": "none",
     }
     base.update(overrides)
     return argparse.Namespace(**base)

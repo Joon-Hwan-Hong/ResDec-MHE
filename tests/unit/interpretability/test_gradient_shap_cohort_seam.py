@@ -153,6 +153,7 @@ def _args(**overrides) -> argparse.Namespace:
         attribution_batch_size=1,
         cohort="rosmap",
         region=None,
+        input_shuffle="none",
     )
     base.update(overrides)
     return argparse.Namespace(**base)

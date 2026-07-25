@@ -112,6 +112,7 @@ def _args(**overrides) -> argparse.Namespace:
         precomputed_dir=None,
         cohort="rosmap",
         region=None,
+        input_shuffle="none",
     )
     base.update(overrides)
     return argparse.Namespace(**base)

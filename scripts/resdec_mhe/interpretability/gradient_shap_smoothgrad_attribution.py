@@ -25,6 +25,16 @@ the FULL SEA-AD region roster (one single-donor batch per donor, matching this s
 to one per-donor MEAN row by ``fold_ensemble.collapse_or_concat``, ordered by sorted
 donor id rather than by fold.
 
+Structural floor (``--input-shuffle``): the same two attributions recomputed on an
+input whose biological structure has been destroyed but whose stated marginal is
+preserved, so a downstream concordance can be read as ``observed - floor``. ``none``
+(default) is the observed arm and leaves the ROSMAP source path untouched;
+``gene_axis`` / ``marginal_matched`` each write to a SIBLING output directory suffixed
+``_shuffle_<kind>``. Because one run of this script writes BOTH methods, GradientSHAP
+and SmoothGrad necessarily share the identical shuffled input draw on a given arm, so
+their floor family members are strongly dependent. That is disclosed downstream, not
+fixed here.
+
 Output (default ``outputs/canonical/interpretability/captum_robustness/``):
   - gradientshap_attributions.npz       — keys: subject_ids [N], attributions
                                           [N, C, G] (float32),
@@ -102,8 +112,12 @@ from src.analysis.whole_model.fold_ensemble import (  # noqa: E402
     average_rows_over_folds,
     collapse_or_concat,
     stamp_fold_ensemble,
+)
+from src.analysis.whole_model.inputs import (  # noqa: E402
+    INPUT_SHUFFLE_NONE,
     stamp_provenance,
 )
+from src.analysis.whole_model.structural_floor import SHUFFLE_KINDS  # noqa: E402
 from src.data.cohorts.seaad import SeaadCohort  # noqa: E402
 from src.data.constants import CELL_TYPE_ORDER  # noqa: E402
 from src.data.feature_loaders import compute_age_stats_from_training  # noqa: E402
@@ -118,10 +132,15 @@ from scripts.resdec_mhe.interpretability._fold_loader import (  # noqa: E402
 
 # Reuse the wrapper + summary helpers from the canonical IG orchestrator —
 # same input contract (pseudobulk [B, C, G] → residual scalar) so the only
-# axis that varies is the attribution method itself.
+# axis that varies is the attribution method itself. The structural-floor arm
+# helpers come from there too, so the two producers cannot drift on where an arm
+# writes, on how its input is shuffled, or on what it stamps.
 from scripts.resdec_mhe.interpretability.captum_composite_attribution import (  # noqa: E402
     _ResDecCompositeWrapper,
     _load_gene_names,
+    apply_input_shuffle,
+    shuffle_arm_out_dir,
+    shuffle_stamps,
     summarize,
 )
 
@@ -440,6 +459,12 @@ def attribute_one_fold(
         val_loader = _seaad_val_batches(args, cfg, fold)
     else:
         val_loader = dm.val_dataloader()
+    # STRUCTURAL FLOOR arm, applied AFTER the cohort's batch source is chosen and
+    # BEFORE the per-batch loop: the shuffle must see the fold's whole roster, which
+    # here spans the per-donor batches this script runs. On the observed arm this is a
+    # pass-through. GradientSHAP and SmoothGrad are attributed inside the same loop,
+    # so they necessarily share this one shuffled draw.
+    val_loader = apply_input_shuffle(val_loader, args.input_shuffle, fold=fold)
     for batch in tqdm(val_loader, desc=f"fold {fold} GS+SG", unit="batch"):
         sids = list(batch["subject_ids"])
         batch_d = move_batch_to_device(batch, device, cast_float=True)
@@ -587,10 +612,10 @@ def _load_ig_attribution(
 def main(args: argparse.Namespace) -> int:
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s [%(levelname)s] %(message)s")
-    out_dir = Path(args.out_dir)
+    out_dir = shuffle_arm_out_dir(Path(args.out_dir), args.input_shuffle)
     out_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    logger.info("Device: %s", device)
+    logger.info("Device: %s (input_shuffle=%s)", device, args.input_shuffle)
 
     # Smoke mode: one fold, abort if wall too long.
     folds = [0] if args.smoke else list(range(N_FOLDS))
@@ -703,7 +728,8 @@ def main(args: argparse.Namespace) -> int:
         # Run provenance goes on BOTH cohorts: a consumer must be able to
         # identify the arm without first knowing the cohort.
         stamp_provenance(summary, cohort=args.cohort, region=args.region,
-                         smoke=smoke, estimand=PRIMARY_ESTIMAND)
+                         smoke=smoke, estimand=PRIMARY_ESTIMAND,
+                         **shuffle_stamps(args.input_shuffle))
         # The fold-ensemble stamps are SEA-AD ONLY, deliberately. The presence
         # of ``fold_ensembled`` is the content-derived cohort discriminator
         # downstream, so tidying these into both branches would kill that guard.
@@ -724,7 +750,8 @@ def main(args: argparse.Namespace) -> int:
                             top_k=int(args.top_k), attr=absfirst[method])
         summary["_no_gene_names"] = not used_real_gene_names
         stamp_provenance(summary, cohort=args.cohort, region=args.region,
-                         smoke=smoke, estimand=ABSFIRST_ESTIMAND)
+                         smoke=smoke, estimand=ABSFIRST_ESTIMAND,
+                         **shuffle_stamps(args.input_shuffle))
         stamp_fold_ensemble(summary, rows)
         absfirst_path = out_dir / f"{method}_attribution_summary_absfirst.json"
         absfirst_path.write_text(json.dumps(summary, indent=2))
@@ -898,6 +925,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--region", default=None,
         help="SEA-AD region to attribute (e.g. DFC/MTG/MEC). Required when "
              "--cohort=seaad; ignored for --cohort=rosmap.",
+    )
+    p.add_argument(
+        "--input-shuffle", choices=[INPUT_SHUFFLE_NONE, *SHUFFLE_KINDS],
+        default=INPUT_SHUFFLE_NONE,
+        help="Structural-floor arm. 'none' (default) is the observed arm and writes "
+             "to --out-dir unchanged. A shuffle kind recomputes BOTH attributions on "
+             "an input whose biological structure is destroyed but whose stated "
+             "marginal is preserved ('gene_axis' permutes the gene axis within each "
+             "(donor, cell type) row; 'marginal_matched' redraws every (cell type, "
+             "gene) feature at its own mean and variance), seeded with the FOLD "
+             "INDEX, and writes to the sibling <out-dir>_shuffle_<kind>.",
     )
     return p
 
