@@ -39,6 +39,14 @@ of about 0, the "entirely structural" headline, without raising. The check is st
 rather than lenient-when-absent: the producers stamp the key on every run, so a missing
 one is a stale artifact and must fail rather than pass quietly.
 
+That strictness costs nothing here, because this pilot always ran ROSMAP fresh into its
+OWN tree (see ``ROSMAP_ROOT_DEFAULT``). The grid is 3 methods x 11 runs (ROSMAP plus the
+10 SEA-AD regions) x 3 arms, and a fresh ROSMAP run was budgeted from the start: the
+ROSMAP FLOOR arms have never existed and must be produced regardless, and observed and
+floor should come from one session, one driver and one device so the floor-vs-floor
+subtraction is internally consistent. The deployed 2026-06-27 summaries predate the
+provenance seam, and refusing them is correct rather than an obstacle.
+
 Results are verified before they are written: any non-finite reported concordance, p or
 input-driven value, and any comparison scored on the wrong number of units, raises and
 names the offenders rather than reaching the output file as a NaN.
@@ -123,11 +131,20 @@ BH_FAMILY_DESCRIPTION = (
     "not members of the tested family"
 )
 
-# The per-region SEA-AD mirror of the ROSMAP interpretability tree
-# (``make_consensus_heatmap_figure.py:85-86``): the region is appended to this root and
-# the SAME per-method relpaths apply beneath it, so the runs this driver scores are
-# exactly the ones the P6 consensus builder reads.
-ROSMAP_ROOT_DEFAULT = _WORKTREE_ROOT / "outputs/canonical/interpretability"
+# The pilot's OWN ROSMAP tree, deliberately NOT the deployed
+# ``outputs/canonical/interpretability/{captum_ig,captum_robustness}/``. That deployed
+# tree is read by 20+ committed scripts including ``run_fidelity_anchor.py`` (the G1
+# gate), the supplementary-table builders, the figure scripts and the consensus builder,
+# so writing the pilot's ROSMAP arm into it would destroy the G1 reference and silently
+# change the inputs of analyses already published from it. Kept separate, the deployed
+# tree stays the G1 REFERENCE and the pilot's fresh per-CT vector is checked against it
+# at Spearman >= 0.99, making G1 a real before/after pair instead of a self-comparison.
+ROSMAP_ROOT_DEFAULT = (
+    _WORKTREE_ROOT / "outputs/canonical/interpretability/whole_model/gradient_trio/rosmap"
+)
+# The per-region SEA-AD mirror, set by ``make_consensus_heatmap_figure.py:85-86``: the
+# region is appended to this root and the SAME per-method relpaths apply beneath it, so
+# the runs this driver scores are exactly the ones the P6 consensus builder reads.
 SEAAD_ROOT_DEFAULT = _WORKTREE_ROOT / "outputs/replication/seaad/interpretability"
 OUT_DEFAULT = (
     _WORKTREE_ROOT

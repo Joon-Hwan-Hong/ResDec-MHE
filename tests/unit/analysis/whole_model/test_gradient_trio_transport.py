@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import re
 import zlib
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -44,6 +45,8 @@ from src.analysis.whole_model.transport_concordance import (
 # Twelve units, not a handful: Spearman over a short vector takes so few discrete
 # values that two independent arms tie by chance, which would blunt the "the three arms
 # are genuinely distinct files" check below.
+_REPO_ROOT = Path(__file__).resolve().parents[4]
+
 _CTS = [
     "Astrocyte",
     "Bergmann glia",
@@ -876,21 +879,47 @@ def test_a_schema_invalid_input_fails_loudly_naming_the_path(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
-# the real committed ROSMAP summaries
+# the two real ROSMAP trees: the DEPLOYED G1 reference, and the PILOT's own
 # --------------------------------------------------------------------------- #
-_REAL_ROSMAP_PATHS = {
+# The deployed v8 tree, spelled out rather than derived from the driver: it is the G1
+# REFERENCE that 20+ committed scripts read, and the pilot must never write into it.
+_DEPLOYED_ROSMAP_ROOT = _REPO_ROOT / "outputs/canonical/interpretability"
+_DEPLOYED_ROSMAP_PATHS = {
+    method: mod.summary_path(_DEPLOYED_ROSMAP_ROOT, method) for method in mod.METHODS
+}
+# Where the pilot's OWN ROSMAP arm lands. Absent until the pilot has run.
+_PILOT_ROSMAP_PATHS = {
     method: mod.summary_path(mod.ROSMAP_ROOT_DEFAULT, method) for method in mod.METHODS
 }
 
 
+def test_the_pilot_rosmap_root_is_not_the_deployed_tree():
+    """Overwriting the deployed tree would destroy the G1 reference silently.
+
+    ``run_fidelity_anchor.py``, the supplementary-table builders, the figure scripts and
+    the consensus builder all read it, so a pilot root that resolved inside it would
+    change the inputs of analyses already published without any error being raised.
+    """
+    deployed_dirs = {p.parent.resolve() for p in _DEPLOYED_ROSMAP_PATHS.values()}
+    for path in _PILOT_ROSMAP_PATHS.values():
+        assert path.parent.resolve() not in deployed_dirs
+    # nor may the driver's own OUTPUT land there
+    assert mod.OUT_DEFAULT.resolve() not in deployed_dirs
+    assert mod.ROSMAP_ROOT_DEFAULT.resolve() != _DEPLOYED_ROSMAP_ROOT.resolve()
+
+
 @pytest.mark.skipif(
-    not all(p.is_file() for p in _REAL_ROSMAP_PATHS.values()),
+    not all(p.is_file() for p in _DEPLOYED_ROSMAP_PATHS.values()),
     reason="deployed ROSMAP gradient summaries not present in this checkout",
 )
-@pytest.mark.parametrize("method", sorted(_REAL_ROSMAP_PATHS))
+@pytest.mark.parametrize("method", sorted(_DEPLOYED_ROSMAP_PATHS))
 def test_the_real_committed_rosmap_summary_scores_31_finite_cell_types(method):
-    """The only case in the file that touches a real full-roster attribution vector."""
-    payload = json.loads(_REAL_ROSMAP_PATHS[method].read_text())
+    """The only case in the file that touches a real full-roster attribution vector.
+
+    Reads the DEPLOYED tree, which is legitimate here: this exercises the P6 adapter on
+    real data and needs no provenance stamp.
+    """
+    payload = json.loads(_DEPLOYED_ROSMAP_PATHS[method].read_text())
     scores = gradient_per_ct_scores(payload)
     assert len(scores) == mod.EXPECTED_N_UNITS == 31
     assert all(np.isfinite(v) for v in scores.values())
@@ -898,20 +927,18 @@ def test_the_real_committed_rosmap_summary_scores_31_finite_cell_types(method):
 
 
 @pytest.mark.skipif(
-    not all(p.is_file() for p in _REAL_ROSMAP_PATHS.values()),
-    reason="deployed ROSMAP gradient summaries not present in this checkout",
+    not all(p.is_file() for p in _PILOT_ROSMAP_PATHS.values()),
+    reason="the pilot's ROSMAP arm has not been produced yet",
 )
-@pytest.mark.parametrize("method", sorted(_REAL_ROSMAP_PATHS))
+@pytest.mark.parametrize("method", sorted(_PILOT_ROSMAP_PATHS))
 def test_the_loader_agrees_with_the_real_summary_own_arm_stamp(method):
-    """Pins the loader against what is actually on disk, before OR after regeneration.
+    """Pins the loader against what is actually on disk in the PILOT's own tree.
 
-    The deployed ROSMAP summaries were produced a month before the ``input_shuffle``
-    producer seam landed, so they carry no arm stamp and the loader must REJECT them:
-    the pilot cannot read them until the ROSMAP arms are re-run. Once they are, the
-    same test asserts the loader accepts them, so it never becomes a stale landmine and
-    never quietly loosens the guard to accommodate an old artifact.
+    Accepts a correctly stamped observed arm and rejects anything else, so it stays
+    correct whether the pilot has run yet or not, and never quietly loosens the guard to
+    accommodate an artifact that predates the provenance seam.
     """
-    path = _REAL_ROSMAP_PATHS[method]
+    path = _PILOT_ROSMAP_PATHS[method]
     stamp = json.loads(path.read_text()).get("input_shuffle")
     if stamp == INPUT_SHUFFLE_NONE:
         loaded = mod.load_ct_scores(path, expected_cohort="rosmap")
