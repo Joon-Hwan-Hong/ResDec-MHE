@@ -203,12 +203,13 @@ def analyze_one_fold(
         # identical to a ROSMAP val batch, so BOTH consumers below run on it
         # unchanged -- the HGT edge-attention extractor (step 1) AND the
         # per-edge-type ablation (step 2), which iterates this same val_loader.
-        # NOTE (Phase-3 aggregation; applies to ALL seam'd scripts): ROSMAP folds
-        # PARTITION the cohort (one out-of-fold pass per donor), but every
-        # ROSMAP-trained fold model runs on the FULL SEA-AD roster here, so main()'s
-        # across-fold concatenate yields ~5 rows per SEA-AD donor (one per fold).
-        # Per-donor fold-averaging (ensemble, as in EXP-074) is a Phase-3 driver
-        # step, deliberately NOT done inside this seam.
+        # NOTE (aggregation, THIS script): ROSMAP folds PARTITION the cohort (one
+        # out-of-fold pass per donor), but every ROSMAP-trained fold model runs on the
+        # FULL SEA-AD roster here, so main()'s across-fold concatenate yields ~5 rows
+        # per SEA-AD donor (one per fold). Per-donor fold-averaging (ensemble, as in
+        # EXP-074) is still a driver step for this script. The gradient-trio scripts
+        # no longer share that state: they collapse in main() via
+        # ensemble_folds_by_donor.
         # NOTE (seaad ablation R2 only): per_edge_type_ablation composes the head
         # residual with lit_module.tabpfn_val_map (the ROSMAP outer cache keyed by
         # ROSMAP subject IDs). On a SEA-AD batch the subject_ids are SEA-AD donors,

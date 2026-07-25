@@ -437,7 +437,10 @@ def ensemble_folds_by_donor(
     dict[str, numpy.ndarray]
         ``subject_ids`` (sorted donor ids), one collapsed array per requested
         key, a ``fold`` sentinel of ``-1`` (no single fold owns a collapsed row),
-        and the scalar ``n_folds_ensembled``.
+        the scalar ``n_folds_ensembled``, and ``folds_ensembled``, the sorted ids
+        of the folds actually averaged. The count alone cannot say WHICH folds
+        contributed, so a one-fold smoke artifact and a resumed run that lost a
+        fold would otherwise be indistinguishable from each other.
 
     Raises
     ------
@@ -502,6 +505,7 @@ def ensemble_folds_by_donor(
         **collapsed,
         "fold": np.full(len(donor_order), -1, dtype=np.int32),
         "n_folds_ensembled": np.array(len(fold_ids), dtype=np.int32),
+        "folds_ensembled": np.array(fold_ids, dtype=np.int32),
     }
 
 
@@ -518,9 +522,9 @@ def main(args: argparse.Namespace) -> int:
         d = attribute_one_fold(args, f, device)
         per_fold[f] = d
         logger.info("fold %d: %s attributions extracted", f, d["attributions"].shape)
-    fold_ids = sorted(per_fold)
 
     n_folds_ensembled: int | None = None
+    folds_ensembled: list[int] = []
     if args.cohort == "seaad":
         # Every ROSMAP-trained fold model attributed the FULL roster, so
         # concatenating would carry one row per (fold, donor). Collapse to the
@@ -535,14 +539,21 @@ def main(args: argparse.Namespace) -> int:
         preds = ensembled["predictions_residual"]
         folds = ensembled["fold"]
         n_folds_ensembled = int(ensembled["n_folds_ensembled"])
-        logger.info("Ensembled %d folds -> %d donor(s)", n_folds_ensembled, len(sids))
+        folds_ensembled = [int(f) for f in ensembled["folds_ensembled"]]
+        logger.info("Ensembled folds %s -> %d donor(s)", folds_ensembled, len(sids))
     else:
         # ROSMAP folds PARTITION the cohort: concatenating is already one
-        # out-of-fold row per subject.
-        sids = np.concatenate([per_fold[f]["subject_ids"] for f in fold_ids])
-        attr = np.concatenate([per_fold[f]["attributions"] for f in fold_ids], axis=0)
-        preds = np.concatenate([per_fold[f]["predictions_residual"] for f in fold_ids])
-        folds = np.concatenate([per_fold[f]["fold"] for f in fold_ids])
+        # out-of-fold row per subject. Iterate the SAME range the fold loop above
+        # used, so the published row order is fixed by that loop rather than
+        # coinciding with it.
+        sids = np.concatenate([per_fold[f]["subject_ids"] for f in range(_N_FOLDS)])
+        attr = np.concatenate(
+            [per_fold[f]["attributions"] for f in range(_N_FOLDS)], axis=0
+        )
+        preds = np.concatenate(
+            [per_fold[f]["predictions_residual"] for f in range(_N_FOLDS)]
+        )
+        folds = np.concatenate([per_fold[f]["fold"] for f in range(_N_FOLDS)])
 
     n_subj, n_ct, n_genes = attr.shape
     logger.info("Total: %d subjects × %d cell types × %d genes (%.1f MB)",
@@ -584,6 +595,7 @@ def main(args: argparse.Namespace) -> int:
     if n_folds_ensembled is not None:
         summary["fold_ensembled"] = True
         summary["n_folds_ensembled"] = n_folds_ensembled
+        summary["folds_ensembled"] = folds_ensembled
     summary_path = out_dir / "composite_attribution_summary.json"
     summary_path.write_text(json.dumps(summary, indent=2))
     logger.info("Wrote %s", summary_path)

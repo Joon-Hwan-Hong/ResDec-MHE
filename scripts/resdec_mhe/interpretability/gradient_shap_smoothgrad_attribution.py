@@ -575,8 +575,8 @@ def main(args: argparse.Namespace) -> int:
             )
             return 2
 
-    fold_ids = sorted(per_fold)
     n_folds_ensembled: int | None = None
+    folds_ensembled: list[int] = []
     if args.cohort == "seaad":
         # Every ROSMAP-trained fold model attributed the FULL roster, so
         # concatenating would carry one row per (fold, donor). Collapse to the
@@ -594,15 +594,18 @@ def main(args: argparse.Namespace) -> int:
         preds = ensembled["predictions_residual"]
         fold_arr = ensembled["fold"]
         n_folds_ensembled = int(ensembled["n_folds_ensembled"])
-        logger.info("Ensembled %d folds -> %d donor(s)", n_folds_ensembled, len(sids))
+        folds_ensembled = [int(f) for f in ensembled["folds_ensembled"]]
+        logger.info("Ensembled folds %s -> %d donor(s)", folds_ensembled, len(sids))
     else:
         # ROSMAP folds PARTITION the cohort: concatenating is already one
-        # out-of-fold row per subject.
-        sids = np.concatenate([per_fold[f]["subject_ids"] for f in fold_ids])
-        gs = np.concatenate([per_fold[f]["gradientshap"] for f in fold_ids], axis=0)
-        sg = np.concatenate([per_fold[f]["smoothgrad"] for f in fold_ids], axis=0)
-        preds = np.concatenate([per_fold[f]["predictions_residual"] for f in fold_ids])
-        fold_arr = np.concatenate([per_fold[f]["fold"] for f in fold_ids])
+        # out-of-fold row per subject. Iterate ``folds``, the SAME sequence the
+        # fold loop above used, so the published row order is fixed by that loop
+        # rather than coinciding with it.
+        sids = np.concatenate([per_fold[f]["subject_ids"] for f in folds])
+        gs = np.concatenate([per_fold[f]["gradientshap"] for f in folds], axis=0)
+        sg = np.concatenate([per_fold[f]["smoothgrad"] for f in folds], axis=0)
+        preds = np.concatenate([per_fold[f]["predictions_residual"] for f in folds])
+        fold_arr = np.concatenate([per_fold[f]["fold"] for f in folds])
 
     n_subj, n_ct, n_genes = gs.shape
     logger.info(
@@ -661,6 +664,7 @@ def main(args: argparse.Namespace) -> int:
         for summary in (gs_summary, sg_summary):
             summary["fold_ensembled"] = True
             summary["n_folds_ensembled"] = n_folds_ensembled
+            summary["folds_ensembled"] = folds_ensembled
     (out_dir / "gradientshap_attribution_summary.json").write_text(
         json.dumps(gs_summary, indent=2),
     )

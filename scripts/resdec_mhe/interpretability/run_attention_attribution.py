@@ -310,12 +310,13 @@ def attribute_one_fold(args: argparse.Namespace, fold: int,
         # identical to a ROSMAP val batch, so the monkey-patch, the attributed
         # function (f̂_1 via forward_encoder_only + head), the attention methods,
         # and the loop below are all unchanged.
-        # NOTE (Phase-3 aggregation; applies to ALL seam'd scripts): ROSMAP folds
-        # PARTITION the cohort (one out-of-fold attribution per donor), but every
-        # ROSMAP-trained fold model attributes the FULL SEA-AD roster here, so main()'s
-        # across-fold concatenate yields ~5 rows per SEA-AD donor (one per fold). The
-        # raw seaad npz thus holds 5 rows/donor; per-donor fold-averaging (ensemble, as
-        # in EXP-074) is a Phase-3 driver step, deliberately NOT done inside this seam.
+        # NOTE (aggregation, THIS script): ROSMAP folds PARTITION the cohort (one
+        # out-of-fold attribution per donor), but every ROSMAP-trained fold model
+        # attributes the FULL SEA-AD roster here, so main()'s across-fold concatenate
+        # yields ~5 rows per SEA-AD donor (one per fold). The raw seaad npz thus holds
+        # 5 rows/donor; per-donor fold-averaging (ensemble, as in EXP-074) is still a
+        # driver step for this script. The gradient-trio scripts no longer share that
+        # state: they collapse in main() via ensemble_folds_by_donor.
         val_loader = _seaad_val_batches(args, cfg, fold)
     else:
         val_loader = dm.val_dataloader()

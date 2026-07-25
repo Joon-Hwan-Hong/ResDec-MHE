@@ -18,6 +18,15 @@ identical across folds, and for this one when scores arrive keyed by donor id,
 so that alignment and the roster check are the reduction's job rather than
 something each caller repeats.
 
+A third form, ``captum_composite_attribution.ensemble_folds_by_donor``, lives
+outside this package with the gradient-trio attribution scripts that share it.
+It is an ADAPTER over this one rather than a fourth reduction: it converts each
+fold's dense ``[n_rows, ...]`` array into the dict-keyed form using that fold's
+``subject_ids``, delegates the mean and every invariant here, then stacks the
+result back into an array and casts it to the per-fold input dtype. So the
+float64 pin below is the pin on the ACCUMULATION, not a guarantee about what
+that adapter's caller ultimately writes to disk.
+
 The unweighted per-donor mean itself matches the prediction ensembling of the
 EXP-074 efficacy-transport driver
 (``scripts/resdec_mhe/resilience_ops/run_base_transport.py``, which ensembles
