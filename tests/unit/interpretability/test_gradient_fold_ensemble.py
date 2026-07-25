@@ -70,7 +70,11 @@ _UNIVERSAL_STAMPS = {
     "cohort", "region", "input_shuffle", "shuffle_seed_rule", "smoke", "estimand",
 }
 _SEAAD_ONLY_STAMPS = {"fold_ensembled", "n_folds_ensembled", "folds_ensembled"}
-_ROSMAP_SUMMARY_KEYS = _BASE_SUMMARY_KEYS | _UNIVERSAL_STAMPS
+# The per-run cost block (checkpoint-and-datamodule load versus attribute). Universal
+# for the same reason the stamps above are: it must not become a second cohort
+# discriminator competing with fold_ensembled.
+_TIMING_KEYS = {"timing"}
+_ROSMAP_SUMMARY_KEYS = _BASE_SUMMARY_KEYS | _UNIVERSAL_STAMPS | _TIMING_KEYS
 _SEAAD_SUMMARY_KEYS = _ROSMAP_SUMMARY_KEYS | _SEAAD_ONLY_STAMPS
 
 
@@ -168,7 +172,8 @@ def _ig_args(out_dir, **overrides) -> argparse.Namespace:
 def _install_ig_fakes(monkeypatch, fold_dict_for) -> None:
     monkeypatch.chdir(_WORKTREE_ROOT)
     monkeypatch.setattr(
-        ig_mod, "attribute_one_fold", lambda args, fold, device: fold_dict_for(fold)
+        ig_mod, "attribute_one_fold",
+        lambda args, fold, device, seaad_cache=None, timing=None: fold_dict_for(fold),
     )
     monkeypatch.setattr(
         ig_mod, "_load_gene_names", lambda precomputed_dir, n_genes: (_GENE_NAMES, True)
@@ -390,7 +395,8 @@ def _gs_args(out_dir, **overrides) -> argparse.Namespace:
 def _install_gs_fakes(monkeypatch, fold_dict_for) -> None:
     monkeypatch.chdir(_WORKTREE_ROOT)
     monkeypatch.setattr(
-        gs_mod, "attribute_one_fold", lambda args, fold, device: fold_dict_for(fold)
+        gs_mod, "attribute_one_fold",
+        lambda args, fold, device, seaad_cache=None, timing=None: fold_dict_for(fold),
     )
     monkeypatch.setattr(
         gs_mod, "_load_gene_names", lambda precomputed_dir, n_genes: (_GENE_NAMES, True)

@@ -90,7 +90,10 @@ _BASE_SUMMARY_KEYS = {
 _UNIVERSAL_STAMPS = {
     "cohort", "region", "input_shuffle", "shuffle_seed_rule", "smoke", "estimand",
 }
-_ROSMAP_SUMMARY_KEYS = _BASE_SUMMARY_KEYS | _UNIVERSAL_STAMPS
+# The per-run cost block (checkpoint-and-datamodule load versus attribute), universal
+# for the same reason the stamps are.
+_TIMING_KEYS = {"timing"}
+_ROSMAP_SUMMARY_KEYS = _BASE_SUMMARY_KEYS | _UNIVERSAL_STAMPS | _TIMING_KEYS
 _SEAAD_ONLY_STAMPS = {"fold_ensembled", "n_folds_ensembled", "folds_ensembled"}
 _SEAAD_SUMMARY_KEYS = _ROSMAP_SUMMARY_KEYS | _SEAAD_ONLY_STAMPS
 
@@ -330,7 +333,7 @@ def _install_fakes(monkeypatch, module, batches_for_fold) -> dict[int, _FakeData
     monkeypatch.setattr(module, "load_fold_model_and_val_batches", _fake_load)
     monkeypatch.setattr(
         module, "_seaad_val_batches",
-        lambda args, cfg, fold: list(batches_for_fold(int(fold))),
+        lambda args, cfg, fold, cache=None: list(batches_for_fold(int(fold))),
     )
     monkeypatch.setattr(module, "_ResDecCompositeWrapper", _FakeWrapper)
     monkeypatch.setattr(module, "IntegratedGradients", _FakeAttributor)

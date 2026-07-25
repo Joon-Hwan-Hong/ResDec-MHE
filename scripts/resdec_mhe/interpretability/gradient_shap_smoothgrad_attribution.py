@@ -51,6 +51,12 @@ Output (default ``outputs/canonical/interpretability/captum_robustness/``):
                                           |mean_f attr| summaries. The two agree only
                                           where folds agree in sign; each file stamps
                                           its own ``estimand``.
+  - {gradientshap,smoothgrad}_attribution_summary.json
+                                        — per-method top-K lists, each carrying a
+                                          ``timing`` block (checkpoint-and-datamodule
+                                          load versus attribute, summed over folds) so
+                                          the run's load share is readable from the
+                                          artifact.
   - attribution_methods_comparison.json — per-method top-K lists +
                                           Spearman ρ matrix between IG /
                                           GradientSHAP / SmoothGrad rankings
@@ -117,7 +123,10 @@ if not (_WORKTREE_ROOT / "src").is_dir():
 sys.path.insert(0, str(_WORKTREE_ROOT))
 
 import captum  # noqa: E402  - for provenance version stamp
-from src.analysis.whole_model.batch_provider import build_seaad_region_batch  # noqa: E402
+from src.analysis.whole_model.batch_provider import (  # noqa: E402
+    build_seaad_region_batch,
+    seaad_region_roster,
+)
 from src.analysis.whole_model.fold_ensemble import (  # noqa: E402
     ABSFIRST_ESTIMAND,
     N_FOLDS,
@@ -151,6 +160,8 @@ from scripts.resdec_mhe.interpretability._fold_loader import (  # noqa: E402
 # helpers come from there too, so the two producers cannot drift on where an arm
 # writes, on how its input is shuffled, or on what it stamps.
 from scripts.resdec_mhe.interpretability.captum_composite_attribution import (  # noqa: E402
+    RunTiming,
+    SeaadRegionBatches,
     _ResDecCompositeWrapper,
     _load_gene_names,
     apply_input_shuffle,
@@ -373,50 +384,64 @@ def _make_gradient_shap_baselines(
     return torch.cat([zeros, rand], dim=0)  # [1 + n_baselines, C, G]
 
 
-def _seaad_val_batches(args: argparse.Namespace, cfg, fold: int) -> list[dict]:
+def _seaad_val_batches(
+    args: argparse.Namespace, cfg, fold: int,
+    cache: dict[str, SeaadRegionBatches] | None = None,
+) -> list[dict]:
     """SEA-AD per-donor batches that replace ``dm.val_dataloader()`` on the seaad path.
 
     Sources the ROSMAP fold-train ``age_mean`` / ``age_std`` for faithful FiLM
     metadata z-scoring exactly as ``run_fullstack_transport`` does (its
     ``fold_age_stats`` -> ``compute_age_stats_from_training`` on
     ``splits["folds"][fold]["train"]``), reads the ROSMAP ``metadata.csv`` from the
-    same ``cfg.data.metadata_path`` the shared model-load used, builds the region
-    ``SeaadCohort``, then returns ONE single-donor batch PER donor in the region
-    roster.
+    same ``cfg.data.metadata_path`` the shared model-load used, then returns ONE
+    single-donor batch PER donor in the region roster.
 
     Per-donor (not one full-roster) batches: this script forces
     ``cfg.data.dataloader.batch_size = 1`` and ``_make_gradient_shap_baselines``
     asserts a single-subject batch (the input-stdev gaussian baseline scale is only
     well-defined per subject), so the seaad path must also yield one subject per
-    batch. The roster is ``cohort.outcome("harmonized_composite").index`` (== the
-    sorted pseudobulk ``.pt`` stems, the same donors ``build_seaad_region_batch``
-    would batch when ``donors=None``); we iterate it and build each donor's batch
-    with ``donors=[donor]``, so the fold GS+SG loop below is unchanged.
+    batch. The roster is ``seaad_region_roster`` (== the sorted pseudobulk ``.pt``
+    stems, the same donors ``build_seaad_region_batch`` batches when ``donors=None``);
+    each donor's batch is built with ``donors=[donor]``, so the fold GS+SG loop below is
+    unchanged.
 
     Returns the FULL region roster for THIS fold (all donors, one batch each);
     ``main`` collapses the resulting per-(fold, donor) rows to one per-donor mean,
     and derives the abs-first sensitivity arm from the same signed rows.
-    The ROSMAP ``splits`` / ``metadata.csv`` are re-read here (a small JSON + the same
-    CSV the model-load already used) so the age stats are guaranteed identical to the
-    loaded fold model's -- a negligible re-read, kept for that faithfulness guarantee.
+
+    ``cache`` is the fold loop's region cache (``main`` owns one per run, keyed by
+    region), so the region's per-donor batches are built once and only their FiLM
+    metadata is recomputed per fold; see :class:`SeaadRegionBatches`. With
+    ``cache=None`` the region is rebuilt from disk for this fold, which is the behaviour
+    every fold used to get. The ROSMAP ``splits`` / ``metadata.csv`` are re-read on
+    EVERY fold either way (a small JSON plus the same CSV the model-load already used)
+    so the age stats are guaranteed identical to the loaded fold model's.
     """
     splits = load_splits(str(args.splits_path))
     train_ids = splits["folds"][int(fold)]["train"]
     metadata_csv = Path(cfg.data.metadata_path) / "metadata.csv"
     age_mean, age_std = compute_age_stats_from_training(metadata_csv, train_ids)
-    cohort = SeaadCohort.from_config(_SEAAD_COHORT_CONFIG, region=args.region)
-    donors = list(cohort.outcome("harmonized_composite").index)
-    return [
-        build_seaad_region_batch(
-            args.region, cohort, donors=[donor],
+
+    region = str(args.region)
+    batches = None if cache is None else cache.get(region)
+    if batches is None:
+        cohort = SeaadCohort.from_config(_SEAAD_COHORT_CONFIG, region=region)
+        batches = SeaadRegionBatches.build(
+            region, cohort,
+            donor_chunks=[[donor] for donor in seaad_region_roster(cohort)],
+            batch_builder=build_seaad_region_batch,
             age_mean=age_mean, age_std=age_std,
         )
-        for donor in donors
-    ]
+        if cache is not None:
+            cache[region] = batches
+    return batches.for_fold(age_mean=age_mean, age_std=age_std)
 
 
 def attribute_one_fold(
-    args: argparse.Namespace, fold: int, device: torch.device,
+    args: argparse.Namespace, fold: int, device: torch.device, *,
+    seaad_cache: dict[str, SeaadRegionBatches] | None = None,
+    timing: RunTiming | None = None,
 ) -> dict:
     """Run GradientSHAP + SmoothGrad on the val loader of ``fold``.
 
@@ -430,6 +455,7 @@ def attribute_one_fold(
             "--region is required when --cohort=seaad (the SEA-AD region to "
             "attribute, e.g. DFC/MTG/MEC); got --region=None."
         )
+    load_start = time.perf_counter()
     cfg = OmegaConf.merge(
         OmegaConf.load("configs/default.yaml"),
         OmegaConf.load(args.config),
@@ -457,6 +483,8 @@ def attribute_one_fold(
         cfg, ckpt_path, args.splits_path, fold, device,
         to_float=True, collect_val_batches=False,
     )
+    load_seconds = time.perf_counter() - load_start
+    attribute_start = time.perf_counter()
 
     base_wrapper = _ResDecCompositeWrapper(model).to(device)
     wrapper = _BatchTilingWrapper(base_wrapper).to(device)
@@ -484,7 +512,7 @@ def attribute_one_fold(
         # deliberately NOT done inside this seam: a fold's rows must stay separable
         # until every fold has been attributed, and the abs-first sensitivity arm
         # needs those same signed per-fold rows.
-        val_loader = _seaad_val_batches(args, cfg, fold)
+        val_loader = _seaad_val_batches(args, cfg, fold, cache=seaad_cache)
     else:
         val_loader = dm.val_dataloader()
     # STRUCTURAL FLOOR arm, applied AFTER the cohort's batch source is chosen and
@@ -532,6 +560,11 @@ def attribute_one_fold(
         sg_all.append(sg_attr.detach().cpu().numpy())
         preds_all.append(pred.detach().cpu().numpy())
 
+    if timing is not None:
+        timing.record(
+            fold, load_seconds=load_seconds,
+            attribute_seconds=time.perf_counter() - attribute_start,
+        )
     return {
         "subject_ids": np.array(sids_all, dtype=object),
         "gradientshap": np.concatenate(gs_all, axis=0).astype(np.float32),
@@ -692,8 +725,14 @@ def main(args: argparse.Namespace) -> int:
 
     t0 = time.time()
     per_fold: dict[int, dict] = {}
+    # One region batch cache and one timer for the WHOLE fold loop: the region is
+    # fold-invariant apart from its FiLM metadata (SeaadRegionBatches), and the
+    # load-versus-attribute split is a per-run measurement (RunTiming). Both are
+    # defined in the IG producer and imported, so the two cannot drift.
+    seaad_cache: dict[str, SeaadRegionBatches] = {}
+    timing = RunTiming()
     for f in folds:
-        d = attribute_one_fold(args, f, device)
+        d = attribute_one_fold(args, f, device, seaad_cache=seaad_cache, timing=timing)
         per_fold[f] = d
         elapsed_min = (time.time() - t0) / 60.0
         logger.info("fold %d done — %s GS / %s SG / elapsed %.2f min",
@@ -706,6 +745,7 @@ def main(args: argparse.Namespace) -> int:
                 elapsed_min, float(args.smoke_max_min),
             )
             return 2
+    timing.log_totals()
 
     ensemble = args.cohort == "seaad"
     context = f"cohort={args.cohort} region={args.region} out_dir={out_dir}"
@@ -799,6 +839,10 @@ def main(args: argparse.Namespace) -> int:
         stamp_provenance(summary, cohort=args.cohort, region=args.region,
                          smoke=smoke, estimand=PRIMARY_ESTIMAND,
                          **shuffle_stamps(args.input_shuffle))
+        # Cost, on BOTH cohorts (see RunTiming): the Task-3 gate reads the load
+        # share off the artifact rather than off 99 scattered logs. One run writes
+        # both methods, so both summaries carry the same run's split.
+        summary["timing"] = timing.summary_block()
         # The fold-ensemble stamps are SEA-AD ONLY, deliberately. The presence
         # of ``fold_ensembled`` is the content-derived cohort discriminator
         # downstream, so tidying these into both branches would kill that guard.
@@ -821,6 +865,7 @@ def main(args: argparse.Namespace) -> int:
         stamp_provenance(summary, cohort=args.cohort, region=args.region,
                          smoke=smoke, estimand=ABSFIRST_ESTIMAND,
                          **shuffle_stamps(args.input_shuffle))
+        summary["timing"] = timing.summary_block()
         stamp_fold_ensemble(summary, rows)
         absfirst_path = out_dir / f"{method}_attribution_summary_absfirst.json"
         absfirst_path.write_text(json.dumps(summary, indent=2))

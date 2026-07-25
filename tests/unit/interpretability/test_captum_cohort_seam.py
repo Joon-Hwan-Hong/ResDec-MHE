@@ -21,6 +21,7 @@ import argparse
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 import torch
 
@@ -77,9 +78,14 @@ class _FakeDataModule:
 
 
 class _FakeCohort:
-    """SeaadCohort stub — ``from_config`` records the region it was built for."""
+    """SeaadCohort stub — ``from_config`` records the region it was built for.
+
+    ``outcome`` carries the donor roster (``seaad_region_roster`` reads it) and
+    ``covariates`` the sex / age the per-fold FiLM metadata refresh recomputes from.
+    """
 
     last_region = None
+    _roster = ("donor_0", "donor_1")
 
     def __init__(self, region):
         self.region = region
@@ -89,12 +95,25 @@ class _FakeCohort:
         cls.last_region = region
         return cls(region)
 
+    def outcome(self, name):
+        return pd.Series(np.zeros(len(self._roster)), index=list(self._roster))
+
+    def covariates(self):
+        return pd.DataFrame(
+            {"sex": [1.0, 0.0], "age": [80.0, 90.0]}, index=list(self._roster),
+        )
+
 
 def _fake_batch(n=2, n_ct=31, n_genes=8):
-    """A minimal batch dict the fold IG loop consumes (subject_ids + pseudobulk)."""
+    """A minimal batch dict the fold IG loop consumes.
+
+    ``metadata`` is present because the seaad path REPLACES it per fold rather than
+    creating it, and refuses a batch that carries none.
+    """
     return {
         "subject_ids": [f"donor_{i}" for i in range(n)],
         "pseudobulk": torch.zeros(n, n_ct, n_genes),
+        "metadata": torch.zeros(n, 8),
     }
 
 

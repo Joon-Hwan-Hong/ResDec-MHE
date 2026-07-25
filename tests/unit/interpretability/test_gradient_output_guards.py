@@ -93,7 +93,9 @@ def _install_fakes(monkeypatch, module, cwd) -> None:
     keys = ("attributions",) if module is ig_mod else ("gradientshap", "smoothgrad")
     monkeypatch.setattr(
         module, "attribute_one_fold",
-        lambda args, fold, device: _fold_arrays(int(fold), keys),
+        lambda args, fold, device, seaad_cache=None, timing=None: _fold_arrays(
+            int(fold), keys,
+        ),
     )
     monkeypatch.setattr(
         module, "_load_gene_names",

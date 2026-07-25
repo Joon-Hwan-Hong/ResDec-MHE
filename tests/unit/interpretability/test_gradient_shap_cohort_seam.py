@@ -103,7 +103,8 @@ class _FakeDataModule:
 
 class _FakeCohort:
     """SeaadCohort stub — ``from_config`` records the region, ``outcome`` returns
-    the donor roster (a pandas Series whose index is the sorted donors)."""
+    the donor roster (a pandas Series whose index is the sorted donors), and
+    ``covariates`` the sex / age the per-fold FiLM metadata refresh recomputes from."""
 
     last_region = None
     _roster = ["dMTG1", "dMTG2", "dMTG3"]
@@ -119,15 +120,24 @@ class _FakeCohort:
     def outcome(self, name):
         return pd.Series([0.0] * len(self._roster), index=list(self._roster))
 
+    def covariates(self):
+        return pd.DataFrame(
+            {"sex": [1.0, 0.0, 1.0], "age": [80.0, 90.0, 75.0]},
+            index=list(self._roster),
+        )
+
 
 def _fake_batch(n=1, n_ct=31, n_genes=8):
     """A minimal single-subject batch dict the fold GS+SG loop consumes.
 
     ``n=1`` by default: ``_make_gradient_shap_baselines`` asserts a single-subject
-    batch, so the seam's batches must be single-subject."""
+    batch, so the seam's batches must be single-subject. ``metadata`` is present
+    because the seaad path REPLACES it per fold rather than creating it, and refuses a
+    batch that carries none."""
     return {
         "subject_ids": [f"donor_{i}" for i in range(n)],
         "pseudobulk": torch.zeros(n, n_ct, n_genes),
+        "metadata": torch.zeros(n, 8),
     }
 
 
