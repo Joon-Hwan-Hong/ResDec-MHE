@@ -34,6 +34,7 @@ from scripts.resdec_mhe.whole_model import run_gradient_trio_transport as mod
 from src.analysis.cohort_inference.fdr import bh_fdr
 from src.analysis.replication.transport_metrics import spearman
 from src.analysis.whole_model import transport_concordance as tc
+from src.analysis.whole_model.inputs import INPUT_SHUFFLE_NONE, stamp_provenance
 from src.analysis.whole_model.transport_concordance import (
     align_scores,
     concordance,
@@ -71,7 +72,13 @@ _OBSERVED_RELPATH = {
 # --------------------------------------------------------------------------- #
 # fixtures
 # --------------------------------------------------------------------------- #
-def _summary(scores: dict[str, float], *, cohort: str = "rosmap") -> dict:
+def _summary(
+    scores: dict[str, float],
+    *,
+    cohort: str = "rosmap",
+    region: str | None = None,
+    input_shuffle: str = INPUT_SHUFFLE_NONE,
+) -> dict:
     """A gradient-attribution summary whose P6 per-CT score is exactly ``scores[ct]``.
 
     The two top genes average to the requested score, so the fixture exercises the
@@ -79,9 +86,10 @@ def _summary(scores: dict[str, float], *, cohort: str = "rosmap") -> dict:
     ``cell_types_ranked_by_total_attribution`` block is deliberately RANK-REVERSED
     against the top-gene means, so an adapter that read it would be visible.
 
-    ``cohort='seaad'`` stamps the fold-ensemble block the SEA-AD branch of the
-    attribution producers writes and the ROSMAP branch does not, so the fixtures carry
-    the same content-derived cohort identity the deployed files do.
+    The run-provenance stamps are written by ``stamp_provenance`` itself, the producers'
+    own writer, so the fixture cannot drift from the shared artifact schema.
+    ``cohort='seaad'`` additionally carries the fold-ensemble block the SEA-AD branch
+    writes and the ROSMAP branch does not.
     """
     payload = {
         "n_subjects": 4,
@@ -99,6 +107,19 @@ def _summary(scores: dict[str, float], *, cohort: str = "rosmap") -> dict:
             for ct, s in scores.items()
         ],
     }
+    stamp_provenance(
+        payload,
+        cohort=cohort,
+        region=region,
+        smoke=False,
+        estimand="signed_mean_then_abs",
+        input_shuffle=input_shuffle,
+        shuffle_seed_rule=(
+            None
+            if input_shuffle == INPUT_SHUFFLE_NONE
+            else "np.random.default_rng(fold_index) per shuffle (P-floor)"
+        ),
+    )
     if cohort == "seaad":
         payload["fold_ensembled"] = True
         payload["n_folds_ensembled"] = 5
@@ -113,10 +134,22 @@ def _summary_path(base, method: str, *, shuffle=None):
     return base / subdir / filename
 
 
-def _write_summary(base, method: str, scores, *, shuffle=None, cohort="rosmap"):
+def _write_summary(
+    base, method: str, scores, *, shuffle=None, cohort="rosmap", region=None
+):
+    """Write one arm. The ``input_shuffle`` stamp AGREES with the directory by default."""
     path = _summary_path(base, method, shuffle=shuffle)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(_summary(scores, cohort=cohort)))
+    path.write_text(
+        json.dumps(
+            _summary(
+                scores,
+                cohort=cohort,
+                region=region,
+                input_shuffle=INPUT_SHUFFLE_NONE if shuffle is None else shuffle,
+            )
+        )
+    )
     return path
 
 
@@ -131,7 +164,11 @@ def _write_tree(tmp_path, methods, regions, score_fn):
         base = tmp_path / "seaad" / region
         for method in methods:
             _write_summary(
-                base, method, score_fn(region, method, "observed"), cohort="seaad"
+                base,
+                method,
+                score_fn(region, method, "observed"),
+                cohort="seaad",
+                region=region,
             )
             for kind in mod.SHUFFLE_KINDS:
                 _write_summary(
@@ -140,6 +177,7 @@ def _write_tree(tmp_path, methods, regions, score_fn):
                     score_fn(region, method, kind),
                     shuffle=kind,
                     cohort="seaad",
+                    region=region,
                 )
 
 
@@ -327,6 +365,100 @@ def _restamp_folds(path, folds):
     path.write_text(json.dumps(payload))
 
 
+# --------------------------------------------------------------------------- #
+# identity: a summary from the wrong ARM must not score
+# --------------------------------------------------------------------------- #
+def _restamp_arm(path, input_shuffle):
+    """Rewrite ONLY the arm stamp, leaving cohort, folds and scores untouched.
+
+    That isolation matters: the cohort guard, the fold-roster guard and the
+    equal-floor-arms suspicion all stay satisfied, so the arm check is the only thing
+    that can fire and each test fails on its own defect rather than on a neighbour's.
+    """
+    payload = json.loads(path.read_text())
+    payload["input_shuffle"] = input_shuffle
+    path.write_text(json.dumps(payload))
+
+
+@pytest.mark.parametrize(
+    ("shuffle", "wrong_stamp"),
+    [
+        (None, "gene_axis"),
+        ("gene_axis", INPUT_SHUFFLE_NONE),
+        ("marginal_matched", "gene_axis"),
+    ],
+)
+def test_a_stamp_disagreeing_with_its_directory_raises(tmp_path, shuffle, wrong_stamp):
+    """Every arm is matched against the directory that claims it, on both cohorts."""
+    _write_tree(tmp_path, ["ig"], ["DFC"], _random_scores)
+    path = _summary_path(tmp_path / "seaad" / "DFC", "ig", shuffle=shuffle)
+    _restamp_arm(path, wrong_stamp)
+    expected_arm = INPUT_SHUFFLE_NONE if shuffle is None else shuffle
+    with pytest.raises(mod.CorruptInputError) as excinfo:
+        mod.build_summary(_args(tmp_path, regions=["DFC"], methods=["ig"]))
+    message = str(excinfo.value)
+    assert str(path) in message
+    assert f"input_shuffle={wrong_stamp!r}" in message
+    assert f"{expected_arm!r} arm" in message
+
+
+def test_a_rosmap_stamp_disagreeing_with_its_directory_raises(tmp_path):
+    _write_tree(tmp_path, ["ig"], ["DFC"], _random_scores)
+    path = _summary_path(tmp_path / "rosmap", "ig", shuffle="gene_axis")
+    _restamp_arm(path, INPUT_SHUFFLE_NONE)
+    _expect_raise(tmp_path, mod.CorruptInputError, re.escape(str(path)))
+
+
+def test_an_observed_summary_copied_into_a_floor_directory_raises(tmp_path):
+    """The exact case that used to report input_driven of 0.0, the 'entirely
+    structural' headline, with no raise at all.
+
+    Same cohort and same fold roster on both sides, so neither of those guards can fire
+    and the arm stamp is the only thing standing between this copy and a wrong result.
+    """
+    _write_tree(tmp_path, ["ig"], ["DFC"], _random_scores)
+    for base, cohort in (
+        (tmp_path / "rosmap", "rosmap"),
+        (tmp_path / "seaad" / "DFC", "seaad"),
+    ):
+        target = _summary_path(base, "ig", shuffle="gene_axis")
+        target.write_text(_summary_path(base, "ig").read_text())
+    with pytest.raises(mod.CorruptInputError) as excinfo:
+        mod.build_summary(_args(tmp_path, regions=["DFC"], methods=["ig"]))
+    message = str(excinfo.value)
+    assert f"input_shuffle={INPUT_SHUFFLE_NONE!r}" in message
+    assert "'gene_axis' arm" in message
+
+
+def test_a_gene_axis_summary_copied_into_the_marginal_matched_directory_raises(tmp_path):
+    """Previously only RECORDED as suspicious; now it raises outright.
+
+    The suspicion stays for the case the stamp cannot see (two genuinely distinct arms
+    that happen to tie), but a crossed copy is an identity error and is fatal.
+    """
+    _write_tree(tmp_path, ["ig"], ["DFC"], _random_scores)
+    for base in (tmp_path / "rosmap", tmp_path / "seaad" / "DFC"):
+        source = _summary_path(base, "ig", shuffle="gene_axis")
+        _summary_path(base, "ig", shuffle="marginal_matched").write_text(
+            source.read_text()
+        )
+    with pytest.raises(mod.CorruptInputError) as excinfo:
+        mod.build_summary(_args(tmp_path, regions=["DFC"], methods=["ig"]))
+    message = str(excinfo.value)
+    assert "input_shuffle='gene_axis'" in message
+    assert "'marginal_matched' arm" in message
+
+
+def test_a_summary_with_no_arm_stamp_is_rejected_not_read_leniently(tmp_path):
+    """A pre-seam artifact cannot have its arm established, so it must fail."""
+    _write_tree(tmp_path, ["ig"], ["DFC"], _random_scores)
+    path = _summary_path(tmp_path / "seaad" / "DFC", "ig")
+    payload = json.loads(path.read_text())
+    payload.pop("input_shuffle")
+    path.write_text(json.dumps(payload))
+    _expect_raise(tmp_path, mod.CorruptInputError, "input_shuffle=None")
+
+
 def _restamp_every_arm(tmp_path, region, method, folds):
     """Restamp ALL of one region's arms, so the cross-input agreement check stays happy.
 
@@ -507,13 +639,22 @@ def test_an_empty_family_raises_rather_than_writing_a_complete_looking_file(tmp_
 
 
 def test_two_identical_floor_arms_are_recorded_as_suspicious(tmp_path):
-    """One arm's summary copied into the other's directory leaves no independent floor."""
-    _write_tree(tmp_path, ["ig"], ["DFC"], _random_scores)
-    for base in (tmp_path / "rosmap", tmp_path / "seaad" / "DFC"):
-        source = _summary_path(base, "ig", shuffle="gene_axis")
-        _summary_path(base, "ig", shuffle="marginal_matched").write_text(
-            source.read_text()
-        )
+    """Two floor arms carrying the same scores leave no independent floor.
+
+    Written with each arm CORRECTLY stamped for its own directory, so the arm-identity
+    check stays satisfied and this exercises the suspicion rather than the raise. A
+    crossed COPY is a different defect and is fatal (see the arm-identity tests); this
+    is the residue the stamp cannot see, two genuinely distinct arms that agree exactly.
+    """
+    same = _random_scores("tied-floor")
+    _write_tree(
+        tmp_path,
+        ["ig"],
+        ["DFC"],
+        lambda cohort, method, arm: same
+        if arm in mod.SHUFFLE_KINDS
+        else _random_scores(cohort, method, arm),
+    )
     summary, _ = mod.build_summary(_args(tmp_path, regions=["DFC"], methods=["ig"]))
     assert len(summary["suspicious"]) == 1
     assert "gene_axis" in summary["suspicious"][0]
@@ -747,12 +888,36 @@ _REAL_ROSMAP_PATHS = {
     reason="deployed ROSMAP gradient summaries not present in this checkout",
 )
 @pytest.mark.parametrize("method", sorted(_REAL_ROSMAP_PATHS))
-def test_loader_reads_the_real_committed_rosmap_summary(method):
+def test_the_real_committed_rosmap_summary_scores_31_finite_cell_types(method):
     """The only case in the file that touches a real full-roster attribution vector."""
+    payload = json.loads(_REAL_ROSMAP_PATHS[method].read_text())
+    scores = gradient_per_ct_scores(payload)
+    assert len(scores) == mod.EXPECTED_N_UNITS == 31
+    assert all(np.isfinite(v) for v in scores.values())
+    assert scores == _p6_reference(payload)
+
+
+@pytest.mark.skipif(
+    not all(p.is_file() for p in _REAL_ROSMAP_PATHS.values()),
+    reason="deployed ROSMAP gradient summaries not present in this checkout",
+)
+@pytest.mark.parametrize("method", sorted(_REAL_ROSMAP_PATHS))
+def test_the_loader_agrees_with_the_real_summary_own_arm_stamp(method):
+    """Pins the loader against what is actually on disk, before OR after regeneration.
+
+    The deployed ROSMAP summaries were produced a month before the ``input_shuffle``
+    producer seam landed, so they carry no arm stamp and the loader must REJECT them:
+    the pilot cannot read them until the ROSMAP arms are re-run. Once they are, the
+    same test asserts the loader accepts them, so it never becomes a stale landmine and
+    never quietly loosens the guard to accommodate an old artifact.
+    """
     path = _REAL_ROSMAP_PATHS[method]
-    loaded = mod.load_ct_scores(path, expected_cohort="rosmap")
-    assert len(loaded.scores) == mod.EXPECTED_N_UNITS == 31
-    assert all(np.isfinite(v) for v in loaded.scores.values())
-    assert loaded.scores == _p6_reference(json.loads(path.read_text()))
-    # the deployed ROSMAP summaries partition their folds, so they carry no roster
-    assert loaded.folds_ensembled is None
+    stamp = json.loads(path.read_text()).get("input_shuffle")
+    if stamp == INPUT_SHUFFLE_NONE:
+        loaded = mod.load_ct_scores(path, expected_cohort="rosmap")
+        assert len(loaded.scores) == mod.EXPECTED_N_UNITS
+        # ROSMAP folds PARTITION the cohort, so there is no ensemble roster
+        assert loaded.folds_ensembled is None
+    else:
+        with pytest.raises(mod.CorruptInputError, match=re.escape(str(path))):
+            mod.load_ct_scores(path, expected_cohort="rosmap")

@@ -27,17 +27,17 @@ raise with the path named, because a silently skipped arm would drop a floor
 subtraction and leave a bare concordance in the output, and a mis-pathed file would
 manufacture a specific wrong conclusion rather than an absence a reader would question.
 
-INCOMPLETE ARM-IDENTITY CHECK (must be closed before the real run). The cohort half of
-that check is enforced from content: the SEA-AD runs ensemble the five ROSMAP-trained
-folds per donor and stamp ``fold_ensembled``, the ROSMAP runs partition and do not, so a
-summary from the wrong cohort is caught. Which ARM a summary came from (observed vs a
-shuffle kind) is still inferred from its DIRECTORY alone, so a floor directory holding a
-copy of the observed summary from the same cohort would score as a floor and report
-``input_driven`` of about 0, the "entirely structural" headline, without raising. Plan
-§1b pin 3 mandates an ``input_shuffle`` stamp on the attribution producers; the matching
-content check belongs here and must be added once that stamp lands. It is deliberately
-not written in a lenient form that passes when the key is absent, which would look
-closed while never firing.
+IDENTITY IS CHECKED FROM CONTENT, on both axes. Cohort: the SEA-AD runs ensemble the
+ROSMAP-trained folds per donor and stamp ``fold_ensembled``, the ROSMAP runs partition
+and do not, so a summary from the wrong cohort is caught by that key's presence, and the
+fold ROSTER is checked too because a one-fold ``--smoke`` artifact carries the same
+stamp. ARM: every producer run stamps ``input_shuffle`` (``"none"`` on an observed arm,
+the shuffle kind on a floor arm), so a summary is matched against the arm its DIRECTORY
+claims. That closes the case where a floor directory holds a copy of the observed
+summary from the same cohort, which used to score as a floor and report ``input_driven``
+of about 0, the "entirely structural" headline, without raising. The check is strict
+rather than lenient-when-absent: the producers stamp the key on every run, so a missing
+one is a stale artifact and must fail rather than pass quietly.
 
 Results are verified before they are written: any non-finite reported concordance, p or
 input-driven value, and any comparison scored on the wrong number of units, raises and
@@ -63,7 +63,11 @@ if str(_WORKTREE_ROOT) not in sys.path:
 from src.analysis.cohort_inference.fdr import bh_fdr
 from src.analysis.replication.transport_permutation_null import _MIN_PERM
 from src.analysis.whole_model.fold_ensemble import N_FOLDS
-from src.analysis.whole_model.inputs import SEAAD_REGIONS, CorruptInputError
+from src.analysis.whole_model.inputs import (
+    INPUT_SHUFFLE_NONE,
+    SEAAD_REGIONS,
+    CorruptInputError,
+)
 from src.analysis.whole_model.structural_floor import SHUFFLE_KINDS
 from src.analysis.whole_model.transport_concordance import (
     align_scores,
@@ -100,10 +104,12 @@ EXPECTED_N_UNITS = len(CELL_TYPE_ORDER)
 
 COHORTS = ("rosmap", "seaad")
 
-# The fold ROSTER a SEA-AD summary must have been ensembled over. Taken from the
-# ``N_FOLDS`` the attribution producers themselves enforce
-# (``src/analysis/whole_model/fold_ensemble.py``), which is numpy-only and so costs this
-# CPU-only driver nothing, unlike importing the producer scripts (torch + captum).
+# The fold ROSTER a SEA-AD summary must have been ensembled over, from the ``N_FOLDS``
+# the attribution producers themselves enforce (``fold_ensemble.py``, its single home
+# per the interface contract) rather than restated here, so the roster this consumer
+# demands and the one the producers average cannot drift apart. No import-cost claim is
+# intended: this driver already pulls torch transitively via src.analysis and via
+# structural_floor's SHUFFLE_KINDS.
 EXPECTED_FOLDS = tuple(range(N_FOLDS))
 
 # Both cohorts are scored on the same fixed cell-type set, so a unit-set difference is
@@ -159,9 +165,11 @@ _SCORING = (
     "therefore share the identical shuffled input draw on each floor arm, so those two "
     "methods' family members are strongly dependent; BH remains valid under positive "
     "dependence, and this is disclosure rather than a defect. Every input is required "
-    "and is checked to come from the cohort its path implies (SEA-AD summaries carry "
-    "the fold_ensembled stamp, ROSMAP summaries do not); which ARM a summary came from "
-    "is still inferred from its directory, pending the input_shuffle producer stamp. "
+    "and is checked from its own content to come from the cohort its path implies "
+    "(SEA-AD summaries carry the fold_ensembled stamp and the full fold roster, ROSMAP "
+    "summaries carry neither) AND from the arm its path implies (the producers stamp "
+    "input_shuffle on every run, 'none' on an observed arm and the shuffle kind on a "
+    "floor arm), so a summary copied into another arm's directory raises. "
     "No non-finite value and no comparison scored on fewer than the full cell-type "
     "roster reaches this file: both raise instead."
 )
@@ -250,6 +258,35 @@ def _check_cohort(
     return observed
 
 
+def _check_arm(payload: dict, path: Path, expected_shuffle: str) -> None:
+    """Verify a summary came from the ARM its path implies, from its own content.
+
+    Every producer run stamps ``input_shuffle``: ``INPUT_SHUFFLE_NONE`` on an observed
+    arm and the shuffle kind on a floor arm, on BOTH cohorts. The directory a file sits
+    in is a claim; this stamp is the evidence. Without it a floor directory holding a
+    copy of the observed summary scored as a floor and reported an ``input_driven`` of
+    about 0, which reads as "the concordance is entirely structural", a specific
+    plausible wrong conclusion rather than an absence anyone would question.
+
+    Strict, not lenient-when-absent. The producers stamp the key unconditionally, so a
+    payload without it predates the stamp and its arm cannot be established at all. A
+    guard that passed in that case would look closed while never firing.
+    """
+    observed = payload.get("input_shuffle")
+    if observed != expected_shuffle:
+        reason = (
+            "the producers stamp this key on every run, so an unstamped summary "
+            "predates the input-shuffle seam and must be REGENERATED rather than read "
+            "leniently"
+            if observed is None
+            else "refusing to score a summary from another arm"
+        )
+        raise CorruptInputError(
+            f"{path} carries input_shuffle={observed!r} but its path implies the "
+            f"{expected_shuffle!r} arm; {reason}"
+        )
+
+
 class LoadedSummary(NamedTuple):
     """One attribution summary's P6 per-CT scores and the fold roster behind them."""
 
@@ -261,15 +298,17 @@ def load_ct_scores(
     path: Path,
     *,
     expected_cohort: str,
+    expected_shuffle: str = INPUT_SHUFFLE_NONE,
     expected_folds: Sequence[int] = EXPECTED_FOLDS,
 ) -> LoadedSummary:
     """P6 per-CT score map from a REQUIRED gradient-attribution summary json.
 
-    A file that is missing, unparseable, from the wrong cohort, ensembled over the wrong
-    fold roster, or not shaped like a gradient-attribution summary raises with the PATH
-    named. Nothing here is optional: an absent floor arm would silently turn an
-    input-driven concordance into a bare observed one, and with three methods over eleven
-    roots and three arms an unnamed failure leaves up to 99 candidates to search by hand.
+    A file that is missing, unparseable, from the wrong cohort, from the wrong ARM,
+    ensembled over the wrong fold roster, or not shaped like a gradient-attribution
+    summary raises with the PATH named. Nothing here is optional: an absent floor arm
+    would silently turn an input-driven concordance into a bare observed one, and with
+    three methods over eleven roots and three arms an unnamed failure leaves up to 99
+    candidates to search by hand.
     """
     path = Path(path)
     if not path.is_file():
@@ -282,6 +321,7 @@ def load_ct_scores(
         raise CorruptInputError(
             f"required gradient-attribution summary at {path} did not parse: {exc}"
         ) from exc
+    _check_arm(payload, path, expected_shuffle)
     folds = _check_cohort(payload, path, expected_cohort, expected_folds)
     try:
         scores = gradient_per_ct_scores(payload)
@@ -340,6 +380,7 @@ def build_results(
         ros_observed = load_ct_scores(
             ros_observed_path,
             expected_cohort="rosmap",
+            expected_shuffle=INPUT_SHUFFLE_NONE,
             expected_folds=args.expected_folds,
         ).scores
         # Built ONCE per method: the ROSMAP floor vectors do not vary by region.
@@ -348,7 +389,10 @@ def build_results(
         }
         ros_floors = {
             kind: load_ct_scores(
-                path, expected_cohort="rosmap", expected_folds=args.expected_folds
+                path,
+                expected_cohort="rosmap",
+                expected_shuffle=kind,
+                expected_folds=args.expected_folds,
             ).scores
             for kind, path in ros_floor_paths.items()
         }
@@ -361,6 +405,7 @@ def build_results(
             loaded = load_ct_scores(
                 region_observed_path,
                 expected_cohort="seaad",
+                expected_shuffle=INPUT_SHUFFLE_NONE,
                 expected_folds=args.expected_folds,
             )
             folds_seen[str(region_observed_path)] = list(loaded.folds_ensembled or ())
@@ -386,6 +431,7 @@ def build_results(
                 region_floor = load_ct_scores(
                     region_floor_path,
                     expected_cohort="seaad",
+                    expected_shuffle=kind,
                     expected_folds=args.expected_folds,
                 )
                 folds_seen[str(region_floor_path)] = list(
