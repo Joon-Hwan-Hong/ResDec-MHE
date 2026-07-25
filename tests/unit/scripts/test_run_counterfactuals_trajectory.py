@@ -126,7 +126,11 @@ def test_run_batched_includes_trajectory_when_flag_set(monkeypatch):
     )
 
     # Stub the closure builder to return a no-op f_and_grad_batch and dummy shape.
-    def fake_closure_builder(model, merged, device):
+    # region_slot is accepted and ASSERTED rather than swallowed: D28 made the perturbed
+    # region a caller-supplied slot, and a stub that merely absorbed the keyword would let
+    # a caller passing the wrong slot pass this test silently.
+    def fake_closure_builder(model, merged, device, region_slot=mod.PFC_REGION_IDX):
+        assert region_slot == mod.PFC_REGION_IDX
         n_features = 6
         pfc_shape = (2, 3)
 
@@ -215,8 +219,10 @@ def test_run_per_subject_includes_trajectory_when_flag_set(monkeypatch):
 
     monkeypatch.setattr(mod, "find_counterfactual_mode_a_adaptive", fake_single)
 
-    # Stub closure builder so we don't need the real model.
-    def fake_closure_builder(model, template_batch, device):
+    # Stub closure builder so we don't need the real model. region_slot is accepted and
+    # ASSERTED rather than swallowed, for the reason given on its batched sibling above.
+    def fake_closure_builder(model, template_batch, device, region_slot=mod.PFC_REGION_IDX):
+        assert region_slot == mod.PFC_REGION_IDX
         n_features = 6
         pfc_shape = (1, 2, 3)
 
