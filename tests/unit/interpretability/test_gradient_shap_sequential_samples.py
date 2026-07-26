@@ -45,8 +45,9 @@ from pathlib import Path
 from typing import cast
 
 import numpy as np
+import pytest
 import torch
-from captum.attr import GradientShap
+from captum.attr import GradientShap, NoiseTunnel
 
 from scripts.resdec_mhe.interpretability import (
     gradient_shap_smoothgrad_attribution as mod,
@@ -431,7 +432,8 @@ def test_a_bare_invocation_takes_the_bypass_end_to_end(monkeypatch):
     The test above pins the parser value; this pins that the value is what
     ``attribute_one_fold`` acts on. A wrong-sense derivation at the call site would
     leave the parser pin green and still run the batched path on every deployed run.
-    Only the budget flags are passed, so the sampling-path default is the parser's.
+    Both of SmoothGrad's expansions are pinned to 1 here so that anything the tiling
+    spy records is GradientSHAP's, which is what this test is about.
     """
     _install(monkeypatch)
     seen = _spy_on_tile_fixed(monkeypatch)
@@ -441,3 +443,115 @@ def test_a_bare_invocation_takes_the_bypass_end_to_end(monkeypatch):
     ])
     mod.attribute_one_fold(args, fold=0, device=_CPU)
     assert seen == []
+
+
+# --------------------------------------------------------------------------- #
+# SmoothGrad's own expansion
+# --------------------------------------------------------------------------- #
+def _record_noise_tunnel_calls(monkeypatch) -> list[dict]:
+    """Record each ``NoiseTunnel.attribute`` kwarg set, delegating to the real driver.
+
+    Delegates rather than subclasses, for the same reason
+    :func:`_record_gradient_shap_calls` does: captum declares ``attribute`` through
+    typing overloads and narrowing them in a subclass is an LSP violation.
+    """
+    calls: list[dict] = []
+
+    class _RecordingNoiseTunnel:
+        def __init__(self, ig):
+            self._inner = NoiseTunnel(ig)
+
+        def attribute(self, inputs, **kwargs):
+            calls.append(dict(kwargs))
+            return self._inner.attribute(inputs, **kwargs)
+
+    monkeypatch.setattr(mod, "NoiseTunnel", _RecordingNoiseTunnel)
+    return calls
+
+
+def _budget_args(*extra: str) -> argparse.Namespace:
+    """Parsed args with only the BUDGET flags set, so path defaults stay the parser's."""
+    return mod.build_parser().parse_args([
+        "--gs-n-samples", "2", "--sg-n-samples", "3", "--n-steps", "2", *extra,
+    ])
+
+
+def test_the_one_copy_per_call_smoothgrad_chunk_is_the_default():
+    """A bare invocation must put each noisy copy in its own NoiseTunnel call.
+
+    Under one expanded batch the untiled CCC edge tensors address copy 0 alone and
+    every other copy receives zero contribution from each HGT convolution, so the
+    method attributes through a graph most of its own noise replicas never saw. 0 stays
+    meaningful as captum's ``nt_samples_batch_size=None``, which is that one-batch arm,
+    so it remains runnable and reproducible.
+    """
+    assert mod.build_parser().parse_args([]).sg_nt_batch_size == 1
+    assert mod.build_parser().parse_args(
+        ["--sg-nt-batch-size", "0"],
+    ).sg_nt_batch_size == 0
+
+
+def test_the_default_chunk_reaches_noise_tunnel_end_to_end(monkeypatch):
+    """The parser default is the value NoiseTunnel is actually handed.
+
+    A parser-only pin stays green when the call site's sense is wrong, and the call
+    site converts through a sentinel, so the kwarg captum receives is the thing to
+    assert. This names SmoothGrad directly rather than inferring it from tiling.
+    """
+    _install(monkeypatch)
+    calls = _record_noise_tunnel_calls(monkeypatch)
+    mod.attribute_one_fold(_budget_args(), fold=0, device=_CPU)
+    assert len(calls) == _N_BATCHES
+    assert all(call["nt_samples_batch_size"] == 1 for call in calls)
+
+
+def test_the_sentinel_still_reaches_the_one_batch_smoothgrad_path(monkeypatch):
+    """``--sg-nt-batch-size 0`` reaches captum as None, keeping that arm runnable.
+
+    The companion that makes the assertion above readable: without it, a passing
+    default pin could coexist with a converter that had lost the ability to express
+    the one-batch arm at all.
+    """
+    _install(monkeypatch)
+    calls = _record_noise_tunnel_calls(monkeypatch)
+    mod.attribute_one_fold(
+        _budget_args("--sg-nt-batch-size", "0"), fold=0, device=_CPU,
+    )
+    assert len(calls) == _N_BATCHES
+    assert all(call["nt_samples_batch_size"] is None for call in calls)
+
+
+@pytest.mark.parametrize(
+    ("sg_nt_batch_size", "internal_batch_size", "expected_tile_factors"),
+    [(1, 1, set()), (1, 4, {2}), (0, 1, {3}), (0, 4, {3})],
+)
+def test_the_smoothgrad_bypass_is_a_joint_condition_on_both_expansions(
+    monkeypatch, sg_nt_batch_size, internal_batch_size, expected_tile_factors,
+):
+    """Chunking the noise to one copy per call does NOT on its own reach the bypass.
+
+    SmoothGrad expands twice, and either expansion alone is enough to tile. Captum runs
+    ``min(max(1, internal_batch_size // n_examples), n_steps)`` interpolation steps per
+    forward (``captum/attr/_utils/batching.py:58,78``), and the noise chunk IS that
+    example count, so chunking the noise to 1 lets the IG steps stack into the forward
+    in its place. Only both at 1 give ``B_in == self._B0``.
+
+    The table is literal rather than derived, so it pins the arithmetic too. At
+    ``--sg-n-samples 3`` the noise expansion tiles by 3; at ``--internal-batch-size 4``
+    over a single noise copy the step expansion tiles by 2 rather than 4, because this
+    file runs ``--n-steps 2`` and the step chunk is capped by the step count.
+
+    This is the honest statement of what the default buys and what it does not: a later
+    change that made the bare-invocation bypass reachable should change this table
+    rather than pass silently against it.
+    """
+    _install(monkeypatch)
+    seen = _spy_on_tile_fixed(monkeypatch)
+    # GradientSHAP is left at its sequential default, which takes its own bypass, so
+    # every tile factor recorded here is SmoothGrad's.
+    args = _budget_args(
+        "--sg-nt-batch-size", str(sg_nt_batch_size),
+        "--internal-batch-size", str(internal_batch_size),
+    )
+    mod.attribute_one_fold(args, fold=0, device=_CPU)
+    assert set(seen) == expected_tile_factors

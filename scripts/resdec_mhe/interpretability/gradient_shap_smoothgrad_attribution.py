@@ -61,10 +61,11 @@ those tensors ARE batch-indexed (``src/data/collate.py:207`` offsets edge node i
 per sample, ``HGTConvTensor`` indexes the flattened ``B*N`` space), so under one
 ``n_samples=K`` call every edge addresses replica 0 and replicas 1..K-1 receive zero
 contribution from every HGT convolution. SmoothGrad reaches ``NoiseTunnel``'s
-``nt_samples_batch_size`` through ``--sg-nt-batch-size 1`` and avoids this;
-``GradientShap.attribute`` builds its own ``NoiseTunnel`` and omits that argument
-(``captum/attr/_core/gradient_shap.py:264-283``), so the GradientSHAP path reaches it
-from outside instead, running K calls at ``n_samples=1`` and averaging. That is the
+``nt_samples_batch_size`` directly and defaults it to 1, so no two of its noisy copies
+share an expanded batch; ``GradientShap.attribute`` builds its own ``NoiseTunnel`` and
+omits that argument (``captum/attr/_core/gradient_shap.py:264-283``), so the GradientSHAP
+path reaches it from outside instead, running K calls at ``n_samples=1`` and averaging.
+That is the
 DEFAULT, because it is the arm on which every replica sees the CCC graph the method
 claims to attribute through. It costs about 1.22x wall on a full GS+SG run and cuts peak
 VRAM by about 39 percent (21343 to 12949 MiB), the K-replica GradientSHAP expansion
@@ -73,6 +74,16 @@ The two are the same estimator over the same draw distribution (see
 ``_gradient_shap_attribute``), differing only in RNG consumption order, so they do not
 agree element by element on a given seed; both stay runnable so either can be
 reproduced.
+
+SmoothGrad expands TWICE, and either expansion alone reaches the same untiled edges.
+``--sg-nt-batch-size`` chunks the noisy copies and defaults to 1, so no two copies share
+a batch. Captum then runs ``min(max(1, --internal-batch-size // n_examples), n_steps)``
+interpolation steps per forward (``captum/attr/_utils/batching.py:58,78``) and the noise
+chunk IS that example count, so chunking the noise to 1 lets the IG steps stack into the
+forward in its place: at the default ``--internal-batch-size 4`` over a single noise
+copy the tile factor becomes 4 over the interpolation steps rather than the noise count.
+Reaching ``_BatchTilingWrapper.forward``'s bypass is therefore a JOINT condition,
+needing ``--internal-batch-size 1`` as well, and the deployed defaults do not meet it.
 
 Structural floor (``--input-shuffle``): the same two attributions recomputed on an
 input whose biological structure has been destroyed but whose stated marginal is
@@ -568,7 +579,7 @@ def _gradient_shap_attribute(
     :meth:`_BatchTilingWrapper.forward` takes its bypass and the tiling is never reached.
     It also never materialises the K-replica expansion, which is the peak-VRAM driver of
     the whole run, at the cost of K separate forward/backward passes.
-    SmoothGrad avoids the same defect through ``--sg-nt-batch-size 1``, which
+    SmoothGrad chunks its own noise through ``--sg-nt-batch-size``, which
     ``NoiseTunnel`` exposes directly. ``GradientShap.attribute`` builds its own
     ``NoiseTunnel`` and calls it with a hardcoded argument list that omits
     ``nt_samples_batch_size`` (``captum/attr/_core/gradient_shap.py:264-283``), so the
@@ -1283,7 +1294,13 @@ def build_parser() -> argparse.ArgumentParser:
                    default="outputs/canonical/interpretability/captum_robustness")
     p.add_argument("--n-steps", type=int, default=50,
                    help="IG interpolation steps (used by SmoothGrad's wrapped IG).")
-    p.add_argument("--internal-batch-size", type=int, default=4)
+    p.add_argument(
+        "--internal-batch-size", type=int, default=4,
+        help="Captum runs min(max(1, this // n_examples), --n-steps) interpolation "
+             "steps per forward (captum/attr/_utils/batching.py:58,78). Above the "
+             "example count it stacks steps into one forward, which tiles the batch and "
+             "leaves the untiled CCC edge tensors addressing step 0 alone; 1 is what "
+             "reaches _BatchTilingWrapper's bypass together with --sg-nt-batch-size 1.")
     p.add_argument("--top-k", type=int, default=50)
 
     # GradientSHAP knobs:
@@ -1314,8 +1331,23 @@ def build_parser() -> argparse.ArgumentParser:
                    help="SmoothGrad nt_samples (noisy input copies).")
     p.add_argument("--sg-stdevs", type=float, default=0.1,
                    help="SmoothGrad input-noise stdev.")
-    p.add_argument("--sg-nt-batch-size", type=int, default=0,
-                   help="NoiseTunnel batch size for noisy samples (0 = None).")
+    p.add_argument(
+        "--sg-nt-batch-size", type=int, default=1,
+        help="How many of the --sg-n-samples noisy copies NoiseTunnel attributes per "
+             "call. The default 1 puts each noisy copy in its own call, so no two "
+             "copies share a Captum-expanded batch and none of them is left addressing "
+             "another replica's CCC edges. 0 is the sentinel for captum's "
+             "nt_samples_batch_size=None, which attributes every copy in ONE expanded "
+             "batch; under it the untiled edge tensors address copy 0 alone and the "
+             "rest get zero contribution from every HGT convolution. The sentinel is "
+             "kept so that arm stays runnable and reproducible, and is not the "
+             "recommended value. Chunking the noise does NOT on its own reach "
+             "_BatchTilingWrapper's bypass: Captum then stacks "
+             "min(max(1, --internal-batch-size // n_examples), --n-steps) interpolation "
+             "steps into the forward instead (captum/attr/_utils/batching.py:58,78), so "
+             "the bypass needs "
+             "--internal-batch-size 1 as well.",
+    )
 
     # Cross-method comparison:
     p.add_argument(
