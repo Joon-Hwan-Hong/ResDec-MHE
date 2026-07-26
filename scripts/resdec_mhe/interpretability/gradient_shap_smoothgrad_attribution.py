@@ -25,6 +25,16 @@ the FULL SEA-AD region roster (one single-donor batch per donor, matching this s
 to one per-donor MEAN row by ``fold_ensemble.collapse_or_concat``, ordered by sorted
 donor id rather than by fold.
 
+Reproducibility (``--baseline-seed``): both methods draw noise from PROCESS-WIDE
+generators inside Captum, which this script used to leave ungoverned, so two identical
+invocations did not agree (measured on ROSMAP: per-cell-type Spearman 0.997 between two
+5-fold runs at identical settings, versus 1.000 for SmoothGrad). ``attribute_one_fold``
+now seeds those streams per fold, derived from ``--baseline-seed`` plus the fold index
+and offset off the dedicated baseline generator's own seed. See ``_forked_noise_rng``
+for which streams and why the seeding is scoped. This buys a reproducible RNG STREAM,
+NOT bit-exact GPU arithmetic: ``torch.use_deterministic_algorithms`` is deliberately not
+enabled here and must not be.
+
 Structural floor (``--input-shuffle``): the same two attributions recomputed on an
 input whose biological structure has been destroyed but whose stated marginal is
 preserved, so a downstream concordance can be read as ``observed - floor``. ``none``
@@ -101,6 +111,7 @@ than caught.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import logging
 import sys
@@ -189,6 +200,78 @@ GS_OUTPUT_FILENAMES = (
 )
 
 logger = logging.getLogger(__name__)
+
+# Offset that keeps the GLOBAL noise seed off the dedicated baseline generator's seed.
+# Two torch generators handed the SAME seed emit the SAME sequence, so seeding the
+# process-wide stream with the baseline generator's own ``baseline_seed + fold`` would
+# make NoiseTunnel's input noise a replica of the gaussian baselines instead of an
+# independent draw, correlating the two by construction.
+_NOISE_SEED_OFFSET = 1_000_003
+
+
+def _noise_seed(baseline_seed: int, fold: int) -> int:
+    """Per-fold seed for the GLOBAL noise streams, derived from ``--baseline-seed``.
+
+    Same ``baseline_seed + fold`` convention as the dedicated baseline generator, plus
+    :data:`_NOISE_SEED_OFFSET` so the two streams cannot coincide. The modulus keeps the
+    result inside numpy's legal seed range ``[0, 2**32)`` for ANY ``--baseline-seed``,
+    including a negative or 64-bit one that ``torch.Generator.manual_seed`` would accept
+    but ``np.random.seed`` would reject.
+    """
+    return (int(baseline_seed) + int(fold) + _NOISE_SEED_OFFSET) % 2**32
+
+
+@contextlib.contextmanager
+def _forked_noise_rng(seed: int, device: torch.device):
+    """Seed the GLOBAL RNG streams Captum's noise draws read, then restore them.
+
+    WHICH streams, read off captum 0.8.0 and then confirmed by running it rather than
+    inferred:
+
+      * **torch, on the INPUT'S DEVICE.** ``NoiseTunnel._add_noise_to_input`` draws
+        ``torch.normal(0, stdev_expanded)`` with ``stdev_expanded`` built on
+        ``input.device`` (``captum/attr/_core/noise_tunnel.py:349-357``), so on a CUDA
+        run the noise comes from that device's default generator, not the CPU one.
+        Both methods consume it: GradientShap runs NoiseTunnel internally
+        (``captum/attr/_core/gradient_shap.py:269-283``).
+      * **numpy, global.** GradientShap ALSO reads the numpy global stream twice, for
+        the interpolation coefficient (``gradient_shap.py:370-371``,
+        ``np.random.uniform``) and for which baseline each sample draws
+        (``captum/_utils/common.py:400-402``, ``np.random.choice``). Seeding torch
+        alone therefore leaves GradientSHAP irreproducible while SmoothGrad, which
+        keeps a fixed zero baseline and wraps a deterministic IG, becomes reproducible.
+        Measured on a nonlinear CPU stand-in: torch-only and numpy-only seeding each
+        left GradientSHAP differing between two calls, both together made it agree
+        exactly.
+
+    Seeding a process-wide generator is a side effect on everything downstream, so the
+    torch streams are seeded inside ``torch.random.fork_rng`` and the numpy state is
+    saved and restored, following ``run_structural_floor._untrained_model``.
+    ``torch.manual_seed`` is deliberately NOT used: it seeds EVERY visible CUDA device
+    through ``cuda.manual_seed_all``, which would reset generators this contextmanager
+    does not fork and so cannot restore. Seeding exactly the forked set keeps the scope
+    honest. The dedicated baseline generator is a user-owned ``torch.Generator`` and is
+    neither forked nor seeded here, so its draws are untouched.
+
+    This buys a reproducible RNG STREAM, not bit-exact GPU arithmetic.
+    ``torch.use_deterministic_algorithms`` (``src/utils/reproducibility.py``) is
+    deliberately NOT enabled and must not be: it can hard-error on ops with no
+    deterministic kernel, and it would shift these numbers relative to the cached v8
+    artifacts the G1 anchor compares against, buying a property the spec never asked
+    for at the cost of the one it did.
+    """
+    devices = [device] if device.type == "cuda" else []
+    numpy_state = np.random.get_state()
+    try:
+        with torch.random.fork_rng(devices=devices):
+            torch.default_generator.manual_seed(seed)
+            for d in devices:
+                with torch.cuda.device(d):
+                    torch.cuda.manual_seed(seed)
+            np.random.seed(seed)
+            yield
+    finally:
+        np.random.set_state(numpy_state)
 
 
 class _BatchTilingWrapper(torch.nn.Module):
@@ -521,44 +604,53 @@ def attribute_one_fold(
     # pass-through. GradientSHAP and SmoothGrad are attributed inside the same loop,
     # so they necessarily share this one shuffled draw.
     val_loader = apply_input_shuffle(val_loader, args.input_shuffle, fold=fold)
-    for batch in tqdm(val_loader, desc=f"fold {fold} GS+SG", unit="batch"):
-        sids = list(batch["subject_ids"])
-        batch_d = move_batch_to_device(batch, device, cast_float=True)
-        wrapper.set_fixed_inputs(batch_d)
-        pseudobulk = batch_d["pseudobulk"]  # [B, C, G]
+    # Seed the GLOBAL generators Captum's noise is drawn from, ONCE for the fold, so a
+    # rerun at identical settings reproduces this fold's attributions. Seeding once
+    # rather than per batch keeps the fold a single stream: a per-batch reseed would
+    # hand every batch the SAME noise, which is a worse defect than the one being fixed.
+    # The fork spans the whole loop because the noise is drawn inside the attribute
+    # calls; the loader iteration it also covers draws from no global stream of its own
+    # (val is ``shuffle=False``, ``src/data/datamodule.py:485``, and CellSampler owns a
+    # dedicated ``default_rng``, ``src/data/cell_sampling.py:67``).
+    with _forked_noise_rng(_noise_seed(args.baseline_seed, fold), device):
+        for batch in tqdm(val_loader, desc=f"fold {fold} GS+SG", unit="batch"):
+            sids = list(batch["subject_ids"])
+            batch_d = move_batch_to_device(batch, device, cast_float=True)
+            wrapper.set_fixed_inputs(batch_d)
+            pseudobulk = batch_d["pseudobulk"]  # [B, C, G]
 
-        baselines = _make_gradient_shap_baselines(
-            pseudobulk,
-            n_baselines=int(args.gs_n_baselines),
-            stdev_scale=float(args.gs_stdevs),
-            rng=rng,
-        )
-        gs_attr = gshap.attribute(
-            pseudobulk,
-            baselines=baselines,
-            n_samples=int(args.gs_n_samples),
-            stdevs=float(args.gs_stdevs),
-        )
+            baselines = _make_gradient_shap_baselines(
+                pseudobulk,
+                n_baselines=int(args.gs_n_baselines),
+                stdev_scale=float(args.gs_stdevs),
+                rng=rng,
+            )
+            gs_attr = gshap.attribute(
+                pseudobulk,
+                baselines=baselines,
+                n_samples=int(args.gs_n_samples),
+                stdevs=float(args.gs_stdevs),
+            )
 
-        sg_attr = smoothgrad.attribute(
-            pseudobulk,
-            nt_type="smoothgrad",
-            nt_samples=int(args.sg_n_samples),
-            nt_samples_batch_size=int(args.sg_nt_batch_size) or None,
-            stdevs=float(args.sg_stdevs),
-            # IG kwargs forwarded via **kwargs:
-            baselines=torch.zeros_like(pseudobulk),
-            n_steps=int(args.n_steps),
-            internal_batch_size=int(args.internal_batch_size),
-        )
+            sg_attr = smoothgrad.attribute(
+                pseudobulk,
+                nt_type="smoothgrad",
+                nt_samples=int(args.sg_n_samples),
+                nt_samples_batch_size=int(args.sg_nt_batch_size) or None,
+                stdevs=float(args.sg_stdevs),
+                # IG kwargs forwarded via **kwargs:
+                baselines=torch.zeros_like(pseudobulk),
+                n_steps=int(args.n_steps),
+                internal_batch_size=int(args.internal_batch_size),
+            )
 
-        with torch.no_grad():
-            pred = wrapper(pseudobulk)
+            with torch.no_grad():
+                pred = wrapper(pseudobulk)
 
-        sids_all.extend(sids)
-        gs_all.append(gs_attr.detach().cpu().numpy())
-        sg_all.append(sg_attr.detach().cpu().numpy())
-        preds_all.append(pred.detach().cpu().numpy())
+            sids_all.extend(sids)
+            gs_all.append(gs_attr.detach().cpu().numpy())
+            sg_all.append(sg_attr.detach().cpu().numpy())
+            preds_all.append(pred.detach().cpu().numpy())
 
     if timing is not None:
         timing.record(
