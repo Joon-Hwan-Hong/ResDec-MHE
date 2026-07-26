@@ -17,23 +17,41 @@ For each fold, loads the same max-R² ``best-*.ckpt`` and reuses the
 Goal: confirm that the Splatter-dominant + LAMP5-LHX6 / Chandelier secondary
 findings from IG are **robust to attribution-method choice**.
 
-Cohort seam (``--cohort`` / ``--region``): on ``--cohort rosmap`` (default, byte
-unchanged) the 5 folds PARTITION the ROSMAP cohort, so concatenating them gives each
-npz one out-of-fold row per subject. On ``--cohort seaad`` every fold model attributes
+Cohort seam (``--cohort`` / ``--region``): on ``--cohort rosmap`` (default; the source
+path and the artifact schema are unchanged) the 5 folds PARTITION the ROSMAP cohort, so
+concatenating them gives each npz one out-of-fold row per subject. On ``--cohort seaad``
+every fold model attributes
 the FULL SEA-AD region roster (one single-donor batch per donor, matching this script's
 ``batch_size=1`` single-subject baseline contract), so the per-fold rows are collapsed
 to one per-donor MEAN row by ``fold_ensemble.collapse_or_concat``, ordered by sorted
 donor id rather than by fold.
 
 Reproducibility (``--baseline-seed``): both methods draw noise from PROCESS-WIDE
-generators inside Captum, which this script used to leave ungoverned, so two identical
-invocations did not agree (measured on ROSMAP: per-cell-type Spearman 0.997 between two
-5-fold runs at identical settings, versus 1.000 for SmoothGrad). ``attribute_one_fold``
-now seeds those streams per fold, derived from ``--baseline-seed`` plus the fold index
-and offset off the dedicated baseline generator's own seed. See ``_forked_noise_rng``
-for which streams and why the seeding is scoped. This buys a reproducible RNG STREAM,
-NOT bit-exact GPU arithmetic: ``torch.use_deterministic_algorithms`` is deliberately not
-enabled here and must not be.
+generators inside Captum. ``attribute_one_fold`` seeds those per fold, derived from
+``--baseline-seed`` and the fold index and held off the dedicated baseline generator's
+own seed, so a rerun at identical settings draws the identical noise SEQUENCE. Left
+ungoverned they disagree between identical invocations: measured on ROSMAP,
+per-cell-type Spearman 0.997 between two 5-fold runs at identical settings, against
+1.000 for SmoothGrad. See ``_forked_noise_rng`` for which streams and why the seeding is
+scoped.
+
+A seeded RNG stream is NOT bit-exact GPU arithmetic, and the residual gap is measured
+rather than assumed. ``torch.use_deterministic_algorithms`` is deliberately not enabled
+here and must not be, so non-deterministic CUDA kernels in the model still move the
+numbers between runs. The encoder's ``scatter_add_`` is one, by atomic adds in undefined
+order (``src/models/components/hgt_conv_tensor.py:244-246``, which names set_transformer
+attention as another), and attribution differentiates through all of it.
+
+MEASURED, two identical seeded runs of fold 0 on one GPU (104 ROSMAP donors x 31 cell
+types x 4785 genes, producer defaults). Neither method is bitwise equal: 88.6 percent of
+GradientSHAP elements and 70.8 percent of SmoothGrad elements differ. The differences are
+tiny and rank-inert. Per-element max|diff| 9.31e-10 for both, against a mean |attribution|
+of 1.43e-05 (GradientSHAP) and 1.51e-05 (SmoothGrad), so 6.5e-05 and 6.2e-05 of scale.
+Per-cell-type Spearman is 1.0 EXACTLY for both, with identical rank order across all 31
+cell types; over the finer 148335-element (cell type, gene) vector it is 0.999999999999,
+with a handful of adjacent near-ties swapped. Read against G1's tolerance of >= 0.99 that
+is a wide margin, and against the 0.997 the unseeded runs gave it is the property the
+seeding buys: rank-stability at the reporting granularity, not bitwise equality.
 
 Structural floor (``--input-shuffle``): the same two attributions recomputed on an
 input whose biological structure has been destroyed but whose stated marginal is
@@ -116,6 +134,7 @@ import json
 import logging
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import numpy as np
@@ -212,17 +231,23 @@ _NOISE_SEED_OFFSET = 1_000_003
 def _noise_seed(baseline_seed: int, fold: int) -> int:
     """Per-fold seed for the GLOBAL noise streams, derived from ``--baseline-seed``.
 
-    Same ``baseline_seed + fold`` convention as the dedicated baseline generator, plus
-    :data:`_NOISE_SEED_OFFSET` so the two streams cannot coincide. The modulus keeps the
-    result inside numpy's legal seed range ``[0, 2**32)`` for ANY ``--baseline-seed``,
-    including a negative or 64-bit one that ``torch.Generator.manual_seed`` would accept
-    but ``np.random.seed`` would reject.
+    Deliberately NOT the dedicated baseline generator's ``baseline_seed + fold``, on two
+    counts. :data:`_NOISE_SEED_OFFSET` keeps the two streams from coinciding, because two
+    torch generators handed the same seed emit the same sequence. And ``baseline_seed`` is
+    scaled by :data:`N_FOLDS` so that seeds do not ALIAS across folds: under plain
+    addition ``(42, fold=1)`` and ``(43, fold=0)`` would land on one stream, which would
+    silently couple the arms of a seed-sensitivity sweep. The baseline generator keeps its
+    own ``seed + fold`` convention unchanged, so the two formulas differ on purpose.
+
+    The modulus keeps the result inside numpy's legal seed range ``[0, 2**32)`` for ANY
+    ``--baseline-seed``, including a negative or 64-bit one that
+    ``torch.Generator.manual_seed`` accepts but ``np.random.seed`` rejects.
     """
-    return (int(baseline_seed) + int(fold) + _NOISE_SEED_OFFSET) % 2**32
+    return (int(baseline_seed) * N_FOLDS + int(fold) + _NOISE_SEED_OFFSET) % 2**32
 
 
 @contextlib.contextmanager
-def _forked_noise_rng(seed: int, device: torch.device):
+def _forked_noise_rng(seed: int, device: torch.device) -> Iterator[None]:
     """Seed the GLOBAL RNG streams Captum's noise draws read, then restore them.
 
     WHICH streams, read off captum 0.8.0 and then confirmed by running it rather than
@@ -246,12 +271,15 @@ def _forked_noise_rng(seed: int, device: torch.device):
 
     Seeding a process-wide generator is a side effect on everything downstream, so the
     torch streams are seeded inside ``torch.random.fork_rng`` and the numpy state is
-    saved and restored, following ``run_structural_floor._untrained_model``.
-    ``torch.manual_seed`` is deliberately NOT used: it seeds EVERY visible CUDA device
-    through ``cuda.manual_seed_all``, which would reset generators this contextmanager
-    does not fork and so cannot restore. Seeding exactly the forked set keeps the scope
-    honest. The dedicated baseline generator is a user-owned ``torch.Generator`` and is
-    neither forked nor seeded here, so its draws are untouched.
+    saved and restored. That fork-and-restore SHAPE mirrors
+    ``run_structural_floor._untrained_model``; the seeding call inside it deliberately
+    does not. That sibling pairs ``fork_rng(devices=[])`` with ``torch.manual_seed``,
+    which reaches EVERY visible CUDA device through ``cuda.manual_seed_all`` and so
+    resets device generators the fork never captured and cannot put back. Here the forked
+    set and the seeded set are the same set: ``default_generator`` for CPU, and
+    ``cuda.manual_seed`` under ``cuda.device(d)`` for the run device alone. The dedicated
+    baseline generator is a user-owned ``torch.Generator``, neither forked nor seeded
+    here, so its draws are untouched.
 
     This buys a reproducible RNG STREAM, not bit-exact GPU arithmetic.
     ``torch.use_deterministic_algorithms`` (``src/utils/reproducibility.py``) is
@@ -605,13 +633,23 @@ def attribute_one_fold(
     # so they necessarily share this one shuffled draw.
     val_loader = apply_input_shuffle(val_loader, args.input_shuffle, fold=fold)
     # Seed the GLOBAL generators Captum's noise is drawn from, ONCE for the fold, so a
-    # rerun at identical settings reproduces this fold's attributions. Seeding once
-    # rather than per batch keeps the fold a single stream: a per-batch reseed would
-    # hand every batch the SAME noise, which is a worse defect than the one being fixed.
-    # The fork spans the whole loop because the noise is drawn inside the attribute
-    # calls; the loader iteration it also covers draws from no global stream of its own
-    # (val is ``shuffle=False``, ``src/data/datamodule.py:485``, and CellSampler owns a
-    # dedicated ``default_rng``, ``src/data/cell_sampling.py:67``).
+    # rerun at identical settings draws the identical noise sequence and reproduces this
+    # fold's attributions UP TO the GPU nondeterminism this script deliberately keeps
+    # (see _forked_noise_rng for what that costs, measured). Seeding once rather than per
+    # batch keeps the fold a single stream: a per-batch reseed would hand every batch the
+    # SAME noise, which is a worse defect than an ungoverned stream. The fork spans the
+    # whole loop because the noise is drawn inside the attribute calls; the loader
+    # iteration it also covers draws from no global stream of its own (val is
+    # ``shuffle=False``, ``src/data/datamodule.py:485``, and CellSampler owns a dedicated
+    # ``default_rng``, ``src/data/cell_sampling.py:67``).
+    #
+    # COUPLING, recorded rather than fixed: GradientSHAP and SmoothGrad share this one
+    # seeded stream within the fold, and GradientSHAP is attributed first, so SmoothGrad's
+    # draws depend on how many values GradientSHAP consumed before it. A future change to
+    # GradientSHAP's sampling therefore MOVES SmoothGrad's output for a reason unrelated
+    # to that change, and a SmoothGrad diff is not by itself evidence about SmoothGrad.
+    # Whether to give each method its own stream is a design decision for the user, not
+    # one to take while fixing something else.
     with _forked_noise_rng(_noise_seed(args.baseline_seed, fold), device):
         for batch in tqdm(val_loader, desc=f"fold {fold} GS+SG", unit="batch"):
             sids = list(batch["subject_ids"])
@@ -1106,7 +1144,12 @@ def build_parser() -> argparse.ArgumentParser:
               "Spearman comparison. Pass empty string to skip."),
     )
     p.add_argument("--baseline-seed", type=int, default=42,
-                   help="Seed for GradientSHAP baseline gaussian draws.")
+                   help="Seed for the GradientSHAP baseline gaussian draws AND, through "
+                        "a distinct per-fold derivation, for the process-wide generators "
+                        "Captum draws its sampling noise from. It therefore governs "
+                        "SmoothGrad too, which never touches the baseline generator. The "
+                        "name is narrower than the role and is kept because it is "
+                        "stamped into the provenance block of committed artifacts.")
 
     # Smoke-test mode:
     p.add_argument("--smoke", action="store_true",
@@ -1124,7 +1167,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--cohort", choices=["rosmap", "seaad"], default="rosmap",
         help="Cohort to attribute. 'rosmap' (default) is the deployed ROSMAP val "
-             "path, byte-unchanged. 'seaad' attributes SEA-AD region batches from "
+             "path, with its source path and artifact schema unchanged. 'seaad' "
+             "attributes SEA-AD region batches from "
              "build_seaad_region_batch instead of dm.val_dataloader() (requires "
              "--region), one single-donor batch per donor to keep the batch_size=1 "
              "single-subject baseline contract; the attributed function and methods "
