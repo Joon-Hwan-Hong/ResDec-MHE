@@ -17,11 +17,15 @@ Three independent analyses, each grounded in a different field:
    the number of components by BIC + AIC (both reported). Tests whether
    resilience is better modeled as a continuum or discrete mixture.
 
-All functions are pure: numpy in, plain dicts out (JSON-serializable).
+The three analyses are pure: numpy in, plain dicts out (JSON-serializable).
+``load_wasserstein_summary`` is the read side of the first one's artifact, and is
+the only function here that touches the filesystem.
 """
 from __future__ import annotations
 
+import json
 import logging
+from pathlib import Path
 from typing import Sequence
 
 logger = logging.getLogger(__name__)
@@ -31,7 +35,12 @@ import pandas as pd
 from scipy.stats import wasserstein_distance, rankdata
 from sklearn.mixture import GaussianMixture
 
+from src.analysis.whole_model.inputs import CorruptInputError
 from src.utils.statistics import rank_biserial_correlation
+
+# The ``provenance.source`` of a Wasserstein summary computed on raw per-subject
+# pseudobulk expression, which is what makes the statistic model-free.
+WASSERSTEIN_SOURCE_PSEUDOBULK = "pseudobulk"
 
 # Backward-compat alias: pre-existing tests import the underscored name.
 _rank_biserial_correlation = rank_biserial_correlation
@@ -119,6 +128,50 @@ def wasserstein_per_celltype(
         "n_vulnerable": int((~is_res).sum()),
         "per_cell_type": per_ct,
     }
+
+
+def load_wasserstein_summary(path: Path | str) -> dict:
+    """Read a Wasserstein-per-cell-type summary, refusing one of the wrong provenance.
+
+    ``wasserstein_per_celltype`` places no interpretation on its input: fed raw
+    per-subject pseudobulk expression it yields the model-free distance between the
+    resilient and vulnerable expression distributions, and fed a per-subject
+    attribution tensor it yields a summary of the same shape and field names
+    describing another method's output instead. The two differ by orders of
+    magnitude and rank cell types differently, yet ``per_cell_type`` carries nothing
+    that tells them apart, so a consumer reading only that block ranks whichever
+    file it is handed. The ``provenance`` block the raw-expression driver writes is
+    the distinguishing content, which is what makes the distinction checkable.
+
+    Raises
+    ------
+    FileNotFoundError
+        No file at ``path``.
+    CorruptInputError
+        The file exists but does not parse, or does not identify itself as the
+        pseudobulk statistic. Names the path, since the scores themselves give a
+        reader no way to tell which of the two was read.
+    """
+    path = Path(path)
+    if not path.is_file():
+        raise FileNotFoundError(f"wasserstein summary missing: {path}")
+    try:
+        payload = json.loads(path.read_text())
+    except json.JSONDecodeError as exc:
+        raise CorruptInputError(f"{path}: {exc}") from exc
+
+    provenance = payload.get("provenance") if isinstance(payload, dict) else None
+    source = provenance.get("source") if isinstance(provenance, dict) else None
+    if source != WASSERSTEIN_SOURCE_PSEUDOBULK:
+        raise CorruptInputError(
+            f"refusing to read {path} as a pseudobulk Wasserstein summary: its "
+            f"provenance.source is {source!r}, not "
+            f"{WASSERSTEIN_SOURCE_PSEUDOBULK!r}. A summary of this shape can be "
+            "computed on raw expression or on an attribution tensor, and only the "
+            "provenance block distinguishes them, so an unstamped or differently "
+            "stamped file cannot be ranked as the model-free statistic."
+        )
+    return payload
 
 
 def _vectorized_rank_biserial(

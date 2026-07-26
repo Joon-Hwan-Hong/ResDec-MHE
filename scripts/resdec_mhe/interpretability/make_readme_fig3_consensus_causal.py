@@ -27,7 +27,7 @@ Inputs
   - outputs/canonical/interpretability/captum_robustness/gradientshap_attribution_summary.json
   - outputs/canonical/interpretability/captum_robustness/smoothgrad_attribution_summary.json
   - outputs/canonical/interpretability/attention_attribution/attention_attribution_summary.json
-  - outputs/canonical/interpretability/wasserstein_per_celltype.json
+  - outputs/canonical/interpretability/distributional_resilience/wasserstein_per_celltype_pseudobulk.json
   - outputs/canonical/interpretability/conditional_mi_per_celltype_raw_max.json
   - outputs/canonical/interpretability/loco_zero_out/loco_per_celltype.json
 
@@ -74,6 +74,7 @@ _WORKTREE_ROOT = Path(__file__).resolve().parents[3]
 if str(_WORKTREE_ROOT) not in sys.path:
     sys.path.insert(0, str(_WORKTREE_ROOT))
 
+from src.analysis.resilience_distributional import load_wasserstein_summary
 from src.visualization.theme import (  # noqa: E402
     PALETTES,
     apply_theme,
@@ -176,7 +177,7 @@ def _load_all_rankings(args: argparse.Namespace) -> dict[str, dict[str, int]]:
     out["GAF AGF"] = _rank_dict(_ct_score_from_attention(attn["gaf_agf"]))
     out["GAF GF"] = _rank_dict(_ct_score_from_attention(attn["gaf_gf"]))
 
-    wass = json.loads(Path(args.wasserstein).read_text())
+    wass = load_wasserstein_summary(args.wasserstein)
     out["Wasserstein"] = _rank_dict(_ct_score_from_wasserstein(wass))
 
     cmi = json.loads(Path(args.cmi).read_text())
@@ -579,8 +580,7 @@ def _print_report(
     print("=" * 72)
 
 
-def main() -> int:
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
 
     parser.add_argument(
@@ -601,7 +601,10 @@ def main() -> int:
     )
     parser.add_argument(
         "--wasserstein", type=Path,
-        default=_WORKTREE_ROOT / "outputs/canonical/interpretability/wasserstein_per_celltype.json",
+        default=_WORKTREE_ROOT / (
+            "outputs/canonical/interpretability/distributional_resilience/"
+            "wasserstein_per_celltype_pseudobulk.json"
+        ),
     )
     parser.add_argument(
         "--cmi", type=Path,
@@ -620,7 +623,12 @@ def main() -> int:
         default=_WORKTREE_ROOT / "figures/fig3_consensus_causal",
         help="Output path stem (no extension); save_fig appends .png.",
     )
-    args = parser.parse_args()
+    return parser
+
+
+def main() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    args = build_parser().parse_args()
 
     logger.info("[fig3] loading per-method rankings")
     rankings = _load_all_rankings(args)

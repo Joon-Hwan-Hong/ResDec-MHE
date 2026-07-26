@@ -1,6 +1,10 @@
 """Tests for src/analysis/resilience_distributional.py."""
 from __future__ import annotations
 
+import json
+import re
+from pathlib import Path
+
 import numpy as np
 import pytest
 from scipy.stats import wasserstein_distance
@@ -8,9 +12,11 @@ from scipy.stats import wasserstein_distance
 from src.analysis.resilience_distributional import (
     _rank_biserial_correlation,
     latent_class_on_residuals,
+    load_wasserstein_summary,
     stability_selection,
     wasserstein_per_celltype,
 )
+from src.analysis.whole_model.inputs import CorruptInputError
 
 # ---------- wasserstein_per_celltype --------------------------------------
 
@@ -32,6 +38,60 @@ def test_wasserstein_picks_up_mean_shift():
     out = wasserstein_per_celltype(expr, is_res, gene_names=[f"g{i}" for i in range(5)])
     top_genes = [g for g, _ in out["per_cell_type"][0]["wasserstein_per_gene_top10"]]
     assert "g0" in top_genes[:1], f"Expected shifted gene g0 to be top; got {top_genes[:3]}"
+
+# ---------- load_wasserstein_summary --------------------------------------
+
+_PSEUDOBULK_PAYLOAD = {
+    "n_resilient": 2,
+    "n_vulnerable": 2,
+    "per_cell_type": [
+        {"cell_type": "A", "wasserstein_per_gene_mean": 1.0},
+        {"cell_type": "B", "wasserstein_per_gene_mean": 0.5},
+    ],
+    "provenance": {"analysis": "wasserstein", "source": "pseudobulk"},
+}
+
+
+def _write(tmp_path: Path, payload) -> Path:
+    path = tmp_path / "wasserstein_per_celltype.json"
+    path.write_text(payload if isinstance(payload, str) else json.dumps(payload))
+    return path
+
+
+def test_load_wasserstein_summary_accepts_pseudobulk_provenance(tmp_path):
+    path = _write(tmp_path, _PSEUDOBULK_PAYLOAD)
+    assert load_wasserstein_summary(path) == _PSEUDOBULK_PAYLOAD
+
+
+def test_load_wasserstein_summary_refuses_payload_without_provenance(tmp_path):
+    payload = {k: v for k, v in _PSEUDOBULK_PAYLOAD.items() if k != "provenance"}
+    path = _write(tmp_path, payload)
+    with pytest.raises(CorruptInputError, match=re.escape(str(path))) as excinfo:
+        load_wasserstein_summary(path)
+    message = str(excinfo.value)
+    assert "provenance" in message
+    assert "pseudobulk" in message
+
+
+def test_load_wasserstein_summary_refuses_non_pseudobulk_source(tmp_path):
+    payload = dict(_PSEUDOBULK_PAYLOAD)
+    payload["provenance"] = {"analysis": "wasserstein", "source": "attribution"}
+    path = _write(tmp_path, payload)
+    with pytest.raises(CorruptInputError, match=re.escape(str(path))) as excinfo:
+        load_wasserstein_summary(path)
+    assert "attribution" in str(excinfo.value)
+
+
+def test_load_wasserstein_summary_refuses_unparseable_json(tmp_path):
+    path = _write(tmp_path, "{not json")
+    with pytest.raises(CorruptInputError, match=re.escape(str(path))):
+        load_wasserstein_summary(path)
+
+
+def test_load_wasserstein_summary_missing_file_is_not_found(tmp_path):
+    with pytest.raises(FileNotFoundError, match=re.escape("absent.json")):
+        load_wasserstein_summary(tmp_path / "absent.json")
+
 
 # ---------- _rank_biserial_correlation -----------------------------------
 

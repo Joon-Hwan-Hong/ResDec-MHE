@@ -8,8 +8,9 @@ Method derivation per data source:
     mean(mean_abs_attribution over top genes in `top_genes_per_cell_type`).
   - Attention attribution (AttnLRP, GMAR, GAF AF, GAF AGF, GAF GF): CT
     importance = `mean_importance` directly from `rank_by_mean_importance`.
-  - Pseudobulk Wasserstein-1: `wasserstein_per_gene_mean` per CT (top-level
-    file referenced in §31.9 source-list footnote 5).
+  - Pseudobulk Wasserstein-1: `wasserstein_per_gene_mean` per CT, from the
+    summary computed on raw per-subject expression (the one carrying a
+    `provenance` block that says so).
   - Conditional MI (raw-pseudobulk, max aggregation):
     `conditional_mi_given_pathology` per CT.
   - LOCO zero-out: -`delta_r2_vs_canonical` per CT (more negative
@@ -42,6 +43,7 @@ _WORKTREE_ROOT = Path(__file__).resolve().parents[3]
 if str(_WORKTREE_ROOT) not in sys.path:
     sys.path.insert(0, str(_WORKTREE_ROOT))
 
+from src.analysis.resilience_distributional import load_wasserstein_summary
 from src.visualization.theme import apply_theme, fmt_axes, save_fig
 
 logger = logging.getLogger(__name__)
@@ -75,7 +77,9 @@ _METHOD_JSON_RELPATHS = {
     "gradientshap": "captum_robustness/gradientshap_attribution_summary.json",
     "smoothgrad": "captum_robustness/smoothgrad_attribution_summary.json",
     "attention": "attention_attribution/attention_attribution_summary.json",
-    "wasserstein": "wasserstein_per_celltype.json",
+    "wasserstein": (
+        "distributional_resilience/wasserstein_per_celltype_pseudobulk.json"
+    ),
     "cmi": "conditional_mi_per_celltype_raw_max.json",
     "loco": "loco_zero_out/loco_per_celltype.json",
 }
@@ -206,7 +210,7 @@ def _load_all_rankings(paths: dict[str, str]) -> dict[str, dict[str, int]]:
     out["GAF AGF"] = _rank_dict(_ct_score_from_attention(attn["gaf_agf"]))
     out["GAF GF"] = _rank_dict(_ct_score_from_attention(attn["gaf_gf"]))
 
-    wass = json.loads(Path(paths["wasserstein"]).read_text())
+    wass = load_wasserstein_summary(paths["wasserstein"])
     out["Wasserstein"] = _rank_dict(_ct_score_from_wasserstein(wass))
 
     cmi = json.loads(Path(paths["cmi"]).read_text())
@@ -415,7 +419,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--wasserstein",
-        default="outputs/canonical/interpretability/wasserstein_per_celltype.json",
+        default=(
+            "outputs/canonical/interpretability/distributional_resilience/"
+            "wasserstein_per_celltype_pseudobulk.json"
+        ),
     )
     p.add_argument(
         "--cmi",

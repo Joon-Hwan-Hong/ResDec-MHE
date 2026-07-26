@@ -5,17 +5,17 @@ into a reusable ``compute_consensus`` + a cohort/region path resolver, so the
 SAME score-extraction + ranking can be applied to ANY cohort/region's per-method
 summary JSONs (identical field names).
 
-The KEY test is a byte-for-byte reproduction: ``compute_consensus`` on the 7 real
-ROSMAP per-method JSONs must reproduce the cached v8
-``consensus_heatmap_data.json`` (row_cts, methods, ranks, top5_counts) EXACTLY.
-This proves the extracted compute is identical to the deployed inline path, hence
-the ROSMAP ``main()`` output stays byte-unchanged.
+Two files on disk answer to the Wasserstein column's schema, and only one of them
+is the model-free statistic the column is defined as: the tests below pin which
+one both consensus builders read by default, and that the other is REFUSED by path
+rather than silently ranked.
 
 These tests are pure JSON read + compute (no GPU, no figure render, no heavy run).
 """
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -24,10 +24,26 @@ from tests.conftest import WORKTREE_ROOT
 from scripts.resdec_mhe.interpretability import (
     make_consensus_heatmap_figure as mod,
 )
+from scripts.resdec_mhe.interpretability import (
+    make_readme_fig3_consensus_causal as fig3,
+)
+from src.analysis.whole_model.inputs import CorruptInputError
 
 _CACHED_CONSENSUS = (
     "outputs/canonical/interpretability/figures/consensus_heatmap/"
     "consensus_heatmap_data.json"
+)
+
+# The pseudobulk Wasserstein-1 summary: the model-free statistic, carrying the
+# provenance block that identifies it as such.
+_PSEUDOBULK_WASSERSTEIN_RELPATH = (
+    "distributional_resilience/wasserstein_per_celltype_pseudobulk.json"
+)
+# A summary of the same shape computed on the IG attribution tensor, carrying no
+# provenance block. It is a statistic of another method's output, not a model-free
+# distributional distance, so it does not belong in this column.
+_ATTRIBUTION_WASSERSTEIN = (
+    "outputs/canonical/interpretability/wasserstein_per_celltype.json"
 )
 
 # The 7 argparse/CLI method names the consensus consumes.
@@ -72,7 +88,7 @@ def test_resolve_seaad_region_suffixed():
         paths["attention"]
         == f"{base}/attention_attribution/attention_attribution_summary.json"
     )
-    assert paths["wasserstein"] == f"{base}/wasserstein_per_celltype.json"
+    assert paths["wasserstein"] == f"{base}/{_PSEUDOBULK_WASSERSTEIN_RELPATH}"
     assert paths["cmi"] == f"{base}/conditional_mi_per_celltype_raw_max.json"
     assert paths["loco"] == f"{base}/loco_zero_out/loco_per_celltype.json"
     assert set(paths) == set(_METHOD_NAMES)
@@ -105,40 +121,95 @@ def test_resolve_unknown_cohort_errors():
 def test_resolve_base_dir_override():
     """base_dir overrides the interpretability root for either cohort."""
     ros = mod.resolve_method_json_paths("rosmap", base_dir="/custom/root")
-    assert ros["wasserstein"] == "/custom/root/wasserstein_per_celltype.json"
+    assert ros["wasserstein"] == f"/custom/root/{_PSEUDOBULK_WASSERSTEIN_RELPATH}"
     sea = mod.resolve_method_json_paths("seaad", region="MTG", base_dir="/custom/root")
-    assert sea["wasserstein"] == "/custom/root/MTG/wasserstein_per_celltype.json"
+    assert sea["wasserstein"] == f"/custom/root/MTG/{_PSEUDOBULK_WASSERSTEIN_RELPATH}"
+
+
+# --------------------------------------------------------------------------- #
+# The Wasserstein column's source file
+# --------------------------------------------------------------------------- #
+def test_both_builders_default_to_the_pseudobulk_wasserstein():
+    """Both consensus builders read the model-free pseudobulk statistic.
+
+    The two builders duplicate the ranking helpers rather than sharing them, so
+    each one's default is pinned separately.
+    """
+    heatmap_default = mod.build_parser().get_default("wasserstein")
+    assert heatmap_default.endswith(_PSEUDOBULK_WASSERSTEIN_RELPATH)
+
+    fig3_default = str(fig3.build_parser().get_default("wasserstein"))
+    assert fig3_default.endswith(_PSEUDOBULK_WASSERSTEIN_RELPATH)
+
+
+def test_compute_consensus_refuses_the_attribution_wasserstein_by_path():
+    """Pointed at the real unprovenanced file on disk, the builder names it and stops.
+
+    The two files share the ``per_cell_type`` schema the extractor reads, so a
+    consumer that only looked at that schema would rank whichever one it was given.
+    """
+    paths = {k: str(WORKTREE_ROOT / v)
+             for k, v in mod.resolve_method_json_paths("rosmap").items()}
+    paths["wasserstein"] = str(WORKTREE_ROOT / _ATTRIBUTION_WASSERSTEIN)
+
+    with pytest.raises(CorruptInputError, match=re.escape(_ATTRIBUTION_WASSERSTEIN)):
+        mod.compute_consensus(paths, top_n_rows=10)
+
+
+def test_fig3_rankings_refuse_the_attribution_wasserstein_by_path():
+    args = fig3.build_parser().parse_args([])
+    args.wasserstein = WORKTREE_ROOT / _ATTRIBUTION_WASSERSTEIN
+
+    with pytest.raises(CorruptInputError, match=re.escape(_ATTRIBUTION_WASSERSTEIN)):
+        fig3._load_all_rankings(args)
+
+
+def test_wasserstein_column_ranks_the_pseudobulk_statistic():
+    """The column's ranks are the pseudobulk per-CT means in descending order."""
+    rel_paths = mod.resolve_method_json_paths("rosmap")
+    abs_paths = {k: str(WORKTREE_ROOT / v) for k, v in rel_paths.items()}
+    result = mod.compute_consensus(abs_paths, top_n_rows=10)
+
+    pseudobulk = json.loads(
+        (
+            WORKTREE_ROOT
+            / "outputs/canonical/interpretability"
+            / _PSEUDOBULK_WASSERSTEIN_RELPATH
+        ).read_text()
+    )
+    expected = mod._rank_dict(mod._ct_score_from_wasserstein(pseudobulk))
+
+    for ct in result["row_cts"]:
+        assert result["ranks"][ct]["Wasserstein"] == expected.get(ct)
 
 
 # --------------------------------------------------------------------------- #
 # compute_consensus — REPRODUCTION of the cached v8 ROSMAP consensus
 # --------------------------------------------------------------------------- #
-def test_compute_consensus_reproduces_cached_rosmap():
-    """THE key test: compute_consensus on the 7 real ROSMAP per-method JSONs
-    reproduces the cached v8 consensus_heatmap_data.json EXACTLY."""
+def test_compute_consensus_reproduces_cached_rosmap_off_the_wasserstein_column():
+    """compute_consensus on the real ROSMAP JSONs reproduces the cached consensus
+    in every column whose input file it shares with the cache.
+
+    The cache derives from the other Wasserstein file, so that one column and the
+    row selection it feeds differ by construction. The remaining ten columns are
+    what proves the extracted compute matches the deployed inline path.
+    """
     rel_paths = mod.resolve_method_json_paths("rosmap")
     abs_paths = {k: str(WORKTREE_ROOT / v) for k, v in rel_paths.items()}
 
     result = mod.compute_consensus(abs_paths, top_n_rows=10)
-
     cached = json.loads((WORKTREE_ROOT / _CACHED_CONSENSUS).read_text())
 
-    assert result["row_cts"] == cached["row_cts"]
     assert result["methods"] == cached["methods"]
-    assert result["ranks"] == cached["ranks"]
-    assert result["top5_counts"] == cached["top5_counts"]
-
-
-def test_compute_consensus_full_dict_matches_cached_bytes():
-    """The full matrix_summary dict (incl. key order) round-trips to the same JSON
-    bytes as the cached file — proof main()'s written output is byte-unchanged."""
-    rel_paths = mod.resolve_method_json_paths("rosmap")
-    abs_paths = {k: str(WORKTREE_ROOT / v) for k, v in rel_paths.items()}
-
-    result = mod.compute_consensus(abs_paths, top_n_rows=10)
-
-    cached_text = (WORKTREE_ROOT / _CACHED_CONSENSUS).read_text()
-    assert json.dumps(result, indent=2) == cached_text.rstrip("\n")
+    shared = [ct for ct in result["row_cts"] if ct in cached["ranks"]]
+    assert len(shared) >= 9
+    for ct in shared:
+        for method in cached["methods"]:
+            if method == "Wasserstein":
+                continue
+            assert result["ranks"][ct][method] == cached["ranks"][ct][method], (
+                f"{ct} / {method}"
+            )
 
 
 # --------------------------------------------------------------------------- #
@@ -183,7 +254,8 @@ def _write_synthetic_method_jsons(tmp_path):
                 "per_cell_type": [
                     {"cell_type": ct, "wasserstein_per_gene_mean": scores[ct]}
                     for ct in cts
-                ]
+                ],
+                "provenance": {"analysis": "wasserstein", "source": "pseudobulk"},
             }
         )
     )
