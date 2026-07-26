@@ -54,6 +54,21 @@ SmoothGrad (0.48 percent, by at most 1). Read against G1's tolerance of >= 0.99 
 wide margin, and against the 0.997 the unseeded runs gave it is the property the seeding
 buys: rank-stability at the reporting granularity, not bitwise equality.
 
+CCC edges under a Captum-expanded batch (``--gs-sequential-samples``):
+``_BatchTilingWrapper._tile_fixed`` passes the CCC edge tensors through untiled, and
+those tensors ARE batch-indexed (``src/data/collate.py:207`` offsets edge node indices
+per sample, ``HGTConvTensor`` indexes the flattened ``B*N`` space), so under one
+``n_samples=K`` call every edge addresses replica 0 and replicas 1..K-1 receive zero
+contribution from every HGT convolution. SmoothGrad reaches ``NoiseTunnel``'s
+``nt_samples_batch_size`` through ``--sg-nt-batch-size 1`` and avoids this;
+``GradientShap.attribute`` builds its own ``NoiseTunnel`` and omits that argument
+(``captum/attr/_core/gradient_shap.py:264-283``), so ``--gs-sequential-samples`` reaches
+it from outside instead, running K calls at ``n_samples=1`` and averaging. That is the
+same estimator over the same draw distribution (see ``_gradient_shap_attribute``),
+differing only in RNG consumption order, so the two paths do not agree element by element
+on a given seed. The flag is OFF by default, so the deployed path is the batched one.
+Both arms are runnable, which is what lets the magnitude of the difference be measured.
+
 Structural floor (``--input-shuffle``): the same two attributions recomputed on an
 input whose biological structure has been destroyed but whose stated marginal is
 preserved, so a downstream concordance can be read as ``observed - floor``. ``none``
@@ -463,6 +478,65 @@ class _BatchTilingWrapper(torch.nn.Module):
         return out
 
 
+def _gradient_shap_attribute(
+    gshap: GradientShap, pseudobulk: torch.Tensor, *,
+    baselines: torch.Tensor, n_samples: int, stdevs: float, sequential: bool,
+) -> torch.Tensor:
+    """GradientSHAP over ``n_samples`` draws, batched or one draw at a time.
+
+    ``sequential=False`` is one ``attribute`` call at ``n_samples=K``. Captum expands the
+    input to K replicas inside that call, so :meth:`_BatchTilingWrapper._tile_fixed` runs
+    and the CCC edge tensors it passes through untiled address replica 0 alone
+    (``src/data/collate.py:207`` offsets edge node indices per sample and
+    ``HGTConvTensor`` indexes the flattened ``B*N`` space), leaving replicas 1..K-1 with
+    zero contribution from every HGT convolution.
+
+    ``sequential=True`` is K calls at ``n_samples=1``, averaged. At
+    ``--attribution-batch-size 1`` the expanded batch is then ``B_in == self._B0``, so
+    :meth:`_BatchTilingWrapper.forward` takes its bypass and the tiling is never reached.
+    SmoothGrad avoids the same defect through ``--sg-nt-batch-size 1``, which
+    ``NoiseTunnel`` exposes directly. ``GradientShap.attribute`` builds its own
+    ``NoiseTunnel`` and calls it with a hardcoded argument list that omits
+    ``nt_samples_batch_size`` (``captum/attr/_core/gradient_shap.py:264-283``), so the
+    knob exists one layer down and is unreachable from here.
+
+    The two are the SAME Monte Carlo estimator over the SAME draw distribution, verified
+    against captum 0.8.0 rather than assumed. ``nt_type="smoothgrad"`` sums over
+    ``n_samples`` i.i.d. draws and divides by ``n_samples``
+    (``noise_tunnel.py:212-276``), and each draw is independent in all three of its
+    stochastic parts: the input noise (``torch.normal`` over the expanded batch,
+    ``noise_tunnel.py:349-357``), the baseline index under
+    ``draw_baseline_from_distrib=True`` (``np.random.choice`` per expanded row,
+    ``captum/_utils/common.py:400-402``), and the interpolation coefficient
+    (``np.random.uniform`` per expanded row, ``gradient_shap.py:370-371``). The two paths
+    therefore differ only in the ORDER the process-wide streams are consumed in, which
+    means they do NOT agree element by element on a given seed even though they estimate
+    the same quantity.
+
+    The baseline STACK is drawn once per batch and re-used across the K calls. It is the
+    distribution GradientSHAP samples from, so redrawing it per iteration would change
+    the estimator rather than the schedule.
+    """
+    if not sequential:
+        return gshap.attribute(
+            pseudobulk, baselines=baselines, n_samples=n_samples, stdevs=stdevs,
+        )
+    if n_samples < 1:
+        raise ValueError(
+            f"--gs-sequential-samples needs --gs-n-samples >= 1, got {n_samples}."
+        )
+    total = gshap.attribute(
+        pseudobulk, baselines=baselines, n_samples=1, stdevs=stdevs,
+    )
+    # Accumulated rather than collected: K draws of [B, C, G] float32 held at once are
+    # 20 x 31 x 4785 x 4 B = 238 MB of device memory for a value that is only summed.
+    for _ in range(n_samples - 1):
+        total = total + gshap.attribute(
+            pseudobulk, baselines=baselines, n_samples=1, stdevs=stdevs,
+        )
+    return total / n_samples
+
+
 def _make_gradient_shap_baselines(
     pseudobulk: torch.Tensor, n_baselines: int, stdev_scale: float,
     rng: torch.Generator,
@@ -667,11 +741,16 @@ def attribute_one_fold(
                 stdev_scale=float(args.gs_stdevs),
                 rng=rng,
             )
-            gs_attr = gshap.attribute(
+            gs_attr = _gradient_shap_attribute(
+                gshap,
                 pseudobulk,
                 baselines=baselines,
                 n_samples=int(args.gs_n_samples),
                 stdevs=float(args.gs_stdevs),
+                # getattr, matching this function's convention for the other additive
+                # flags: an args namespace carrying no gs_sequential_samples runs the
+                # DEPLOYED batched path, which is also what the flag defaults to.
+                sequential=bool(getattr(args, "gs_sequential_samples", False)),
             )
 
             sg_attr = smoothgrad.attribute(
@@ -1131,6 +1210,21 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Number of random gaussian baselines (in addition to zero).")
     p.add_argument("--gs-stdevs", type=float, default=0.1,
                    help="GradientSHAP stdev scale (relative to input stdev).")
+    p.add_argument(
+        "--gs-sequential-samples", action="store_true",
+        help="Draw the GradientSHAP noise samples ONE AT A TIME: --gs-n-samples calls "
+             "at n_samples=1, averaged, instead of one call at n_samples=K. Same Monte "
+             "Carlo estimator over the same draw distribution, differing only in the "
+             "order the RNG streams are consumed in. At --attribution-batch-size 1 the "
+             "expanded batch stays at the cached batch size, so _BatchTilingWrapper "
+             "takes its bypass and the CCC edge tensors it passes through UNTILED are "
+             "never reached; batched, those edges address replica 0 alone and replicas "
+             "1..K-1 get zero contribution from every HGT convolution. OFF BY DEFAULT, "
+             "so the deployed path is the batched one and both arms are runnable while "
+             "the magnitude of that difference is measured. Whether the default should "
+             "flip is a decision for the user AFTER that measurement, not a consequence "
+             "of this flag existing.",
+    )
 
     # SmoothGrad (NoiseTunnel + IG) knobs:
     p.add_argument("--sg-n-samples", type=int, default=10,
