@@ -29,6 +29,14 @@ Two tests are CUDA-gated, because the torch noise is drawn on the INPUT'S device
 rather than the CPU one, and neither the device branch nor the second-device scope claim
 is reachable from a CPU-only run. Nothing here runs an attribution on a GPU; the gated
 tests exercise the seeding plumbing only.
+
+RNG isolation between tests is the PROJECT's, not this file's. ``tests/conftest.py:452-466``
+has an autouse ``set_random_seeds`` that reseeds random, numpy, torch CPU and every torch
+CUDA device before EVERY test, so ``_scramble``'s deliberate ``torch.manual_seed`` (the
+blunt call the module under test spends a paragraph explaining why it avoids) and the
+seed-range test's leftover numpy seed cannot reach a later test. This file therefore needs
+no snapshot-and-restore fixture of its own, and should not grow one: measured, a local
+fixture changes no observable end-of-session state, so it would be decoration.
 """
 from __future__ import annotations
 
@@ -49,38 +57,6 @@ from tests.conftest import WORKTREE_ROOT as _WORKTREE_ROOT
 _N_CT = 3
 _N_GENES = 4
 _CPU = torch.device("cpu")
-
-
-@pytest.fixture(autouse=True)
-def _restore_global_rng_streams():
-    """Snapshot and restore every global RNG stream this file writes to.
-
-    This file writes to all three deliberately: ``_scramble`` calls ``torch.manual_seed``
-    (which reaches every visible CUDA device through ``cuda.manual_seed_all``, the exact
-    blunt call the module under test documents at length why it avoids) and the
-    seed-range test leaves numpy's global stream seeded.
-
-    Cross-test pollution is ALREADY prevented by the project's own autouse
-    ``set_random_seeds`` (``tests/conftest.py:452-466``), which reseeds random, numpy,
-    torch CPU and all torch CUDA devices before EVERY test. Measured: adding or removing
-    this fixture changes no observable end-of-session state. It is kept as local
-    defence-in-depth so this file's isolation is legible where the scrambling happens,
-    rather than resting on a conftest fixture three directories away that this file
-    neither names nor controls.
-    """
-    cpu_state = torch.get_rng_state().clone()
-    cuda_states = (
-        [torch.cuda.get_rng_state(d).clone() for d in range(torch.cuda.device_count())]
-        if torch.cuda.is_available() else []
-    )
-    numpy_state = np.random.get_state()
-    try:
-        yield
-    finally:
-        torch.set_rng_state(cpu_state)
-        for d, state in enumerate(cuda_states):
-            torch.cuda.set_rng_state(state, d)
-        np.random.set_state(numpy_state)
 
 
 # --------------------------------------------------------------------------- #
@@ -515,13 +491,20 @@ def test_forked_noise_rng_leaves_a_second_devices_generator_alone():
     forked and seeded, the blunt and the scoped versions are indistinguishable.
     """
     torch.cuda.manual_seed_all(4321)
+    run_device = torch.device("cuda", 0)
     other = torch.device("cuda", 1)
+    run_before = torch.cuda.get_rng_state(run_device).clone()
     other_before = torch.cuda.get_rng_state(other).clone()
 
-    with mod._forked_noise_rng(555, torch.device("cuda", 0)):
-        pass
+    with mod._forked_noise_rng(555, run_device):
+        # The run device IS reseeded inside the block. Without this the test would pass
+        # for a contextmanager that seeded nothing at all, since the only other assertion
+        # is that a device did NOT move.
+        assert not torch.equal(torch.cuda.get_rng_state(run_device), run_before)
 
     assert torch.equal(torch.cuda.get_rng_state(other), other_before)
+    # And the run device is put back on exit, which is what makes the scope a fork.
+    assert torch.equal(torch.cuda.get_rng_state(run_device), run_before)
 
 
 def test_seeding_is_restored_even_when_the_loop_raises(monkeypatch):

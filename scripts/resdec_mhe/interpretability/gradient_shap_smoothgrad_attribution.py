@@ -49,9 +49,10 @@ tiny and rank-inert. Per-element max|diff| 9.31e-10 for both, against a mean |at
 of 1.43e-05 (GradientSHAP) and 1.51e-05 (SmoothGrad), so 6.5e-05 and 6.2e-05 of scale.
 Per-cell-type Spearman is 1.0 EXACTLY for both, with identical rank order across all 31
 cell types; over the finer 148335-element (cell type, gene) vector it is 0.999999999999,
-with a handful of adjacent near-ties swapped. Read against G1's tolerance of >= 0.99 that
-is a wide margin, and against the 0.997 the unseeded runs gave it is the property the
-seeding buys: rank-stability at the reporting granularity, not bitwise equality.
+where 1192 ranks move for GradientSHAP (0.80 percent, by at most 2 positions) and 708 for
+SmoothGrad (0.48 percent, by at most 1). Read against G1's tolerance of >= 0.99 that is a
+wide margin, and against the 0.997 the unseeded runs gave it is the property the seeding
+buys: rank-stability at the reporting granularity, not bitwise equality.
 
 Structural floor (``--input-shuffle``): the same two attributions recomputed on an
 input whose biological structure has been destroyed but whose stated marginal is
@@ -286,7 +287,9 @@ def _forked_noise_rng(seed: int, device: torch.device) -> Iterator[None]:
     deliberately NOT enabled and must not be: it can hard-error on ops with no
     deterministic kernel, and it would shift these numbers relative to the cached v8
     artifacts the G1 anchor compares against, buying a property the spec never asked
-    for at the cost of the one it did.
+    for at the cost of the one it did. What the residual nondeterminism actually costs
+    was measured, not assumed: about 1e-9 per element, per-cell-type Spearman exactly
+    1.0. The MODULE docstring carries the full figures.
     """
     devices = [device] if device.type == "cuda" else []
     numpy_state = np.random.get_state()
@@ -634,8 +637,9 @@ def attribute_one_fold(
     val_loader = apply_input_shuffle(val_loader, args.input_shuffle, fold=fold)
     # Seed the GLOBAL generators Captum's noise is drawn from, ONCE for the fold, so a
     # rerun at identical settings draws the identical noise sequence and reproduces this
-    # fold's attributions UP TO the GPU nondeterminism this script deliberately keeps
-    # (see _forked_noise_rng for what that costs, measured). Seeding once rather than per
+    # fold's attributions UP TO the GPU nondeterminism this script deliberately keeps.
+    # That costs about 1e-9 per element and leaves the per-cell-type Spearman at exactly
+    # 1.0; the module docstring carries the full measurement. Seeding once rather than per
     # batch keeps the fold a single stream: a per-batch reseed would hand every batch the
     # SAME noise, which is a worse defect than an ungoverned stream. The fork spans the
     # whole loop because the noise is drawn inside the attribute calls; the loader
