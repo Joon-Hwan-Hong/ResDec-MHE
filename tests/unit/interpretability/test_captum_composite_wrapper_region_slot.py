@@ -27,12 +27,22 @@ _G = 6  # small gene dim, tests check placement/shape only
 
 
 class _FakeEncoder:
+    """Records the encoder kwargs the wrapper built.
+
+    These batches carry no cell tensors, so the cell branch is a zero-width stand-in:
+    what is under test is where the pseudobulk rows land, and the cached-cell-branch
+    boundary the wrapper takes is pinned in ``test_captum_wrapper_cell_branch_cache``.
+    """
+
     def __init__(self):
         self.last_kwargs: dict | None = None
 
-    def forward_encoder_only(self, **kwargs):
-        self.last_kwargs = kwargs
-        B = kwargs["region_pseudobulk"].shape[0]
+    def compute_cell_emb_only(self, batch):
+        return torch.zeros(batch["region_pseudobulk"].shape[0], 0)
+
+    def forward_with_cached_cell_emb(self, batch, cell_emb):
+        self.last_kwargs = batch
+        B = batch["region_pseudobulk"].shape[0]
         return {"attended": torch.zeros(B, 4)}
 
 

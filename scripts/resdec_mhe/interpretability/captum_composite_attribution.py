@@ -339,6 +339,14 @@ class _ResDecCompositeWrapper(torch.nn.Module):
 
     Returns f̂_1 (the head's residual scalar) — TabPFN base is added at val
     time outside the gradient graph.
+
+    The CELL BRANCH is a constant of the attributed function: it reads only
+    ``cell_data`` / ``cell_offsets``, never the ``pseudobulk`` being attributed,
+    so no gradient path runs through it and building it inside the autograd
+    graph only retains CellTransformer activations that the backward never
+    traverses. It is therefore taken through the encoder's cached-cell-branch
+    boundary (:meth:`_cell_branch_embedding`), computed under ``no_grad`` and
+    reused across the forwards that share one bound batch.
     """
 
     def __init__(self, lit_module: _WrappedLitModule):
@@ -353,6 +361,10 @@ class _ResDecCompositeWrapper(torch.nn.Module):
         self._fixed_kwargs: dict = {}
         self._d_metadata = lit_module._d_metadata
         self._active_slot_per_row: torch.Tensor | None = None
+        # The cell tensors the cached embedding belongs to, and the embedding itself.
+        # See :meth:`_cell_branch_embedding` for why identity is the key.
+        self._cell_branch_inputs: tuple[Any, Any] | None = None
+        self._cell_emb: torch.Tensor | None = None
 
     def set_fixed_inputs(self, batch: dict) -> None:
         """Cache non-pseudobulk batch keys for the encoder forward.
@@ -365,6 +377,10 @@ class _ResDecCompositeWrapper(torch.nn.Module):
         ``_active_slot_per_row`` is set to ``None``, and :meth:`forward` falls
         back to placing every row in ``PFC_REGION_IDX`` -- the original,
         unchanged behavior.
+
+        Rebinds the cell-branch cache to THIS batch's cell tensors and drops any
+        embedding held for the previous ones, so no forward after this call can
+        attribute one batch's pseudobulk through another batch's cells.
         """
         self._fixed_kwargs = {
             "ccc_edge_index": batch.get("ccc_edge_index"),
@@ -380,6 +396,40 @@ class _ResDecCompositeWrapper(torch.nn.Module):
             self._active_slot_per_row = mask.long().argmax(dim=1)
         else:
             self._active_slot_per_row = None
+        self._cell_branch_inputs = (
+            self._fixed_kwargs["cell_data"], self._fixed_kwargs["cell_offsets"],
+        )
+        self._cell_emb = None
+
+    def _cell_branch_embedding(self, kwargs: dict) -> torch.Tensor:
+        """The cell-branch embedding for the cell tensors ``kwargs`` carries.
+
+        Computed under ``no_grad``, which is sound and is the point: the branch reads
+        only ``cell_data`` / ``cell_offsets``, never the attributed ``pseudobulk``, so
+        the attribution's gradient path does not run through it and the graph the
+        default path would build over the CellTransformer is retained for a backward
+        that never traverses it. The embedding itself is orders of magnitude smaller
+        than those activations.
+
+        Reused only when ``kwargs`` carries the very tensors the last
+        :meth:`set_fixed_inputs` bound, compared by IDENTITY rather than by value. A
+        caller may substitute batch-replicated cell tensors into ``_fixed_kwargs`` for
+        the duration of one forward without going through ``set_fixed_inputs`` (this is
+        how the GradientSHAP / SmoothGrad producer serves Captum's replicated input),
+        and an embedding served from the bind against those would carry the wrong donor
+        rows entirely. Such a forward recomputes, and its embedding is not retained, so
+        the substitution cannot displace the bound batch's own cache either.
+        """
+        cell_data = kwargs.get("cell_data")
+        cell_offsets = kwargs.get("cell_offsets")
+        bound = self._cell_branch_inputs
+        if bound is None or cell_data is not bound[0] or cell_offsets is not bound[1]:
+            with torch.no_grad():
+                return self.lit_module.encoder.compute_cell_emb_only(kwargs)
+        if self._cell_emb is None:
+            with torch.no_grad():
+                self._cell_emb = self.lit_module.encoder.compute_cell_emb_only(kwargs)
+        return self._cell_emb
 
     def forward(self, pseudobulk: torch.Tensor) -> torch.Tensor:
         """pseudobulk: [B, n_cell_types, n_genes] → scalar [B] head output."""
@@ -405,7 +455,9 @@ class _ResDecCompositeWrapper(torch.nn.Module):
         kwargs["region_pseudobulk"] = region_pseudobulk
         kwargs["region_mask"] = region_mask
 
-        enc_out = self.lit_module.encoder.forward_encoder_only(**kwargs)
+        enc_out = self.lit_module.encoder.forward_with_cached_cell_emb(
+            kwargs, self._cell_branch_embedding(kwargs),
+        )
         z = enc_out["attended"]  # [B, d_subject]
 
         # Metadata wiring is not needed for attribution — fall back to zeros.
@@ -495,6 +547,15 @@ class _ChunkedEncoderCompositeWrapper(_ResDecCompositeWrapper):
     Checkpointing without chunking bounds nothing at all, because the recompute rebuilds
     the entire unchunked graph. It is the two together that make the live set one chunk's
     worth.
+
+    WHY THE CELL BRANCH IS NOT CACHED HERE, unlike in the parent. The parent caches it to
+    avoid RETAINING CellTransformer activations for a backward that never traverses them.
+    Checkpointing already denies that retention: nothing inside a chunk is saved by the
+    forward, and the backward rebuilds one chunk at a time, so the live set this would
+    remove is one chunk's worth of a branch that does not carry the gradient, against a
+    peak dominated by the roster's own resident batch tensors. What caching would remove
+    on this path is the branch's share of each chunk's backward RECOMPUTE, which is wall
+    time and not the memory bound, at the cost of moving this cohort's float values.
 
     WHY NOT ``use_gradient_checkpointing``. ``configs/default.yaml``'s
     ``use_gradient_checkpointing: true`` is gated on ``self.training``
@@ -601,6 +662,8 @@ class _ChunkedEncoderCompositeWrapper(_ResDecCompositeWrapper):
         # to the whole roster.
         self._fixed_kwargs = {}
         self._active_slot_per_row = None
+        self._cell_branch_inputs = None
+        self._cell_emb = None
         self._chunk_starts = np.cumsum([0, *self._chunk_sizes[:-1]]).tolist()
         self._n_rows = int(sum(self._chunk_sizes))
 

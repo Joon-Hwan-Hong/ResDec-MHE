@@ -86,6 +86,12 @@ class _StubEncoder(torch.nn.Module):
 
     ``calls`` records the row count of every entry, which is how the tests below see both
     the chunking and the checkpoint recompute.
+
+    Both encoder entry points run the SAME ``_attend``, so the un-chunked reference and
+    the chunked wrapper are compared on the routing rather than on which door they came
+    through. These batches carry no cell tensors, so the cell branch is a zero-width
+    stand-in; the cached-cell-branch boundary is pinned in
+    ``test_captum_wrapper_cell_branch_cache``.
     """
 
     def __init__(self) -> None:
@@ -98,7 +104,17 @@ class _StubEncoder(torch.nn.Module):
         self.slot_weight = torch.arange(1, N_REGIONS + 1, dtype=torch.float32)
         self.calls: list[int] = []
 
+    def compute_cell_emb_only(self, batch: dict) -> torch.Tensor:
+        return torch.zeros(int(batch["region_pseudobulk"].shape[0]), 0)
+
+    def forward_with_cached_cell_emb(self, batch: dict,
+                                     cell_emb: torch.Tensor) -> dict:
+        return self._attend(**batch)
+
     def forward_encoder_only(self, **kwargs) -> dict:
+        return self._attend(**kwargs)
+
+    def _attend(self, **kwargs) -> dict:
         region_pseudobulk = kwargs["region_pseudobulk"]
         region_mask = kwargs["region_mask"]
         pathology = kwargs["pathology"]
