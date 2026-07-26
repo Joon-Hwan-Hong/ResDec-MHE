@@ -53,6 +53,21 @@ class _FakeWrapper:
         return torch.zeros(pseudobulk.shape[0])
 
 
+class _FakeChunkedWrapper(_FakeWrapper):
+    """Stands in for ``_ChunkedEncoderCompositeWrapper``, which the seaad path builds.
+
+    Takes its chunks and its region at construction, exactly as the real one does, and
+    records them so a caller can see the chunking the batch source produced. The real
+    class runs a real encoder, which these tests deliberately do not have.
+    """
+
+    def __init__(self, model, chunk_batches, *, region):
+        super().__init__(model)
+        self.chunk_batches = list(chunk_batches)
+        self.region = region
+        self._chunk_sizes = [int(c["pseudobulk"].shape[0]) for c in self.chunk_batches]
+
+
 class _FakeIG:
     """Stands in for ``IntegratedGradients`` — ``attribute`` returns a same-shape
     zero tensor without running the real path-integral."""
@@ -118,7 +133,13 @@ def _fake_batch(n=2, n_ct=31, n_genes=8):
 
 
 def _args(**overrides) -> argparse.Namespace:
-    """A Namespace with every field attribute_one_fold reads, defaults for rosmap."""
+    """A Namespace with every field attribute_one_fold reads, defaults for rosmap.
+
+    ``seaad_encoder_chunk`` is here because ``attribute_one_fold`` reads it to choose
+    between the chunked and un-chunked SEA-AD attribution paths. It is resolved with a
+    defaulting ``getattr``, so omitting it would leave these tests green while quietly
+    exercising a whole-roster configuration the CLI can never produce.
+    """
     base = dict(
         config="configs/resdec_mhe/canonical.yaml",
         pred_root="outputs/canonical/p5_canonical_seed42",
@@ -132,6 +153,7 @@ def _args(**overrides) -> argparse.Namespace:
         cohort="rosmap",
         region=None,
         input_shuffle="none",
+        seaad_encoder_chunk=mod.SEAAD_ENCODER_CHUNK_DEFAULT,
     )
     base.update(overrides)
     return argparse.Namespace(**base)
@@ -148,6 +170,7 @@ def _install_common_fakes(monkeypatch, *, dm_batches):
         lambda *a, **k: (object(), dm, None),
     )
     monkeypatch.setattr(mod, "_ResDecCompositeWrapper", _FakeWrapper)
+    monkeypatch.setattr(mod, "_ChunkedEncoderCompositeWrapper", _FakeChunkedWrapper)
     monkeypatch.setattr(mod, "IntegratedGradients", _FakeIG)
     return dm
 

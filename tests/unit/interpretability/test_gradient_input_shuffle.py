@@ -103,8 +103,19 @@ _SEAAD_NPZ_KEYS = _ROSMAP_NPZ_KEYS | {"n_folds_ensembled", "folds_ensembled"}
 _COHORTS = ("rosmap", "seaad")
 
 
-def _summary_keys(cohort: str) -> set[str]:
-    return _SEAAD_SUMMARY_KEYS if cohort == "seaad" else _ROSMAP_SUMMARY_KEYS
+def _summary_keys(cohort: str, *, encoder_chunked: bool = False) -> set[str]:
+    """The exact key set a producer's summary carries on ``cohort``.
+
+    ``encoder_chunked`` is the IG producer only. It chunks the SEA-AD encoder and stamps
+    the size it used (``encoder_chunk_size``, contract section 5), because the grid runs
+    different regions at different sizes and the size perturbs the numbers at float level.
+    The GradientSHAP producer batches one donor per batch and has no such knob, so the two
+    producers legitimately differ by this one seaad-only key.
+    """
+    keys = _SEAAD_SUMMARY_KEYS if cohort == "seaad" else _ROSMAP_SUMMARY_KEYS
+    if encoder_chunked and cohort == "seaad":
+        return keys | {"encoder_chunk_size"}
+    return keys
 
 
 def _npz_keys(cohort: str) -> set[str]:
@@ -757,7 +768,7 @@ def test_ig_summary_stamps_the_real_kind_and_seed_rule(
         (ig_mod.shuffle_arm_out_dir(base, kind) / "composite_attribution_summary.json")
         .read_text()
     )
-    assert set(summary) == _summary_keys(cohort)
+    assert set(summary) == _summary_keys(cohort, encoder_chunked=True)
     assert summary["input_shuffle"] == kind
     assert summary["shuffle_seed_rule"] == _SEED_RULE
     assert summary["cohort"] == cohort
@@ -777,7 +788,7 @@ def test_ig_observed_summary_still_stamps_none_and_no_seed_rule(
     assert ig_mod.main(_cohort_args(ig_mod, base, cohort)) == 0
 
     summary = json.loads((base / "composite_attribution_summary.json").read_text())
-    assert set(summary) == _summary_keys(cohort)
+    assert set(summary) == _summary_keys(cohort, encoder_chunked=True)
     assert summary["input_shuffle"] == INPUT_SHUFFLE_NONE == "none"
     assert summary["shuffle_seed_rule"] is None
     npz = np.load(base / "composite_attributions.npz", allow_pickle=True)

@@ -76,6 +76,10 @@ _SEAAD_ONLY_STAMPS = {"fold_ensembled", "n_folds_ensembled", "folds_ensembled"}
 _TIMING_KEYS = {"timing"}
 _ROSMAP_SUMMARY_KEYS = _BASE_SUMMARY_KEYS | _UNIVERSAL_STAMPS | _TIMING_KEYS
 _SEAAD_SUMMARY_KEYS = _ROSMAP_SUMMARY_KEYS | _SEAAD_ONLY_STAMPS
+# The IG producer additionally stamps the SEA-AD encoder donor-chunk size it ran
+# (contract section 5). GradientSHAP batches one donor per batch and has no such
+# knob, so the two producers differ by exactly this one seaad-only key.
+_IG_SEAAD_SUMMARY_KEYS = _SEAAD_SUMMARY_KEYS | {"encoder_chunk_size"}
 
 
 def _rosmap_donors(fold: int) -> list[str]:
@@ -222,7 +226,7 @@ def test_ig_seaad_collapses_to_one_row_per_donor(monkeypatch, tmp_path):
     summary = json.loads(
         (tmp_path / "composite_attribution_summary.json").read_text()
     )
-    assert set(summary) == _SEAAD_SUMMARY_KEYS
+    assert set(summary) == _IG_SEAAD_SUMMARY_KEYS
     assert summary["fold_ensembled"] is True
     assert summary["n_folds_ensembled"] == 5
     assert summary["folds_ensembled"] == [0, 1, 2, 3, 4]
@@ -237,7 +241,7 @@ def test_ig_seaad_collapses_to_one_row_per_donor(monkeypatch, tmp_path):
     absfirst = json.loads(
         (tmp_path / "composite_attribution_summary_absfirst.json").read_text()
     )
-    assert set(absfirst) == _SEAAD_SUMMARY_KEYS
+    assert set(absfirst) == _IG_SEAAD_SUMMARY_KEYS
     assert absfirst["estimand"] == "abs_first"
 
 
