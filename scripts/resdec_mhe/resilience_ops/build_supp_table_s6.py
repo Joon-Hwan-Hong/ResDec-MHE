@@ -49,7 +49,7 @@ Inputs (read-only):
   outputs/canonical/interpretability/captum_robustness/gradientshap_attribution_summary.json
   outputs/canonical/interpretability/captum_robustness/smoothgrad_attribution_summary.json
   outputs/canonical/interpretability/attention_attribution/attention_attribution_summary.json
-  outputs/canonical/interpretability/wasserstein_per_celltype.json
+  outputs/canonical/interpretability/distributional_resilience/wasserstein_per_celltype_pseudobulk.json
   outputs/canonical/interpretability/conditional_mi_per_celltype_raw_max.json
   outputs/canonical/interpretability/conditional_mi_per_celltype_raw_vector.json
   outputs/canonical/interpretability/loco_zero_out/loco_per_celltype.csv
@@ -86,6 +86,8 @@ if str(_ROOT) not in sys.path:
 from scripts.resdec_mhe.resilience_ops._supp_table_helpers import (  # noqa: E402
     write_supp_workbook,
 )
+from src.analysis.resilience_distributional import load_wasserstein_summary
+
 _INTERP = _ROOT / "outputs" / "canonical" / "interpretability"
 _RESIDUAL_IG = (
     _ROOT
@@ -105,7 +107,15 @@ _IG_GLOBAL = _INTERP / "captum_ig" / "composite_attribution_summary.json"
 _GRADSHAP = _INTERP / "captum_robustness" / "gradientshap_attribution_summary.json"
 _SMOOTHGRAD = _INTERP / "captum_robustness" / "smoothgrad_attribution_summary.json"
 _ATTENTION = _INTERP / "attention_attribution" / "attention_attribution_summary.json"
-_WASSERSTEIN = _INTERP / "wasserstein_per_celltype.json"
+# The Wasserstein-1 column is the model-free distributional statistic, so it is
+# read from the summary computed on raw per-subject pseudobulk expression. A
+# summary of the identical shape and field names can be computed on an
+# attribution tensor, in which case it describes another method's output rather
+# than the expression distributions; only the provenance block distinguishes the
+# two, which is what load_wasserstein_summary checks.
+_WASSERSTEIN = (
+    _INTERP / "distributional_resilience" / "wasserstein_per_celltype_pseudobulk.json"
+)
 _CMI_MAX = _INTERP / "conditional_mi_per_celltype_raw_max.json"
 _CMI_VECTOR = _INTERP / "conditional_mi_per_celltype_raw_vector.json"
 _LOCO = _INTERP / "loco_zero_out" / "loco_per_celltype.csv"
@@ -126,7 +136,10 @@ _REL_SMOOTHGRAD = (
 _REL_ATTENTION = (
     "outputs/canonical/interpretability/attention_attribution/attention_attribution_summary.json"
 )
-_REL_WASSERSTEIN = "outputs/canonical/interpretability/wasserstein_per_celltype.json"
+_REL_WASSERSTEIN = (
+    "outputs/canonical/interpretability/distributional_resilience/"
+    "wasserstein_per_celltype_pseudobulk.json"
+)
 _REL_CMI_MAX = "outputs/canonical/interpretability/conditional_mi_per_celltype_raw_max.json"
 _REL_CMI_VECTOR = "outputs/canonical/interpretability/conditional_mi_per_celltype_raw_vector.json"
 _REL_LOCO = "outputs/canonical/interpretability/loco_zero_out/loco_per_celltype.csv"
@@ -286,7 +299,7 @@ def _build_importance_global() -> pd.DataFrame:
         )
 
     # Distributional Wasserstein-1: larger mean per-gene distance = rank 1.
-    wass = _load_json(_WASSERSTEIN)
+    wass = load_wasserstein_summary(_WASSERSTEIN)
     _require_key(wass, "per_cell_type", _REL_WASSERSTEIN)
     rank_wass = _rank_from_records(
         wass["per_cell_type"],

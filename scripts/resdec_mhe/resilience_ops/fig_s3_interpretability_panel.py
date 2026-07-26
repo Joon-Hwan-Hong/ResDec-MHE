@@ -32,10 +32,16 @@ relative to the per-target interpretability root):
   6.  attn:gaf_af        method; per-CT scalar = mean_importance, higher =
   7.  attn:gaf_gf        more important)
   8.  attn:gaf_agf
-  9.  Wasserstein   GLOBAL:   wasserstein_per_celltype.json
-                    RESIDUAL: distributional_resilience/
-                              wasserstein_per_celltype_pseudobulk.json
-                    -> wasserstein_per_gene_mean (higher = more important)
+  9.  Wasserstein   distributional_resilience/
+                    wasserstein_per_celltype_pseudobulk.json
+                    -> wasserstein_per_gene_mean (higher = more important).
+                       Both targets carry this summary, the one computed on
+                       the raw per-subject pseudobulk expression, so both
+                       panels read the same model-free statistic. The
+                       identical shape and field names also arise when the
+                       distance is computed on an attribution tensor, which
+                       summarises another method's output instead, so the
+                       file is identified by its provenance block.
   10. CMI           conditional_mi_per_celltype_raw_max.json
                     -> conditional_mi_given_pathology (higher = more
                        important). The raw_max file is the canonical CMI
@@ -51,11 +57,12 @@ relative to the per-target interpretability root):
 No model is re-run: every value is read from an existing output file (the IG
 total-attribution field is itself a stored attribution array aggregated over
 genes). Guards are structural only: build_rank_table verifies all eleven
-methods rank the same 31 cell types, and a missing per-method file raises. No
-rank or score is pinned to a manuscript anchor. The panel annotations are
-data-driven: the GLOBAL annotation reports the number of methods in which
-Splatter falls in the top five, and the RESIDUAL annotation reports Splatter's
-consensus rank and the actual consensus leader.
+methods rank the same 31 cell types, a missing per-method file raises, and a
+Wasserstein summary whose provenance does not identify it as the pseudobulk
+statistic is refused by path. No rank or score is pinned to a manuscript
+anchor. The panel annotations are data-driven: the GLOBAL annotation reports
+the number of methods in which Splatter falls in the top five, and the RESIDUAL
+annotation reports Splatter's consensus rank and the actual consensus leader.
 
 Color and highlight policy: the heatmap colorscale alone encodes the rank
 data. No cell type receives a manual spotlight box or a distinct color. Cell
@@ -90,6 +97,7 @@ _ROOT = Path(__file__).resolve().parents[3]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+from src.analysis.resilience_distributional import load_wasserstein_summary
 from src.visualization.config import CELL_TYPE_COLORS  # noqa: E402
 from src.visualization.theme import apply_theme, save_fig  # noqa: E402
 
@@ -165,8 +173,14 @@ def _attention_scores(summary_path: Path) -> dict[str, dict[str, float]]:
 
 
 def _wasserstein_scores(path: Path) -> dict[str, float]:
-    """Per-CT mean per-gene Wasserstein-1 (higher = more important)."""
-    d = _load_json(path)
+    """Per-CT mean per-gene Wasserstein-1 (higher = more important).
+
+    Read through the provenance-checking loader: the per-cell-type block alone
+    does not say whether the distance was computed on raw pseudobulk expression
+    or on an attribution tensor, and only the former is the model-free
+    statistic this row of the panel is defined as.
+    """
+    d = load_wasserstein_summary(path)
     return {
         e["cell_type"]: float(e["wasserstein_per_gene_mean"])
         for e in d["per_cell_type"]
@@ -196,18 +210,12 @@ def _loco_scores(path: Path) -> dict[str, float]:
     }
 
 
-def load_method_scores(root: Path, *, is_global: bool) -> dict[str, dict[str, float]]:
+def load_method_scores(root: Path) -> dict[str, dict[str, float]]:
     """Assemble the eleven {method -> {cell_type -> importance}} mappings.
 
-    Parameters
-    ----------
-    root
-        Per-target interpretability root directory.
-    is_global
-        Selects the Wasserstein source file (the global target keeps a
-        root-level ``wasserstein_per_celltype.json``; the residual target
-        only carries the pseudobulk variant under
-        ``distributional_resilience/``).
+    Every method reads the same relative path under either target's
+    interpretability root, ``root``, so the two panels are the same eleven
+    measurements on two targets.
     """
     scores: dict[str, dict[str, float]] = {}
 
@@ -227,14 +235,9 @@ def load_method_scores(root: Path, *, is_global: bool) -> dict[str, dict[str, fl
     for readout in _ATTENTION_READOUTS:
         scores[f"attn_{readout}"] = attn[readout]
 
-    if is_global:
-        wasser_path = root / "wasserstein_per_celltype.json"
-    else:
-        wasser_path = (
-            root
-            / "distributional_resilience/wasserstein_per_celltype_pseudobulk.json"
-        )
-    scores["Wasserstein"] = _wasserstein_scores(wasser_path)
+    scores["Wasserstein"] = _wasserstein_scores(
+        root / "distributional_resilience/wasserstein_per_celltype_pseudobulk.json"
+    )
 
     scores["CMI"] = _cmi_scores(root / "conditional_mi_per_celltype_raw_max.json")
     scores["LOCO"] = _loco_scores(root / "loco_zero_out/loco_per_celltype.json")
@@ -522,7 +525,7 @@ def main() -> int:
     apply_theme("paper")
 
     # --- GLOBAL target -----------------------------------------------------
-    global_scores = load_method_scores(_GLOBAL_ROOT, is_global=True)
+    global_scores = load_method_scores(_GLOBAL_ROOT)
     global_cts, global_ranks = build_rank_table(global_scores)
     global_splatter, splatter_top5_count = global_splatter_summary(global_ranks)
     n_methods_total = len(_METHOD_ROWS)
@@ -540,7 +543,7 @@ def main() -> int:
     )
 
     # --- RESIDUAL target ---------------------------------------------------
-    residual_scores = load_method_scores(_RESIDUAL_ROOT, is_global=False)
+    residual_scores = load_method_scores(_RESIDUAL_ROOT)
     residual_cts, residual_ranks = build_rank_table(residual_scores)
     if frozenset(residual_cts) != frozenset(cell_type_order):
         raise ValueError(
