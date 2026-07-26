@@ -42,7 +42,7 @@ because the gradient flows through the whole graph and every chunk's activations
 alive until backward, while checkpointing alone bounds nothing at all, because the
 recompute rebuilds the whole unchunked graph. ROSMAP does not use this path: its
 as-trained inference batch is 24 donors. See :data:`SEAAD_ENCODER_CHUNK_DEFAULT` for the
-measured per-region peaks the default comes from, and
+memory bound the default comes from, and
 :class:`_ChunkedEncoderCompositeWrapper` for the two numerical perturbations chunking and
 checkpointing introduce, both measured.
 
@@ -203,7 +203,7 @@ _SEAAD_COHORT_CONFIG = "configs/cohorts/seaad.yaml"
 _SEAAD_METADATA_MODE = "faithful"
 
 # The artifacts THIS producer writes, and therefore the ones whose presence in a
-# resolved out-dir means a previous run is about to be clobbered (contract section 9).
+# resolved out-dir means a previous run is about to be clobbered.
 # ``top_pairs_table.csv`` and the seaad-only ``_absfirst`` summary are derived from
 # these two and never exist without them, so listing them would add no coverage.
 IG_OUTPUT_FILENAMES = (
@@ -213,28 +213,15 @@ IG_OUTPUT_FILENAMES = (
 
 # Donor-chunk size for the SEA-AD encoder sub-batching (:class:`_ChunkedEncoderCompositeWrapper`).
 #
-# DERIVED FROM the measured PROCESS peak of the real Captum IG call, on the two largest
-# rosters, on one 47.4 GB card, with ``PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True``:
-#
-#   full DFC, 80 donors, 3,556,597 edges:  k=2 -> 37.5 GiB   k=5 -> 40.9   k=6 -> 42.0
-#                                          k=8 -> 44.3       k=10 -> does not fit
-#   full MEC, 81 donors, 4,062,448 edges:  k=6 -> 42.2 GiB
-#
-# The peak is dominated by a CHUNK-INDEPENDENT term: about 12 GiB is the roster's own
-# batch tensors resident on the device, which no chunking removes, and the whole k=2..k=8
-# range spans under 7 GiB. So a larger k buys speed on the small regions and buys nothing
-# on the large ones, while k=8 leaves 3 GiB of headroom on a 47.4 GB card and k=10 does not
-# run at all. 6 is the largest size measured to run on BOTH large rosters with headroom.
-# ``n_steps`` does not move the peak (1, 2, 4, 8 and 50 measured identical), so the
-# production ``--n-steps 50`` is covered by these figures. The allocator option is not
-# optional at this scale: with the default allocator even k=6 dies on DFC with 12.8 GiB
-# reserved but unallocated, at an ALLOCATED total that fits.
-#
-# SUPERSEDED, kept because it is the number a reader will find quoted elsewhere: an
-# a-priori table of the worst-chunk saved-for-backward HGT activation alone (k=24 -> 40.8
-# GB, k=20 -> 34.6, k=16 -> 27.9, k=10 -> 17.5) put the default at 10. That term is real
-# but it is not the binding one, and the table omitted the resident-batch floor, so it
-# could not answer the question it was used for.
+# 6 is the largest chunk that runs, with headroom, on BOTH of the two largest rosters
+# (full DFC at 80 donors / 3,556,597 edges and full MEC at 81 donors / 4,062,448 edges)
+# on one 47.4 GB card; 10 does not fit DFC at all. The peak is dominated by a
+# CHUNK-INDEPENDENT term, about 12 GiB of the roster's own batch tensors resident on the
+# device that no chunking removes, so the whole k=2..k=8 range spans under 7 GiB and a
+# larger chunk buys speed on the small regions and nothing on the large ones.
+# ``n_steps`` does not move the peak. The allocator option is not optional at this
+# scale: with the default allocator even k=6 dies on DFC with 12.8 GiB reserved but
+# unallocated, at an ALLOCATED total that fits.
 #
 # The 20 that ``whole_model/run_occlusion.py:599``,
 # ``whole_model/run_composite_predictions.py:427`` and
@@ -255,7 +242,7 @@ logger = logging.getLogger(__name__)
 
 
 def shuffle_arm_out_dir(out_dir: Path, kind: str) -> Path:
-    """The output directory for one structural-floor arm (contract section 4).
+    """The output directory for one structural-floor arm.
 
     The observed arm keeps ``out_dir`` exactly, which is what leaves the deployed
     ROSMAP artifact path unchanged. Every other kind writes to a SIBLING directory
@@ -300,8 +287,8 @@ def apply_input_shuffle(val_batches, kind: str, *, fold: int):
     prebuilt batches on SEA-AD, and an ``Iterable[dict]`` annotation reports that
     union as a type error rather than describing it.
 
-    Uses the SINGLE-slot ``shuffle_chunk_batches`` on BOTH cohorts (contract section
-    7), even though the committed occlusion floor branches to
+    Uses the SINGLE-slot ``shuffle_chunk_batches`` on BOTH cohorts, once per fold, even
+    though the committed occlusion floor branches to
     ``shuffle_chunk_batches_multi_slot(..., scheme="shared")`` on ROSMAP
     (``run_structural_floor.py:398-404``). That is sound here because the two agree on
     ``pseudobulk`` for the same seed (exactly, in the float32 container the collate
@@ -319,8 +306,8 @@ def apply_input_shuffle(val_batches, kind: str, *, fold: int):
     rebuilds the region tensor), and it would silently contaminate a floor for any caller
     that read the returned region tensor instead.
 
-    ``seed=fold``, matching ``run_structural_floor.py:401,404``. Inherited from the
-    shipped floor, not re-derived here.
+    ``seed=fold``, matching ``run_structural_floor.py:401,404``, so the two floors draw
+    the same shuffle for the same fold.
 
     The loader is materialized with ``list`` ONLY when a shuffle is requested:
     ``shuffle_chunk_batches`` shuffles the whole roster at once and so needs a
@@ -342,10 +329,9 @@ class _ResDecCompositeWrapper(torch.nn.Module):
     ``PFC_REGION_IDX`` -- the ROSMAP behavior of this class, which is the
     G1-anchored deployed path against the cached v8 canonical
     IG/GradientSHAP/SmoothGrad artifacts (a TOLERANCE, per-CT Spearman >= 0.99,
-    not an equality: GPU arithmetic here is not deterministic and contract
-    section 8 forbids making it so). A ROSMAP batch with any multi-slot donor
-    row falls back to all-PFC. On
-    SEA-AD (D28: every donor row shares that region's real native anatomical
+    not an equality: GPU arithmetic here is not deterministic and must not be
+    forced to be). A ROSMAP batch with any multi-slot donor row falls back to
+    all-PFC. On SEA-AD (every donor row shares that region's own native anatomical
     slot, e.g. EC for MEC/LEC) this correctly attributes into the region's real
     slot instead of a hardcoded PFC placeholder. All other encoder inputs (CCC
     edges, cell_data, pathology, cell_type_mask) are held fixed via
@@ -373,7 +359,7 @@ class _ResDecCompositeWrapper(torch.nn.Module):
 
         Also derives the per-row active region slot from ``batch["region_mask"]``
         for :meth:`forward`: when every donor row has exactly one active slot
-        (SEA-AD's single-region-per-batch regime, D28, or an all-PFC-only ROSMAP
+        (SEA-AD's single-region-per-batch regime, or an all-PFC-only ROSMAP
         batch), that per-row slot is used. Otherwise (mask absent, or ANY row has
         zero/multiple active slots -- the deployed multi-region ROSMAP regime)
         ``_active_slot_per_row`` is set to ``None``, and :meth:`forward` falls
@@ -516,10 +502,10 @@ class _ChunkedEncoderCompositeWrapper(_ResDecCompositeWrapper):
     eval mode and therefore in every attribution run. Relaxing that gate would change
     every other eval-mode consumer of the encoder, so the checkpointing lives here.
 
-    TWO NUMERICAL PERTURBATIONS, both inherent, both measured, neither suppressed
-    (contract section 8 forbids ``use_deterministic_algorithms`` here, because it would
-    move the ROSMAP numbers relative to the cached v8 artifacts the G1 anchor reads).
-    Neither is bit-exactness, and neither is claimed to be.
+    TWO NUMERICAL PERTURBATIONS, both inherent, both measured, neither suppressed.
+    ``use_deterministic_algorithms`` must NOT be enabled here: it would move the ROSMAP
+    numbers relative to the cached v8 artifacts the G1 anchor reads. Neither
+    perturbation is bit-exactness, and neither is claimed to be.
 
       1. CHUNKING. ``CellTransformer`` pads to the chunk's own ``max_cells`` and CUDA
          ``scatter_add_`` is nondeterministic by atomic-add ordering
@@ -554,14 +540,14 @@ class _ChunkedEncoderCompositeWrapper(_ResDecCompositeWrapper):
 
     So the chunk size does not change what is attributed, and at the P6 per-CT estimand
     the two chunkings are indistinguishable. It does move individual float values, which
-    is why the size is stamped into the SEA-AD summary (``encoder_chunk_size``, contract
-    section 5) rather than left to be inferred.
+    is why the size is stamped into the SEA-AD summary (``encoder_chunk_size``) rather
+    than left to be inferred.
 
-    D20's ``max|diff| 1.2e-7`` is NOT a bound on any of this and is not cited as one: it
-    compared two ``no_grad`` forwards (``occlusion.py:380``), where no recompute happens.
+    The ``max|diff| 1.2e-7`` quoted for the cached cell-branch forward is NOT a bound on
+    any of this: it compares two ``no_grad`` forwards (``occlusion.py:380``), where no
+    recompute happens.
 
-    What IS unchanged, in the contract's sense, is the ROSMAP source path and the artifact
-    schema.
+    What IS unchanged is the ROSMAP source path and the artifact schema.
     """
 
     def __init__(self, lit_module: _WrappedLitModule, chunk_batches: list[dict], *,
@@ -590,7 +576,7 @@ class _ChunkedEncoderCompositeWrapper(_ResDecCompositeWrapper):
                 # multi-slot ROSMAP and wrong here: this path is SEA-AD-only, so a None
                 # would mean a malformed region batch, and placing MEC in the PFC slot
                 # would produce a complete, plausible, silently wrong attribution rather
-                # than a failure (contract section 9).
+                # than a failure.
                 raise ValueError(
                     f"SEA-AD region {region!r} chunk {index} has no single active region "
                     "slot per donor row: its batch carries no 'region_mask', or some row "
@@ -1182,7 +1168,7 @@ def _load_gene_names(precomputed_dir: Path, n_genes: int) -> tuple[list[str], bo
 
 
 def _stamp_encoder_chunk(summary: dict, args: argparse.Namespace) -> None:
-    """Stamp ``encoder_chunk_size`` into a SEA-AD summary (contract section 5).
+    """Stamp ``encoder_chunk_size`` into a SEA-AD summary.
 
     SEA-AD ONLY, called from inside the same fold-ensemble branch as
     ``stamp_fold_ensemble`` so it cannot leak onto ROSMAP, where the presence of

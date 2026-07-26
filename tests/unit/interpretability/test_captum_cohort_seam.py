@@ -2,8 +2,8 @@
 
 The seam lets the deployed IG attribution run on either ROSMAP (default, with its
 source path and its artifact schema unchanged, NOT its numbers: GPU arithmetic here
-is not deterministic and contract section 8 forbids making it so) or a SEA-AD region
-(``--cohort seaad --region <R>``, batches from ``build_seaad_region_batch``). These
+is not deterministic and must not be forced to be) or a SEA-AD region (``--cohort
+seaad --region <R>``, batches from ``build_seaad_region_batch``). These
 tests prove:
 
   * ``--cohort`` defaults to ``rosmap`` (the deployed path is the default).

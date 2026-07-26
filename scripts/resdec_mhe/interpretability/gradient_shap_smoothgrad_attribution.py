@@ -222,7 +222,7 @@ from scripts.resdec_mhe.interpretability.captum_composite_attribution import (  
 _SEAAD_COHORT_CONFIG = "configs/cohorts/seaad.yaml"
 
 # The artifacts THIS producer writes, and therefore the ones whose presence in a
-# resolved out-dir means a previous run is about to be clobbered (contract section 9).
+# resolved out-dir means a previous run is about to be clobbered.
 # One run writes BOTH methods, so a half-written attempt that produced only the
 # GradientSHAP pair must block a resume in place just as a complete one does.
 # ``attribution_methods_comparison.json`` and the seaad-only ``_absfirst`` summaries are
@@ -458,9 +458,9 @@ class _BatchTilingWrapper(torch.nn.Module):
                 f"multiple of cached fixed batch {self._B0}; cannot tile."
             )
         tile_factor = B_in // self._B0
-        # Temporarily swap in tiled fixed kwargs. ``_active_slot_per_row`` (D28: the
+        # Temporarily swap in tiled fixed kwargs. ``_active_slot_per_row``, the
         # per-donor-row active region slot the base wrapper derived from
-        # region_mask) is NOT part of _fixed_kwargs, so it needs its own tile/restore
+        # region_mask, is NOT part of _fixed_kwargs, so it needs its own tile/restore
         # here -- otherwise a tiled pseudobulk (B0*K rows) would be indexed against
         # an untiled B0-length slot vector and either shape-mismatch or silently
         # misroute rows K..2K-1 etc. into donor 0's slot. repeat_interleave matches
@@ -601,10 +601,10 @@ def _seaad_val_batches(
     ``cache`` is the fold loop's region cache (``main`` owns one per run, keyed by
     region), so the region's per-donor batches are built once and only their FiLM
     metadata is recomputed per fold; see :class:`SeaadRegionBatches`. With
-    ``cache=None`` the region is rebuilt from disk for this fold, which is the behaviour
-    every fold used to get. The ROSMAP ``splits`` / ``metadata.csv`` are re-read on
-    EVERY fold either way (a small JSON plus the same CSV the model-load already used)
-    so the age stats are guaranteed identical to the loaded fold model's.
+    ``cache=None`` the region is rebuilt from disk for this fold. The ROSMAP ``splits``
+    / ``metadata.csv`` are re-read on EVERY fold either way (a small JSON plus the same
+    CSV the model-load already used) so the age stats are guaranteed identical to the
+    loaded fold model's.
     """
     splits = load_splits(str(args.splits_path))
     train_ids = splits["folds"][int(fold)]["train"]
@@ -872,10 +872,10 @@ def _load_ig_attribution(
     file exists, the ``(C, G)`` check passes, and the reported rho is
     floor-GradientSHAP against OBSERVED IG, stamped ``ig_loaded: true``. The
     arm is read from the summary beside the npz, which is where the producers
-    stamp it; a summary that is absent, or that predates the provenance seam and
-    carries no ``input_shuffle``, is refused rather than assumed observed
-    (contract section 4 is explicit that the deployed unstamped summaries are
-    correctly refused and that this guard must not be softened for them).
+    stamp it; a summary that is absent, or that carries no ``input_shuffle`` at all, is
+    refused rather than assumed observed. An unstamped summary must stay refused: the
+    guard is not to be softened to admit one, because an unstamped summary is exactly
+    the case whose arm cannot be established.
     """
     if not ig_npz_path.exists():
         logger.warning("IG comparison file not found: %s — skipping IG axis.",

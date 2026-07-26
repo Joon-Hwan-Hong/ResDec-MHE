@@ -58,8 +58,8 @@ _SEAAD_ROSTER = ["dB", "dA", "dC"]
 _N_CT, _N_GENES = 2, 3
 _GENE_NAMES = [f"g{i}" for i in range(_N_GENES)]
 
-# Contract section 5. The universal stamps go on BOTH cohorts so a consumer can
-# identify the arm without first knowing the cohort; the three ensemble keys are
+# The universal stamps go on BOTH cohorts so a consumer can identify the arm without
+# first knowing the cohort; the three ensemble keys are
 # SEA-AD only, because the PRESENCE of fold_ensembled is the content-derived
 # cohort discriminator and would die silently if it ever appeared on ROSMAP.
 _BASE_SUMMARY_KEYS = {
@@ -77,9 +77,9 @@ _SEAAD_ONLY_STAMPS = {"fold_ensembled", "n_folds_ensembled", "folds_ensembled"}
 _TIMING_KEYS = {"timing"}
 _ROSMAP_SUMMARY_KEYS = _BASE_SUMMARY_KEYS | _UNIVERSAL_STAMPS | _TIMING_KEYS
 _SEAAD_SUMMARY_KEYS = _ROSMAP_SUMMARY_KEYS | _SEAAD_ONLY_STAMPS
-# The IG producer additionally stamps the SEA-AD encoder donor-chunk size it ran
-# (contract section 5). GradientSHAP batches one donor per batch and has no such
-# knob, so the two producers differ by exactly this one seaad-only key.
+# The IG producer additionally stamps the SEA-AD encoder donor-chunk size it ran.
+# GradientSHAP batches one donor per batch and has no such knob, so the two producers
+# differ by exactly this one seaad-only key.
 _IG_SEAAD_SUMMARY_KEYS = _SEAAD_SUMMARY_KEYS | {"encoder_chunk_size"}
 
 

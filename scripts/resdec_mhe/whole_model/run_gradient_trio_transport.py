@@ -34,18 +34,17 @@ fold ROSTER is checked too because a one-fold ``--smoke`` artifact carries the s
 stamp. ARM: every producer run stamps ``input_shuffle`` (``"none"`` on an observed arm,
 the shuffle kind on a floor arm), so a summary is matched against the arm its DIRECTORY
 claims. That closes the case where a floor directory holds a copy of the observed
-summary from the same cohort, which used to score as a floor and report ``input_driven``
-of about 0, the "entirely structural" headline, without raising. The check is strict
-rather than lenient-when-absent: the producers stamp the key on every run, so a missing
-one is a stale artifact and must fail rather than pass quietly.
+summary from the same cohort, which would otherwise score as a floor and report
+``input_driven`` of about 0, the "entirely structural" headline, without raising. The
+check is strict rather than lenient-when-absent: the producers stamp the key on every
+run, so a missing one is a stale artifact and must fail rather than pass quietly.
 
-That strictness costs nothing here, because this pilot always ran ROSMAP fresh into its
-OWN tree (see ``ROSMAP_ROOT_DEFAULT``). The grid is 3 methods x 11 runs (ROSMAP plus the
-10 SEA-AD regions) x 3 arms, and a fresh ROSMAP run was budgeted from the start: the
-ROSMAP FLOOR arms have never existed and must be produced regardless, and observed and
-floor should come from one session, one driver and one device so the floor-vs-floor
-subtraction is internally consistent. The deployed 2026-06-27 summaries predate the
-provenance seam, and refusing them is correct rather than an obstacle.
+That strictness costs nothing, because ROSMAP is read from this driver's own tree
+(``ROSMAP_ROOT_DEFAULT``) rather than from the deployed attribution tree. The grid is
+3 methods x 11 runs (ROSMAP plus the 10 SEA-AD regions) x 3 arms, and every ROSMAP arm
+is produced by it: observed and floor must come from one driver and one device for the
+floor-vs-floor subtraction to be internally consistent, so an unstamped ROSMAP summary
+is refused rather than reused.
 
 Results are verified before they are written: any non-finite reported concordance, p or
 input-driven value, and any comparison scored on the wrong number of units, raises and
@@ -113,9 +112,9 @@ EXPECTED_N_UNITS = len(CELL_TYPE_ORDER)
 COHORTS = ("rosmap", "seaad")
 
 # The fold ROSTER a SEA-AD summary must have been ensembled over, from the ``N_FOLDS``
-# the attribution producers themselves enforce (``fold_ensemble.py``, its single home
-# per the interface contract) rather than restated here, so the roster this consumer
-# demands and the one the producers average cannot drift apart. No import-cost claim is
+# the attribution producers themselves enforce (``fold_ensemble.py``, its single home)
+# rather than restated here, so the roster this consumer demands and the one the
+# producers average cannot drift apart. No import-cost claim is
 # intended: this driver already pulls torch transitively via src.analysis and via
 # structural_floor's SHUFFLE_KINDS.
 EXPECTED_FOLDS = tuple(range(N_FOLDS))

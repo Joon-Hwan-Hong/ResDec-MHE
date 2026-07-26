@@ -21,8 +21,8 @@ one cohort/region per run and written to a single JSON:
     ``default_rng(seed + fold)``, mirroring the EXP-074 base negative control) for the
     base target.
 
-Scope (design section 6): the floor's unit is the SUBJECT-AVERAGED PER-CT importance
-vector of the prediction-change occlusion. The per-gene layer is NOT re-run here.
+Scope: the floor's unit is the SUBJECT-AVERAGED PER-CT importance vector of the
+prediction-change occlusion. The per-gene layer is NOT re-run here.
 
 Cohort seam (``--cohort`` / ``--region``) is identical to the sibling occlusion driver:
 ROSMAP folds PARTITION the cohort (deltas concatenated); every ROSMAP-trained fold scores
@@ -30,8 +30,8 @@ the FULL SEA-AD region roster (per-donor MEAN over folds), with the encoder run 
 donor-chunk while the NPT head sees the whole cohort.
 
 The LOCO per-subject predictions are rebuilt here (``run_loco_zero_out`` persists only
-per-CT summaries), reusing the Task-2.1 occlusion primitives exactly as LOCO does (D18:
-a per-CT composite = the canonical composite + that target's occlusion Delta) and LOCO's
+per-CT summaries), reusing the Task-2.1 occlusion primitives exactly as LOCO does (a
+per-CT composite = the canonical composite + that target's occlusion Delta) and LOCO's
 own masked-R2 + fixed-base helpers, so the null is computed on LOCO's own estimand.
 
 Outputs (fresh dir; never clobbers a deployed output):
@@ -112,7 +112,7 @@ logger = logging.getLogger("run_structural_floor")
 
 # The 3 occlusion targets (Task 2.1) the floor + random-model control are computed for.
 TARGETS = ("base", "residual", "composite")
-# The 3 LOCO targets (Task 2.2 / D18) the label-perm null is computed for.
+# The 3 LOCO targets (Task 2.2) the label-perm null is computed for.
 LOCO_TARGETS = ("residual", "base", "true_composite")
 
 _TABPFN_CACHE_DEFAULT = "/host/milan/tank/Joon/__external_programs/tabpfn"
@@ -236,17 +236,17 @@ def _target_deltas(
 
 
 # --------------------------------------------------------------------------- #
-# LOCO per-subject predictions (D18 reuse; run_loco persists only per-CT summaries)
+# LOCO per-subject predictions (run_loco persists only per-CT summaries)
 # --------------------------------------------------------------------------- #
 def _loco_predictions(
     observed: dict, args: argparse.Namespace, fold: int, cohort: str
 ) -> dict:
     """Rebuild LOCO's canonical + per-CT composites for the 3 targets, one fold.
 
-    D18: a per-CT composite IS the canonical composite plus that target's occlusion
+    A per-CT composite IS the canonical composite plus that target's occlusion
     Delta, so the arrays already computed by :func:`_target_deltas` determine every LOCO
-    prediction without a second forward. The FIXED base of the residual target follows
-    D18: on ROSMAP it is the deployed ``tabpfn_outer`` OOF cache (so the null is read
+    prediction without a second forward. The FIXED base of the residual target matches
+    LOCO's: on ROSMAP it is the deployed ``tabpfn_outer`` OOF cache (so the null is read
     against the byte-identical deployed residual-LOCO estimand); on SEA-AD it is the P4
     un-occluded base (no SEA-AD tabpfn cache exists or is loaded).
     """
@@ -343,12 +343,12 @@ def process_fold(
         batches = [move_batch_to_device(b, device) for b in val_batches]
 
     # SEA-AD: the floor writes the shuffled pseudobulk into the region path's ONE active
-    # slot (D28: SEA-AD's native anatomical slot, e.g. EC for MEC/LEC, not always PFC),
-    # so a nonzero slot outside the active one -- or more than one active slot -- would
-    # survive un-shuffled and contaminate the floor with real input structure. That is a
-    # hard STOP, not a recorded flag. ROSMAP's REAL region_pseudobulk has SEVERAL active
-    # slots by construction (the deployed regime), so it uses the multi-slot-aware
-    # validator + shuffle instead (D29-followup, §4b) -- see below.
+    # slot (each SEA-AD region's own native anatomical slot, e.g. EC for MEC/LEC, not
+    # always PFC), so a nonzero slot outside the active one -- or more than one active
+    # slot -- would survive un-shuffled and contaminate the floor with real input
+    # structure. That is a hard STOP, not a recorded flag. ROSMAP's REAL
+    # region_pseudobulk has SEVERAL active slots by construction (the deployed regime),
+    # so it uses the multi-slot-aware validator + shuffle instead -- see below.
     if args.cohort == "seaad":
         bad = [i for i, b in enumerate(batches) if not region_path_matches_pseudobulk(b)]
         if bad:
@@ -388,9 +388,9 @@ def process_fold(
     # (P-floor). The shuffle always runs over the fold's FULL roster (batching is an
     # execution artifact on both cohorts): see shuffle_chunk_batches for why a per-batch
     # shuffle would both mis-scope marginal_matched's moments and replicate one draw.
-    # ROSMAP additionally crosses each shuffle kind with REGION_SHUFFLE_SCHEMES (D29-
-    # followup, §4b): "shared" is PRIMARY (stored as `floor`, keeping the SEA-AD-
-    # compatible schema byte-for-byte), "independent" is a sensitivity arm stored
+    # ROSMAP additionally crosses each shuffle kind with REGION_SHUFFLE_SCHEMES:
+    # "shared" is PRIMARY (stored as `floor`, keeping the SEA-AD-compatible schema
+    # byte-for-byte), "independent" is a sensitivity arm stored
     # separately (`floor_region_independent`) so nothing downstream needs to change.
     floor: dict[str, dict[str, np.ndarray]] = {}
     floor_region_independent: dict[str, dict[str, np.ndarray]] | None = (
@@ -573,8 +573,8 @@ def build_summary(
         for kind in SHUFFLE_KINDS
     }
 
-    # ROSMAP region-shuffle SENSITIVITY arm (D29-followup, §4b): the "independent"
-    # region_shuffle_scheme, reported alongside the PRIMARY "shared" scheme above
+    # ROSMAP region-shuffle SENSITIVITY arm: the "independent" region_shuffle_scheme,
+    # reported alongside the PRIMARY "shared" scheme above
     # (which populates `structural_floor`/`input_driven` unchanged) rather than as a
     # silent substitute. Absent entirely on SEA-AD (single active slot, no scheme
     # ambiguity -- `floor_region_independent` is never populated in process_fold there).

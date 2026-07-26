@@ -173,8 +173,8 @@ def test_no_shuffle_reorders_whole_donor_rows():
 
 
 # --------------------------------------------------------------------------- #
-# Batch application (pseudobulk + region_pseudobulk active slot, D28: any slot,
-# not just PFC -- SEA-AD now routes each region into its native anatomical slot)
+# Batch application (pseudobulk + region_pseudobulk active slot: any slot, not just
+# PFC -- each SEA-AD region routes into its own native anatomical slot)
 # --------------------------------------------------------------------------- #
 def _batch(n=4, c=3, g=8, seed=0, active_slot=PFC_REGION_IDX):
     pb = torch.as_tensor(_pb(n, c, g, seed))
@@ -200,7 +200,7 @@ def test_shuffle_writes_pseudobulk_and_pfc_slot_consistently():
 
 
 def test_shuffle_writes_a_non_pfc_native_slot_consistently():
-    """D28: a SEA-AD region routed to a non-PFC slot (e.g. EC) shuffles correctly too."""
+    """A SEA-AD region routed to a non-PFC slot (e.g. EC) shuffles correctly too."""
     ec_slot = 3  # REGION_ORDER.index("EC"); != PFC_REGION_IDX
     batch = _batch(active_slot=ec_slot)
     out = sf.shuffle_chunk_batches([batch], "gene_axis", seed=0)[0]
@@ -241,7 +241,7 @@ def test_region_path_matches_pseudobulk():
 
 
 def test_region_path_matches_pseudobulk_at_a_non_pfc_native_slot():
-    """D28: the active-slot check generalizes to any single slot, not just PFC."""
+    """The active-slot check generalizes to any single slot, not just PFC."""
     ec_slot = 3
     batch = _batch(active_slot=ec_slot)
     assert sf.region_path_matches_pseudobulk(batch) is True
@@ -260,8 +260,8 @@ def test_region_path_rejects_a_nonzero_non_pfc_slot():
 
 def test_region_path_rejects_multiple_active_slots():
     """The deployed ROSMAP regime (>1 populated region slot) is a hard stop, not a
-    silent single-slot shuffle -- this is the still-open ROSMAP region-axis-shuffle
-    blocker, unaffected by the D28 SEA-AD native-slot routing fix."""
+    silent single-slot shuffle. The single-slot validator is SEA-AD's; ROSMAP goes
+    through the multi-slot one instead."""
     batch = _batch(active_slot=PFC_REGION_IDX)
     other = next(r for r in range(batch["region_pseudobulk"].shape[1])
                  if r != PFC_REGION_IDX)
@@ -278,7 +278,7 @@ def test_region_path_rejects_missing_region_mask():
 
 
 # --------------------------------------------------------------------------- #
-# ROSMAP multi-slot region shuffle (D29-followup, §4b)
+# ROSMAP multi-slot region shuffle
 # --------------------------------------------------------------------------- #
 def _multi_batch(n=6, c=3, g=8, r=6, seed=0, active_slots=None, drop_pfc_for=()):
     """A batch whose donors carry SEVERAL real, DISTINCT active region_pseudobulk slots
@@ -292,7 +292,7 @@ def _multi_batch(n=6, c=3, g=8, r=6, seed=0, active_slots=None, drop_pfc_for=())
     coincide. ``active_slots``: per-donor list of active region indices; defaults to
     ``[PFC, 1, 2]`` cycled across donors (so every donor has >= 2 active slots, most
     including PFC). ``drop_pfc_for``: donor indices whose active-slot list has PFC
-    removed (the empirically-confirmed no-PFC edge case, §4b).
+    removed (the no-PFC edge case, which real ROSMAP donors do exhibit).
     """
     rng = np.random.default_rng(seed)
     pb = torch.as_tensor((rng.random((n, c, g)) * 10.0).astype(np.float32))
@@ -321,8 +321,8 @@ def test_region_multi_slot_consistent_true_for_well_formed_batch():
 
 
 def test_region_multi_slot_consistent_true_without_pfc_active():
-    """§4b edge case (empirically confirmed on real data): a donor's available_regions
-    can omit PFC entirely; the multi-slot validator does not require it."""
+    """Edge case seen in real ROSMAP data: a donor's available_regions can omit PFC
+    entirely, and the multi-slot validator does not require it."""
     batch = _multi_batch(active_slots=[[1, 2]] * 6)
     assert sf.region_multi_slot_consistent(batch) is True
 
@@ -477,7 +477,7 @@ def test_multi_slot_marginal_matched_shared_vs_independent_differ():
 
 
 def test_multi_slot_pseudobulk_shuffled_independently_when_pfc_inactive():
-    """§4b edge case: a donor with no active PFC slot still gets ``pseudobulk`` shuffled
+    """Edge case: a donor with no active PFC slot still gets ``pseudobulk`` shuffled
     (it drives the BASE target on its own), with no region slot to reconcile against."""
     batch = _multi_batch(n=3, active_slots=[[1, 2]] * 3)
     pb_new, rpb_new = sf.shuffle_multi_slot(

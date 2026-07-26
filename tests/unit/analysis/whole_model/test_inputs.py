@@ -12,9 +12,9 @@ symmetric run stamps that say which ARM an artifact came from, which is artifact
 rather than fold ensembling.
 
 So are the three symbols the two attribution PRODUCERS and the CPU-only consumer all
-need but may not take from one another (contract rules 1 and 2 forbid either side
-importing the other, so this module is the only legal shared home): the arm-directory
-naming convention, the seed-rule stamp text, and the predicate that refuses a write into
+need but may not take from one another (neither side may import the other, so this
+module is the only legal shared home): the arm-directory naming convention, the
+seed-rule stamp text, and the predicate that refuses a write into
 the deployed ``outputs/canonical/interpretability/`` attribution tree.
 """
 from __future__ import annotations
@@ -182,8 +182,8 @@ def test_stamp_provenance_records_a_floor_arm():
 # the arm-directory naming convention
 # --------------------------------------------------------------------------- #
 def test_shuffle_arm_dir_name_suffixes_the_kind():
-    """Contract section 4: a SIBLING directory name, never a nested path, never a
-    filename suffix. Stated as a literal here rather than reusing the f-string under
+    """A SIBLING directory name, never a nested path, never a filename suffix.
+    Stated as a literal here rather than reusing the f-string under
     test, which would agree with whatever the implementation happened to produce."""
     assert shuffle_arm_dir_name("captum_ig", "gene_axis") == "captum_ig_shuffle_gene_axis"
     assert shuffle_arm_dir_name("captum_robustness", "marginal_matched") == (
@@ -196,8 +196,8 @@ def test_shuffle_arm_dir_name_suffixes_the_kind():
 # the seed-rule stamp text
 # --------------------------------------------------------------------------- #
 def test_shuffle_seed_rule_is_the_contract_literal():
-    """Three production writers stamp this string and one of them had already drifted,
-    so the value is pinned against the contract literal rather than against itself."""
+    """Three production writers stamp this string, so it is pinned against a literal
+    here rather than against the constant under test."""
     assert SHUFFLE_SEED_RULE == "np.random.default_rng(fold_index) per shuffle (P-floor)"
 
 
@@ -309,8 +309,8 @@ def test_refuse_existing_outputs_passes_a_directory_that_does_not_exist(tmp_path
 
 @pytest.mark.parametrize("existing", _OUTPUTS)
 def test_refuse_existing_outputs_names_the_offending_path(tmp_path, existing):
-    """Contract section 9: retries write to a NEW suffixed directory, and every raise
-    names the PATH because up to 99 candidate files share one message."""
+    """A retry writes to a NEW suffixed directory, and every raise names the PATH
+    because up to 99 candidate files share one message."""
     (tmp_path / existing).write_text("{}")
     with pytest.raises(FileExistsError, match="--allow-overwrite") as excinfo:
         refuse_existing_outputs(tmp_path, _OUTPUTS, allow_overwrite=False)

@@ -60,11 +60,12 @@ _N_CT, _N_GENES, _D_SUBJECT, _D_METADATA = 3, 4, 8, 8
 _ROSTER = ["dA", "dB", "dC", "dD", "dE", "dF", "dG"]
 _REGION = "MTG"
 
-# Tolerance for the equivalence test, which compares two ``no_grad`` forwards. D20's
-# max|diff| 1.2e-7 is the right precedent for exactly that comparison and no other: it too
-# was forward-vs-forward with no recompute (``occlusion.py:380``), so it does NOT bound
-# what the checkpoint recompute costs in a BACKWARD (measured separately, see
-# ``_ChunkedEncoderCompositeWrapper``). A decade above 1.2e-7 is tight enough that any real
+# Tolerance for the equivalence test, which compares two ``no_grad`` forwards. The
+# max|diff| 1.2e-7 of the cached cell-branch forward is the right precedent for exactly
+# that comparison and no other: it too is forward-vs-forward with no recompute
+# (``occlusion.py:380``), so it does NOT bound what the checkpoint recompute costs in a
+# BACKWARD (measured separately, see ``_ChunkedEncoderCompositeWrapper``).
+# A decade above 1.2e-7 is tight enough that any real
 # defect (a mis-paired chunk, a per-chunk head call, a mis-routed region slot) lands orders
 # of magnitude outside, and loose enough not to encode float32 reduction order as a spec.
 _EQUIVALENCE_ATOL = 1e-6
@@ -195,9 +196,9 @@ def _chunk_rows(batch: dict, chunk_size: int) -> list[dict]:
 def test_the_chunked_forward_matches_a_single_full_roster_forward(chunk_size):
     """Chunked encoder + checkpoint + one head call == one whole-roster forward.
 
-    Not bit-exact in production and not asserted as such (contract section 8): on CUDA
-    ``scatter_add_`` is nondeterministic by atomic-add ordering and ``CellTransformer``
-    pads to the chunk's own ``max_cells``. The tolerance is the D20 precedent's decade.
+    Not bit-exact in production and not asserted as such: on CUDA ``scatter_add_`` is
+    nondeterministic by atomic-add ordering and ``CellTransformer`` pads to the chunk's
+    own ``max_cells``. The tolerance is a decade above the forward-vs-forward precedent.
     """
     lit = _StubLitModule()
     batch = _full_batch()
@@ -287,7 +288,7 @@ def test_no_recompute_happens_when_no_gradient_is_needed():
 def test_the_head_is_called_once_over_every_roster_row(chunk_size):
     """The pinned invariant. ``NPTStage`` attends over the BATCH axis, so a donor's
     ``f_hat_1`` depends on its co-batch; splitting the head call would change the
-    attributed function rather than only its memory profile (contract section 7)."""
+    attributed function rather than only its memory profile."""
     lit = _StubLitModule()
     batch = _full_batch()
     wrapper = mod._ChunkedEncoderCompositeWrapper(
@@ -370,7 +371,7 @@ def test_a_row_count_that_does_not_match_the_chunks_is_refused():
     """Captum forwards ``internal_batch_size // n_examples`` interpolation steps at once,
     so an --internal-batch-size at or above twice the roster hands the wrapper a stacked
     input the per-chunk fixed inputs cannot be mapped onto. Fatal, never silently
-    reinterpreted (contract section 9)."""
+    reinterpreted."""
     lit = _StubLitModule()
     batch = _full_batch()
     wrapper = mod._ChunkedEncoderCompositeWrapper(
@@ -438,8 +439,8 @@ def test_a_chunk_with_no_single_active_region_slot_is_refused(defect):
 
 
 def test_the_refusal_names_the_region_and_the_offending_chunk():
-    """Contract section 9: with 3 methods over 11 roots and 3 arms, an unnamed failure is
-    not actionable. Donor index 4 lives in chunk 1 at chunk size 3."""
+    """With 3 methods over 11 roots and 3 arms, an unnamed failure is not actionable.
+    Donor index 4 lives in chunk 1 at chunk size 3."""
     batch = _full_batch()
     batch["region_mask"][4] = False
 
@@ -912,8 +913,8 @@ def test_the_preflight_does_not_touch_the_allocator_off_cuda(monkeypatch):
 
 
 def test_the_seaad_summary_stamps_the_chunk_size_it_ran(monkeypatch):
-    """Contract section 5 amendment. The grid will run different regions at different
-    chunk sizes, and the size perturbs the numbers at float level, so an artifact that
+    """The grid runs different regions at different chunk sizes, and the size perturbs
+    the numbers at float level, so an artifact that
     cannot say which chunking produced it cannot be compared with one that can."""
     summary: dict = {}
 
@@ -926,8 +927,8 @@ def test_the_seaad_summary_stamps_the_chunk_size_it_ran(monkeypatch):
 def test_only_the_seaad_summary_carries_the_chunk_size_key(monkeypatch, tmp_path, cohort):
     """Through ``main``, not through the stamp helper alone.
 
-    Contract section 5: the ROSMAP path must gain NO seaad-only key, because
-    ``fold_ensembled``'s presence is the content-derived cohort discriminator downstream.
+    The ROSMAP path must gain NO seaad-only key, because ``fold_ensembled``'s presence
+    is the content-derived cohort discriminator downstream.
     A second seaad-only key leaking onto ROSMAP is exactly what tidying the two stamping
     branches together would produce, and only a run through ``main`` can see that.
     """

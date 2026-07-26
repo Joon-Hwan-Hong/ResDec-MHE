@@ -21,15 +21,14 @@ What each test is here to catch:
     reader would question.
   * the arm's output directory carries the shuffle name, so no two arms can
     overwrite one another and the observed directory is not touched at all, and the
-    name the PRODUCER writes is the one the CONSUMER's path builder resolves. The two
-    implemented that convention independently, and contract rules 1 and 2 forbid either
-    importing the other, so the shared definition lives in ``inputs.py`` and a
+    name the PRODUCER writes is the one the CONSUMER's path builder resolves. Neither
+    may import the other, so the shared definition lives in ``inputs.py`` and a
     divergence has to be caught by comparing the two ends.
   * the SINGLE-slot primitive used on both cohorts agrees on ``pseudobulk`` with the
     multi-slot variant under ``scheme="shared"``, which is the premise that lets the
     gradient scripts use the single-slot function on a deployed multi-slot ROSMAP
-    batch (contract sections 7 and 8: this is pure-numpy, seeded, CPU-only code, so
-    an exact-equality assertion is the right one here).
+    batch (this is pure-numpy, seeded, CPU-only code, so an exact-equality assertion
+    is the right one here).
   * ``_ResDecCompositeWrapper.set_fixed_inputs`` does NOT cache
     ``region_pseudobulk``, which is what makes the previous point sufficient. This
     fails loudly if someone later caches it, which would silently invalidate the
@@ -79,8 +78,8 @@ _N_DONORS_PER_FOLD = 3
 _N_FOLDS = 5
 _GENE_NAMES = [f"g{i}" for i in range(_N_GENES)]
 
-# Contract section 5. Restated as a literal here on purpose: a test that imported the
-# producer's own constant would agree with any value the producer happened to hold.
+# Restated as a literal here on purpose: a test that imported the producer's own
+# constant would agree with any value the producer happened to hold.
 _SEED_RULE = "np.random.default_rng(fold_index) per shuffle (P-floor)"
 
 _BASE_SUMMARY_KEYS = {
@@ -108,8 +107,8 @@ def _summary_keys(cohort: str, *, encoder_chunked: bool = False) -> set[str]:
     """The exact key set a producer's summary carries on ``cohort``.
 
     ``encoder_chunked`` is the IG producer only. It chunks the SEA-AD encoder and stamps
-    the size it used (``encoder_chunk_size``, contract section 5), because the grid runs
-    different regions at different sizes and the size perturbs the numbers at float level.
+    the size it used (``encoder_chunk_size``), because the grid runs different regions
+    at different sizes and the size perturbs the numbers at float level.
     The GradientSHAP producer batches one donor per batch and has no such knob, so the two
     producers legitimately differ by this one seaad-only key.
     """
@@ -485,7 +484,7 @@ def test_a_shuffle_arm_hands_the_wrapper_a_replaced_tensor(monkeypatch, tmp_path
 def test_each_kind_calls_the_pinned_primitive_with_the_fold_index_seed(
     monkeypatch, tmp_path, kind, module, cohort
 ):
-    """Contract section 7: single-slot primitive, ``seed=fold``, once per fold.
+    """Single-slot primitive, ``seed=fold``, once per fold.
 
     Run on both cohorts because the seam sits AFTER the batch-source branch, so the
     seaad path reaches it through a different source and 10 of the 11 pilot roots are
@@ -603,7 +602,7 @@ def test_the_observed_arm_keeps_the_out_dir_it_was_given(tmp_path):
 
 @pytest.mark.parametrize("kind", SHUFFLE_KINDS)
 def test_a_shuffle_arm_is_a_suffixed_sibling_directory(tmp_path, kind):
-    """Contract section 4: a SIBLING directory, never a nested one, never a filename."""
+    """A SIBLING directory, never a nested one, never a filename suffix."""
     base = tmp_path / "captum_ig"
     arm = ig_mod.shuffle_arm_out_dir(base, kind)
     assert arm == tmp_path / f"captum_ig_shuffle_{kind}"
@@ -627,10 +626,9 @@ def test_an_unknown_kind_is_refused_by_the_arm_resolver(tmp_path):
 def test_the_producer_and_the_consumer_agree_on_the_arm_directory_name(
     tmp_path, kind, method, subdir
 ):
-    """The producer WRITES an arm directory and the consumer RESOLVES one, and contract
-    rules 1 and 2 forbid either importing the other, so the two implemented the
-    ``_shuffle_<kind>`` convention independently. They now share ``inputs.py``'s
-    definition; this compares the two ENDS so a future divergence fails here rather
+    """The producer WRITES an arm directory and the consumer RESOLVES one, and neither
+    may import the other, so both take the ``_shuffle_<kind>`` convention from
+    ``inputs.py``. This compares the two ENDS so a divergence fails here rather
     than as an empty read across 99 candidate files."""
     produced = ig_mod.shuffle_arm_out_dir(tmp_path / subdir, kind)
     resolved = consumer_mod.summary_path(tmp_path, method, shuffle=kind).parent
@@ -812,7 +810,7 @@ def test_ig_summary_stamps_the_real_kind_and_seed_rule(
     assert summary["shuffle_seed_rule"] == _SEED_RULE
     assert summary["cohort"] == cohort
     assert summary["region"] == ("MTG" if cohort == "seaad" else None)
-    # Contract section 6: a floor arm changes the VALUES, never the npz key set.
+    # A floor arm changes the VALUES, never the npz key set.
     npz = _ig_attributions(ig_mod.shuffle_arm_out_dir(base, kind))
     assert set(npz.files) == _npz_keys(cohort)
 

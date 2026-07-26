@@ -22,8 +22,8 @@ methods (here: the per-CT prediction-change occlusion of base / composite / resi
 
 Both are seeded with the FOLD INDEX (P-floor) and neither permutes the DONOR axis:
 donor-permutation is ruled out because relabelling donors is a no-op on a
-subject-averaged per-CT importance vector (design section 6). Shuffle (a) leaves every
-donor's row in place and reorders only within it; shuffle (b) draws fresh values and so
+subject-averaged per-CT importance vector. Shuffle (a) leaves every donor's row in
+place and reorders only within it; shuffle (b) draws fresh values and so
 never relabels one donor's data as another's.
 
 Construction of (b) (stated explicitly, since "marginal-matched random" admits more
@@ -38,8 +38,8 @@ than one reading):
   each feature ACROSS DONORS -- also preserves per-feature moments, but it is a
   donor-axis permutation, which P-floor rules out; it is therefore NOT used. Note the
   draw is Gaussian, so the floor input leaves the non-negative log1p(CP10k) manifold;
-  that is intended (full input-independence) and is the off-manifold hazard the design
-  already carries as a caveat.
+  that is intended (full input-independence) and is the off-manifold hazard this floor
+  carries as a caveat.
 
 Label-based methods (CMI, Wasserstein, LOCO) get the P12 LABEL-permutation null instead
 of an input shuffle: permute the outcome across donors, recompute the statistic, and
@@ -63,9 +63,9 @@ from src.data.constants import PFC_REGION_IDX
 
 SHUFFLE_KINDS = ("gene_axis", "marginal_matched")
 
-# D29-followup (§4b): ROSMAP's REAL region_pseudobulk carries several populated slots per
-# donor (not the SEA-AD single-slot regime region_path_matches_pseudobulk was written
-# for). The gene-axis/marginal-matched shuffle kinds are pinned (P-floor); HOW their
+# ROSMAP's REAL region_pseudobulk carries several populated slots per donor (not the
+# SEA-AD single-slot regime region_path_matches_pseudobulk accepts). The gene-axis and
+# marginal-matched shuffle kinds are pinned (P-floor); HOW their
 # randomness is shared across a donor's several active region slots is not, so both
 # readings are computed and reported rather than picking one silently:
 #   "shared"      -- PRIMARY. One shared random key (permutation order / z-draw) per
@@ -195,8 +195,8 @@ _SHUFFLE_FNS = {
 def region_path_matches_pseudobulk(batch: dict) -> bool:
     """True when ``region_pseudobulk`` is exactly the single-slot image of ``pseudobulk``.
 
-    Generalizes over WHICH slot is populated (D28: SEA-AD now routes each region into
-    its native anatomical slot, e.g. LEC/MEC->EC, HIP->HC, not always PFC), reading the
+    Generalizes over WHICH slot is populated (each SEA-AD region routes into its own
+    native anatomical slot, e.g. LEC/MEC->EC, HIP->HC, not always PFC), reading the
     active slot per donor row from ``region_mask`` rather than assuming
     ``PFC_REGION_IDX``. Requires, per donor row, EXACTLY ONE active region slot, that
     slot's ``region_pseudobulk`` image equals that row's ``pseudobulk``, AND every other
@@ -231,7 +231,7 @@ def _apply_pseudobulk(batch: dict, pb_new) -> dict:
     ``cell_offsets`` / ``ccc_edge_*`` / ``cell_type_mask`` / ``cognition`` /
     ``metadata`` / ``subject_ids``) passes through by reference, UNCHANGED, and the
     input batch is never mutated. ``region_pseudobulk``'s active slot (per donor row,
-    from ``region_mask`` -- D28: the region's native anatomical slot, not always PFC)
+    from ``region_mask``, the region's own native anatomical slot, not always PFC)
     carries the donor's pseudobulk, so it is updated with the same shuffled values to
     keep the encoder's region path consistent with its pseudobulk path.
 
@@ -312,7 +312,7 @@ def shuffle_chunk_batches(chunk_batches: Sequence[dict], kind: str, *, seed: int
 
 
 # --------------------------------------------------------------------------- #
-# ROSMAP multi-slot region shuffle (D29-followup, §4b)
+# ROSMAP multi-slot region shuffle
 #
 # ROSMAP's REAL region_pseudobulk carries several populated slots per donor (the
 # deployed regime region_path_matches_pseudobulk/_apply_pseudobulk deliberately reject).
@@ -322,7 +322,7 @@ def shuffle_chunk_batches(chunk_batches: Sequence[dict], kind: str, *, seed: int
 # math here is the safer trade.
 # --------------------------------------------------------------------------- #
 def region_multi_slot_consistent(batch: dict) -> bool:
-    """True when ``region_pseudobulk`` is a well-formed MULTI-slot image (§4b).
+    """True when ``region_pseudobulk`` is a well-formed MULTI-slot image.
 
     Unlike :func:`region_path_matches_pseudobulk` (which requires EXACTLY one active
     slot), this accepts however many slots ``region_mask`` marks active -- the deployed
@@ -331,22 +331,21 @@ def region_multi_slot_consistent(batch: dict) -> bool:
     any shuffle un-shuffled).
 
     ``pseudobulk`` is NOT required to equal ``region_pseudobulk``'s PFC slot, even when
-    PFC is active. Verified against real data (300 sampled ROSMAP donor ``.pt`` files):
-    for a genuinely multi-region donor, ``pseudobulk`` (``datasets._compute_pseudobulk``,
-    pooled over ALL of the donor's cells across every region) and ``region_0_pseudobulk``
-    (``datasets._compute_pseudobulk_by_region``, pooled over PFC's cells only) are
-    DIFFERENT quantities by construction, not a data-pipeline inconsistency -- 32/34
-    sampled multi-region donors with an explicit PFC region key differ from
-    ``pseudobulk`` by up to ~6 units on the log1p(CP10k) scale (not float noise). An
-    earlier version of this function wrongly asserted equality (a false premise inferred
-    from the single-region fallback in ``collate.py``'s ``_assemble_region_tensors``,
-    which only applies when a donor HAS no explicit PFC region key -- i.e. is
-    effectively single-region), which would hard-stop on essentially every real ROSMAP
-    batch. The shuffle itself (:func:`shuffle_multi_slot`) never assumed this equality --
-    it always draws each active region slot's moments from that slot's OWN data -- so
-    dropping the check does not change any shuffle math, only what this validator
-    accepts. ``pseudobulk`` is shuffled independently (it drives the BASE target's
-    TabPFN query on its own, whether or not PFC happens to be active for that donor).
+    PFC is active. For a genuinely multi-region donor the two are DIFFERENT quantities by
+    construction, not a data-pipeline inconsistency: ``pseudobulk``
+    (``datasets._compute_pseudobulk``) pools over ALL of the donor's cells across every
+    region, while ``region_0_pseudobulk`` (``datasets._compute_pseudobulk_by_region``)
+    pools over PFC's cells only. Over 300 sampled ROSMAP donor ``.pt`` files, 32/34
+    multi-region donors with an explicit PFC region key differ from ``pseudobulk`` by up
+    to ~6 units on the log1p(CP10k) scale, which is not float noise, so asserting the
+    equality would hard-stop on essentially every real ROSMAP batch. The single-region
+    fallback in ``collate.py``'s ``_assemble_region_tensors`` does NOT license the
+    equality either: it applies only when a donor HAS no explicit PFC region key, i.e. is
+    effectively single-region. The shuffle itself (:func:`shuffle_multi_slot`) does not
+    assume the equality -- it always draws each active region slot's moments from that
+    slot's OWN data. ``pseudobulk`` is shuffled independently (it drives the BASE
+    target's TabPFN query on its own, whether or not PFC happens to be active for that
+    donor).
     """
     rpb = batch.get("region_pseudobulk")
     if not torch.is_tensor(rpb):
@@ -403,7 +402,7 @@ def shuffle_multi_slot(
     *,
     scheme: str,
 ):
-    """Shuffle ``pseudobulk`` + EVERY active ``region_pseudobulk`` slot (§4b, ROSMAP).
+    """Shuffle ``pseudobulk`` + EVERY active ``region_pseudobulk`` slot (ROSMAP).
 
     ``region_mask`` is READ-ONLY (never shuffled: which slots are active is a donor-level
     fact, not shuffled structure). See :data:`REGION_SHUFFLE_SCHEMES` for what "shared"
@@ -473,7 +472,7 @@ def shuffle_multi_slot(
 
 def _apply_multi_slot(batch: dict, pb_new: np.ndarray, rpb_new) -> dict:
     """Shallow-copy ``batch`` with ``pseudobulk`` + the full ``region_pseudobulk``
-    replaced (§4b multi-slot counterpart of :func:`_apply_pseudobulk`). Every other key
+    replaced (the multi-slot counterpart of :func:`_apply_pseudobulk`). Every other key
     passes through by reference, UNCHANGED; the input batch is never mutated.
     """
     out = dict(batch)
@@ -486,7 +485,7 @@ def _apply_multi_slot(batch: dict, pb_new: np.ndarray, rpb_new) -> dict:
 def shuffle_chunk_batches_multi_slot(
     chunk_batches: Sequence[dict], kind: str, *, scheme: str, seed: int
 ) -> list[dict]:
-    """§4b multi-slot counterpart of :func:`shuffle_chunk_batches` (ROSMAP only).
+    """Multi-slot counterpart of :func:`shuffle_chunk_batches` (ROSMAP only).
 
     Concatenates the roster, shuffles ONCE with ``default_rng(seed)`` (the FOLD INDEX,
     P-floor), then slices back -- identical rationale to the single-slot function (a
@@ -651,7 +650,7 @@ def loco_delta_r2_per_ct(
     Reproduces ``run_loco_zero_out._delta_r2_fields`` exactly (``float(np.mean(loco_r2_ct))
     - float(np.mean(canon_r2_t))``, plain mean not nanmean), so the permutation null is
     computed on the SAME estimand the LOCO run reports. ``r2_fn`` is REQUIRED and takes
-    ``(true_y, pred) -> float``; the driver passes LOCO's own masked R2 so the D19
+    ``(true_y, pred) -> float``; the driver passes LOCO's own masked R2 so the
     finite-cognition masking recipe is never re-derived here.
 
     Parameters

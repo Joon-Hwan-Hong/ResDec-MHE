@@ -38,8 +38,8 @@ top of the three Task-2.5 items and the G1 anchor:
   * the concordance outputs themselves present for the primary bracket and finite (a
     gate that certifies while every concordance is missing or NaN is meaningless).
 
-At the time of writing the ROSMAP structural floor has not been computed, so
-``g2_met`` is false and the breakdown names the ROSMAP floor.
+When any of those is absent, ``g2_met`` is false and the breakdown names what is
+missing.
 """
 from __future__ import annotations
 

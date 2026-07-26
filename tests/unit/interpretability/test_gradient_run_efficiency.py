@@ -343,8 +343,7 @@ def test_the_shuffle_is_invariant_to_how_the_roster_is_batched(kind, seed):
     ``default_rng(seed)``, then slices back by the original sizes, so the batching it
     is handed cannot reach the draw. If it could, the two producers would already
     disagree: IG hands it one batch for the roster and GradientSHAP one batch per
-    donor. Pure numpy, seeded, CPU-only, so exact equality is the right assertion
-    (contract section 8).
+    donor. Pure numpy, seeded, CPU-only, so exact equality is the right assertion.
 
     The ragged tail is deliberate: ``[3, 3, 1]`` is what any chunk size that does not
     divide the roster produces, and a final short batch is where a moment rescoped to

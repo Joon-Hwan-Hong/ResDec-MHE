@@ -1,14 +1,13 @@
 """The shared ARTIFACT SCHEMA for the whole-model ROSMAP-vs-SEA-AD transport work.
 
-Three things every one of those drivers needs and had been restating independently:
-the SEA-AD region roster they score against ROSMAP, the error raised when a REQUIRED
-input file is present but cannot be turned into scores, and the run-provenance stamps
-a producer writes into its summary json so a consumer can tell one arm from another.
+Three things every one of those drivers needs: the SEA-AD region roster they score
+against ROSMAP, the error raised when a REQUIRED input file is present but cannot be
+turned into scores, and the run-provenance stamps a producer writes into its summary
+json so a consumer can tell one arm from another.
 
-``SEAAD_REGIONS`` order is the one already deployed by the Task-2.7 transport driver,
-kept rather than alphabetised because it is written into committed output (region
-matrices are emitted in this order) and reordering it would silently permute the rows
-and columns of an existing artifact.
+``SEAAD_REGIONS`` order is deliberate rather than alphabetical: it is written into
+committed output (region matrices are emitted in this order), so reordering it
+silently permutes the rows and columns of an existing artifact.
 
 Provenance lives here rather than beside the fold-ensemble reduction because the two
 are different concerns: ``fold_ensemble`` collapses per-fold rows, this module says
@@ -19,11 +18,10 @@ Three further symbols live here for a structural reason rather than a topical on
 arm-directory naming convention (:func:`shuffle_arm_dir_name`), the seed-rule stamp text
 (``SHUFFLE_SEED_RULE``) and the deployed-tree write guard
 (:func:`refuse_canonical_interpretability_write`) are each needed by BOTH the attribution
-producers under ``scripts/`` and the consumer that reads their output, and the contract
-forbids either side importing the other (``src/`` never imports ``scripts/``; the CPU-only
-consumer never imports a producer, which pulls torch and captum at module scope). This
-module is therefore the only legal shared home. Each of the three had already been
-implemented twice, or drifted, before it was moved here.
+producers under ``scripts/`` and the consumer that reads their output, and neither side
+may import the other (``src/`` never imports ``scripts/``; the CPU-only consumer never
+imports a producer, which pulls torch and captum at module scope). This module is
+therefore the only legal shared home.
 """
 from __future__ import annotations
 
@@ -53,8 +51,8 @@ SEAAD_REGIONS = ("DFC", "MTG", "MEC", "AnG", "FI", "HIP", "ITG", "LEC", "STG", "
 # stay lenient in the meantime, and lenient guards do not get tightened.
 INPUT_SHUFFLE_NONE = "none"
 
-# The ``shuffle_seed_rule`` stamp (contract section 5), describing the P-floor seeding a
-# structural-floor shuffle actually uses. THREE production writers stamp it (both
+# The ``shuffle_seed_rule`` stamp, describing the P-floor seeding a structural-floor
+# shuffle actually uses. THREE production writers stamp it (both
 # gradient producers via ``shuffle_stamps``, and ``run_structural_floor``), and a fourth
 # writer, ``run_donor_attention``, carries a DIVERGENT variant that describes its own
 # query-shuffle plus a negative-control permutation. That variant is stamped into
@@ -62,8 +60,8 @@ INPUT_SHUFFLE_NONE = "none"
 # rewriting it would invalidate output already on disk.
 SHUFFLE_SEED_RULE = "np.random.default_rng(fold_index) per shuffle (P-floor)"
 
-# The DEPLOYED v8 attribution tree (contract section 4), dated 2026-06-27. Its two
-# directories hold the 306 MB per-subject npzs and the summaries that 20+ committed
+# The DEPLOYED v8 attribution tree. Its two directories hold the 306 MB per-subject
+# npzs and the summaries that 20+ committed
 # scripts read, including ``run_fidelity_anchor`` (the G1 gate itself), the two
 # supplementary-table builders, the S3 interpretability panel and the consensus builder.
 # Overwriting it destroys the G1 reference and silently changes the inputs of analyses
@@ -95,7 +93,7 @@ class CorruptInputError(RuntimeError):
 
 
 def shuffle_arm_dir_name(name: str, kind: str) -> str:
-    """Directory name of one structural-floor arm (contract section 4).
+    """Directory name of one structural-floor arm.
 
     A shuffle arm is a SIBLING directory suffixed ``_shuffle_<kind>``, never a nested
     subdirectory and never a filename suffix. Returns the NAME only, so the producer
@@ -160,8 +158,8 @@ def refuse_existing_outputs(
 ) -> None:
     """Refuse to clobber this producer's own artifacts in ``out_dir``.
 
-    Contract section 9: a retry writes to a NEW suffixed directory. Without this, a
-    re-run of a partially failed arm silently replaces whatever the previous attempt
+    A retry writes to a NEW suffixed directory. Without this, a re-run of a partially
+    failed arm silently replaces whatever the previous attempt
     left behind, and a consumer that already read the old file has no way to tell.
 
     Raises

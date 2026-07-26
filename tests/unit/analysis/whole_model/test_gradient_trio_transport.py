@@ -413,7 +413,7 @@ def test_a_rosmap_stamp_disagreeing_with_its_directory_raises(tmp_path):
 
 
 def test_an_observed_summary_copied_into_a_floor_directory_raises(tmp_path):
-    """The exact case that used to report input_driven of 0.0, the 'entirely
+    """The case that would otherwise report input_driven of 0.0, the 'entirely
     structural' headline, with no raise at all.
 
     Same cohort and same fold roster on both sides, so neither of those guards can fire
@@ -434,10 +434,10 @@ def test_an_observed_summary_copied_into_a_floor_directory_raises(tmp_path):
 
 
 def test_a_gene_axis_summary_copied_into_the_marginal_matched_directory_raises(tmp_path):
-    """Previously only RECORDED as suspicious; now it raises outright.
+    """A crossed copy is an identity error and raises outright.
 
-    The suspicion stays for the case the stamp cannot see (two genuinely distinct arms
-    that happen to tie), but a crossed copy is an identity error and is fatal.
+    Being merely RECORDED as suspicious stays the treatment for the case the stamp
+    cannot see (two genuinely distinct arms that happen to tie).
     """
     _write_tree(tmp_path, ["ig"], ["DFC"], _random_scores)
     for base in (tmp_path / "rosmap", tmp_path / "seaad" / "DFC"):

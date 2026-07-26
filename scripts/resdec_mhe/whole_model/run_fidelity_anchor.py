@@ -33,12 +33,11 @@ fidelity-check here. They are validated elsewhere (P12 label-perm null), not by 
 
 Cross-method IG source: the gradshap re-run's ``--ig-npz-path`` is pointed at THIS
 run's own ``<anchor-root>/captum_ig/composite_attributions.npz``, never the deployed
-one. Two reasons. The deployed summary predates the provenance seam and carries no
-``input_shuffle``, so the producer's arm-identity guard correctly refuses it (contract
-section 4 is explicit that guard must not be softened for it). And correlating a FRESH
-GradientSHAP against a DEPLOYED IG folds a cross-run difference into a number read as
-method robustness, whereas the anchor's own IG comes from the same session, the same
-checkpoints and the same device. That path feeds only
+one. Two reasons. The deployed summary carries no ``input_shuffle``, so the producer's
+arm-identity guard refuses it, and that guard is not to be softened to admit it. And
+correlating a FRESH GradientSHAP against a DEPLOYED IG folds a cross-run difference
+into a number read as method robustness, whereas the anchor's own IG comes from the
+same run, the same checkpoints and the same device. That path feeds only
 ``attribution_methods_comparison.json``, a side diagnostic: the G1 verdict reads the
 gradientshap and smoothgrad summaries alone (see the gradshap job's ``comparisons``),
 so this cannot move the gate. It does make the ig job a PREREQUISITE of the gradshap

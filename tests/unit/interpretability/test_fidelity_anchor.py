@@ -430,8 +430,8 @@ def test_no_command_writes_into_the_deployed_attribution_tree():
 
 
 def test_missing_anchor_ig_npz_raises_naming_the_path(tmp_path):
-    """The ordering guard names the exact path it wanted (contract section 9: an
-    unnamed failure is not actionable)."""
+    """The ordering guard names the exact path it wanted, because an unnamed failure
+    is not actionable."""
     expected = tmp_path / "captum_ig" / "composite_attributions.npz"
     with pytest.raises(FileNotFoundError) as exc:
         mod.require_anchor_ig_npz(tmp_path)

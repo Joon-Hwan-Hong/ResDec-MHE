@@ -8,8 +8,8 @@ Three defects, all of which produce a WRONG artifact rather than a missing one:
     ``run_fidelity_anchor`` (the G1 gate), the two supplementary-table builders, the S3
     interpretability panel and the consensus builder all read. The pilot invokes these
     producers 99 times, and one missing ``--out-dir`` overwrites published artifacts.
-  * **Clobbering a previous run.** Contract section 9 requires a retry to write to a NEW
-    suffixed directory. Without a guard the producers ``mkdir(exist_ok=True)`` and then
+  * **Clobbering a previous run.** A retry must write to a NEW suffixed directory.
+    Without a guard the producers ``mkdir(exist_ok=True)`` and then
     ``np.savez`` / ``write_text`` unconditionally, so a rerun silently replaces whatever
     the previous attempt left, and a consumer that already read the old file cannot tell.
   * **Correlating one arm against another.** ``--ig-npz-path`` defaults to the DEPLOYED
@@ -262,7 +262,8 @@ def test_the_flag_permits_the_deployed_tree(
 def test_the_pilots_own_root_under_the_canonical_tree_is_not_refused(
     monkeypatch, tmp_path, module, deployed_name, outputs
 ):
-    """Contract section 4: the pilot writes three levels deeper, so it is unaffected."""
+    """The guard fires on DIRECT children only; the pilot writes three levels deeper,
+    so it is unaffected."""
     root = _mirror(tmp_path)
     _install_fakes(monkeypatch, module, root)
     pilot = (
@@ -284,7 +285,7 @@ def test_the_pilots_own_root_under_the_canonical_tree_is_not_refused(
 def test_a_second_run_of_the_same_arm_is_refused(
     monkeypatch, tmp_path, module, deployed_name, outputs
 ):
-    """Contract section 9: a retry writes to a NEW suffixed directory."""
+    """A retry writes to a NEW suffixed directory."""
     _install_fakes(monkeypatch, module, _WORKTREE_ROOT)
     out_dir = tmp_path / deployed_name
 
@@ -402,9 +403,8 @@ def test_the_observed_arm_refuses_a_floor_ig_npz(tmp_path, kind):
 
 
 def test_an_unstamped_summary_is_refused_rather_than_assumed_observed(tmp_path):
-    """The DEPLOYED summaries predate the provenance seam and carry no ``input_shuffle``.
-    Contract section 4 is explicit that the arm-identity guard correctly refuses them and
-    must not be softened to accommodate them."""
+    """A summary carrying no ``input_shuffle`` has no identifiable arm, so the
+    arm-identity guard refuses it. The guard must not be softened to admit one."""
     npz = _write_ig_artifact(tmp_path / "captum_ig", input_shuffle=None, stamp=False)
 
     with pytest.raises(ValueError, match="input_shuffle"):
@@ -415,8 +415,8 @@ def test_an_unstamped_summary_is_refused_rather_than_assumed_observed(tmp_path):
 
 
 def test_a_missing_sibling_summary_is_fatal(tmp_path):
-    """Contract section 9: a missing or mis-pathed input is FATAL, never skipped. A
-    npz with no summary beside it cannot have its arm identified at all."""
+    """A missing or mis-pathed input is FATAL, never skipped. A npz with no summary
+    beside it cannot have its arm identified at all."""
     out_dir = tmp_path / "captum_ig"
     npz = _write_ig_artifact(out_dir, input_shuffle=INPUT_SHUFFLE_NONE)
     (out_dir / "composite_attribution_summary.json").unlink()
