@@ -122,7 +122,14 @@ model:
   use_hgt_encoder: true
   use_cell_transformer: true
 
-  # Gradient checkpointing (trades ~5% compute for 5-8 GB memory savings)
+  # Gradient checkpointing (trades ~5% compute for 5-8 GB memory savings).
+  # TRAINING ONLY: every use site is gated on `and self.training`
+  # (full_model.py:525,680, branches/hgt_encoder_tensor.py:176,
+  # components/set_transformer.py:471,475,519,523), so this flag has always been
+  # inert in eval-mode consumers, including every gradient-attribution run. An
+  # eval-mode caller that needs the memory must checkpoint on its own side (see
+  # captum_composite_attribution._ChunkedEncoderCompositeWrapper); relaxing the
+  # gate here would change every other eval-mode consumer of the encoder.
   use_gradient_checkpointing: true
 
   # torch.compile: fuses Linear+LN+GELU+Dropout into fewer CUDA kernels.

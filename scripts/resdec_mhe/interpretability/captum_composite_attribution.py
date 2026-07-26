@@ -28,6 +28,21 @@ untouched; ``gene_axis`` / ``marginal_matched`` are the two P-floor shuffle kind
 each writes to a SIBLING output directory suffixed ``_shuffle_<kind>`` so no arm can
 overwrite another.
 
+SEA-AD encoder chunking (``--seaad-encoder-chunk``, SEA-AD only): a SEA-AD region is
+attributed as ONE Captum call over the whole roster, and at DFC's 3,556,597 CCC edges
+the HGT edge step alone allocates 868 MiB per layer and 111.6 GB of saved-for-backward
+activations across the 3 layers, so the whole-roster gradient graph does not fit. The
+ENCODER is therefore run one donor-chunk at a time inside
+:class:`_ChunkedEncoderCompositeWrapper`, each chunk under
+``torch.utils.checkpoint(use_reentrant=False)``, and the per-chunk embeddings are
+concatenated for ONE full-roster head call. Both halves are required: chunking alone
+bounds nothing, because every chunk's activations stay alive until backward, and
+checkpointing alone bounds nothing, because the recompute rebuilds the whole unchunked
+graph. ROSMAP is untouched (its as-trained batch is 24 donors and it never enters this
+path). See :data:`SEAAD_ENCODER_CHUNK_DEFAULT` for why the default is 10, why
+``run_occlusion.py``'s 20 does not transfer, and for the measured per-region peaks, which
+do not agree with that default on the two biggest rosters.
+
 Output (default ``outputs/canonical/interpretability/captum_ig/``):
   - composite_attributions.npz       — keys: subject_ids [N], attributions [N, C, G],
                                         predictions_residual [N], fold [N]. On the
@@ -79,6 +94,10 @@ Arguments
     --input-shuffle <kind>     Structural-floor arm: none (default) / gene_axis /
                                marginal_matched. A shuffle kind redirects the output
                                to the sibling ``<out-dir>_shuffle_<kind>``.
+    --seaad-encoder-chunk <int>
+                               Donor-chunk size for the SEA-AD encoder sub-batching
+                               (default 10). Read on ``--cohort seaad`` only. The head
+                               still runs ONCE over the whole roster whatever this is.
     --allow-overwrite          Permit writing over this producer's own npz / summary
                                already present in the resolved out-dir. Off by default.
     --allow-canonical-overwrite
@@ -107,6 +126,7 @@ import pandas as pd
 import torch
 from captum.attr import IntegratedGradients
 from omegaconf import OmegaConf
+from torch.utils.checkpoint import checkpoint
 from tqdm import tqdm
 
 _WORKTREE_ROOT = Path(__file__).resolve().parents[3]
@@ -174,6 +194,29 @@ IG_OUTPUT_FILENAMES = (
     "composite_attributions.npz",
     "composite_attribution_summary.json",
 )
+
+# Donor-chunk size for the SEA-AD encoder sub-batching (:class:`_ChunkedEncoderCompositeWrapper`).
+# Set from the worst-chunk saved-for-backward activation across the 3 HGT layers, over all
+# 10 SEA-AD regions, against a 47.4 GB card: k=24 -> 40.8 GB, k=20 -> 34.6 GB,
+# k=16 -> 27.9 GB, k=10 -> 17.5 GB.
+#
+# ``run_occlusion.py``'s ``--seaad-encoder-chunk`` default of 20 does NOT transfer, and
+# the difference is not a safety margin: that path chunks the encoder under
+# ``torch.no_grad`` (``occlusion.deployed_residual_forward_chunked_cached``), so a chunk's
+# intermediates are freed as it goes and it never has to hold 31,366 B per edge per layer
+# alive for a backward pass.
+#
+# MEASURED END TO END, and it does not agree with the estimate above, so read the flag's
+# help before choosing a value for a large region. On a full 80-donor DFC roster
+# (3,556,597 edges) through the real Captum IG call on one 47.4 GB card, the peak is
+# dominated by a CHUNK-INDEPENDENT term, not by the per-chunk activation: k=2 -> 37.5 GiB,
+# k=5 -> 40.9, k=6 -> 42.0, k=8 -> 44.3, k=10 -> does not fit. MEC (81 donors, 4,062,448
+# edges) at k=6 -> 42.2 GiB. About 12 GiB of that floor is the roster's own batch tensors
+# resident on the device, which no chunking removes. ``n_steps`` does not move the peak
+# (1, 2, 4, 8 and 50 all measured identical), and
+# ``PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`` is REQUIRED on the large regions:
+# with the default allocator even k=6 dies with 12.8 GiB reserved but unallocated.
+SEAAD_ENCODER_CHUNK_DEFAULT = 10
 
 logger = logging.getLogger(__name__)
 
@@ -351,6 +394,203 @@ class _ResDecCompositeWrapper(torch.nn.Module):
         return head_out["prediction"]  # [B]
 
 
+def _region_inputs_from_slots(
+    pseudobulk: torch.Tensor, active_slot_per_row: torch.Tensor | None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """``(region_pseudobulk, region_mask)`` for one donor-chunk's pseudobulk rows.
+
+    A SEPARATE implementation of the placement in
+    :meth:`_ResDecCompositeWrapper.forward`, not a factoring of it: that forward is the
+    deployed ROSMAP path and is also what ``gradient_shap_smoothgrad_attribution``
+    attributes through, so it is left untouched rather than refactored under a concurrent
+    measurement. The two are held together by the equivalence test, which runs the chunked
+    wrapper and a single full-roster :class:`_ResDecCompositeWrapper` forward on the same
+    input and compares them, so a divergence here fails a test rather than silently
+    re-routing a region.
+    """
+    B, n_ct, n_genes = pseudobulk.shape
+    device, dtype = pseudobulk.device, pseudobulk.dtype
+    region_pseudobulk = torch.zeros(B, N_REGIONS, n_ct, n_genes,
+                                    device=device, dtype=dtype)
+    region_mask = torch.zeros(B, N_REGIONS, dtype=torch.bool, device=device)
+    if active_slot_per_row is not None:
+        rows = torch.arange(B, device=device)
+        slots = active_slot_per_row.to(device)
+        region_pseudobulk[rows, slots, :, :] = pseudobulk
+        region_mask[rows, slots] = True
+    else:
+        region_pseudobulk[:, PFC_REGION_IDX, :, :] = pseudobulk
+        region_mask[:, PFC_REGION_IDX] = True
+    return region_pseudobulk, region_mask
+
+
+class _ChunkedEncoderCompositeWrapper(_ResDecCompositeWrapper):
+    """Same attributed function, encoder run per donor-chunk under gradient checkpointing.
+
+    WHY. A SEA-AD region is attributed as one Captum call over the whole roster, and the
+    HGT edge step's saved-for-backward tensors are 31,366 B per edge across the 3 layers.
+    DFC's roster carries 3,556,597 edges, so the whole-roster gradient graph asks for
+    111.6 GB and the run dies in the first forward. ROSMAP never reaches this: its
+    as-trained inference batch is 24 donors.
+
+    WHAT CHANGES, AND WHAT MUST NOT. The ENCODER is run one donor-chunk at a time, each
+    chunk wrapped in ``torch.utils.checkpoint(..., use_reentrant=False)`` so only the
+    chunk being recomputed is live during backward, and the per-chunk ``attended``
+    embeddings are concatenated for ONE head call over the full roster. The head call
+    stays whole because ``NPTStage`` attends over the BATCH axis
+    (``npt_stage.py:104-121``), so a donor's ``f_hat_1`` depends on which donors are
+    co-batched with it: re-chunking the roster would change every SEA-AD attribution, not
+    just its memory profile. ``run_occlusion.py:331-335`` /
+    ``occlusion.residual_ct_deltas_chunked`` make exactly this split on exactly this
+    cohort, and this is the gradient-carrying counterpart of it.
+
+    BOTH HALVES ARE LOAD-BEARING. Chunking without checkpointing bounds nothing, because
+    the gradient flows through the whole graph and every chunk's activations stay alive
+    until backward. Checkpointing without chunking bounds nothing either, because the
+    recompute rebuilds the entire unchunked graph. The chunk granularity is what turns
+    the peak into one chunk's worth.
+
+    WHY NOT ``use_gradient_checkpointing``. ``configs/default.yaml``'s
+    ``use_gradient_checkpointing: true`` is gated on ``self.training``
+    (``full_model.py:525,680``, ``branches/hgt_encoder_tensor.py:176``), so it has been
+    inert in every eval-mode attribution run ever made. Relaxing that gate would change
+    every other eval-mode consumer of the encoder, so the checkpointing lives here.
+
+    NOT BIT-EXACT, and not claimed to be. ``scatter_add_`` on CUDA is nondeterministic by
+    atomic-add ordering (``hgt_conv_tensor.py:244-246``) and ``CellTransformer`` pads to
+    the chunk's own ``max_cells``, so the chunked result differs from a single full-roster
+    forward at float noise; the comparable measured precedent is D20's ``max|diff|
+    1.2e-7``. What IS unchanged is the source path on ROSMAP and the artifact schema
+    (contract section 8).
+    """
+
+    def __init__(self, lit_module: ResDecLightningModule,
+                 chunk_batches: list[dict]) -> None:
+        super().__init__(lit_module)
+        if not chunk_batches:
+            raise ValueError(
+                "_ChunkedEncoderCompositeWrapper needs at least one donor-chunk batch; "
+                "got an empty list (an empty region roster is a fatal input, not an "
+                "empty attribution)"
+            )
+        # The per-chunk fixed inputs and active region slots are derived by the PARENT's
+        # set_fixed_inputs, once per chunk, so the single-slot / multi-slot fallback rule
+        # cannot drift between the two wrappers.
+        self._chunk_fixed: list[dict] = []
+        self._chunk_slots: list[torch.Tensor | None] = []
+        self._chunk_sizes: list[int] = []
+        for chunk in chunk_batches:
+            super().set_fixed_inputs(chunk)
+            self._chunk_fixed.append(self._fixed_kwargs)
+            self._chunk_slots.append(self._active_slot_per_row)
+            self._chunk_sizes.append(int(chunk["pseudobulk"].shape[0]))
+        # Clear the inherited single-batch state after harvesting it: this subclass's
+        # forward never reads it, and leaving the LAST chunk's inputs there would let any
+        # future call that fell through to the parent forward attribute one chunk's fixed
+        # inputs to the whole roster.
+        self._fixed_kwargs = {}
+        self._active_slot_per_row = None
+        self._chunk_starts = np.cumsum([0, *self._chunk_sizes[:-1]]).tolist()
+        self._n_rows = int(sum(self._chunk_sizes))
+
+    def set_fixed_inputs(self, batch: dict) -> None:
+        """Refused: this wrapper's fixed inputs are the per-chunk ones from ``__init__``.
+
+        The parent's single-batch entry point is what every other caller uses, so a caller
+        that reached for it here would set state this forward ignores and would attribute
+        the roster with no error to show for it.
+        """
+        raise TypeError(
+            "_ChunkedEncoderCompositeWrapper takes its fixed inputs per donor-chunk at "
+            "construction; set_fixed_inputs() would be silently ignored by its forward. "
+            "Build a new wrapper with the chunk batches instead."
+        )
+
+    def _encode_chunk(self, pseudobulk_chunk: torch.Tensor,
+                      chunk_index: int) -> torch.Tensor:
+        """One donor-chunk's ``attended`` embedding. The unit ``checkpoint`` recomputes."""
+        kwargs = dict(self._chunk_fixed[chunk_index])
+        region_pseudobulk, region_mask = _region_inputs_from_slots(
+            pseudobulk_chunk, self._chunk_slots[chunk_index],
+        )
+        kwargs["region_pseudobulk"] = region_pseudobulk
+        kwargs["region_mask"] = region_mask
+        return self.lit_module.encoder.forward_encoder_only(**kwargs)["attended"]
+
+    def forward(self, pseudobulk: torch.Tensor) -> torch.Tensor:
+        """pseudobulk: [N_roster, n_cell_types, n_genes] → scalar [N_roster] head output."""
+        n_rows = int(pseudobulk.shape[0])
+        if n_rows != self._n_rows:
+            raise ValueError(
+                f"chunked encoder wrapper was built for {self._n_rows} donor row(s) "
+                f"(chunk sizes {self._chunk_sizes}) but was handed {n_rows}. Captum "
+                "forwards ``internal_batch_size // n_examples`` interpolation steps at "
+                "once (captum/attr/_utils/batching.py:57), so an --internal-batch-size "
+                "at or above twice the region roster size stacks several steps into one "
+                "forward, which cannot be mapped back onto the per-chunk fixed inputs."
+            )
+        # use_reentrant=False so the chunk's inputs need not be leaves and the recompute
+        # runs under the same autograd rules as the forward.
+        chunk_embeddings = [
+            checkpoint(
+                self._encode_chunk, pseudobulk[start : start + size], index,
+                use_reentrant=False,
+            )
+            for index, (start, size) in enumerate(
+                zip(self._chunk_starts, self._chunk_sizes)
+            )
+        ]
+        z = torch.cat(chunk_embeddings, dim=0)  # [N_roster, d_subject]
+
+        # Identical to the parent's metadata handling (zeros, near-identity FiLM), so the
+        # attributed function is the same one the deployed path attributes.
+        metadata = torch.zeros(n_rows, self._d_metadata,
+                               device=pseudobulk.device, dtype=pseudobulk.dtype)
+
+        # ONE head call, over the whole roster. See the class docstring.
+        head_out = self.lit_module.head(z, metadata)
+        return head_out["prediction"]  # [N_roster]
+
+
+def seaad_encoder_chunk_size(args: argparse.Namespace) -> int | None:
+    """The SEA-AD encoder donor-chunk size for this run, or ``None`` for whole-roster.
+
+    Read through ``getattr`` with a ``None`` default rather than as a plain attribute, so
+    an ``argparse.Namespace`` assembled without this field keeps the un-chunked
+    whole-roster path it was written against. Every CLI invocation goes through
+    :func:`build_parser`, which always supplies the field, so ``None`` is reachable only
+    from a hand-built Namespace.
+
+    A size below 1 is refused rather than clamped: ``run_occlusion.py:281``'s
+    ``max(1, ...)`` would silently reinterpret ``--seaad-encoder-chunk 0`` as 1, and a
+    chunk size is the one knob on this path whose value the memory bound depends on.
+    """
+    chunk = getattr(args, "seaad_encoder_chunk", None)
+    if chunk is None:
+        return None
+    chunk = int(chunk)
+    if chunk < 1:
+        raise ValueError(
+            f"--seaad-encoder-chunk must be >= 1 donor per chunk; got {chunk}"
+        )
+    return chunk
+
+
+def _donor_chunks(roster: list[str], chunk_size: int | None) -> list[list[str]]:
+    """Split a region roster into CONTIGUOUS donor-chunks, preserving roster order.
+
+    ``chunk_size=None`` returns the roster as one chunk (the pre-chunking behaviour). A
+    size at or above the roster length also yields one chunk, which is the degenerate
+    boundary a caller who wants to disable the sub-batching should use; the chunked
+    forward is still taken, so its numbers stay on one code path.
+    """
+    if chunk_size is None:
+        return [list(roster)]
+    return [
+        list(roster[i : i + chunk_size]) for i in range(0, len(roster), chunk_size)
+    ]
+
+
 class SeaadRegionBatches:
     """One SEA-AD region's batches, built ONCE and re-used across the whole fold loop.
 
@@ -501,24 +741,41 @@ def _seaad_val_batches(
     ``fold_age_stats`` -> ``compute_age_stats_from_training`` on
     ``splits["folds"][fold]["train"]``, lines 259-265 / 679-682), reads the ROSMAP
     ``metadata.csv`` from the same ``cfg.data.metadata_path`` the shared model-load
-    used, and returns a one-element list holding the region batch (so the fold IG loop
-    below is unchanged).
+    used, and returns the region's batches: one element holding the whole roster when
+    :func:`seaad_encoder_chunk_size` reads no chunk size off ``args``, otherwise one
+    element per donor-chunk.
 
-    The region roster is batched WHOLE, deliberately. Every ResDec-MHE stage routes
-    through ``NPTStage``, whose attention runs over the BATCH axis
-    (``npt_stage.py:104-121``), so the attributed ``f_hat_1`` for a donor depends on the
-    donors co-batched with it. ``run_occlusion.py:331-335`` makes the same call on this
-    cohort explicitly, chunking the ENCODER to bound its memory while still running the
-    head ONCE over the full roster so its deltas match a single full-roster forward.
-    Splitting the roster here would change every SEA-AD attribution, observed and floor
-    alike, with no change to the npz schema to show for it.
+    The ATTRIBUTED roster is never split. Every ResDec-MHE stage routes through
+    ``NPTStage``, whose attention runs over the BATCH axis (``npt_stage.py:104-121``), so
+    the attributed ``f_hat_1`` for a donor depends on the donors co-batched with it, and
+    re-chunking the head's context would change every SEA-AD attribution, observed and
+    floor alike, with no change to the npz schema to show for it. What
+    ``--seaad-encoder-chunk`` splits is the ENCODER's input only: the returned batches are
+    donor-chunks that :class:`_ChunkedEncoderCompositeWrapper` encodes one at a time and
+    then concatenates for ONE full-roster head call, exactly as
+    ``run_occlusion.py:331-335`` / ``occlusion.residual_ct_deltas_chunked`` do on this
+    same cohort.
+
+    The chunk size is read off ``args`` here rather than passed in, so this function and
+    ``attribute_one_fold``'s branch resolve it through the ONE
+    :func:`seaad_encoder_chunk_size` call site and cannot end up chunking the batches
+    while attributing them un-chunked, or the reverse.
+
+    Chunking is faithful because ``build_seaad_region_batch`` is called per chunk, so the
+    collate's BATCH-RELATIVE quantities (the running ``cell_offsets`` and the ``31 * i``
+    CCC node offset) are rebuilt for each chunk rather than sliced out of a full-roster
+    batch, and the chunks are contiguous slices of ``seaad_region_roster``, so the
+    chunk-concatenated donor order is the roster order.
 
     ``cache`` is the fold loop's region cache (``main`` owns one per run, keyed by
     region). With ``cache=None`` the region is rebuilt from disk for this fold, which is
     the behaviour every fold used to get; see :class:`SeaadRegionBatches` for what that
-    cost and for what is refreshed per fold. The ROSMAP ``splits`` / ``metadata.csv``
-    are re-read on EVERY fold either way (a small JSON plus the same CSV the model-load
-    already used) so the age stats are guaranteed identical to the loaded fold model's.
+    cost and for what is refreshed per fold. The cache is keyed by region ALONE, so a
+    cached region is served whatever chunk size a later fold asks for; that is safe only
+    because the size comes off ``args``, which is fixed for the run. The ROSMAP ``splits``
+    / ``metadata.csv`` are re-read on EVERY fold either way (a small JSON plus the same
+    CSV the model-load already used) so the age stats are guaranteed identical to the
+    loaded fold model's.
     """
     splits = load_splits(str(args.splits_path))
     train_ids = splits["folds"][int(fold)]["train"]
@@ -530,7 +787,10 @@ def _seaad_val_batches(
     if batches is None:
         cohort = SeaadCohort.from_config(_SEAAD_COHORT_CONFIG, region=region)
         batches = SeaadRegionBatches.build(
-            region, cohort, donor_chunks=[seaad_region_roster(cohort)],
+            region, cohort,
+            donor_chunks=_donor_chunks(
+                seaad_region_roster(cohort), seaad_encoder_chunk_size(args),
+            ),
             batch_builder=build_seaad_region_batch,
             age_mean=age_mean, age_std=age_std,
         )
@@ -573,17 +833,19 @@ def attribute_one_fold(args: argparse.Namespace, fold: int,
     load_seconds = time.perf_counter() - load_start
     attribute_start = time.perf_counter()
 
-    wrapper = _ResDecCompositeWrapper(model).to(device)
-    ig = IntegratedGradients(wrapper)
-
     sids_all: list[str] = []
     attrs_all: list[np.ndarray] = []
     preds_all: list[np.ndarray] = []
 
+    # The SEA-AD encoder donor-chunk size, and the switch between the two attribution
+    # paths below. ``None`` on ROSMAP always: its as-trained inference batch is 24 donors,
+    # it fits, and it is the G1-anchored deployed path.
+    chunk_size = seaad_encoder_chunk_size(args) if args.cohort == "seaad" else None
+
     if args.cohort == "seaad":
         # Only the batch SOURCE changes: the SEA-AD region batch is structurally
         # identical to a ROSMAP val batch, so the attributed function (f̂_1, zeros
-        # baseline), the wrapper, and the loop below are all unchanged.
+        # baseline) is unchanged.
         # ROSMAP folds PARTITION the cohort (one out-of-fold attribution per donor),
         # but every ROSMAP-trained fold model attributes the FULL SEA-AD roster here,
         # so this function returns one row per (fold, donor). The across-fold collapse
@@ -598,13 +860,28 @@ def attribute_one_fold(args: argparse.Namespace, fold: int,
     # cohorts get the identical treatment, and BEFORE the per-batch loop, because the
     # shuffle must see the fold's whole roster (a per-batch call would rescope
     # marginal_matched's moments to one batch and hand every batch of a fold the same
-    # rng stream). On the observed arm this is a pass-through.
+    # rng stream). On the observed arm this is a pass-through. It is also what makes the
+    # donor-chunking below inert for the floor: shuffle_chunk_batches concatenates the
+    # chunks, draws once, and slices back, so the draw cannot see the chunking
+    # (structural_floor.py:277-297, pinned by test_gradient_run_efficiency).
     val_loader = apply_input_shuffle(val_loader, args.input_shuffle, fold=fold)
-    for batch in tqdm(val_loader, desc=f"fold {fold} IG", unit="batch"):
-        sids = list(batch["subject_ids"])
-        batch_d = move_batch_to_device(batch, device, cast_float=True)
-        wrapper.set_fixed_inputs(batch_d)
-        pseudobulk = batch_d["pseudobulk"]  # [B, n_ct, n_genes]
+
+    if chunk_size is not None:
+        # SEA-AD: ONE Captum call over the concatenated roster, so the NPT head still
+        # attends over every donor, with the ENCODER run per donor-chunk under gradient
+        # checkpointing inside the wrapper. See _ChunkedEncoderCompositeWrapper for why
+        # both halves are needed and why the head call cannot be split.
+        chunks = [
+            move_batch_to_device(chunk, device, cast_float=True) for chunk in val_loader
+        ]
+        wrapper = _ChunkedEncoderCompositeWrapper(model, chunks).to(device)
+        ig = IntegratedGradients(wrapper)
+        sids = [str(s) for chunk in chunks for s in chunk["subject_ids"]]
+        pseudobulk = torch.cat([chunk["pseudobulk"] for chunk in chunks], dim=0)
+        logger.info(
+            "fold %d: IG over %d donor(s) in %d encoder chunk(s) of <=%d",
+            fold, len(sids), len(chunks), chunk_size,
+        )
 
         baseline = torch.zeros_like(pseudobulk)
         attr = ig.attribute(
@@ -619,6 +896,28 @@ def attribute_one_fold(args: argparse.Namespace, fold: int,
         sids_all.extend(sids)
         attrs_all.append(attr.detach().cpu().numpy())
         preds_all.append(pred.detach().cpu().numpy())
+    else:
+        wrapper = _ResDecCompositeWrapper(model).to(device)
+        ig = IntegratedGradients(wrapper)
+        for batch in tqdm(val_loader, desc=f"fold {fold} IG", unit="batch"):
+            sids = list(batch["subject_ids"])
+            batch_d = move_batch_to_device(batch, device, cast_float=True)
+            wrapper.set_fixed_inputs(batch_d)
+            pseudobulk = batch_d["pseudobulk"]  # [B, n_ct, n_genes]
+
+            baseline = torch.zeros_like(pseudobulk)
+            attr = ig.attribute(
+                pseudobulk,
+                baselines=baseline,
+                n_steps=int(args.n_steps),
+                internal_batch_size=int(args.internal_batch_size),
+            )
+            with torch.no_grad():
+                pred = wrapper(pseudobulk)
+
+            sids_all.extend(sids)
+            attrs_all.append(attr.detach().cpu().numpy())
+            preds_all.append(pred.detach().cpu().numpy())
 
     if timing is not None:
         timing.record(
@@ -904,6 +1203,21 @@ def build_parser() -> argparse.ArgumentParser:
         "--region", default=None,
         help="SEA-AD region to attribute (e.g. DFC/MTG/MEC). Required when "
              "--cohort=seaad; ignored for --cohort=rosmap.",
+    )
+    p.add_argument(
+        "--seaad-encoder-chunk", type=int, default=SEAAD_ENCODER_CHUNK_DEFAULT,
+        help="Donor-chunk size for the SEA-AD ENCODER sub-batching (default "
+             f"{SEAAD_ENCODER_CHUNK_DEFAULT}). Read on --cohort seaad only. The encoder "
+             "is run one donor-chunk at a time under gradient checkpointing, then the "
+             "per-chunk embeddings are concatenated for ONE head call over the whole "
+             "roster, so this bounds memory without changing the head's co-batch "
+             "context. The default was set from the per-chunk HGT activation alone; "
+             "measured end to end on a 47.4 GB card the two biggest rosters need a "
+             "SMALLER value than the default and need "
+             "PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True (full DFC peaks 42.0 GiB "
+             "at 6, 44.3 at 8, and does not fit at 10; full MEC peaks 42.2 GiB at 6). "
+             "See SEAAD_ENCODER_CHUNK_DEFAULT. A value at or above the roster size gives "
+             "one chunk. Must be >= 1.",
     )
     p.add_argument(
         "--input-shuffle", choices=[INPUT_SHUFFLE_NONE, *SHUFFLE_KINDS],
