@@ -1,13 +1,18 @@
-"""Tests for the per-fold noise seeding in gradient_shap_smoothgrad_attribution.py.
+"""Tests for the noise seeding in gradient_shap_smoothgrad_attribution.py.
 
 Both attribution methods draw their noise from PROCESS-WIDE generators inside Captum.
-``attribute_one_fold`` seeds those once per fold inside ``_forked_noise_rng``. Left
-ungoverned they disagree between identical invocations: measured on ROSMAP, per-cell-type
-Spearman 0.997 between two 5-fold runs at identical settings, against 1.000 for
-SmoothGrad. These tests pin:
+``attribute_one_fold`` forks those once per fold in ``_forked_noise_rng`` and, inside
+that scope, reseeds them per (batch, method) from ``_method_noise_seed``. Left ungoverned
+they disagree between identical invocations: measured on ROSMAP, per-cell-type Spearman
+0.997 between two 5-fold runs at identical settings, against 1.000 for SmoothGrad. These
+tests pin:
 
   * two calls at the same fold and seed produce IDENTICAL GradientSHAP and SmoothGrad
     attributions, even when the process-wide streams start from different states;
+  * a change to GradientSHAP's SAMPLING leaves SmoothGrad bit-identical, so the two
+    methods are separable and a SmoothGrad diff is evidence about SmoothGrad;
+  * the sub-seeds do not alias over ``(baseline_seed, fold, batch_index, method)``, and
+    every (batch, method) pair is reseeded in order from its own counter;
   * different folds, and different seeds, draw DIFFERENT noise (one stream shared by
     every fold would be a worse defect than an ungoverned one);
   * the DEDICATED baseline generator draws from its own ``seed + fold`` stream, pinned
@@ -137,6 +142,7 @@ def _args(**overrides) -> argparse.Namespace:
         "gs_n_samples": 4,
         "gs_n_baselines": 3,
         "gs_stdevs": 0.1,
+        "gs_batched_samples": False,
         "sg_n_samples": 4,
         "sg_stdevs": 0.1,
         "sg_nt_batch_size": 0,
@@ -201,17 +207,22 @@ def _numpy_states_equal(a, b) -> bool:
 # Reproducibility of the seeded noise stream
 # --------------------------------------------------------------------------- #
 def test_unseeded_calls_disagree_so_the_reproducibility_pins_are_not_vacuous(monkeypatch):
-    """Control: with ``_forked_noise_rng`` neutered, two identical calls DISAGREE.
+    """Control: with the seeding neutered, two identical calls DISAGREE.
 
     This is the sensitivity check for every reproducibility assertion below. A stand-in
     model or batch that made the attributions constant would satisfy those assertions
     without the seeding existing at all, and this is the only test that would notice.
+
+    BOTH entry points have to go: the fold-level fork and the per-(batch, method)
+    reseed inside it each pin the stream on their own, so neutering either alone would
+    leave the calls reproducible and the control vacuous.
     """
     _install(monkeypatch)
     monkeypatch.setattr(
         mod, "_forked_noise_rng",
         lambda seed, device: contextlib.nullcontext(),
     )
+    monkeypatch.setattr(mod, "_seed_noise_streams", lambda seed, device: None)
     a = _run(fold=0, scramble=1)
     b = _run(fold=0, scramble=2)
     assert not np.array_equal(a["gradientshap"], b["gradientshap"])
@@ -297,8 +308,13 @@ def test_noise_seed_stays_inside_numpys_legal_seed_range():
             np.random.seed(mod._noise_seed(baseline_seed, fold))
 
 
-def test_the_noise_rng_is_seeded_once_per_fold_not_once_per_batch(monkeypatch):
-    """A per-batch reseed would hand every batch the same noise."""
+def test_the_fork_is_entered_once_per_fold(monkeypatch):
+    """The fork-and-restore scope spans the whole fold loop, entered exactly once.
+
+    It is the save/restore boundary, so re-entering it per batch would snapshot a
+    process-wide state the first entry had already displaced and restore that instead
+    of the caller's. The per-batch sub-seeding happens INSIDE this one scope.
+    """
     _install(monkeypatch)
     assert _N_BATCHES > 1, "the fold must span >1 batch for this to distinguish"
     seeds: list[int] = []
@@ -312,6 +328,126 @@ def test_the_noise_rng_is_seeded_once_per_fold_not_once_per_batch(monkeypatch):
     _scramble(8)
     mod.attribute_one_fold(_args(), fold=3, device=_CPU)
     assert seeds == [mod._noise_seed(42, 3)]
+
+
+# --------------------------------------------------------------------------- #
+# Each method owns its own stream
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize(
+    "gs_change",
+    [{"gs_n_samples": 7}, {"gs_batched_samples": True}],
+    ids=["n_samples", "batched"],
+)
+def test_changing_gradientshap_sampling_leaves_smoothgrad_identical(
+    monkeypatch, gs_change,
+):
+    """A GradientSHAP-only change must not move SmoothGrad by one bit.
+
+    On a single stream shared by both methods within a fold, GradientSHAP is attributed
+    first and SmoothGrad resumes from wherever it stopped, so how many values
+    GradientSHAP consumed becomes an input to SmoothGrad. A SmoothGrad diff would then
+    not be evidence about SmoothGrad, and a study sweeping GradientSHAP could not read
+    the SmoothGrad arm at all. The two parametrizations move different parts of
+    GradientSHAP's consumption: how many noise draws it takes, and the order it takes
+    them in. ``gs_n_baselines`` is deliberately NOT among them: it resizes a stack drawn
+    from the DEDICATED generator and leaves the count of process-wide draws unchanged,
+    so it cannot exercise the coupling and would pass either way.
+    """
+    _install(monkeypatch)
+    base = _run(fold=0, scramble=1)
+    other = _run(fold=0, scramble=2, **gs_change)
+    # Both non-degeneracy legs matter: the change must actually reach GradientSHAP,
+    # and an all-zero SmoothGrad would satisfy the equality saying nothing.
+    assert not np.array_equal(base["gradientshap"], other["gradientshap"])
+    assert np.abs(base["smoothgrad"]).max() > 0.0
+    assert np.array_equal(base["smoothgrad"], other["smoothgrad"])
+
+
+def test_each_method_and_batch_is_reseeded_from_its_own_counter(monkeypatch):
+    """Every (batch, method) pair is reseeded, in order, from a distinct sub-seed.
+
+    Distinctness is the point on both axes. One seed per fold shared by both methods is
+    the coupling above; one seed reused across batches would hand every batch the
+    identical noise, which is the worse defect a fold-level seed avoids.
+    """
+    _install(monkeypatch)
+    assert _N_BATCHES > 1, "the fold must span >1 batch for this to distinguish"
+    seeded: list[int] = []
+    real = mod._seed_noise_streams
+
+    def _spy(seed, device):
+        seeded.append(seed)
+        return real(seed, device)
+
+    monkeypatch.setattr(mod, "_seed_noise_streams", _spy)
+    _scramble(11)
+    mod.attribute_one_fold(_args(), fold=3, device=_CPU)
+
+    expected = [mod._noise_seed(42, 3)] + [
+        mod._method_noise_seed(42, 3, b, method)
+        for b in range(_N_BATCHES)
+        for method in ("gradientshap", "smoothgrad")
+    ]
+    assert seeded == expected
+    assert len(set(seeded)) == len(seeded)
+
+
+def test_method_noise_seeds_do_not_alias_over_seed_fold_batch_or_method():
+    """No two ``(baseline_seed, fold, batch_index, method)`` tuples share a stream.
+
+    Aliasing on any axis silently couples two things that must vary independently: two
+    arms of a seed sweep, two folds, two batches, or the two methods.
+    """
+    seeds = [
+        mod._method_noise_seed(s, f, b, m)
+        for s in range(40, 50)
+        for f in range(mod.N_FOLDS)
+        for b in range(64)
+        for m in ("gradientshap", "smoothgrad")
+    ]
+    assert len(set(seeds)) == len(seeds)
+    # And off the dedicated baseline generator's own ``baseline_seed + fold``, for the
+    # reason _NOISE_SEED_OFFSET exists: two torch generators handed the same seed emit
+    # the same sequence, so a collision would make the input noise a replica of the
+    # gaussian baselines.
+    for s in range(40, 50):
+        for f in range(mod.N_FOLDS):
+            for b in range(64):
+                for m in ("gradientshap", "smoothgrad"):
+                    assert mod._method_noise_seed(s, f, b, m) != s + f
+
+
+def test_method_noise_seed_stays_inside_numpys_legal_seed_range():
+    """np.random.seed rejects negatives and anything >= 2**32; torch accepts both."""
+    for baseline_seed in (-5, 0, 42, 2**31, 2**40):
+        for fold in range(mod.N_FOLDS):
+            for batch_index in (0, 1, 999):
+                for method in ("gradientshap", "smoothgrad"):
+                    seed = mod._method_noise_seed(
+                        baseline_seed, fold, batch_index, method,
+                    )
+                    assert 0 <= seed < 2**32
+                    np.random.seed(seed)
+
+
+def test_a_batch_index_past_the_stride_is_refused():
+    """At the stride the packing rolls into the next fold's block of seeds.
+
+    Refused rather than wrapped: an aliased batch would silently reuse another fold's
+    noise, which no downstream artifact records.
+    """
+    last = mod._MAX_BATCHES_PER_FOLD - 1
+    assert mod._method_noise_seed(42, 0, last, "smoothgrad") >= 0
+    with pytest.raises(ValueError, match="alias"):
+        mod._method_noise_seed(42, 0, mod._MAX_BATCHES_PER_FOLD, "gradientshap")
+    with pytest.raises(ValueError, match="alias"):
+        mod._method_noise_seed(42, 0, -1, "gradientshap")
+
+
+def test_an_unknown_method_name_is_refused():
+    """A typo'd method name must not silently land on another method's stream."""
+    with pytest.raises(KeyError):
+        mod._method_noise_seed(42, 0, 0, "gradient_shap")
 
 
 # --------------------------------------------------------------------------- #
@@ -354,6 +490,31 @@ def _expected_baselines(fold: int, args: argparse.Namespace) -> list[torch.Tenso
     ]
 
 
+def _per_batch_baselines(
+    captured: list[torch.Tensor], args: argparse.Namespace,
+) -> list[torch.Tensor]:
+    """Collapse the per-CALL capture to one stack per BATCH.
+
+    The default sequential path issues ``gs_n_samples`` GradientSHAP calls per batch and
+    hands every one of them the SAME stack, because the stack is the distribution the
+    estimator samples from and redrawing it per call would change the estimator rather
+    than the schedule. That re-use is asserted here rather than assumed, so the collapse
+    cannot hide a per-call redraw.
+    """
+    k = int(args.gs_n_samples)
+    assert captured and len(captured) % k == 0, (
+        f"{len(captured)} GradientSHAP calls is not a whole number of batches at "
+        f"gs_n_samples={k}"
+    )
+    per_batch = []
+    for start in range(0, len(captured), k):
+        group = captured[start:start + k]
+        for stack in group[1:]:
+            assert torch.equal(stack, group[0])
+        per_batch.append(group[0])
+    return per_batch
+
+
 def test_dedicated_baseline_generator_owns_the_baseline_draws(monkeypatch):
     """The baseline stack comes from ``Generator(device).manual_seed(seed + fold)``.
 
@@ -366,9 +527,10 @@ def test_dedicated_baseline_generator_owns_the_baseline_draws(monkeypatch):
     _scramble(3)
     mod.attribute_one_fold(args, fold=2, device=_CPU)
 
+    got_per_batch = _per_batch_baselines(captured, args)
     expected = _expected_baselines(2, args)
-    assert len(captured) == len(expected) == _N_BATCHES
-    for got, want in zip(captured, expected):
+    assert len(got_per_batch) == len(expected) == _N_BATCHES
+    for got, want in zip(got_per_batch, expected):
         assert torch.equal(got, want)
 
 
@@ -376,15 +538,18 @@ def test_baseline_draws_are_fold_dependent_and_global_state_independent(monkeypa
     """The baseline generator keeps its own per-fold stream, unmoved by the globals."""
     _install(monkeypatch)
     captured = _record_baselines(monkeypatch)
+    args = _args()
     _scramble(4)
-    mod.attribute_one_fold(_args(), fold=0, device=_CPU)
+    mod.attribute_one_fold(args, fold=0, device=_CPU)
     _scramble(5)
-    mod.attribute_one_fold(_args(), fold=0, device=_CPU)
+    mod.attribute_one_fold(args, fold=0, device=_CPU)
     _scramble(4)
-    mod.attribute_one_fold(_args(), fold=1, device=_CPU)
+    mod.attribute_one_fold(args, fold=1, device=_CPU)
 
+    per_batch = _per_batch_baselines(captured, args)
     n = _N_BATCHES
-    fold0_a, fold0_b, fold1 = captured[:n], captured[n:2 * n], captured[2 * n:]
+    assert len(per_batch) == 3 * n
+    fold0_a, fold0_b, fold1 = per_batch[:n], per_batch[n:2 * n], per_batch[2 * n:]
     for got, want in zip(fold0_a, fold0_b):
         assert torch.equal(got, want)
     assert not torch.equal(fold0_a[0], fold1[0])

@@ -9,9 +9,11 @@ replicas 1..K-1 receive zero contribution from every HGT convolution.
 ``GradientShap.attribute`` builds its own ``NoiseTunnel`` internally and calls it with a
 hardcoded argument list that omits ``nt_samples_batch_size``
 (``captum/attr/_core/gradient_shap.py:264-283``), so the chunking knob SmoothGrad uses to
-avoid this is unreachable. ``--gs-sequential-samples`` reaches it from outside: K calls at
-``n_samples=1``, averaged, which at ``--attribution-batch-size 1`` keeps the expanded
+avoid this is unreachable. The DEFAULT GradientSHAP path reaches it from outside: K calls
+at ``n_samples=1``, averaged, which at ``--attribution-batch-size 1`` keeps the expanded
 batch at ``B_in == self._B0`` and takes ``_BatchTilingWrapper.forward``'s bypass.
+``--gs-batched-samples`` restores the single ``n_samples=K`` call, which is kept runnable
+and tested so the batched arm stays reproducible.
 
 WHY THAT IS THE SAME ESTIMATOR, verified against captum 0.8.0 rather than assumed.
 ``nt_type="smoothgrad"`` sums over ``n_samples`` i.i.d. draws and divides by
@@ -166,12 +168,12 @@ def _args(**overrides) -> argparse.Namespace:
         "gs_n_samples": 4,
         "gs_n_baselines": 3,
         "gs_stdevs": 0.1,
-        "gs_sequential_samples": False,
+        "gs_batched_samples": False,
         "sg_n_samples": 2,
         "sg_stdevs": 0.1,
         # 1, not the deployed 0: SmoothGrad runs in the same fold loop and its own
         # tiling would otherwise land in the _tile_fixed call counts below, which are
-        # about GradientSHAP alone. This is the setting D64a established for SmoothGrad.
+        # about GradientSHAP alone.
         "sg_nt_batch_size": 1,
         "baseline_seed": 42,
         "metadata_path": None,
@@ -274,7 +276,7 @@ def test_sequential_path_never_reaches_the_batch_tiling(monkeypatch):
     _install(monkeypatch)
     seen = _spy_on_tile_fixed(monkeypatch)
     mod.attribute_one_fold(
-        _args(gs_sequential_samples=True), fold=0, device=_CPU,
+        _args(gs_batched_samples=False), fold=0, device=_CPU,
     )
     assert seen == []
 
@@ -287,7 +289,7 @@ def test_batched_path_does_reach_the_batch_tiling(monkeypatch):
     """
     _install(monkeypatch)
     seen = _spy_on_tile_fixed(monkeypatch)
-    args = _args(gs_sequential_samples=False)
+    args = _args(gs_batched_samples=True)
     mod.attribute_one_fold(args, fold=0, device=_CPU)
     assert seen, "the batched path must expand the input and tile the fixed kwargs"
     assert set(seen) == {args.gs_n_samples}
@@ -318,10 +320,10 @@ def test_sequential_and_batched_agree_exactly_on_a_linear_model(monkeypatch):
     _install(monkeypatch, nonlinear=False, edge_coupled=False)
     exact = {"gs_n_baselines": 0, "gs_stdevs": 0.0}
     batched = mod.attribute_one_fold(
-        _args(gs_sequential_samples=False, **exact), fold=0, device=_CPU,
+        _args(gs_batched_samples=True, **exact), fold=0, device=_CPU,
     )
     sequential = mod.attribute_one_fold(
-        _args(gs_sequential_samples=True, **exact), fold=0, device=_CPU,
+        _args(gs_batched_samples=False, **exact), fold=0, device=_CPU,
     )
     assert np.abs(sequential["gradientshap"]).max() > 0.0
     assert np.array_equal(sequential["gradientshap"], batched["gradientshap"])
@@ -357,7 +359,7 @@ def test_the_loop_runs_gs_n_samples_times_and_averages_over_k(monkeypatch):
             return torch.full_like(inputs, call_values[-1])
 
     monkeypatch.setattr(mod, "GradientShap", _CountingGradientShap)
-    args = _args(gs_sequential_samples=True)
+    args = _args(gs_batched_samples=False)
     out = mod.attribute_one_fold(args, fold=0, device=_CPU)
 
     k = args.gs_n_samples
@@ -378,7 +380,7 @@ def test_gradient_shap_call_parameters_are_as_declared(monkeypatch):
     baseline distribution rather than to the sampling schedule.
     """
     _install(monkeypatch)
-    args = _args(gs_sequential_samples=False)
+    args = _args(gs_batched_samples=True)
     batched_calls = _record_gradient_shap_calls(monkeypatch)
     mod.attribute_one_fold(args, fold=0, device=_CPU)
     assert len(batched_calls) == _N_BATCHES
@@ -387,7 +389,7 @@ def test_gradient_shap_call_parameters_are_as_declared(monkeypatch):
         assert call["n_samples"] == args.gs_n_samples
         assert call["stdevs"] == args.gs_stdevs
 
-    seq_args = _args(gs_sequential_samples=True)
+    seq_args = _args(gs_batched_samples=False)
     seq_calls = _record_gradient_shap_calls(monkeypatch)
     mod.attribute_one_fold(seq_args, fold=0, device=_CPU)
     assert len(seq_calls) == seq_args.gs_n_samples * _N_BATCHES
@@ -405,18 +407,37 @@ def test_gradient_shap_call_parameters_are_as_declared(monkeypatch):
             assert torch.equal(call["baselines"], batched["baselines"])
 
 
-def test_the_batched_path_is_the_default():
-    """The deployed behaviour must not change until the magnitude is measured.
+def test_the_sequential_path_is_the_default():
+    """A bare invocation must run the arm on which every replica sees the CCC graph.
 
-    Also the only pin on the flag's DEST NAME. ``attribute_one_fold`` reads it through
-    ``getattr(args, "gs_sequential_samples", False)``, the convention this script uses
-    for every additive flag so that a caller predating one still runs, and that fallback
-    would turn a renamed dest into a silent revert to the batched path rather than an
-    error.
+    Also the only pin on the flag's DEST NAME and its SENSE. ``attribute_one_fold``
+    reads it through ``getattr(args, "gs_batched_samples", False)``, the convention this
+    script uses for every additive flag so that a caller predating one still runs, and
+    that fallback would turn a renamed dest into a silent revert to the sequential path
+    rather than an error. The opt-in sense is what keeps the untiled-edge arm the one a
+    caller has to ask for.
     """
     args = mod.build_parser().parse_args([])
-    assert "gs_sequential_samples" in vars(args)
-    assert args.gs_sequential_samples is False
+    assert "gs_batched_samples" in vars(args)
+    assert args.gs_batched_samples is False
     assert mod.build_parser().parse_args(
-        ["--gs-sequential-samples"],
-    ).gs_sequential_samples is True
+        ["--gs-batched-samples"],
+    ).gs_batched_samples is True
+
+
+def test_a_bare_invocation_takes_the_bypass_end_to_end(monkeypatch):
+    """The parser default reaches the loop: no flag passed, no tiling reached.
+
+    The test above pins the parser value; this pins that the value is what
+    ``attribute_one_fold`` acts on. A wrong-sense derivation at the call site would
+    leave the parser pin green and still run the batched path on every deployed run.
+    Only the budget flags are passed, so the sampling-path default is the parser's.
+    """
+    _install(monkeypatch)
+    seen = _spy_on_tile_fixed(monkeypatch)
+    args = mod.build_parser().parse_args([
+        "--gs-n-samples", "3", "--sg-n-samples", "2", "--n-steps", "2",
+        "--sg-nt-batch-size", "1", "--internal-batch-size", "1",
+    ])
+    mod.attribute_one_fold(args, fold=0, device=_CPU)
+    assert seen == []

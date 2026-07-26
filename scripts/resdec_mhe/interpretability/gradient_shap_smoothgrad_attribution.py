@@ -27,13 +27,14 @@ to one per-donor MEAN row by ``fold_ensemble.collapse_or_concat``, ordered by so
 donor id rather than by fold.
 
 Reproducibility (``--baseline-seed``): both methods draw noise from PROCESS-WIDE
-generators inside Captum. ``attribute_one_fold`` seeds those per fold, derived from
-``--baseline-seed`` and the fold index and held off the dedicated baseline generator's
-own seed, so a rerun at identical settings draws the identical noise SEQUENCE. Left
-ungoverned they disagree between identical invocations: measured on ROSMAP,
-per-cell-type Spearman 0.997 between two 5-fold runs at identical settings, against
-1.000 for SmoothGrad. See ``_forked_noise_rng`` for which streams and why the seeding is
-scoped.
+generators inside Captum. ``attribute_one_fold`` gives each method its own sub-seed on
+each batch, derived from ``(--baseline-seed, fold, batch index, method)`` and held off
+the dedicated baseline generator's own seed, so a rerun at identical settings draws the
+identical noise SEQUENCE and a change to one method's sampling cannot move the other's
+output. Left ungoverned the streams disagree between identical invocations: measured on
+ROSMAP, per-cell-type Spearman 0.997 between two 5-fold runs at identical settings,
+against 1.000 for SmoothGrad. See ``_method_noise_seed`` for the derivation and
+``_seed_noise_streams`` for which streams and why the seeding is scoped.
 
 A seeded RNG stream is NOT bit-exact GPU arithmetic, and the residual gap is measured
 rather than assumed. ``torch.use_deterministic_algorithms`` is deliberately not enabled
@@ -43,7 +44,7 @@ order (``src/models/components/hgt_conv_tensor.py:244-246``, which names set_tra
 attention as another), and attribution differentiates through all of it.
 
 MEASURED, two identical seeded runs of fold 0 on one GPU (104 ROSMAP donors x 31 cell
-types x 4785 genes, producer defaults). Neither method is bitwise equal: 88.6 percent of
+types x 4785 genes, on the batched GradientSHAP path). Neither method is bitwise equal: 88.6 percent of
 GradientSHAP elements and 70.8 percent of SmoothGrad elements differ. The differences are
 tiny and rank-inert. Per-element max|diff| 9.31e-10 for both, against a mean |attribution|
 of 1.43e-05 (GradientSHAP) and 1.51e-05 (SmoothGrad), so 6.5e-05 and 6.2e-05 of scale.
@@ -54,7 +55,7 @@ SmoothGrad (0.48 percent, by at most 1). Read against G1's tolerance of >= 0.99 
 wide margin, and against the 0.997 the unseeded runs gave it is the property the seeding
 buys: rank-stability at the reporting granularity, not bitwise equality.
 
-CCC edges under a Captum-expanded batch (``--gs-sequential-samples``):
+CCC edges under a Captum-expanded batch (``--gs-batched-samples``):
 ``_BatchTilingWrapper._tile_fixed`` passes the CCC edge tensors through untiled, and
 those tensors ARE batch-indexed (``src/data/collate.py:207`` offsets edge node indices
 per sample, ``HGTConvTensor`` indexes the flattened ``B*N`` space), so under one
@@ -62,12 +63,16 @@ per sample, ``HGTConvTensor`` indexes the flattened ``B*N`` space), so under one
 contribution from every HGT convolution. SmoothGrad reaches ``NoiseTunnel``'s
 ``nt_samples_batch_size`` through ``--sg-nt-batch-size 1`` and avoids this;
 ``GradientShap.attribute`` builds its own ``NoiseTunnel`` and omits that argument
-(``captum/attr/_core/gradient_shap.py:264-283``), so ``--gs-sequential-samples`` reaches
-it from outside instead, running K calls at ``n_samples=1`` and averaging. That is the
-same estimator over the same draw distribution (see ``_gradient_shap_attribute``),
-differing only in RNG consumption order, so the two paths do not agree element by element
-on a given seed. The flag is OFF by default, so the deployed path is the batched one.
-Both arms are runnable, which is what lets the magnitude of the difference be measured.
+(``captum/attr/_core/gradient_shap.py:264-283``), so the GradientSHAP path reaches it
+from outside instead, running K calls at ``n_samples=1`` and averaging. That is the
+DEFAULT, because it is the arm on which every replica sees the CCC graph the method
+claims to attribute through. It costs about 1.22x wall on a full GS+SG run and cuts peak
+VRAM by about 39 percent (21343 to 12949 MiB), the K-replica GradientSHAP expansion
+being the memory driver of the run. ``--gs-batched-samples`` restores the batched call.
+The two are the same estimator over the same draw distribution (see
+``_gradient_shap_attribute``), differing only in RNG consumption order, so they do not
+agree element by element on a given seed; both stay runnable so either can be
+reproduced.
 
 Structural floor (``--input-shuffle``): the same two attributions recomputed on an
 input whose biological structure has been destroyed but whose stated marginal is
@@ -243,6 +248,19 @@ logger = logging.getLogger(__name__)
 # independent draw, correlating the two by construction.
 _NOISE_SEED_OFFSET = 1_000_003
 
+# Stream index per attribution method. Both methods read the SAME process-wide
+# generators and GradientSHAP is attributed first, so on one shared stream SmoothGrad
+# would resume from wherever GradientSHAP stopped: a change to GradientSHAP's sampling
+# would then move SmoothGrad's output for a reason unrelated to SmoothGrad, and a
+# SmoothGrad diff would not be evidence about SmoothGrad.
+_METHOD_STREAM_INDEX = {"gradientshap": 0, "smoothgrad": 1}
+
+# Batch-index stride in the per-batch sub-seed packing. A batch index at or above it
+# would alias onto the next fold's block, so :func:`_method_noise_seed` refuses one
+# rather than colliding silently. A fold's roster is one batch per subject, orders of
+# magnitude below this.
+_MAX_BATCHES_PER_FOLD = 4096
+
 
 def _noise_seed(baseline_seed: int, fold: int) -> int:
     """Per-fold seed for the GLOBAL noise streams, derived from ``--baseline-seed``.
@@ -262,9 +280,45 @@ def _noise_seed(baseline_seed: int, fold: int) -> int:
     return (int(baseline_seed) * N_FOLDS + int(fold) + _NOISE_SEED_OFFSET) % 2**32
 
 
-@contextlib.contextmanager
-def _forked_noise_rng(seed: int, device: torch.device) -> Iterator[None]:
-    """Seed the GLOBAL RNG streams Captum's noise draws read, then restore them.
+def _method_noise_seed(
+    baseline_seed: int, fold: int, batch_index: int, method: str,
+) -> int:
+    """Sub-seed for ONE method's noise draws on ONE batch of ONE fold.
+
+    A positional-radix packing of ``(baseline_seed, fold, batch_index, method)`` that
+    extends :func:`_noise_seed`, so every tuple owns a distinct stream: the
+    :data:`N_FOLDS` scaling separates ``(42, fold=1)`` from ``(43, fold=0)``, the
+    :data:`_MAX_BATCHES_PER_FOLD` stride separates batches within a fold, and
+    :data:`_METHOD_STREAM_INDEX` separates the two methods within a batch.
+    :data:`_NOISE_SEED_OFFSET` keeps the result off the dedicated baseline generator's
+    ``baseline_seed + fold``, since two torch generators handed the same seed emit the
+    same sequence.
+
+    Deriving from a batch COUNTER is what makes a per-batch reseed reproducible rather
+    than degenerate: reseeding every batch with one fold-level constant would hand every
+    batch the identical noise. It also makes a subject's noise independent of how many
+    subjects preceded it, so the stream is resumable and order-independent.
+
+    The modulus keeps the result inside numpy's legal seed range ``[0, 2**32)`` for ANY
+    ``--baseline-seed``, including a negative or 64-bit one that
+    ``torch.Generator.manual_seed`` accepts but ``np.random.seed`` rejects.
+    """
+    if not 0 <= batch_index < _MAX_BATCHES_PER_FOLD:
+        raise ValueError(
+            f"batch_index {batch_index} is outside "
+            f"[0, {_MAX_BATCHES_PER_FOLD}); the sub-seed packing would alias it onto "
+            "another fold's noise stream."
+        )
+    stream = _METHOD_STREAM_INDEX[method]
+    packed = (
+        (int(baseline_seed) * N_FOLDS + int(fold)) * _MAX_BATCHES_PER_FOLD
+        + int(batch_index)
+    ) * len(_METHOD_STREAM_INDEX) + stream
+    return (packed + _NOISE_SEED_OFFSET) % 2**32
+
+
+def _seed_noise_streams(seed: int, device: torch.device) -> None:
+    """Seed, in place, the GLOBAL streams Captum's noise draws read.
 
     WHICH streams, read off captum 0.8.0 and then confirmed by running it rather than
     inferred:
@@ -285,17 +339,39 @@ def _forked_noise_rng(seed: int, device: torch.device) -> Iterator[None]:
         left GradientSHAP differing between two calls, both together made it agree
         exactly.
 
-    Seeding a process-wide generator is a side effect on everything downstream, so the
-    torch streams are seeded inside ``torch.random.fork_rng`` and the numpy state is
-    saved and restored. That fork-and-restore SHAPE mirrors
-    ``run_structural_floor._untrained_model``; the seeding call inside it deliberately
-    does not. That sibling pairs ``fork_rng(devices=[])`` with ``torch.manual_seed``,
-    which reaches EVERY visible CUDA device through ``cuda.manual_seed_all`` and so
-    resets device generators the fork never captured and cannot put back. Here the forked
-    set and the seeded set are the same set: ``default_generator`` for CPU, and
-    ``cuda.manual_seed`` under ``cuda.device(d)`` for the run device alone. The dedicated
-    baseline generator is a user-owned ``torch.Generator``, neither forked nor seeded
-    here, so its draws are untouched.
+    The seeded set is exactly the set :func:`_forked_noise_rng` forks:
+    ``default_generator`` for CPU, and ``cuda.manual_seed`` under ``cuda.device`` for
+    the run device alone. The blunt one-line ``torch.manual_seed`` would instead reach
+    EVERY visible CUDA device through ``cuda.manual_seed_all`` and so reset device
+    generators the fork never captured and cannot put back. The dedicated baseline
+    generator is a user-owned ``torch.Generator``, neither forked nor seeded here, so
+    its draws are untouched.
+
+    This is a side effect on everything downstream in the process, so it is only ever
+    called inside :func:`_forked_noise_rng`.
+    """
+    torch.default_generator.manual_seed(seed)
+    if device.type == "cuda":
+        with torch.cuda.device(device):
+            torch.cuda.manual_seed(seed)
+    np.random.seed(seed)
+
+
+@contextlib.contextmanager
+def _forked_noise_rng(seed: int, device: torch.device) -> Iterator[None]:
+    """Seed the GLOBAL RNG streams Captum reads, then restore the caller's.
+
+    The save/restore boundary for :func:`_seed_noise_streams`, which names the streams
+    and does the seeding. The torch streams are forked with ``torch.random.fork_rng``
+    and the numpy state is saved and restored explicitly. That fork-and-restore SHAPE
+    mirrors ``run_structural_floor._untrained_model``; the seeding call inside it
+    deliberately does not, because that sibling pairs ``fork_rng(devices=[])`` with the
+    device-wide ``torch.manual_seed``.
+
+    Entered ONCE per fold and never re-entered inside it: a second entry would snapshot
+    a state the first had already displaced and restore that instead of the caller's.
+    The per-batch, per-method sub-seeding happens inside this one scope, so it needs no
+    save/restore of its own.
 
     This buys a reproducible RNG STREAM, not bit-exact GPU arithmetic.
     ``torch.use_deterministic_algorithms`` (``src/utils/reproducibility.py``) is
@@ -310,11 +386,7 @@ def _forked_noise_rng(seed: int, device: torch.device) -> Iterator[None]:
     numpy_state = np.random.get_state()
     try:
         with torch.random.fork_rng(devices=devices):
-            torch.default_generator.manual_seed(seed)
-            for d in devices:
-                with torch.cuda.device(d):
-                    torch.cuda.manual_seed(seed)
-            np.random.seed(seed)
+            _seed_noise_streams(seed, device)
             yield
     finally:
         np.random.set_state(numpy_state)
@@ -491,9 +563,11 @@ def _gradient_shap_attribute(
     ``HGTConvTensor`` indexes the flattened ``B*N`` space), leaving replicas 1..K-1 with
     zero contribution from every HGT convolution.
 
-    ``sequential=True`` is K calls at ``n_samples=1``, averaged. At
+    ``sequential=True``, the DEFAULT, is K calls at ``n_samples=1``, averaged. At
     ``--attribution-batch-size 1`` the expanded batch is then ``B_in == self._B0``, so
     :meth:`_BatchTilingWrapper.forward` takes its bypass and the tiling is never reached.
+    It also never materialises the K-replica expansion, which is the peak-VRAM driver of
+    the whole run, at the cost of K separate forward/backward passes.
     SmoothGrad avoids the same defect through ``--sg-nt-batch-size 1``, which
     ``NoiseTunnel`` exposes directly. ``GradientShap.attribute`` builds its own
     ``NoiseTunnel`` and calls it with a hardcoded argument list that omits
@@ -523,7 +597,8 @@ def _gradient_shap_attribute(
         )
     if n_samples < 1:
         raise ValueError(
-            f"--gs-sequential-samples needs --gs-n-samples >= 1, got {n_samples}."
+            f"the sequential GradientSHAP path needs --gs-n-samples >= 1, "
+            f"got {n_samples}."
         )
     total = gshap.attribute(
         pseudobulk, baselines=baselines, n_samples=1, stdevs=stdevs,
@@ -655,11 +730,12 @@ def attribute_one_fold(
         cfg.data.metadata_path = str(args.metadata_path)
     if getattr(args, "precomputed_dir", None) is not None:
         cfg.data.precomputed_dir = str(args.precomputed_dir)
-    # Force per-subject attribution batch — GS+SG noise tunneling tiles each
-    # subject by tile_factor=gs_n_samples*gs_n_baselines (default 100), so the
-    # effective in-flight batch is val_batch * tile_factor; with canonical
-    # batch_size=24 this OOMs on a 47 GB GPU. Single-subject batches keep
-    # peak memory linear in tile_factor only.
+    # Force per-subject attribution batch. Noise tunneling replicates each subject by
+    # its sample count, so the effective in-flight batch is val_batch * tile_factor and
+    # the canonical batch_size=24 OOMs a 47 GB GPU. Single-subject batches keep peak
+    # memory linear in tile_factor only. It is also a CONTRACT rather than a tuning
+    # knob: _make_gradient_shap_baselines scales its gaussians by a single global input
+    # std, which is only well-defined per subject.
     cfg.data.dataloader.batch_size = int(getattr(args, "attribution_batch_size", 1))
 
     fold_dir = Path(args.pred_root) / f"fold{fold}"
@@ -709,37 +785,38 @@ def attribute_one_fold(
     # pass-through. GradientSHAP and SmoothGrad are attributed inside the same loop,
     # so they necessarily share this one shuffled draw.
     val_loader = apply_input_shuffle(val_loader, args.input_shuffle, fold=fold)
-    # Seed the GLOBAL generators Captum's noise is drawn from, ONCE for the fold, so a
-    # rerun at identical settings draws the identical noise sequence and reproduces this
-    # fold's attributions UP TO the GPU nondeterminism this script deliberately keeps.
-    # That costs about 1e-9 per element and leaves the per-cell-type Spearman at exactly
-    # 1.0; the module docstring carries the full measurement. Seeding once rather than per
-    # batch keeps the fold a single stream: a per-batch reseed would hand every batch the
-    # SAME noise, which is a worse defect than an ungoverned stream. The fork spans the
-    # whole loop because the noise is drawn inside the attribute calls; the loader
-    # iteration it also covers draws from no global stream of its own (val is
-    # ``shuffle=False``, ``src/data/datamodule.py:485``, and CellSampler owns a dedicated
-    # ``default_rng``, ``src/data/cell_sampling.py:67``).
-    #
-    # COUPLING, recorded rather than fixed: GradientSHAP and SmoothGrad share this one
-    # seeded stream within the fold, and GradientSHAP is attributed first, so SmoothGrad's
-    # draws depend on how many values GradientSHAP consumed before it. A future change to
-    # GradientSHAP's sampling therefore MOVES SmoothGrad's output for a reason unrelated
-    # to that change, and a SmoothGrad diff is not by itself evidence about SmoothGrad.
-    # Whether to give each method its own stream is a design decision for the user, not
-    # one to take while fixing something else.
+    # The fork spans the whole loop because the noise is drawn inside the attribute
+    # calls; the loader iteration it also covers draws from no global stream of its own
+    # (val is ``shuffle=False``, ``src/data/datamodule.py:485``, and CellSampler owns a
+    # dedicated ``default_rng``, ``src/data/cell_sampling.py:67``). Inside it, each
+    # (batch, method) pair is reseeded from its own counter-derived sub-seed, so a rerun
+    # at identical settings draws the identical noise sequence and neither method's
+    # sampling can move the other's output. Reproduction is UP TO the GPU
+    # nondeterminism this script deliberately keeps, about 1e-9 per element, leaving the
+    # per-cell-type Spearman at exactly 1.0; the module docstring carries the figures.
     with _forked_noise_rng(_noise_seed(args.baseline_seed, fold), device):
-        for batch in tqdm(val_loader, desc=f"fold {fold} GS+SG", unit="batch"):
+        for batch_index, batch in enumerate(
+            tqdm(val_loader, desc=f"fold {fold} GS+SG", unit="batch"),
+        ):
             sids = list(batch["subject_ids"])
             batch_d = move_batch_to_device(batch, device, cast_float=True)
             wrapper.set_fixed_inputs(batch_d)
             pseudobulk = batch_d["pseudobulk"]  # [B, C, G]
 
+            # Drawn from the DEDICATED per-fold generator, so the baseline stack is
+            # untouched by the process-wide reseeds below and by either method's
+            # consumption of them.
             baselines = _make_gradient_shap_baselines(
                 pseudobulk,
                 n_baselines=int(args.gs_n_baselines),
                 stdev_scale=float(args.gs_stdevs),
                 rng=rng,
+            )
+            _seed_noise_streams(
+                _method_noise_seed(
+                    args.baseline_seed, fold, batch_index, "gradientshap",
+                ),
+                device,
             )
             gs_attr = _gradient_shap_attribute(
                 gshap,
@@ -748,11 +825,17 @@ def attribute_one_fold(
                 n_samples=int(args.gs_n_samples),
                 stdevs=float(args.gs_stdevs),
                 # getattr, matching this function's convention for the other additive
-                # flags: an args namespace carrying no gs_sequential_samples runs the
-                # DEPLOYED batched path, which is also what the flag defaults to.
-                sequential=bool(getattr(args, "gs_sequential_samples", False)),
+                # flags: an args namespace carrying no gs_batched_samples runs the
+                # DEPLOYED sequential path, which is also what the flag defaults to.
+                sequential=not bool(getattr(args, "gs_batched_samples", False)),
             )
 
+            _seed_noise_streams(
+                _method_noise_seed(
+                    args.baseline_seed, fold, batch_index, "smoothgrad",
+                ),
+                device,
+            )
             sg_attr = smoothgrad.attribute(
                 pseudobulk,
                 nt_type="smoothgrad",
@@ -1211,19 +1294,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--gs-stdevs", type=float, default=0.1,
                    help="GradientSHAP stdev scale (relative to input stdev).")
     p.add_argument(
-        "--gs-sequential-samples", action="store_true",
-        help="Draw the GradientSHAP noise samples ONE AT A TIME: --gs-n-samples calls "
-             "at n_samples=1, averaged, instead of one call at n_samples=K. Same Monte "
-             "Carlo estimator over the same draw distribution, differing only in the "
-             "order the RNG streams are consumed in. At --attribution-batch-size 1 the "
-             "expanded batch stays at the cached batch size, so _BatchTilingWrapper "
-             "takes its bypass and the CCC edge tensors it passes through UNTILED are "
-             "never reached; batched, those edges address replica 0 alone and replicas "
-             "1..K-1 get zero contribution from every HGT convolution. OFF BY DEFAULT, "
-             "so the deployed path is the batched one and both arms are runnable while "
-             "the magnitude of that difference is measured. Whether the default should "
-             "flip is a decision for the user AFTER that measurement, not a consequence "
-             "of this flag existing.",
+        "--gs-batched-samples", action="store_true",
+        help="Draw the GradientSHAP noise samples in ONE call at n_samples=K instead of "
+             "the default --gs-n-samples calls at n_samples=1. Same Monte Carlo "
+             "estimator over the same draw distribution, differing only in the order "
+             "the RNG streams are consumed in. The batched call expands the input past "
+             "the cached batch size, so _BatchTilingWrapper tiles and the CCC edge "
+             "tensors it passes through UNTILED address replica 0 alone, leaving "
+             "replicas 1..K-1 with zero contribution from every HGT convolution; the "
+             "default sequential path keeps the expanded batch at the cached size, "
+             "takes the bypass, and never reaches that. It also holds K-fold less of "
+             "the expansion in memory, which is the peak-VRAM driver of the whole run. "
+             "This flag keeps the batched path runnable and reproducible; it is not the "
+             "recommended arm.",
     )
 
     # SmoothGrad (NoiseTunnel + IG) knobs:
@@ -1259,9 +1342,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--precomputed-dir", type=Path, default=None,
                    help="Override cfg.data.precomputed_dir.")
     p.add_argument("--attribution-batch-size", type=int, default=1,
-                   help="Val DataLoader batch size during attribution. Default 1 "
-                        "to keep peak memory linear in tile_factor only "
-                        "(GS+SG tiles by gs_n_samples*gs_n_baselines per subject).")
+                   help="Val DataLoader batch size during attribution. Default 1 to "
+                        "keep peak memory linear in the noise-tunnel tile factor only, "
+                        "and because the GradientSHAP baseline std is only "
+                        "well-defined per subject. The sequential GradientSHAP path "
+                        "needs it at 1 to take the tiling bypass.")
     p.add_argument(
         "--cohort", choices=["rosmap", "seaad"], default="rosmap",
         help="Cohort to attribute. 'rosmap' (default) is the deployed ROSMAP val "
