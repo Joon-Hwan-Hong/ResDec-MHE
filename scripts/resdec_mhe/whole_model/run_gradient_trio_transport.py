@@ -74,6 +74,7 @@ from src.analysis.whole_model.inputs import (
     INPUT_SHUFFLE_NONE,
     SEAAD_REGIONS,
     CorruptInputError,
+    shuffle_arm_dir_name,
 )
 from src.analysis.whole_model.structural_floor import SHUFFLE_KINDS
 from src.analysis.whole_model.transport_concordance import (
@@ -94,10 +95,11 @@ REGIONS = SEAAD_REGIONS
 # method -> (subdirectory of the cohort/region root, summary filename). Restated from
 # ``scripts/resdec_mhe/interpretability/make_consensus_heatmap_figure.py:73-86``, which
 # is the authority for where these three jsons live, rather than imported: that module
-# imports matplotlib at module scope and this driver is CPU-only and figure-free. The
-# shuffle arms live in a SIBLING directory of the observed one, suffixed
-# ``_shuffle_<kind>``; GradientSHAP and SmoothGrad share the ``captum_robustness``
-# directory and are told apart by filename.
+# imports matplotlib at module scope and this driver is CPU-only and figure-free. Only
+# the OBSERVED subdirectory is named here; a floor arm's directory name comes from
+# ``inputs.shuffle_arm_dir_name``, the single home the producers derive it from too.
+# GradientSHAP and SmoothGrad share the ``captum_robustness`` directory and are told
+# apart by filename.
 METHODS: dict[str, tuple[str, str]] = {
     "ig": ("captum_ig", "composite_attribution_summary.json"),
     "gradientshap": ("captum_robustness", "gradientshap_attribution_summary.json"),
@@ -201,8 +203,11 @@ class DegenerateResultError(RuntimeError):
 def summary_path(base: Path, method: str, shuffle: str | None = None) -> Path:
     """Path of one method's attribution summary under a cohort/region root.
 
-    ``shuffle=None`` is the observed arm; a shuffle kind resolves the sibling
-    ``<subdir>_shuffle_<kind>`` directory holding that structural-floor arm.
+    ``shuffle=None`` is the observed arm, which keeps the method's subdirectory. A
+    shuffle kind resolves the sibling directory holding that structural-floor arm, whose
+    name is taken from ``inputs.shuffle_arm_dir_name``: that function is the single home
+    of the arm-naming convention, and the producers that WRITE these directories derive
+    their names from it, so the two ends cannot drift apart.
     """
     if method not in METHODS:
         raise KeyError(f"unknown method {method!r}; expected one of {sorted(METHODS)}")
@@ -212,7 +217,7 @@ def summary_path(base: Path, method: str, shuffle: str | None = None) -> Path:
             raise ValueError(
                 f"unknown shuffle kind {shuffle!r}; expected one of {SHUFFLE_KINDS}"
             )
-        subdir = f"{subdir}_shuffle_{shuffle}"
+        subdir = shuffle_arm_dir_name(subdir, shuffle)
     return Path(base) / subdir / filename
 
 

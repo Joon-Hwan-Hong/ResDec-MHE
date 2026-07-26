@@ -627,9 +627,11 @@ def test_the_producer_and_the_consumer_agree_on_the_arm_directory_name(
     tmp_path, kind, method, subdir
 ):
     """The producer WRITES an arm directory and the consumer RESOLVES one, and neither
-    may import the other, so both take the ``_shuffle_<kind>`` convention from
-    ``inputs.py``. This compares the two ENDS so a divergence fails here rather
-    than as an empty read across 99 candidate files."""
+    may import the other, so both call ``inputs.shuffle_arm_dir_name``, the single home
+    of the arm-naming convention. This compares the two ENDS through the paths they
+    actually build, so a divergence, whether from a restated local copy or from one end
+    resolving against the wrong base, fails here rather than as an empty read across 99
+    candidate files."""
     produced = ig_mod.shuffle_arm_out_dir(tmp_path / subdir, kind)
     resolved = consumer_mod.summary_path(tmp_path, method, shuffle=kind).parent
 
