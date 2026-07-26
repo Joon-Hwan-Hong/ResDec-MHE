@@ -266,6 +266,37 @@ class TestDataloaderConfig:
         assert loader is not None
         assert loader.batch_size == 4
 
+    def test_val_dataloader_pins_by_configuration_when_no_override_is_given(
+        self, minimal_config, mock_metadata, mock_splits, precomputed_dir
+    ):
+        """With no argument the configured pin_memory reaches the loader unchanged."""
+        config = OmegaConf.merge(minimal_config, {"data": {"dataloader": {"pin_memory": True}}})
+        dm = CognitiveResilienceDataModule(
+            config=config, metadata=mock_metadata, splits=mock_splits,
+            fold_idx=0, precomputed_dir=precomputed_dir,
+        )
+        dm.setup(stage="fit")
+        assert dm.val_dataloader().pin_memory is True
+
+    def test_val_dataloader_pin_memory_override_wins_over_the_configuration(
+        self, minimal_config, mock_metadata, mock_splits, precomputed_dir
+    ):
+        """A caller that materialises the whole split at once can build it unpinned.
+
+        Page-locking every batch of a split simultaneously charges the process's locked
+        memory limit for all of them, which is what a caller draining the loader into a
+        list needs to avoid. The override is per call, so it cannot move the pinning of
+        any other loader.
+        """
+        config = OmegaConf.merge(minimal_config, {"data": {"dataloader": {"pin_memory": True}}})
+        dm = CognitiveResilienceDataModule(
+            config=config, metadata=mock_metadata, splits=mock_splits,
+            fold_idx=0, precomputed_dir=precomputed_dir,
+        )
+        dm.setup(stage="fit")
+        assert dm.val_dataloader(pin_memory=False).pin_memory is False
+        assert dm.val_dataloader().pin_memory is True
+
     def test_batch_size_from_config(self, mock_metadata, mock_splits, precomputed_dir):
         config = OmegaConf.create({
             "data": {

@@ -243,13 +243,15 @@ from scripts.resdec_mhe.interpretability._fold_loader import (  # noqa: E402
 # same input contract (pseudobulk [B, C, G] → residual scalar) so the only
 # axis that varies is the attribution method itself. The structural-floor arm
 # helpers come from there too, so the two producers cannot drift on where an arm
-# writes, on how its input is shuffled, or on what it stamps.
+# writes, on how its loader is built, on how its input is shuffled, or on what it
+# stamps.
 from scripts.resdec_mhe.interpretability.captum_composite_attribution import (  # noqa: E402
     RunTiming,
     SeaadRegionBatches,
     _ResDecCompositeWrapper,
     _load_gene_names,
     apply_input_shuffle,
+    rosmap_val_loader,
     shuffle_arm_out_dir,
     shuffle_stamps,
     summarize,
@@ -838,7 +840,7 @@ def attribute_one_fold(
         # needs those same signed per-fold rows.
         val_loader = _seaad_val_batches(args, cfg, fold, cache=seaad_cache)
     else:
-        val_loader = dm.val_dataloader()
+        val_loader = rosmap_val_loader(dm, args.input_shuffle)
     # STRUCTURAL FLOOR arm, applied AFTER the cohort's batch source is chosen and
     # BEFORE the per-batch loop: the shuffle must see the fold's whole roster, which
     # here spans the per-donor batches this script runs. On the observed arm this is a

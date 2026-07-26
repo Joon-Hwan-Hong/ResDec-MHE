@@ -335,6 +335,31 @@ def apply_input_shuffle(val_batches, kind: str, *, fold: int):
     return shuffle_chunk_batches(list(val_batches), kind, seed=fold)
 
 
+def rosmap_val_loader(dm, kind: str):
+    """The ROSMAP validation loader for one structural-floor arm.
+
+    A shuffle arm is drained into a list by :func:`apply_input_shuffle`, so the fold's
+    whole roster is resident at once. Built with the configured pinning, that page-locks
+    every batch of the fold simultaneously and charges one process's locked-memory limit
+    for all of them, which fails sporadically at deployed roster sizes while the GPU sits
+    nearly empty. The pinning buys the arm nothing either: each batch is consumed once and
+    its copy to the device overlaps with nothing. The shuffle arms therefore build the
+    loader unpinned.
+
+    Pinning is a HOST allocation attribute, so this changes no batch, no order and no
+    byte that reaches the device, and the attributions are unaffected.
+
+    The observed arm streams one batch at a time, never holds the fold, and passes no
+    override at all, so it reaches the datamodule exactly as it always has.
+
+    ``dm`` is unannotated because the seam tests hand it a stand-in exposing only
+    ``val_dataloader``.
+    """
+    if kind == INPUT_SHUFFLE_NONE:
+        return dm.val_dataloader()
+    return dm.val_dataloader(pin_memory=False)
+
+
 class _ResDecCompositeWrapper(torch.nn.Module):
     """Wraps ResDecLightningModule's encoder + head as pseudobulk → scalar.
 
@@ -1097,7 +1122,7 @@ def attribute_one_fold(args: argparse.Namespace, fold: int,
         # needs those same signed per-fold rows.
         val_loader = _seaad_val_batches(args, cfg, fold, cache=seaad_cache)
     else:
-        val_loader = dm.val_dataloader()
+        val_loader = rosmap_val_loader(dm, args.input_shuffle)
     # STRUCTURAL FLOOR arm. Applied AFTER the cohort's batch source is chosen, so both
     # cohorts get the identical treatment, and BEFORE the per-batch loop, because the
     # shuffle must see the fold's whole roster (a per-batch call would rescope

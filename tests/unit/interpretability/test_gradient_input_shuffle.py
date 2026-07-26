@@ -413,11 +413,20 @@ def _install_fakes(monkeypatch, module, batches_for_fold) -> dict[int, _FakeData
 
 
 class _FakeDataModule:
+    """Records the keyword arguments each ``val_dataloader`` call was built with.
+
+    The real datamodule takes a ``pin_memory`` override there, so the keywords are the
+    only place the caller's choice of host-allocation attribute survives: the object it
+    gets back is a loader either way.
+    """
+
     def __init__(self, batches):
         self.batches = list(batches)
         self.loader = _CountingIterable(self.batches)
+        self.val_dataloader_kwargs: list[dict] = []
 
-    def val_dataloader(self):
+    def val_dataloader(self, **kwargs):
+        self.val_dataloader_kwargs.append(dict(kwargs))
         return self.loader
 
 
@@ -890,6 +899,49 @@ def test_gs_observed_summaries_still_stamp_none(monkeypatch, tmp_path, cohort):
         (base / "attribution_methods_comparison.json").read_text()
     )
     assert comparison["input_shuffle"] == INPUT_SHUFFLE_NONE
+
+
+# --------------------------------------------------------------------------- #
+# 8. the materialised arm's loader is not page-locked
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("module", [ig_mod, gs_mod])
+@pytest.mark.parametrize("kind", SHUFFLE_KINDS)
+def test_a_shuffle_arm_builds_the_rosmap_val_loader_unpinned(
+    monkeypatch, tmp_path, kind, module
+):
+    """A materialised fold must not page-lock all of its batches at once.
+
+    ``apply_input_shuffle`` drains the loader into a list on a shuffle arm, so under the
+    configured pinning the whole fold sits in page-locked host memory simultaneously and
+    charges one process's locked-memory limit for the duration. The arm gains nothing
+    from it: each batch is consumed once and its copy to the device overlaps with
+    nothing.
+    """
+    loaders = _install_fakes(monkeypatch, module, _batches_for(module, "rosmap"))
+    base = tmp_path / "arm"
+
+    assert module.main(_cohort_args(module, base, "rosmap", input_shuffle=kind)) == 0
+
+    assert sorted(loaders) == list(range(_N_FOLDS))
+    for fold in range(_N_FOLDS):
+        assert loaders[fold].val_dataloader_kwargs == [{"pin_memory": False}]
+
+
+@pytest.mark.parametrize("module", [ig_mod, gs_mod])
+def test_the_observed_arm_keeps_the_configured_pinning(monkeypatch, tmp_path, module):
+    """The deployed arm streams one batch at a time and passes no override.
+
+    It reaches the datamodule exactly as it always did, so the pinning it runs under
+    stays a property of the configuration rather than of this seam.
+    """
+    loaders = _install_fakes(monkeypatch, module, _batches_for(module, "rosmap"))
+    base = tmp_path / "arm"
+
+    assert module.main(_cohort_args(module, base, "rosmap")) == 0
+
+    assert sorted(loaders) == list(range(_N_FOLDS))
+    for fold in range(_N_FOLDS):
+        assert loaders[fold].val_dataloader_kwargs == [{}]
 
 
 # --------------------------------------------------------------------------- #

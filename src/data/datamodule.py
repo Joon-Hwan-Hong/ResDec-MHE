@@ -461,7 +461,9 @@ class CognitiveResilienceDataModule(pl.LightningDataModule):
 
         return dl
 
-    def val_dataloader(self) -> torch.utils.data.DataLoader | ThreadedPrefetcher | None:
+    def val_dataloader(
+        self, *, pin_memory: bool | None = None,
+    ) -> torch.utils.data.DataLoader | ThreadedPrefetcher | None:
         """Create validation DataLoader with deterministic cell sampling.
 
         DDP note: DistributedSampler pads dataset to make it evenly divisible
@@ -472,13 +474,26 @@ class CognitiveResilienceDataModule(pl.LightningDataModule):
         On CUDA, wraps with ThreadedPrefetcher (same as train_dataloader)
         to overlap collation with GPU compute.
 
+        ``pin_memory`` overrides the configured setting for THIS loader only, and
+        ``None`` (the default, and what Lightning's hook call passes) takes the
+        configured value. It exists for callers that drain the whole split into
+        memory at once, where page-locking every batch simultaneously charges the
+        process's locked-memory limit for all of them and buys nothing, since each
+        batch is consumed once and its copy to the device overlaps with nothing. It
+        is a host-allocation attribute: the batches, their order and the bytes that
+        reach the device are the same either way. The prefetcher path does its own
+        device move and pins nothing regardless.
+
         Returns None in final_mode (no validation set exists).
         """
         if self._val_ds is None:
             return None
         nw = self._effective_num_workers
         use_prefetcher = torch.cuda.is_available() and self.trainer is not None
-        pin = False if use_prefetcher else self._dl_cfg.get("pin_memory", True)
+        requested_pin = (
+            self._dl_cfg.get("pin_memory", True) if pin_memory is None else pin_memory
+        )
+        pin = False if use_prefetcher else requested_pin
         dl = create_dataloader(
             self._val_ds,
             batch_size=self.batch_size,
