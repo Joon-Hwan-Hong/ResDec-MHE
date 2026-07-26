@@ -537,13 +537,20 @@ class _ChunkedEncoderCompositeWrapper(_ResDecCompositeWrapper):
          cannot be bracketed against an UNCHUNKED run, because that is precisely the run
          that does not fit. Full DFC, 80 donors, 3,556,597 edges, fold 0, production
          ``--n-steps 50``, k=6 against k=3, over all 11,866,800 attribution elements:
-         62.5% of elements bitwise equal, ``max|diff| 1.86e-09`` against a largest
-         attribution of ``8.59e-03`` (``2.2e-07`` relative), prediction ``max|diff|
-         1.19e-07``, flat / per-gene / per-CT Spearman all ``1.0000000000`` and the per-CT
-         rank order identical. The worst PER-ELEMENT relative difference is 0.767, and it
-         is not a counterexample: it sits on an element of magnitude ``7.9e-14``, about
-         ``9e-12`` of the largest attribution. Restricted to elements above 1% of the max
-         (3.65% of them) the worst relative difference is ``2.0e-06``.
+         ``max|diff| 1.86e-09`` against a largest attribution of ``8.59e-03``
+         (``2.2e-07`` relative), prediction ``max|diff| 1.19e-07``, flat / per-gene /
+         per-CT Spearman all ``1.0000000000`` and the per-CT rank order identical.
+
+         Two figures that read better than they are, stated so they cannot be
+         over-read. 55.25% of elements are EXACTLY ZERO in both runs, at identical
+         positions (IG on a zero baseline gives ``attribution = input * avg_grad`` and
+         the pseudobulk is sparse, so those zeros are structural, not agreement), and
+         among the 5,309,992 remaining elements only 16.2% are bitwise equal. And the
+         worst PER-ELEMENT relative difference is 0.767, on an element of magnitude
+         ``7.9e-14``, about ``9e-12`` of the largest attribution; restricted to elements
+         above 1% of the max (3.65% of them) the worst relative difference is
+         ``2.0e-06``. The conclusion rests on the Spearmans and the ``max|diff|``, not on
+         any equal-element fraction.
 
     So the chunk size does not change what is attributed, and at the P6 per-CT estimand
     the two chunkings are indistinguishable. It does move individual float values, which
@@ -610,6 +617,17 @@ class _ChunkedEncoderCompositeWrapper(_ResDecCompositeWrapper):
         self._active_slot_per_row = None
         self._chunk_starts = np.cumsum([0, *self._chunk_sizes[:-1]]).tolist()
         self._n_rows = int(sum(self._chunk_sizes))
+
+    @property
+    def chunk_sizes(self) -> tuple[int, ...]:
+        """The donor-chunk row counts this wrapper actually holds, in chunk order.
+
+        Public and read-only because the driver logs it, and a driver reading
+        ``_chunk_sizes`` would make a private name part of the driver-wrapper contract and
+        force every stand-in to grow the same underscore. The tuple is rebuilt per call,
+        so a caller cannot append to the list behind the forward's row-count guard.
+        """
+        return tuple(self._chunk_sizes)
 
     def set_fixed_inputs(self, batch: dict) -> None:
         """Refused: this wrapper's fixed inputs are the per-chunk ones from ``__init__``.
@@ -1044,7 +1062,7 @@ def attribute_one_fold(args: argparse.Namespace, fold: int,
         # built for a different size (see _seaad_val_batches).
         logger.info(
             "fold %d: IG over %d donor(s), encoder chunks %s (requested <=%d)",
-            fold, len(sids), wrapper._chunk_sizes, chunk_size,
+            fold, len(sids), list(wrapper.chunk_sizes), chunk_size,
         )
         # The wrapper holds every chunk's tensors; this list is the only other reference
         # and it is dead from here.
@@ -1215,8 +1233,9 @@ def _require_expandable_segments(region: str) -> None:
             f"{_EXPANDABLE_SEGMENTS!r}, and the SEA-AD region {region!r} needs it: without "
             "expandable segments the large rosters die with 12 to 15 GiB reserved but "
             "unallocated at chunk sizes whose allocated total fits. Refusing to override "
-            f"a deliberate setting. Either add {_EXPANDABLE_SEGMENTS!r} to "
-            f"{_ALLOC_CONF_ENV} or unset it and let this script set it."
+            f"a deliberate setting. Either SET the expandable_segments option to True in "
+            f"{_ALLOC_CONF_ENV} (appending a second one would leave a duplicate key), or "
+            "unset the variable and let this script set it."
         )
     logger.info("%s=%s already carries %s", _ALLOC_CONF_ENV, current, _EXPANDABLE_SEGMENTS)
 
@@ -1421,7 +1440,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--config", default="configs/resdec_mhe/canonical.yaml")
     p.add_argument("--pred-root", default="outputs/canonical/p5_canonical_seed42")
     p.add_argument("--splits-path", default="outputs/splits.json")
-    # CC1 fix: default must match downstream consumers which read
+    # The default must match downstream consumers which read
     # outputs/canonical/interpretability/captum_ig/ (e.g., make_attention_figures,
     # make_figures, gradient_shap_smoothgrad_attribution). Writing to the parent
     # dir would conflict with sibling artifacts there.
@@ -1429,10 +1448,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--n-steps", type=int, default=50)
     p.add_argument(
         "--internal-batch-size", type=int, default=4,
-        help="Captum's micro-batch over the STEP axis, not the example axis. A value "
-             "below the batch's example count is clamped up to it with a warning, so "
-             "on --cohort seaad (one batch, the whole region roster) only values above "
-             "the roster size change anything.",
+        help="Captum's micro-batch over the STEP axis, not the example axis. Captum runs "
+             "max(1, internal_batch_size // n_examples) interpolation steps per forward "
+             "(captum/attr/_utils/batching.py:57), and a value below n_examples is "
+             "clamped up to it with a warning. On --cohort rosmap n_examples is the "
+             "as-trained 24-donor val batch, so this is a real memory-versus-speed lever. "
+             "On --cohort seaad ONE batch carries the whole region roster, so every value "
+             "below TWICE the roster size behaves identically (one step per forward), and "
+             "every value at or above twice the roster stacks two or more steps into one "
+             "forward, which the chunked encoder cannot map back onto its per-chunk fixed "
+             "inputs and which main refuses pre-flight. It is therefore inert on seaad.",
     )
     p.add_argument("--top-k", type=int, default=50)
     p.add_argument(
@@ -1448,7 +1473,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--cohort", choices=["rosmap", "seaad"], default="rosmap",
         help="Cohort to attribute. 'rosmap' (default) is the deployed ROSMAP val "
-             "path, byte-unchanged. 'seaad' attributes the SEA-AD region batch from "
+             "path, with its source path and its artifact schema unchanged (NOT its "
+             "numbers: GPU arithmetic here is not deterministic and is deliberately not "
+             "made so). 'seaad' attributes the SEA-AD region batch from "
              "build_seaad_region_batch instead of dm.val_dataloader() (requires "
              "--region); the attributed function and wrapper are identical. NOTE: on "
              "seaad every fold attributes the full roster, so the per-fold rows are "

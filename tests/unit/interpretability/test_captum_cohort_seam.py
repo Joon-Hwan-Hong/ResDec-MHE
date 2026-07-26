@@ -1,8 +1,10 @@
 """Tests for the --cohort/--region seam on captum_composite_attribution.py.
 
-The seam lets the deployed IG attribution run on either ROSMAP (default, byte
-unchanged) or a SEA-AD region (``--cohort seaad --region <R>``, batches from
-``build_seaad_region_batch``). These tests prove:
+The seam lets the deployed IG attribution run on either ROSMAP (default, with its
+source path and its artifact schema unchanged, NOT its numbers: GPU arithmetic here
+is not deterministic and contract section 8 forbids making it so) or a SEA-AD region
+(``--cohort seaad --region <R>``, batches from ``build_seaad_region_batch``). These
+tests prove:
 
   * ``--cohort`` defaults to ``rosmap`` (the deployed path is the default).
   * ``--cohort seaad`` with no ``--region`` raises a clear error.
@@ -65,7 +67,10 @@ class _FakeChunkedWrapper(_FakeWrapper):
         super().__init__(model)
         self.chunk_batches = list(chunk_batches)
         self.region = region
-        self._chunk_sizes = [int(c["pseudobulk"].shape[0]) for c in self.chunk_batches]
+
+    @property
+    def chunk_sizes(self) -> tuple[int, ...]:
+        return tuple(int(c["pseudobulk"].shape[0]) for c in self.chunk_batches)
 
 
 class _FakeIG:

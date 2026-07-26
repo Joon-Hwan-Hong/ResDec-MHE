@@ -460,7 +460,7 @@ def test_a_well_formed_single_slot_batch_is_not_refused():
     )
 
     assert wrapper.region == _REGION
-    assert wrapper._chunk_sizes == [3, 3, 1]
+    assert wrapper.chunk_sizes == (3, 3, 1)
 
 
 # --------------------------------------------------------------------------- #
@@ -973,6 +973,48 @@ _CHECKPOINTING_GATE_FILES = (
 )
 
 
+# Every place ``use_gradient_checkpointing`` gates a branch, counted per file: 2 in
+# full_model.py, 1 in branches/hgt_encoder_tensor.py, 4 in components/set_transformer.py.
+# Pinned EXACTLY, not as a lower bound: with a lower bound a gate could be deleted, or a
+# file renamed out of the tuple, and this would still pass.
+_N_CHECKPOINTING_GATES = 7
+
+
+def _conditions_mentioning(source: str, name: str) -> list[str]:
+    """Every distinct CONDITION in ``source`` that mentions ``name``.
+
+    A condition is any boolean operation, or the test of an ``if`` / ``elif`` /
+    conditional expression / ``while`` / ``assert``. Covering the whole set rather than
+    ``ast.If`` alone is what makes a gate rewritten as a ternary or as an inverted guard
+    clause visible. Spans are deduplicated because an ``if a and b:`` test IS a ``BoolOp``
+    and would otherwise be counted twice.
+
+    RESIDUAL LIMITATION, stated so nobody over-trusts this: a gate hoisted into a local
+    (``use_ckpt = self.use_gradient_checkpointing`` then ``if use_ckpt:``) is invisible
+    here, because the condition no longer mentions the name. The conjunction form
+    (``use_ckpt = self.use_gradient_checkpointing and self.training``) IS caught, since
+    that assignment is itself a boolean operation.
+    """
+    tree = ast.parse(source)
+    tests: list[ast.expr] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.BoolOp):
+            tests.append(node)
+        elif isinstance(node, (ast.If, ast.IfExp, ast.While, ast.Assert)):
+            tests.append(node.test)
+    seen: set[tuple] = set()
+    out: list[str] = []
+    for test in tests:
+        span = (test.lineno, test.col_offset, test.end_lineno, test.end_col_offset)
+        if span in seen:
+            continue
+        seen.add(span)
+        rendered = ast.unparse(test)
+        if name in rendered:
+            out.append(rendered)
+    return out
+
+
 def test_every_use_gradient_checkpointing_gate_also_requires_training_mode():
     """Makes ``configs/default.yaml``'s note self-verifying rather than able to go false.
 
@@ -986,17 +1028,14 @@ def test_every_use_gradient_checkpointing_gate_also_requires_training_mode():
 
     gates = 0
     for relative in _CHECKPOINTING_GATE_FILES:
-        tree = ast.parse((Path(WORKTREE_ROOT) / relative).read_text())
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.If):
-                continue
-            test_source = ast.unparse(node.test)
-            if "use_gradient_checkpointing" not in test_source:
-                continue
+        source = (Path(WORKTREE_ROOT) / relative).read_text()
+        for condition in _conditions_mentioning(source, "use_gradient_checkpointing"):
             gates += 1
-            assert "self.training" in test_source, (relative, test_source)
-    # A typo in a path, or a rename of the flag, would otherwise make this vacuous.
-    assert gates >= 6, f"expected the known gates, found {gates}"
+            assert "self.training" in condition, (relative, condition)
+    assert gates == _N_CHECKPOINTING_GATES, (
+        f"expected {_N_CHECKPOINTING_GATES} gates across "
+        f"{_CHECKPOINTING_GATE_FILES}, found {gates}"
+    )
 
 
 def test_the_config_flag_this_covers_is_actually_enabled():

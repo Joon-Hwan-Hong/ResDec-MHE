@@ -41,6 +41,7 @@ import argparse
 import json
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from scripts.resdec_mhe.interpretability import (
@@ -173,8 +174,31 @@ def _ig_args(out_dir, **overrides) -> argparse.Namespace:
     return argparse.Namespace(**base)
 
 
+class _FakeCohort:
+    """A ``SeaadCohort`` stand-in exposing only what the roster lookup reads.
+
+    ``main``'s seaad pre-flight resolves the region roster through
+    ``SeaadCohort.from_config`` to validate ``--internal-batch-size`` before any
+    checkpoint is loaded. That call is NOT covered by the ``attribute_one_fold`` fake
+    below, and a real cohort reads ``outputs/replication/seaad/``, which a unit test has
+    no claim on. ``seaad_region_roster`` takes the outcome index and nothing else on that
+    path touches the cohort, so this is the whole surface.
+    """
+
+    @classmethod
+    def from_config(cls, config_path, *, region):
+        return cls()
+
+    def outcome(self, name):
+        return pd.Series(np.zeros(len(_SEAAD_ROSTER)), index=list(_SEAAD_ROSTER))
+
+
 def _install_ig_fakes(monkeypatch, fold_dict_for) -> None:
     monkeypatch.chdir(_WORKTREE_ROOT)
+    # Set to what the pre-flight wants, so on a machine with a visible GPU it takes its
+    # already-configured branch instead of mutating the environment for later tests.
+    monkeypatch.setenv(ig_mod._ALLOC_CONF_ENV, ig_mod._EXPANDABLE_SEGMENTS)
+    monkeypatch.setattr(ig_mod, "SeaadCohort", _FakeCohort)
     monkeypatch.setattr(
         ig_mod, "attribute_one_fold",
         lambda args, fold, device, seaad_cache=None, timing=None: fold_dict_for(fold),

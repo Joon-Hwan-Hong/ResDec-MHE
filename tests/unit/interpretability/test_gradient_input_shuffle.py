@@ -54,6 +54,7 @@ import json
 from typing import Any
 
 import numpy as np
+import pandas as pd
 import pytest
 import torch
 
@@ -321,6 +322,23 @@ def _cohort_args(module, out_dir, cohort: str, **overrides) -> argparse.Namespac
     )
 
 
+def _fake_cohort_class(roster: list[str]):
+    """A ``SeaadCohort`` stand-in exposing only what the roster lookup reads.
+
+    ``seaad_region_roster`` takes the cohort's outcome index, and nothing else on the
+    pre-flight path touches the cohort, so this is the whole surface.
+    """
+    class _FakeCohort:
+        @classmethod
+        def from_config(cls, config_path, *, region):
+            return cls()
+
+        def outcome(self, name):
+            return pd.Series(np.zeros(len(roster)), index=list(roster))
+
+    return _FakeCohort
+
+
 def _install_fakes(monkeypatch, module, batches_for_fold) -> dict[int, _FakeDataModule]:
     """Replace the GPU-bound pieces of ``attribute_one_fold`` with fakes.
 
@@ -331,8 +349,29 @@ def _install_fakes(monkeypatch, module, batches_for_fold) -> dict[int, _FakeData
     the same seam: it builds a real ``SeaadCohort`` off disk and re-reads the ROSMAP
     splits and metadata, none of which a unit test has. Without this, every test here
     would silently be a rosmap-only test.
+
+    ``SeaadCohort`` is faked SEPARATELY for the same reason, and it is not redundant with
+    that: ``main``'s seaad pre-flight resolves the region roster through its own
+    ``SeaadCohort.from_config`` call, which the ``_seaad_val_batches`` fake does not
+    intercept, so a real one would go to ``outputs/replication/seaad/`` and fail on any
+    machine without that tree. The fake's roster is derived from the fold-0 batches this
+    test itself uses, so the size the pre-flight validates against is the size the fold
+    loop really attributes.
+
+    ``PYTORCH_CUDA_ALLOC_CONF`` is set to the value the pre-flight wants so that, on a
+    machine with a visible GPU, the pre-flight takes its already-configured branch instead
+    of mutating the process environment for every test that runs afterwards.
     """
     monkeypatch.chdir(_WORKTREE_ROOT)
+    monkeypatch.setenv(ig_mod._ALLOC_CONF_ENV, ig_mod._EXPANDABLE_SEGMENTS)
+    monkeypatch.setattr(
+        module, "SeaadCohort",
+        _fake_cohort_class([
+            str(sid)
+            for batch in batches_for_fold(0)
+            for sid in batch["subject_ids"]
+        ]),
+    )
     loaders: dict[int, _FakeDataModule] = {}
 
     def _fake_load(cfg, ckpt_path, splits_path, fold, device, **kwargs):
