@@ -127,6 +127,16 @@ Output (default ``outputs/canonical/interpretability/captum_robustness/``):
                                           load versus attribute, summed over folds) so
                                           the run's load share is readable from the
                                           artifact.
+  - per_fold_attributions.npz           — seaad only. The SIGNED per-(fold, donor) rows
+                                          of BOTH methods, which the collapse consumes
+                                          and discards, one array per fold under
+                                          ``<name>_fold<id>`` plus a
+                                          ``provenance_json`` stamp block. A ROSMAP
+                                          fold set partitions the cohort, so no
+                                          cross-fold stack exists there and none is
+                                          written. Keeping it is what lets a further
+                                          collapse estimand be computed from disk
+                                          instead of from a re-run of the grid.
   - attribution_methods_comparison.json — per-method top-K lists +
                                           Spearman ρ matrix between IG /
                                           GradientSHAP / SmoothGrad rankings
@@ -202,9 +212,12 @@ from src.analysis.whole_model.batch_provider import (  # noqa: E402
 from src.analysis.whole_model.fold_ensemble import (  # noqa: E402
     ABSFIRST_ESTIMAND,
     N_FOLDS,
+    PER_FOLD_ATTRIBUTIONS_FILENAME,
+    PER_FOLD_ESTIMAND,
     PRIMARY_ESTIMAND,
     average_rows_over_folds,
     collapse_or_concat,
+    save_per_fold_stack,
     stamp_fold_ensemble,
 )
 from src.analysis.whole_model.inputs import (  # noqa: E402
@@ -253,11 +266,15 @@ _SEAAD_COHORT_CONFIG = "configs/cohorts/seaad.yaml"
 # GradientSHAP pair must block a resume in place just as a complete one does.
 # ``attribution_methods_comparison.json`` and the seaad-only ``_absfirst`` summaries are
 # derived from these and never exist without them.
+# The seaad-only per-fold sidecar IS listed, because it is written BEFORE the four
+# below and is therefore the one artifact a crashed run can leave behind alone, and
+# because it is the only copy of the stack the collapse discards.
 GS_OUTPUT_FILENAMES = (
     "gradientshap_attributions.npz",
     "gradientshap_attribution_summary.json",
     "smoothgrad_attributions.npz",
     "smoothgrad_attribution_summary.json",
+    PER_FOLD_ATTRIBUTIONS_FILENAME,
 )
 
 logger = logging.getLogger(__name__)
@@ -1132,16 +1149,37 @@ def main(args: argparse.Namespace) -> int:
     preds = rows.arrays["predictions_residual"]
     fold_arr = rows.arrays["fold"]
 
-    # SENSITIVITY arm (seaad only): summarize() takes |.| AFTER the collapse, so
-    # the primary per-cell-type score is |mean_f attr| while a single-fold ROSMAP
-    # row gives |attr|. Where folds disagree in sign the collapsed magnitude
-    # shrinks, cell-type-dependently, and Spearman is not invariant to that. The
-    # per-fold rows are gone once written, so the alternative estimand has to be
-    # computed here or re-run on the whole GPU grid.
+    smoke = bool(getattr(args, "smoke", False))
     absfirst: dict[str, np.ndarray] = {}
     if ensemble:
         logger.info("Ensembled folds %s -> %d donor(s)",
                     [int(f) for f in rows.require_stamps()[1]], len(sids))
+        # The SIGNED per-fold rows of BOTH methods, to disk, seaad only: ROSMAP's
+        # folds partition the cohort, so each donor has exactly one row there and
+        # no cross-fold stack exists to keep. Written FIRST, before the
+        # sensitivity arm allocates on top of the stack, and stamped through the
+        # same helpers as the summaries so a stamp cannot reach one artifact and
+        # not the other. Its estimand names the pre-collapse rows rather than
+        # either collapse.
+        per_fold_provenance: dict = {}
+        stamp_provenance(per_fold_provenance, cohort=args.cohort,
+                         region=args.region, smoke=smoke,
+                         estimand=PER_FOLD_ESTIMAND,
+                         **shuffle_stamps(args.input_shuffle))
+        per_fold_provenance.update(sampling_arm_stamps(args))
+        per_fold_provenance["timing"] = timing.summary_block()
+        stamp_fold_ensemble(per_fold_provenance, rows)
+        per_fold_path = out_dir / PER_FOLD_ATTRIBUTIONS_FILENAME
+        save_per_fold_stack(per_fold_path, per_fold,
+                            provenance=per_fold_provenance)
+        logger.info("Wrote %s", per_fold_path)
+
+        # SENSITIVITY arm: summarize() takes |.| AFTER the collapse, so the
+        # primary per-cell-type score is |mean_f attr| while a single-fold ROSMAP
+        # row gives |attr|. Where folds disagree in sign the collapsed magnitude
+        # shrinks, cell-type-dependently, and Spearman is not invariant to that.
+        # It is computed here rather than from the sidecar because the stack is
+        # already resident, so reading it back would be a second full-size copy.
         absfirst = average_rows_over_folds(
             per_fold, ("gradientshap", "smoothgrad"), expected_n_folds=len(folds),
             context=context, per_fold_transform=np.abs,
@@ -1205,7 +1243,6 @@ def main(args: argparse.Namespace) -> int:
     sg_summary["_no_gene_names"] = not used_real_gene_names
     # Stamp the fold ensemble so a consumer can tell a collapsed per-donor row
     # from a raw per-(fold, donor) one without inspecting the fold sentinel.
-    smoke = bool(getattr(args, "smoke", False))
     for summary in (gs_summary, sg_summary):
         # Run provenance goes on BOTH cohorts: a consumer must be able to
         # identify the arm without first knowing the cohort.

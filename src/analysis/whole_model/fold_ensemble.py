@@ -32,8 +32,10 @@ with ``fold_preds.mean(axis=0)``).
 """
 from __future__ import annotations
 
+import json
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
@@ -42,11 +44,14 @@ import numpy.typing as npt
 __all__ = [
     "ABSFIRST_ESTIMAND",
     "N_FOLDS",
+    "PER_FOLD_ATTRIBUTIONS_FILENAME",
+    "PER_FOLD_ESTIMAND",
     "PRIMARY_ESTIMAND",
     "FoldRows",
     "average_over_folds",
     "average_rows_over_folds",
     "collapse_or_concat",
+    "save_per_fold_stack",
     "stamp_fold_ensemble",
 ]
 
@@ -74,6 +79,19 @@ _RESERVED_KEYS = frozenset({"subject_ids", "fold", "n_folds_ensembled",
 # Named here so a producer cannot stamp one file with the other's label.
 PRIMARY_ESTIMAND = "signed_mean_then_abs"
 ABSFIRST_ESTIMAND = "abs_first"
+
+# The label for the SIGNED rows that go INTO the collapse rather than for either
+# estimand that comes out of it. An artifact stamped with one of the two above
+# promises a per-donor score; this one promises per-(fold, donor) rows, and a
+# consumer that confused them would average a stack a second time or read a
+# fold's row as an ensemble.
+PER_FOLD_ESTIMAND = "per_fold_signed"
+
+# The sidecar every fold-ensembling attribution producer writes beside its
+# collapsed primary npz. One name across producers, because the collapse discards
+# the same thing in each of them and a consumer should not need to know which
+# producer wrote a directory in order to find its per-fold rows.
+PER_FOLD_ATTRIBUTIONS_FILENAME = "per_fold_attributions.npz"
 
 
 def _format_ids(ids: list[str]) -> str:
@@ -504,6 +522,81 @@ def collapse_or_concat(
         arrays[key] = np.concatenate([per_fold[f][key] for f in folds], axis=0)
     arrays["fold"] = np.concatenate([per_fold[f]["fold"] for f in folds])
     return FoldRows(arrays, None, None)
+
+
+def save_per_fold_stack(
+    path: Path,
+    per_fold: Mapping[int, Mapping[str, npt.NDArray]],
+    *,
+    provenance: Mapping[str, object],
+) -> None:
+    """Persist the UNCOLLAPSED per-(fold, donor) rows to ``path`` as an npz.
+
+    A fold ensemble is lossy and a producer holds its full per-fold stack in
+    memory exactly once, at a cost measured in GPU-hours. The collapse estimands a
+    producer emits are computed in-process from that resident stack, so without
+    this file any FURTHER readout (a per-fold variance, a cross-fold
+    sign-agreement rate, a fold-dropout sensitivity) costs a re-run of the whole
+    grid rather than a read. Written as a SEPARATE file, never as extra keys on
+    the collapsed npz, whose key set is uniform across sibling artifacts and is
+    read as a schema.
+
+    Every array of every fold dict is written, under ``<name>_fold<id>``. Nothing
+    is stacked, concatenated or cast: each array goes to disk as the producer
+    holds it, so the file round-trips the stack exactly and the write allocates
+    only numpy's own serialization buffer rather than a second copy of a
+    multi-hundred-MB stack. It also means a producer whose fold dicts carry
+    different arrays needs no change here, and two producers that carry different
+    arrays cannot drift on how the stack is named.
+
+    The three top-level keys are ``folds_ensembled``, ``n_folds_ensembled`` (both
+    matching the collapsed npz's own names, so the sidecar joins back to it
+    without re-derivation) and ``provenance_json``, the caller's stamp block as a
+    JSON string. Every per-fold key ends in its fold suffix and none of these
+    three does, so the two namespaces cannot collide.
+
+    ``subject_ids`` arrives as an object array from both producers, so the file
+    is written with pickling and must be read with ``allow_pickle=True``, exactly
+    as the collapsed npz beside it is.
+
+    Parameters
+    ----------
+    path
+        Destination npz. Its parent must exist.
+    per_fold
+        ``{fold_id: {array_name: array}}``, the same mapping the collapse
+        consumes.
+    provenance
+        Run-identity stamps, JSON-serialized verbatim. Build it with the same
+        helpers that stamp the run's primary summary, so a stamp cannot reach one
+        artifact and not the other.
+
+    Raises
+    ------
+    ValueError
+        If ``per_fold`` holds no folds, which would write a file promising a
+        stack and carrying none.
+    """
+    if not per_fold:
+        raise ValueError(
+            f"per_fold is empty: there are no rows to persist to {path}, and an "
+            "empty sidecar would read as a run whose folds were all dropped."
+        )
+    fold_ids = sorted(per_fold)
+    arrays: dict[str, npt.NDArray] = {
+        f"{name}_fold{fold_id}": value
+        for fold_id in fold_ids
+        for name, value in per_fold[fold_id].items()
+    }
+    arrays["folds_ensembled"] = np.array(fold_ids, dtype=np.int32)
+    arrays["n_folds_ensembled"] = np.array(len(fold_ids), dtype=np.int32)
+    arrays["provenance_json"] = np.array(json.dumps(dict(provenance), sort_keys=True))
+    # ``**`` unpacking is how savez names its members, and every key here is an
+    # array name. A checker reading the signature cannot rule out one of them
+    # landing on savez's own ``allow_pickle`` keyword, which is what the
+    # suppression covers. Pickling is wanted either way, because ``subject_ids``
+    # is an object array.
+    np.savez(path, **arrays)  # ty: ignore[invalid-argument-type]
 
 
 def stamp_fold_ensemble(summary: dict, rows: FoldRows) -> None:

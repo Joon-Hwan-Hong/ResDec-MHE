@@ -41,6 +41,7 @@ from scripts.resdec_mhe.interpretability import (
 from scripts.resdec_mhe.interpretability import (
     gradient_shap_smoothgrad_attribution as gs_mod,
 )
+from src.analysis.whole_model.fold_ensemble import PER_FOLD_ATTRIBUTIONS_FILENAME
 from src.analysis.whole_model.inputs import (
     CANONICAL_INTERPRETABILITY_DIR,
     INPUT_SHUFFLE_NONE,
@@ -310,6 +311,29 @@ def test_every_one_of_this_producers_artifacts_blocks_a_rerun(
         with pytest.raises(FileExistsError) as excinfo:
             module.main(_args_for(module, out_dir))
         assert str(out_dir / name) in str(excinfo.value)
+
+
+@pytest.mark.parametrize(("module", "deployed_name", "outputs"), _PRODUCERS)
+def test_the_per_fold_stack_blocks_a_rerun(
+    monkeypatch, tmp_path, module, deployed_name, outputs
+):
+    """The per-fold sidecar is written BEFORE the primary npz, so it is the artifact a
+    crash is most likely to leave alone in the directory.
+
+    It also costs the most to reproduce: it is the whole per-(fold, donor) stack, which
+    a run holds in memory exactly once and which every other artifact in the directory
+    is a reduction of. So it is listed among the names that refuse a rerun rather than
+    left to the primary npz's presence to cover.
+    """
+    _install_fakes(monkeypatch, module, _WORKTREE_ROOT)
+    out_dir = tmp_path / deployed_name
+    out_dir.mkdir()
+    (out_dir / PER_FOLD_ATTRIBUTIONS_FILENAME).write_bytes(b"")
+
+    with pytest.raises(FileExistsError) as excinfo:
+        module.main(_args_for(module, out_dir))
+
+    assert str(out_dir / PER_FOLD_ATTRIBUTIONS_FILENAME) in str(excinfo.value)
 
 
 @pytest.mark.parametrize(("module", "deployed_name", "outputs"), _PRODUCERS)

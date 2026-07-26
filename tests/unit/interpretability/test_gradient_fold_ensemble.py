@@ -50,6 +50,10 @@ from scripts.resdec_mhe.interpretability import (
 from scripts.resdec_mhe.interpretability import (
     gradient_shap_smoothgrad_attribution as gs_mod,
 )
+from src.analysis.whole_model.fold_ensemble import (
+    PER_FOLD_ATTRIBUTIONS_FILENAME,
+    PER_FOLD_ESTIMAND,
+)
 from tests.conftest import WORKTREE_ROOT as _WORKTREE_ROOT
 
 # Deliberately UNSORTED so a collapse that preserves arrival order rather than
@@ -667,3 +671,148 @@ def test_gs_rosmap_still_concatenates(monkeypatch, tmp_path):
         assert summary["shuffle_seed_rule"] is None
     # The ROSMAP path has no collapse, so it gains no sensitivity arm either.
     assert not list(tmp_path.glob("*_absfirst.json"))
+
+
+# --------------------------------------------------------------------------- #
+# the SIGNED per-fold stack, persisted beside the collapsed primary
+# --------------------------------------------------------------------------- #
+# The keys the per-fold sidecar's provenance block carries. Identical to what the
+# run's PRIMARY summary is stamped with, minus the summarize() content keys, so a
+# stamp that reached one artifact and not the other is visible rather than a
+# judgement call about which subset was intended.
+_IG_PER_FOLD_PROVENANCE_KEYS = _IG_SEAAD_SUMMARY_KEYS - _BASE_SUMMARY_KEYS
+_GS_PER_FOLD_PROVENANCE_KEYS = _GS_SEAAD_SUMMARY_KEYS - _BASE_SUMMARY_KEYS
+
+
+def _capturing(fold_dict_for):
+    """Wrap a per-fold fixture so the exact arrays handed to ``main`` are kept.
+
+    The round-trip assertions compare the written file against the arrays the
+    producer actually received, not against a second construction of the fixture,
+    so a reduction that mutated its input in place would be visible.
+    """
+    captured: dict[int, dict] = {}
+
+    def _fold_dict(fold: int) -> dict:
+        captured[int(fold)] = fold_dict_for(fold)
+        return captured[int(fold)]
+
+    return captured, _fold_dict
+
+
+def _assert_stack_round_trips(npz, captured: dict[int, dict]) -> None:
+    """Every array of every fold survives, keyed ``<name>_fold<f>``."""
+    expected_keys = {
+        f"{name}_fold{fold}"
+        for fold, arrays in captured.items()
+        for name in arrays
+    } | {"folds_ensembled", "n_folds_ensembled", "provenance_json"}
+    assert set(npz.files) == expected_keys
+    for fold, arrays in captured.items():
+        for name, value in arrays.items():
+            written = npz[f"{name}_fold{fold}"]
+            assert written.dtype == np.asarray(value).dtype, f"{name}_fold{fold}"
+            np.testing.assert_array_equal(written, value, err_msg=f"{name}_fold{fold}")
+    np.testing.assert_array_equal(npz["folds_ensembled"], sorted(captured))
+    assert int(npz["n_folds_ensembled"]) == len(captured)
+
+
+def test_ig_seaad_persists_the_signed_per_fold_stack(monkeypatch, tmp_path):
+    """The collapse discards the per-fold rows, so the run writes them out first.
+
+    Without this file any third collapse estimand (a per-fold variance, a
+    cross-fold sign-agreement rate, a fold-dropout sensitivity) costs a re-run of
+    the whole GPU grid rather than a read.
+    """
+    captured, fold_dict = _capturing(
+        lambda fold: _fold_arrays(_SEAAD_ROSTER, fold, ("attributions",)),
+    )
+    _install_ig_fakes(monkeypatch, fold_dict)
+
+    assert ig_mod.main(_ig_args(tmp_path)) == 0
+
+    npz = np.load(tmp_path / PER_FOLD_ATTRIBUTIONS_FILENAME, allow_pickle=True)
+    _assert_stack_round_trips(npz, captured)
+    # The rows are SIGNED and uncollapsed: fold 0 and fold 4 differ, and neither
+    # equals the collapsed row the primary npz carries.
+    donor = min(_SEAAD_ROSTER)
+    row = list(captured[0]["subject_ids"]).index(donor)
+    assert not np.allclose(
+        npz["attributions_fold0"][row], npz["attributions_fold4"][row],
+    )
+
+    provenance = json.loads(str(npz["provenance_json"]))
+    assert set(provenance) == _IG_PER_FOLD_PROVENANCE_KEYS
+    # The estimand names the UNCOLLAPSED rows. Stamping either collapse's label
+    # would let a consumer read a pre-collapse stack as a collapsed score.
+    assert provenance["estimand"] == PER_FOLD_ESTIMAND
+    assert provenance["estimand"] not in {"signed_mean_then_abs", "abs_first"}
+    assert provenance["cohort"] == "seaad"
+    assert provenance["region"] == "MTG"
+    assert provenance["input_shuffle"] == "none"
+    assert provenance["folds_ensembled"] == [0, 1, 2, 3, 4]
+
+
+def test_gs_seaad_persists_the_signed_per_fold_stack(monkeypatch, tmp_path):
+    """Both methods' per-fold rows survive in ONE sidecar, under their own keys."""
+    captured, fold_dict = _capturing(
+        lambda fold: _fold_arrays(_SEAAD_ROSTER, fold, _GS_KEYS),
+    )
+    _install_gs_fakes(monkeypatch, fold_dict)
+
+    assert gs_mod.main(_gs_args(tmp_path)) == 0
+
+    npz = np.load(tmp_path / PER_FOLD_ATTRIBUTIONS_FILENAME, allow_pickle=True)
+    _assert_stack_round_trips(npz, captured)
+    # The two methods are separable, which one shared "attributions" key would not be.
+    assert not np.allclose(npz["gradientshap_fold0"], npz["smoothgrad_fold0"])
+
+    provenance = json.loads(str(npz["provenance_json"]))
+    assert set(provenance) == _GS_PER_FOLD_PROVENANCE_KEYS
+    assert provenance["estimand"] == PER_FOLD_ESTIMAND
+    assert provenance["cohort"] == "seaad"
+    assert provenance["region"] == "MTG"
+    assert provenance["folds_ensembled"] == [0, 1, 2, 3, 4]
+
+
+def test_gs_seaad_smoke_stack_carries_only_the_fold_it_ran(monkeypatch, tmp_path):
+    """--smoke runs ONE fold, so the sidecar holds one fold's rows and says so."""
+    captured, fold_dict = _capturing(
+        lambda fold: _fold_arrays(_SEAAD_ROSTER, fold, _GS_KEYS),
+    )
+    _install_gs_fakes(monkeypatch, fold_dict)
+
+    assert gs_mod.main(_gs_args(tmp_path, smoke=True)) == 0
+
+    npz = np.load(tmp_path / PER_FOLD_ATTRIBUTIONS_FILENAME, allow_pickle=True)
+    _assert_stack_round_trips(npz, captured)
+    assert json.loads(str(npz["provenance_json"]))["folds_ensembled"] == [0]
+
+
+def test_ig_rosmap_writes_no_per_fold_stack(monkeypatch, tmp_path):
+    """ROSMAP folds PARTITION the cohort, so there is no cross-fold stack to keep.
+
+    Each donor is attributed in exactly ONE fold and the primary npz already
+    carries that row with its real fold id. A sidecar here would be a second copy
+    of the primary under a name that promises per-fold structure it does not have.
+    """
+    _install_ig_fakes(
+        monkeypatch,
+        lambda fold: _fold_arrays(_rosmap_donors(fold), fold, ("attributions",)),
+    )
+
+    assert ig_mod.main(_ig_args(tmp_path, cohort="rosmap", region=None)) == 0
+
+    assert not (tmp_path / PER_FOLD_ATTRIBUTIONS_FILENAME).exists()
+
+
+def test_gs_rosmap_writes_no_per_fold_stack(monkeypatch, tmp_path):
+    """The same, on the producer that would otherwise duplicate two arrays."""
+    _install_gs_fakes(
+        monkeypatch,
+        lambda fold: _fold_arrays(_rosmap_donors(fold), fold, _GS_KEYS),
+    )
+
+    assert gs_mod.main(_gs_args(tmp_path, cohort="rosmap", region=None)) == 0
+
+    assert not (tmp_path / PER_FOLD_ATTRIBUTIONS_FILENAME).exists()
