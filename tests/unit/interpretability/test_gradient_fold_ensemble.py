@@ -81,6 +81,15 @@ _SEAAD_SUMMARY_KEYS = _ROSMAP_SUMMARY_KEYS | _SEAAD_ONLY_STAMPS
 # GradientSHAP batches one donor per batch and has no such knob, so the two producers
 # differ by exactly this one seaad-only key.
 _IG_SEAAD_SUMMARY_KEYS = _SEAAD_SUMMARY_KEYS | {"encoder_chunk_size"}
+# The GradientSHAP producer additionally stamps WHICH SAMPLING PATH produced the
+# numbers. Both arms of each of those knobs stay runnable and they disagree, while the
+# npz schema is identical across them, so the summary is the only place the path
+# survives. The IG producer has no equivalent knob and legitimately omits these.
+_GS_SAMPLING_ARM_STAMPS = {
+    "gs_batched_samples", "sg_nt_batch_size", "internal_batch_size",
+}
+_GS_ROSMAP_SUMMARY_KEYS = _ROSMAP_SUMMARY_KEYS | _GS_SAMPLING_ARM_STAMPS
+_GS_SEAAD_SUMMARY_KEYS = _SEAAD_SUMMARY_KEYS | _GS_SAMPLING_ARM_STAMPS
 
 
 def _rosmap_donors(fold: int) -> list[str]:
@@ -473,7 +482,7 @@ def _assert_gs_collapsed(out_dir, n_folds: int, folds_ensembled: list[int]) -> N
         "smoothgrad_attribution_summary.json",
     ]:
         summary = json.loads((out_dir / summary_name).read_text())
-        assert set(summary) == _SEAAD_SUMMARY_KEYS
+        assert set(summary) == _GS_SEAAD_SUMMARY_KEYS
         assert summary["cohort"] == "seaad"
         assert summary["region"] == "MTG"
         assert summary["input_shuffle"] == "none"
@@ -491,7 +500,7 @@ def _assert_gs_collapsed(out_dir, n_folds: int, folds_ensembled: list[int]) -> N
         "smoothgrad_attribution_summary_absfirst.json",
     ]:
         absfirst = json.loads((out_dir / absfirst_name).read_text())
-        assert set(absfirst) == _SEAAD_SUMMARY_KEYS
+        assert set(absfirst) == _GS_SEAAD_SUMMARY_KEYS
         assert absfirst["estimand"] == "abs_first"
         assert absfirst["fold_ensembled"] is True
 
@@ -650,7 +659,7 @@ def test_gs_rosmap_still_concatenates(monkeypatch, tmp_path):
     ]:
         summary = json.loads((tmp_path / summary_name).read_text())
         # ROSMAP carries the universal stamps and NONE of the seaad-only trio.
-        assert set(summary) == _ROSMAP_SUMMARY_KEYS
+        assert set(summary) == _GS_ROSMAP_SUMMARY_KEYS
         assert not (_SEAAD_ONLY_STAMPS & set(summary))
         assert summary["cohort"] == "rosmap"
         assert summary["region"] is None

@@ -43,11 +43,12 @@ numbers between runs. The encoder's ``scatter_add_`` is one, by atomic adds in u
 order (``src/models/components/hgt_conv_tensor.py:244-246``, which names set_transformer
 attention as another), and attribution differentiates through all of it.
 
-MEASURED, two identical seeded runs of fold 0 on one GPU (104 ROSMAP donors x 31 cell
-types x 4785 genes, on the batched GradientSHAP path). Neither method is bitwise equal: 88.6 percent of
-GradientSHAP elements and 70.8 percent of SmoothGrad elements differ. The differences are
-tiny and rank-inert. Per-element max|diff| 9.31e-10 for both, against a mean |attribution|
-of 1.43e-05 (GradientSHAP) and 1.51e-05 (SmoothGrad), so 6.5e-05 and 6.2e-05 of scale.
+MEASURED, two identical seeded runs of ROSMAP fold 0 on one GPU (104 donors x 31 cell
+types x 4785 genes, on the batched GradientSHAP path). Neither method is bitwise equal:
+88.6 percent of GradientSHAP elements and 70.8 percent of SmoothGrad elements differ.
+The differences are tiny and rank-inert. Per-element max|diff| 9.31e-10 for both,
+against a mean |attribution| of 1.43e-05 (GradientSHAP) and 1.51e-05 (SmoothGrad), so
+6.5e-05 and 6.2e-05 of scale.
 Per-cell-type Spearman is 1.0 EXACTLY for both, with identical rank order across all 31
 cell types; over the finer 148335-element (cell type, gene) vector it is 0.999999999999,
 where 1192 ranks move for GradientSHAP (0.80 percent, by at most 2 positions) and 708 for
@@ -65,25 +66,34 @@ contribution from every HGT convolution. SmoothGrad reaches ``NoiseTunnel``'s
 share an expanded batch; ``GradientShap.attribute`` builds its own ``NoiseTunnel`` and
 omits that argument (``captum/attr/_core/gradient_shap.py:264-283``), so the GradientSHAP
 path reaches it from outside instead, running K calls at ``n_samples=1`` and averaging.
-That is the
-DEFAULT, because it is the arm on which every replica sees the CCC graph the method
-claims to attribute through. It costs about 1.22x wall on a full GS+SG run and cuts peak
-VRAM by about 39 percent (21343 to 12949 MiB), the K-replica GradientSHAP expansion
-being the memory driver of the run. ``--gs-batched-samples`` restores the batched call.
-The two are the same estimator over the same draw distribution (see
-``_gradient_shap_attribute``), differing only in RNG consumption order, so they do not
-agree element by element on a given seed; both stay runnable so either can be
-reproduced.
+That is the DEFAULT, because it is the arm on which every replica sees the CCC graph the
+method claims to attribute through. It trades wall time for peak VRAM, the K-replica
+GradientSHAP expansion being the memory driver of the run. ``--gs-batched-samples``
+restores the batched call. The two are the same estimator over the same draw
+distribution (see ``_gradient_shap_attribute``), differing only in RNG consumption
+order, so they do not agree element by element on a given seed; both stay runnable so
+either can be reproduced.
 
-SmoothGrad expands TWICE, and either expansion alone reaches the same untiled edges.
+SmoothGrad expands TWICE, and either expansion alone reaches the same untiled edges, so
+reaching ``_BatchTilingWrapper.forward``'s bypass is a JOINT condition on both.
 ``--sg-nt-batch-size`` chunks the noisy copies and defaults to 1, so no two copies share
 a batch. Captum then runs ``min(max(1, --internal-batch-size // n_examples), n_steps)``
 interpolation steps per forward (``captum/attr/_utils/batching.py:58,78``) and the noise
-chunk IS that example count, so chunking the noise to 1 lets the IG steps stack into the
-forward in its place: at the default ``--internal-batch-size 4`` over a single noise
-copy the tile factor becomes 4 over the interpolation steps rather than the noise count.
-Reaching ``_BatchTilingWrapper.forward``'s bypass is therefore a JOINT condition,
-needing ``--internal-batch-size 1`` as well, and the deployed defaults do not meet it.
+chunk IS that example count, so chunking the noise alone would let the IG steps stack
+into the forward in its place; ``--internal-batch-size`` therefore defaults to 1 as
+well. Together the two defaults MEET the joint condition, and a bare invocation reaches
+the bypass.
+
+That second default is not a wash against sampling noise, which is what separates it
+from the GradientSHAP arm above. MEASURED on ROSMAP over the five val folds, one compute
+process each, on the per-cell-type mean-|attribution| vector the consensus reads:
+switching the interpolation tiling off with the noise draw held FIXED moves SmoothGrad
+to rho 0.99556 with 2 cell types moving at least 3 rank positions, against a floor of
+EXACTLY 1.00000 for a rerun of the same path at the same seed AND 1.00000 for a full
+re-draw at a different seed. So the tiling moved the ranking further than the method's
+own noise realization does. GradientSHAP is bitwise identical across the same two arms,
+which is the control confirming ``--internal-batch-size`` reaches SmoothGrad alone. The
+cost is 2.47x wall (2850 to 7031 s) and peak VRAM FALLS from 6669 to 4109 MiB.
 
 Structural floor (``--input-shuffle``): the same two attributions recomputed on an
 input whose biological structure has been destroyed but whose stated marginal is
@@ -131,7 +141,7 @@ Usage
     uv run python scripts/resdec_mhe/interpretability/gradient_shap_smoothgrad_attribution.py \\
         --pred-root outputs/canonical/p5_canonical_seed42 \\
         --out-dir outputs/canonical/interpretability/captum_robustness \\
-        --n-steps 50 --internal-batch-size 4
+        --n-steps 50
 
 Smoke-test mode (single fold, tiny budget)::
 
@@ -149,7 +159,7 @@ Write guards, also mirroring the IG producer: ``--allow-overwrite`` is required 
 into a resolved out-dir that already holds either method's npz or summary, and
 ``--allow-canonical-overwrite`` to write into a direct child of
 ``outputs/canonical/interpretability/``. The second means the ``--out-dir`` DEFAULT
-below is refused without the flag, deliberately: it is the deployed v8 artifact that the
+below is refused without the flag, deliberately: it is the committed v8 artifact that the
 G1 anchor, the supplementary tables and the consensus figure read.
 
 ``--ig-npz-path`` is NOT redirected by the ``_shuffle_<kind>`` derivation, so on a floor
@@ -252,6 +262,27 @@ GS_OUTPUT_FILENAMES = (
 
 logger = logging.getLogger(__name__)
 
+
+def sampling_arm_stamps(args: argparse.Namespace) -> dict[str, object]:
+    """The SAMPLING-path identity of a run, as summary keys.
+
+    Every knob here has two runnable arms that produce different numbers, and the npz
+    schema is identical across all of them, so without these keys an artifact cannot be
+    placed on the path that produced it and two arms are indistinguishable by content.
+    The same reasoning as ``shuffle_stamps``, one axis over: that one records WHICH
+    INPUT was attributed, this one records HOW it was sampled.
+
+    ``getattr`` on the two additive flags, matching this module's convention: an args
+    namespace predating one of them stamps the value its absence selects, rather than
+    failing.
+    """
+    return {
+        "gs_batched_samples": bool(getattr(args, "gs_batched_samples", False)),
+        "sg_nt_batch_size": int(getattr(args, "sg_nt_batch_size", 1)),
+        "internal_batch_size": int(args.internal_batch_size),
+    }
+
+
 # Offset that keeps the GLOBAL noise seed off the dedicated baseline generator's seed.
 # Two torch generators handed the SAME seed emit the SAME sequence, so seeding the
 # process-wide stream with the baseline generator's own ``baseline_seed + fold`` would
@@ -314,6 +345,7 @@ def _method_noise_seed(
     ``--baseline-seed``, including a negative or 64-bit one that
     ``torch.Generator.manual_seed`` accepts but ``np.random.seed`` rejects.
     """
+    batch_index = int(batch_index)
     if not 0 <= batch_index < _MAX_BATCHES_PER_FOLD:
         raise ValueError(
             f"batch_index {batch_index} is outside "
@@ -323,7 +355,7 @@ def _method_noise_seed(
     stream = _METHOD_STREAM_INDEX[method]
     packed = (
         (int(baseline_seed) * N_FOLDS + int(fold)) * _MAX_BATCHES_PER_FOLD
-        + int(batch_index)
+        + batch_index
     ) * len(_METHOD_STREAM_INDEX) + stream
     return (packed + _NOISE_SEED_OFFSET) % 2**32
 
@@ -837,7 +869,7 @@ def attribute_one_fold(
                 stdevs=float(args.gs_stdevs),
                 # getattr, matching this function's convention for the other additive
                 # flags: an args namespace carrying no gs_batched_samples runs the
-                # DEPLOYED sequential path, which is also what the flag defaults to.
+                # sequential path, which is also what the flag defaults to.
                 sequential=not bool(getattr(args, "gs_batched_samples", False)),
             )
 
@@ -943,12 +975,13 @@ def _build_comparison(
     }
 
 
-def _load_ig_attribution(
+def _refuse_mismatched_ig_arm(
     ig_npz_path: Path, *, require_fold_ensembled: bool, require_input_shuffle: str,
-) -> np.ndarray | None:
-    """Load IG attributions for cross-method Spearman comparison.
+) -> bool:
+    """Refuse an IG npz that belongs to another cohort or another floor arm.
 
-    Returns ``None`` if the file is missing — comparison just skips IG.
+    Returns whether the file is present at all: a missing one is a skipped comparison
+    axis rather than an error.
 
     ``require_fold_ensembled`` refuses a ROSMAP IG npz on a seaad run. The
     default ``--ig-npz-path`` points at the ROSMAP IG tree, and the caller's
@@ -956,8 +989,7 @@ def _load_ig_attribution(
     comparison would otherwise correlate SEA-AD GradientSHAP/SmoothGrad against
     ROSMAP IG and stamp ``ig_loaded: true``. A cross-cohort rho reported as a
     method-robustness rho is a wrong conclusion rather than a missing one, so
-    this raises rather than skipping: the attribution npzs are already on disk
-    at this point, so no GPU work is lost by re-running with the right path.
+    this raises rather than skipping.
 
     ``require_input_shuffle`` is the same guard one axis over, and it is needed
     for the same reason: the ARM is not encoded in the npz at all, only in the
@@ -970,11 +1002,19 @@ def _load_ig_attribution(
     refused rather than assumed observed. An unstamped summary must stay refused: the
     guard is not to be softened to admit one, because an unstamped summary is exactly
     the case whose arm cannot be established.
+
+    Run from PRE-FLIGHT, before the first checkpoint load, and again from
+    :func:`_load_ig_attribution`. The comparison axis is only read after every fold has
+    been attributed and written, so a mismatch caught solely at that point costs a whole
+    multi-fold GPU run before it can be reported. Running it twice costs no array
+    decompression (``NpzFile.files`` reads the archive directory, not the arrays, and
+    the sibling summary is a small JSON) and is what keeps the guard attached to the
+    load itself rather than to a caller that remembered to pre-flight.
     """
     if not ig_npz_path.exists():
         logger.warning("IG comparison file not found: %s — skipping IG axis.",
                        ig_npz_path)
-        return None
+        return False
     d = np.load(ig_npz_path, allow_pickle=True)
     if require_fold_ensembled and "n_folds_ensembled" not in d.files:
         raise ValueError(
@@ -998,14 +1038,30 @@ def _load_ig_attribution(
         raise ValueError(
             f"--input-shuffle {require_input_shuffle!r} but --ig-npz-path "
             f"{ig_npz_path} belongs to arm {ig_shuffle!r} (from {summary_path}; "
-            "the DEPLOYED summaries predate the provenance seam and carry no "
+            "the COMMITTED v8 summaries predate the provenance seam and carry no "
             "input_shuffle at all, which reads as None here). The npz schema is "
             "identical across arms, so comparing them would report an arm "
             "difference as a method-robustness rho. Point --ig-npz-path at THIS "
             "arm's IG output, or pass --ig-npz-path '' to run the 2-way GS x SG "
             "comparison."
         )
-    return d["attributions"]
+    return True
+
+
+def _load_ig_attribution(
+    ig_npz_path: Path, *, require_fold_ensembled: bool, require_input_shuffle: str,
+) -> np.ndarray | None:
+    """IG attributions for the cross-method Spearman comparison, or ``None``.
+
+    ``None`` means the file is missing and the IG axis is skipped. Cohort and floor-arm
+    identity are :func:`_refuse_mismatched_ig_arm`.
+    """
+    if not _refuse_mismatched_ig_arm(
+        ig_npz_path, require_fold_ensembled=require_fold_ensembled,
+        require_input_shuffle=require_input_shuffle,
+    ):
+        return None
+    return np.load(ig_npz_path, allow_pickle=True)["attributions"]
 
 
 def main(args: argparse.Namespace) -> int:
@@ -1013,7 +1069,7 @@ def main(args: argparse.Namespace) -> int:
                         format="%(asctime)s [%(levelname)s] %(message)s")
     out_dir = shuffle_arm_out_dir(Path(args.out_dir), args.input_shuffle)
     # Both guards run on the RESOLVED arm directory, and BEFORE mkdir: an arm derived
-    # from a deployed --out-dir is a sibling of the deployed artifacts, so a check on
+    # from a committed --out-dir is a sibling of the committed artifacts, so a check on
     # the un-derived path would miss it, and a directory created before the refusal
     # would leave a stray empty arm dir behind on every refused run.
     refuse_canonical_interpretability_write(
@@ -1022,6 +1078,16 @@ def main(args: argparse.Namespace) -> int:
     refuse_existing_outputs(
         out_dir, GS_OUTPUT_FILENAMES, allow_overwrite=args.allow_overwrite,
     )
+    # The IG comparison axis is only read once every fold has been attributed, so its
+    # cohort and floor-arm identity is established HERE instead, before the first
+    # checkpoint load. Everything it needs is on disk already, so a mismatch costs a
+    # startup rather than a whole multi-fold run.
+    if args.ig_npz_path:
+        _refuse_mismatched_ig_arm(
+            Path(args.ig_npz_path),
+            require_fold_ensembled=args.cohort == "seaad",
+            require_input_shuffle=args.input_shuffle,
+        )
     out_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     logger.info("Device: %s (input_shuffle=%s)", device, args.input_shuffle)
@@ -1146,6 +1212,9 @@ def main(args: argparse.Namespace) -> int:
         stamp_provenance(summary, cohort=args.cohort, region=args.region,
                          smoke=smoke, estimand=PRIMARY_ESTIMAND,
                          **shuffle_stamps(args.input_shuffle))
+        # WHICH sampling path produced these numbers. Both arms of every knob here stay
+        # runnable and they disagree, so without this the artifact cannot be placed.
+        summary.update(sampling_arm_stamps(args))
         # Cost, on BOTH cohorts (see RunTiming): the Task-3 gate reads the load
         # share off the artifact rather than off 99 scattered logs. One run writes
         # both methods, so both summaries carry the same run's split.
@@ -1172,6 +1241,7 @@ def main(args: argparse.Namespace) -> int:
         stamp_provenance(summary, cohort=args.cohort, region=args.region,
                          smoke=smoke, estimand=ABSFIRST_ESTIMAND,
                          **shuffle_stamps(args.input_shuffle))
+        summary.update(sampling_arm_stamps(args))
         summary["timing"] = timing.summary_block()
         stamp_fold_ensemble(summary, rows)
         absfirst_path = out_dir / f"{method}_attribution_summary_absfirst.json"
@@ -1227,6 +1297,9 @@ def main(args: argparse.Namespace) -> int:
     # indistinguishable by content, and the IG axis in particular is only meaningful
     # once it is known to have come from the same arm (see _load_ig_attribution).
     comparison["input_shuffle"] = args.input_shuffle
+    # And which SAMPLING path, for the same reason: the rho matrix is a comparison
+    # BETWEEN methods, so it moves when either method's sampling path does.
+    comparison.update(sampling_arm_stamps(args))
     # GradientSHAP draws an input-stdev gaussian baseline distribution while
     # IG and SmoothGrad both use a fixed zero baseline. A low GS-vs-IG (or
     # GS-vs-SG) Spearman can therefore reflect this baseline difference rather
@@ -1282,6 +1355,28 @@ def main(args: argparse.Namespace) -> int:
     return 0
 
 
+def _nonnegative_int(value: str) -> int:
+    """argparse type for a count whose only sub-zero meaning would be an accident.
+
+    A negative ``--sg-nt-batch-size`` survives ``min(nt_samples, n)`` and reaches
+    ``nt_samples // n``, where it yields a negative partition count, an empty
+    accumulation loop and a failure inside captum that names neither the flag nor the
+    value. Refused at the parser instead.
+    """
+    parsed = int(value)
+    if parsed < 0:
+        raise argparse.ArgumentTypeError(f"must be >= 0, got {parsed}")
+    return parsed
+
+
+def _positive_int(value: str) -> int:
+    """argparse type for a count that is meaningless at zero or below."""
+    parsed = int(value)
+    if parsed < 1:
+        raise argparse.ArgumentTypeError(f"must be >= 1, got {parsed}")
+    return parsed
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description="Captum GradientSHAP + SmoothGrad robustness companion.",
@@ -1295,12 +1390,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--n-steps", type=int, default=50,
                    help="IG interpolation steps (used by SmoothGrad's wrapped IG).")
     p.add_argument(
-        "--internal-batch-size", type=int, default=4,
+        "--internal-batch-size", type=_positive_int, default=1,
         help="Captum runs min(max(1, this // n_examples), --n-steps) interpolation "
-             "steps per forward (captum/attr/_utils/batching.py:58,78). Above the "
-             "example count it stacks steps into one forward, which tiles the batch and "
-             "leaves the untiled CCC edge tensors addressing step 0 alone; 1 is what "
-             "reaches _BatchTilingWrapper's bypass together with --sg-nt-batch-size 1.")
+             "steps per forward (captum/attr/_utils/batching.py:58,78), so it stacks "
+             "two or more steps into one forward once it reaches 2 * n_examples. A "
+             "stacked forward is a tiled batch, and the CCC edge tensors "
+             "_BatchTilingWrapper passes through UNTILED then address step 0 alone, "
+             "leaving every other step with zero contribution from each HGT "
+             "convolution. The default 1 never stacks, so together with "
+             "--sg-nt-batch-size 1 it reaches the bypass. It reaches SmoothGrad only; "
+             "GradientSHAP does not run an interpolation path.")
     p.add_argument("--top-k", type=int, default=50)
 
     # GradientSHAP knobs:
@@ -1332,7 +1431,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--sg-stdevs", type=float, default=0.1,
                    help="SmoothGrad input-noise stdev.")
     p.add_argument(
-        "--sg-nt-batch-size", type=int, default=1,
+        "--sg-nt-batch-size", type=_nonnegative_int, default=1,
         help="How many of the --sg-n-samples noisy copies NoiseTunnel attributes per "
              "call. The default 1 puts each noisy copy in its own call, so no two "
              "copies share a Captum-expanded batch and none of them is left addressing "
@@ -1345,8 +1444,7 @@ def build_parser() -> argparse.ArgumentParser:
              "_BatchTilingWrapper's bypass: Captum then stacks "
              "min(max(1, --internal-batch-size // n_examples), --n-steps) interpolation "
              "steps into the forward instead (captum/attr/_utils/batching.py:58,78), so "
-             "the bypass needs "
-             "--internal-batch-size 1 as well.",
+             "the bypass needs --internal-batch-size 1 as well, which is its default.",
     )
 
     # Cross-method comparison:
@@ -1381,7 +1479,7 @@ def build_parser() -> argparse.ArgumentParser:
                         "needs it at 1 to take the tiling bypass.")
     p.add_argument(
         "--cohort", choices=["rosmap", "seaad"], default="rosmap",
-        help="Cohort to attribute. 'rosmap' (default) is the deployed ROSMAP val "
+        help="Cohort to attribute. 'rosmap' (default) is the ROSMAP val "
              "path, with its source path and artifact schema unchanged. 'seaad' "
              "attributes SEA-AD region batches from "
              "build_seaad_region_batch instead of dm.val_dataloader() (requires "
@@ -1417,7 +1515,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--allow-canonical-overwrite", action="store_true",
         help="Permit writing into a DIRECT CHILD of "
-             "outputs/canonical/interpretability/, the deployed v8 attribution tree "
+             "outputs/canonical/interpretability/, the committed v8 attribution tree "
              "read by run_fidelity_anchor (the G1 gate), the supplementary-table "
              "builders and the consensus figure. Off by default: regenerating those "
              "artifacts is legitimate but must be intentional.",

@@ -448,9 +448,97 @@ def test_a_floor_run_pointed_at_the_observed_ig_raises_from_main(
         ))
 
 
+def test_a_mismatched_ig_arm_is_refused_before_any_fold_is_attributed(
+    monkeypatch, tmp_path
+):
+    """The arm guard is PRE-FLIGHT, so a mismatch costs a startup and not a whole run.
+
+    Everything the guard reads is on disk before the run begins, while the comparison
+    axis it protects is only assembled after every fold has been attributed and both
+    npzs written. Left at that point the refusal arrives after the full GPU cost, on
+    every job of a grid, so the ORDER is the property under test here and the raise
+    itself is covered above. The counter is what makes that specific: an empty output
+    directory alone would also be consistent with a refusal that merely happened to
+    write nothing.
+    """
+    _install_fakes(monkeypatch, gs_mod, _WORKTREE_ROOT)
+    attributed: list[int] = []
+    monkeypatch.setattr(
+        gs_mod, "attribute_one_fold",
+        lambda args, fold, device, seaad_cache=None, timing=None: (
+            attributed.append(int(fold)) or _fold_arrays(
+                int(fold), ("gradientshap", "smoothgrad"),
+            )
+        ),
+    )
+    ig_npz = _write_ig_artifact(
+        tmp_path / "captum_ig", input_shuffle=INPUT_SHUFFLE_NONE,
+    )
+    out_dir = tmp_path / "captum_robustness"
+
+    with pytest.raises(ValueError, match="input_shuffle"):
+        gs_mod.main(_args_for(
+            gs_mod, out_dir, input_shuffle="gene_axis", ig_npz_path=str(ig_npz),
+        ))
+
+    assert attributed == []
+    arm_dir = tmp_path / shuffle_arm_dir_name("captum_robustness", "gene_axis")
+    assert not arm_dir.exists()
+
+
+def test_every_artifact_stamps_the_sampling_arm(monkeypatch, tmp_path):
+    """Both summaries and the comparison record WHICH sampling path produced them.
+
+    Every knob here has two runnable arms that produce different numbers, and the npz
+    schema is identical across all of them, so an artifact without these keys cannot be
+    placed on a path. A grid writes one output tree per job, and nothing else in the
+    tree carries the sampling path.
+    """
+    _install_fakes(monkeypatch, gs_mod, _WORKTREE_ROOT)
+    out_dir = tmp_path / "captum_robustness"
+
+    assert gs_mod.main(_args_for(
+        gs_mod, out_dir, sg_nt_batch_size=1, internal_batch_size=1,
+        gs_batched_samples=True,
+    )) == 0
+
+    expected = {
+        "gs_batched_samples": True,
+        "sg_nt_batch_size": 1,
+        "internal_batch_size": 1,
+    }
+    for name in ("gradientshap_attribution_summary.json",
+                 "smoothgrad_attribution_summary.json",
+                 "attribution_methods_comparison.json"):
+        stamped = json.loads((out_dir / name).read_text())
+        assert {k: stamped[k] for k in expected} == expected, name
+
+
+def test_the_sampling_arm_stamps_follow_the_run(monkeypatch, tmp_path):
+    """The stamps are read off the run, not hardcoded to the defaults.
+
+    Without this the test above would pass for a producer that stamped three constants,
+    which is exactly the failure mode that would make a grid's artifacts unplaceable
+    while looking fully provenanced.
+    """
+    _install_fakes(monkeypatch, gs_mod, _WORKTREE_ROOT)
+    out_dir = tmp_path / "captum_robustness"
+
+    assert gs_mod.main(_args_for(
+        gs_mod, out_dir, sg_nt_batch_size=0, internal_batch_size=4,
+    )) == 0
+
+    stamped = json.loads(
+        (out_dir / "smoothgrad_attribution_summary.json").read_text()
+    )
+    assert stamped["gs_batched_samples"] is False
+    assert stamped["sg_nt_batch_size"] == 0
+    assert stamped["internal_batch_size"] == 4
+
+
 def test_the_comparison_json_stamps_the_arm(monkeypatch, tmp_path):
-    """``attribution_methods_comparison.json`` stamps cohort, region and fold_ensembled
-    but not the arm, so the three arms' rho matrices were indistinguishable by content."""
+    """``attribution_methods_comparison.json`` stamps the structural-floor arm, which
+    the cohort, region and fold_ensembled stamps beside it cannot identify."""
     _install_fakes(monkeypatch, gs_mod, _WORKTREE_ROOT)
     ig_npz = _write_ig_artifact(
         tmp_path / shuffle_arm_dir_name("captum_ig", "gene_axis"),

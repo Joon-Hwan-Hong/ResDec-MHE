@@ -426,14 +426,16 @@ def test_the_sequential_path_is_the_default():
     ).gs_batched_samples is True
 
 
-def test_a_bare_invocation_takes_the_bypass_end_to_end(monkeypatch):
-    """The parser default reaches the loop: no flag passed, no tiling reached.
+def test_the_gradientshap_sampling_default_reaches_no_tiling(monkeypatch):
+    """The parser default reaches the loop, with SmoothGrad's expansions held at 1.
 
     The test above pins the parser value; this pins that the value is what
     ``attribute_one_fold`` acts on. A wrong-sense derivation at the call site would
-    leave the parser pin green and still run the batched path on every deployed run.
-    Both of SmoothGrad's expansions are pinned to 1 here so that anything the tiling
-    spy records is GradientSHAP's, which is what this test is about.
+    leave the parser pin green and still run the batched path on every bare invocation.
+    Both of SmoothGrad's expansions are passed EXPLICITLY, so this isolates GradientSHAP
+    and stays an isolating test if SmoothGrad's own defaults ever move; the
+    all-defaults case is
+    :func:`test_the_parser_defaults_reach_the_tiling_bypass_end_to_end`.
     """
     _install(monkeypatch)
     seen = _spy_on_tile_fixed(monkeypatch)
@@ -474,6 +476,47 @@ def _budget_args(*extra: str) -> argparse.Namespace:
     return mod.build_parser().parse_args([
         "--gs-n-samples", "2", "--sg-n-samples", "3", "--n-steps", "2", *extra,
     ])
+
+
+def test_the_untiled_interpolation_chunk_is_the_default():
+    """A bare invocation must run one interpolation step per forward.
+
+    Stacking steps tiles the batch, and the untiled CCC edge tensors then address step 0
+    alone while every other step gets zero contribution from each HGT convolution. That
+    is not a wash against SmoothGrad's own sampling noise: the per-cell-type ranking
+    moves further under the tiling than it does under a complete re-draw, so this
+    default is a correctness choice rather than a preference.
+
+    ``--n-steps`` is pinned alongside it because the step chunk is
+    ``min(max(1, internal_batch_size // n_examples), n_steps)``, so a step count of 1
+    would reach the bypass no matter what the interpolation chunk said and would make
+    this pin unfalsifiable.
+    """
+    args = mod.build_parser().parse_args([])
+    assert args.internal_batch_size == 1
+    assert args.n_steps == 50
+
+
+def test_the_parser_defaults_reach_the_tiling_bypass_end_to_end(monkeypatch):
+    """No sampling-path flag passed, no tiling reached, for EITHER method.
+
+    The joint condition below is a statement about values; this is the statement that
+    the values the parser hands out satisfy it once they have travelled through
+    ``attribute_one_fold``. Only the budget flags are passed, so every sampling-path
+    value here is the parser's own.
+    """
+    _install(monkeypatch)
+    seen = _spy_on_tile_fixed(monkeypatch)
+    mod.attribute_one_fold(_budget_args(), fold=0, device=_CPU)
+    assert seen == []
+
+
+def test_a_negative_noise_chunk_is_refused_at_the_parser():
+    """A negative chunk otherwise dies inside captum naming neither flag nor value."""
+    with pytest.raises(SystemExit):
+        mod.build_parser().parse_args(["--sg-nt-batch-size", "-1"])
+    with pytest.raises(SystemExit):
+        mod.build_parser().parse_args(["--internal-batch-size", "0"])
 
 
 def test_the_one_copy_per_call_smoothgrad_chunk_is_the_default():
@@ -528,22 +571,22 @@ def test_the_sentinel_still_reaches_the_one_batch_smoothgrad_path(monkeypatch):
 def test_the_smoothgrad_bypass_is_a_joint_condition_on_both_expansions(
     monkeypatch, sg_nt_batch_size, internal_batch_size, expected_tile_factors,
 ):
-    """Chunking the noise to one copy per call does NOT on its own reach the bypass.
+    """The bypass needs BOTH of SmoothGrad's expansions at 1, and the defaults are both.
 
     SmoothGrad expands twice, and either expansion alone is enough to tile. Captum runs
     ``min(max(1, internal_batch_size // n_examples), n_steps)`` interpolation steps per
     forward (``captum/attr/_utils/batching.py:58,78``), and the noise chunk IS that
-    example count, so chunking the noise to 1 lets the IG steps stack into the forward
-    in its place. Only both at 1 give ``B_in == self._B0``.
+    example count, so chunking the noise alone would let the IG steps stack into the
+    forward in its place. Only both at 1 give ``B_in == self._B0``.
 
     The table is literal rather than derived, so it pins the arithmetic too. At
     ``--sg-n-samples 3`` the noise expansion tiles by 3; at ``--internal-batch-size 4``
     over a single noise copy the step expansion tiles by 2 rather than 4, because this
     file runs ``--n-steps 2`` and the step chunk is capped by the step count.
 
-    This is the honest statement of what the default buys and what it does not: a later
-    change that made the bare-invocation bypass reachable should change this table
-    rather than pass silently against it.
+    The ``(1, 1)`` row is the one the parser defaults select, and every other row is a
+    reachable arm rather than a hypothetical: a change that moved either default should
+    change this table rather than pass silently against it.
     """
     _install(monkeypatch)
     seen = _spy_on_tile_fixed(monkeypatch)

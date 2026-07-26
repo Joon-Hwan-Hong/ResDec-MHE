@@ -63,6 +63,13 @@ _N_CT = 3
 _N_GENES = 4
 _CPU = torch.device("cpu")
 
+# Seeds the aliasing tests sweep. 0 is REQUIRED, not decorative: the packed sub-seed is
+# 0 there, so it is the only seed at which a collision with the dedicated baseline
+# generator's ``baseline_seed + fold`` is possible and therefore the only one at which
+# _NOISE_SEED_OFFSET is load-bearing. A sweep starting at 40 leaves the offset free to
+# be deleted with every assertion in this file still green.
+_ALIAS_SEEDS = (0, *range(40, 50))
+
 
 # --------------------------------------------------------------------------- #
 # Stand-ins
@@ -292,12 +299,18 @@ def test_noise_seeds_do_not_alias_across_seed_and_fold():
     this file would notice if that scaling were dropped.
     """
     assert mod._noise_seed(42, 1) != mod._noise_seed(43, 0)
+    # The range INCLUDES 0. _NOISE_SEED_OFFSET is load-bearing only where the packed
+    # value is small enough to collide with the dedicated baseline generator's
+    # ``baseline_seed + fold``, which at seed 0 fold 0 is 0, so a range starting at 40
+    # leaves the offset free to be deleted with every assertion still green.
     seeds = [
         mod._noise_seed(s, f)
-        for s in range(40, 50)
+        for s in _ALIAS_SEEDS
         for f in range(mod.N_FOLDS)
     ]
     assert len(set(seeds)) == len(seeds)
+    for f in range(mod.N_FOLDS):
+        assert mod._noise_seed(0, f) != 0 + f
 
 
 def test_noise_seed_stays_inside_numpys_legal_seed_range():
@@ -400,7 +413,7 @@ def test_method_noise_seeds_do_not_alias_over_seed_fold_batch_or_method():
     """
     seeds = [
         mod._method_noise_seed(s, f, b, m)
-        for s in range(40, 50)
+        for s in _ALIAS_SEEDS
         for f in range(mod.N_FOLDS)
         for b in range(64)
         for m in ("gradientshap", "smoothgrad")
@@ -410,7 +423,7 @@ def test_method_noise_seeds_do_not_alias_over_seed_fold_batch_or_method():
     # reason _NOISE_SEED_OFFSET exists: two torch generators handed the same seed emit
     # the same sequence, so a collision would make the input noise a replica of the
     # gaussian baselines.
-    for s in range(40, 50):
+    for s in _ALIAS_SEEDS:
         for f in range(mod.N_FOLDS):
             for b in range(64):
                 for m in ("gradientshap", "smoothgrad"):

@@ -97,13 +97,23 @@ _ROSMAP_SUMMARY_KEYS = _BASE_SUMMARY_KEYS | _UNIVERSAL_STAMPS | _TIMING_KEYS
 _SEAAD_ONLY_STAMPS = {"fold_ensembled", "n_folds_ensembled", "folds_ensembled"}
 _SEAAD_SUMMARY_KEYS = _ROSMAP_SUMMARY_KEYS | _SEAAD_ONLY_STAMPS
 
+# The GradientSHAP producer additionally stamps WHICH SAMPLING PATH produced the
+# numbers. Both arms of each of those knobs stay runnable and they disagree, while the
+# npz schema is identical across them, so the summary is the only place the path
+# survives. The IG producer has no equivalent knob and legitimately omits these.
+_GS_SAMPLING_ARM_STAMPS = {
+    "gs_batched_samples", "sg_nt_batch_size", "internal_batch_size",
+}
+
 _ROSMAP_NPZ_KEYS = {"subject_ids", "attributions", "predictions_residual", "fold"}
 _SEAAD_NPZ_KEYS = _ROSMAP_NPZ_KEYS | {"n_folds_ensembled", "folds_ensembled"}
 
 _COHORTS = ("rosmap", "seaad")
 
 
-def _summary_keys(cohort: str, *, encoder_chunked: bool = False) -> set[str]:
+def _summary_keys(
+    cohort: str, *, encoder_chunked: bool = False, sampling_arm: bool = False,
+) -> set[str]:
     """The exact key set a producer's summary carries on ``cohort``.
 
     ``encoder_chunked`` is the IG producer only. It chunks the SEA-AD encoder and stamps
@@ -111,10 +121,15 @@ def _summary_keys(cohort: str, *, encoder_chunked: bool = False) -> set[str]:
     at different sizes and the size perturbs the numbers at float level.
     The GradientSHAP producer batches one donor per batch and has no such knob, so the two
     producers legitimately differ by this one seaad-only key.
+
+    ``sampling_arm`` is the GradientSHAP producer only, and is the mirror image: it owns
+    the sampling-path knobs and stamps which arm it ran, on BOTH cohorts.
     """
     keys = _SEAAD_SUMMARY_KEYS if cohort == "seaad" else _ROSMAP_SUMMARY_KEYS
     if encoder_chunked and cohort == "seaad":
-        return keys | {"encoder_chunk_size"}
+        keys = keys | {"encoder_chunk_size"}
+    if sampling_arm:
+        keys = keys | _GS_SAMPLING_ARM_STAMPS
     return keys
 
 
@@ -850,7 +865,7 @@ def test_gs_summaries_stamp_the_real_kind_and_seed_rule(
         "smoothgrad_attribution_summary.json",
     ):
         summary = json.loads((arm / name).read_text())
-        assert set(summary) == _summary_keys(cohort), name
+        assert set(summary) == _summary_keys(cohort, sampling_arm=True), name
         assert summary["input_shuffle"] == kind, name
         assert summary["shuffle_seed_rule"] == _SEED_RULE, name
     comparison = json.loads((arm / "attribution_methods_comparison.json").read_text())
