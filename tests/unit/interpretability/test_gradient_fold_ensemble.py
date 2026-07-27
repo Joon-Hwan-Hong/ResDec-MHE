@@ -79,7 +79,14 @@ _SEAAD_ONLY_STAMPS = {"fold_ensembled", "n_folds_ensembled", "folds_ensembled"}
 # for the same reason the stamps above are: it must not become a second cohort
 # discriminator competing with fold_ensembled.
 _TIMING_KEYS = {"timing"}
-_ROSMAP_SUMMARY_KEYS = _BASE_SUMMARY_KEYS | _UNIVERSAL_STAMPS | _TIMING_KEYS
+# Which folds came off a per-fold spill rather than being run by the invocation
+# that wrote the artifact. Universal for the same reason the timing block is, and
+# it qualifies that block: the two are read together or the wall time of a
+# resumed run is read as the wall time of the whole artifact.
+_RESUME_KEYS = {"resumed_folds"}
+_ROSMAP_SUMMARY_KEYS = (
+    _BASE_SUMMARY_KEYS | _UNIVERSAL_STAMPS | _TIMING_KEYS | _RESUME_KEYS
+)
 _SEAAD_SUMMARY_KEYS = _ROSMAP_SUMMARY_KEYS | _SEAAD_ONLY_STAMPS
 # The IG producer additionally stamps the SEA-AD encoder donor-chunk size it ran.
 # GradientSHAP batches one donor per batch and has no such knob, so the two producers

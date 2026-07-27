@@ -40,7 +40,10 @@ class _FakeEncoder:
     def compute_cell_emb_only(self, batch):
         return torch.zeros(batch["region_pseudobulk"].shape[0], 0)
 
-    def forward_with_cached_cell_emb(self, batch, cell_emb):
+    def forward_with_cached_cell_emb(self, batch, cell_emb,
+                                     return_attention_weights=None):
+        # The flag is accepted and ignored: this stand-in has no attention weights
+        # to skip, and the wrapper under test passes it on every forward.
         self.last_kwargs = batch
         B = batch["region_pseudobulk"].shape[0]
         return {"attended": torch.zeros(B, 4)}

@@ -159,6 +159,27 @@ Output (default ``outputs/canonical/interpretability/captum_robustness/``):
                                           (over the C × G mean-|attribution|
                                           vector). Includes a provenance block
                                           (git_sha, args, captum version).
+  - _partial_folds/fold<N>.npz          — one fold's rows, written the moment that fold
+                                          finishes. Not a result and not read by any
+                                          consumer: an invocation here runs 0.95 to 3.4 h,
+                                          so this is the difference between a crash
+                                          costing the fold in flight and it costing every
+                                          fold already completed. Re-invoking with the
+                                          same arguments serves the finished folds back
+                                          off disk and computes only the rest.
+
+Resume
+------
+Each spill carries a stamp of the producer, the worktree HEAD, the device kind and every
+CLI argument that can move a value, and is reused only on an exact match, so an artifact
+cannot be silently assembled from two different arms. A mismatch names the differing keys
+in the log and recomputes the fold. The clobber refusal is untouched by any of this: the
+spills live in their own subdirectory, outside the guarded output roster, so a directory
+holding a COMPLETE prior result is refused exactly as before and resume is reachable only
+where that refusal did not fire. ``--smoke`` is part of the stamp, so a one-fold smoke
+spill is never served into a full run. Deleting ``_partial_folds/`` forces a full
+recompute. ``resumed_folds`` on every summary records which folds an artifact took off
+disk, since the ``timing`` block beside it covers only the folds the last invocation ran.
 
 Usage
 -----
@@ -233,8 +254,11 @@ from src.analysis.whole_model.fold_ensemble import (  # noqa: E402
     PRIMARY_ESTIMAND,
     average_rows_over_folds,
     collapse_or_concat,
+    fold_spill_stamp,
+    run_folds_with_resume,
     save_per_fold_stack,
     stamp_fold_ensemble,
+    stamp_resumed_folds,
 )
 from src.analysis.whole_model.inputs import (  # noqa: E402
     INPUT_SHUFFLE_NONE,
@@ -1190,19 +1214,19 @@ def main(args: argparse.Namespace) -> int:
     logger.info("Running folds: %s (smoke=%s)", folds, args.smoke)
 
     t0 = time.time()
-    per_fold: dict[int, dict] = {}
     # One region batch cache and one timer for the WHOLE fold loop: the region is
     # fold-invariant apart from its FiLM metadata (SeaadRegionBatches), and the
     # load-versus-attribute split is a per-run measurement (RunTiming). Both are
     # defined in the IG producer and imported, so the two cannot drift.
     seaad_cache: dict[str, SeaadRegionBatches] = {}
     timing = RunTiming()
-    for f in folds:
-        d = attribute_one_fold(args, f, device, seaad_cache=seaad_cache, timing=timing)
-        per_fold[f] = d
+
+    def _after_fold(fold: int, fold_dict: dict, resumed: bool) -> bool:
         elapsed_min = (time.time() - t0) / 60.0
-        logger.info("fold %d done — %s GS / %s SG / elapsed %.2f min",
-                    f, d["gradientshap"].shape, d["smoothgrad"].shape, elapsed_min)
+        logger.info("fold %d %s — %s GS / %s SG / elapsed %.2f min",
+                    fold, "resumed" if resumed else "done",
+                    fold_dict["gradientshap"].shape, fold_dict["smoothgrad"].shape,
+                    elapsed_min)
         if args.smoke and elapsed_min > float(args.smoke_max_min):
             logger.error(
                 "SMOKE ABORT: elapsed %.1f min > --smoke-max-min %.1f. "
@@ -1210,7 +1234,30 @@ def main(args: argparse.Namespace) -> int:
                 "try --gs-n-samples 2 --sg-n-samples 2 --n-steps 8.",
                 elapsed_min, float(args.smoke_max_min),
             )
-            return 2
+            return False
+        return True
+
+    # Each fold reaches disk as it finishes, and a re-invocation with the same
+    # arguments serves the finished ones back instead of recomputing them. Only
+    # reachable when the completed-output guards above did not fire, so resume
+    # never touches a finished result. A phase-B invocation runs 0.95 to 3.4 h, so
+    # this is the difference between losing the fold in flight and losing them all.
+    run = run_folds_with_resume(
+        out_dir, folds,
+        stamp=fold_spill_stamp("gradient_shap_smoothgrad", vars(args),
+                               device_type=device.type, git_sha=git_sha(_WORKTREE_ROOT)),
+        compute=lambda fold: attribute_one_fold(
+            args, fold, device, seaad_cache=seaad_cache, timing=timing,
+        ),
+        after_fold=_after_fold,
+    )
+    if not run.completed:
+        return 2
+    per_fold = run.per_fold
+    resumed_folds = run.resumed
+    # The tuple holds a SECOND reference to the full per-(fold, donor) stack, so
+    # the ``del per_fold`` below would free nothing while it is alive.
+    del run
     timing.log_totals()
 
     ensemble = args.cohort == "seaad"
@@ -1244,6 +1291,7 @@ def main(args: argparse.Namespace) -> int:
                          **shuffle_stamps(args.input_shuffle))
         per_fold_provenance.update(sampling_arm_stamps(args))
         per_fold_provenance["timing"] = timing.summary_block()
+        stamp_resumed_folds(per_fold_provenance, resumed_folds)
         stamp_fold_ensemble(per_fold_provenance, rows)
         per_fold_path = out_dir / PER_FOLD_ATTRIBUTIONS_FILENAME
         save_per_fold_stack(per_fold_path, per_fold,
@@ -1332,6 +1380,9 @@ def main(args: argparse.Namespace) -> int:
         # share off the artifact rather than off 99 scattered logs. One run writes
         # both methods, so both summaries carry the same run's split.
         summary["timing"] = timing.summary_block()
+        # Which folds came off a spill rather than being run here, so the timing
+        # block above is read as covering this invocation and not the artifact.
+        stamp_resumed_folds(summary, resumed_folds)
         # The fold-ensemble stamps are SEA-AD ONLY, deliberately. The presence
         # of ``fold_ensembled`` is the content-derived cohort discriminator
         # downstream, so tidying these into both branches would kill that guard.
@@ -1356,6 +1407,7 @@ def main(args: argparse.Namespace) -> int:
                          **shuffle_stamps(args.input_shuffle))
         summary.update(sampling_arm_stamps(args))
         summary["timing"] = timing.summary_block()
+        stamp_resumed_folds(summary, resumed_folds)
         stamp_fold_ensemble(summary, rows)
         absfirst_path = out_dir / f"{method}_attribution_summary_absfirst.json"
         absfirst_path.write_text(json.dumps(summary, indent=2))

@@ -107,8 +107,12 @@ class _StubEncoder(torch.nn.Module):
     def compute_cell_emb_only(self, batch: dict) -> torch.Tensor:
         return torch.zeros(int(batch["region_pseudobulk"].shape[0]), 0)
 
-    def forward_with_cached_cell_emb(self, batch: dict,
-                                     cell_emb: torch.Tensor) -> dict:
+    def forward_with_cached_cell_emb(
+        self, batch: dict, cell_emb: torch.Tensor,
+        return_attention_weights: bool | None = None,
+    ) -> dict:
+        # The flag is accepted and ignored: this stand-in has no attention weights
+        # to skip, and the wrapper under test passes it on every forward.
         return self._attend(**batch)
 
     def forward_encoder_only(self, **kwargs) -> dict:

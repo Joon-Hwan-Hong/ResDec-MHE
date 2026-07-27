@@ -93,7 +93,13 @@ _UNIVERSAL_STAMPS = {
 # The per-run cost block (checkpoint-and-datamodule load versus attribute), universal
 # for the same reason the stamps are.
 _TIMING_KEYS = {"timing"}
-_ROSMAP_SUMMARY_KEYS = _BASE_SUMMARY_KEYS | _UNIVERSAL_STAMPS | _TIMING_KEYS
+# Which folds came off a per-fold spill rather than being run by the invocation
+# that wrote the artifact, universal for the same reason and read together with
+# the timing block it qualifies.
+_RESUME_KEYS = {"resumed_folds"}
+_ROSMAP_SUMMARY_KEYS = (
+    _BASE_SUMMARY_KEYS | _UNIVERSAL_STAMPS | _TIMING_KEYS | _RESUME_KEYS
+)
 _SEAAD_ONLY_STAMPS = {"fold_ensembled", "n_folds_ensembled", "folds_ensembled"}
 _SEAAD_SUMMARY_KEYS = _ROSMAP_SUMMARY_KEYS | _SEAAD_ONLY_STAMPS
 

@@ -550,6 +550,7 @@ class CognitiveResilienceModel(PyroModule):
         return_pma_attention: bool = False,
         return_region_attention: bool = False,
         return_embeddings: bool = False,
+        return_attention_weights: bool | None = None,
     ) -> dict[str, torch.Tensor]:
         """Forward pass given a precomputed cell-branch embedding.
 
@@ -583,6 +584,13 @@ class CognitiveResilienceModel(PyroModule):
                 `compute_cell_emb_only` (or any equivalent computation).
             return_hgt_attention, return_pma_attention,
                 return_region_attention, return_embeddings: see forward().
+            return_attention_weights: opt out of the pathology-attention weight
+                recovery. ``None`` (the default) applies the eval-mode rule, so
+                every caller that does not pass it keeps the weights it reads
+                today. ``False`` skips the Q-K einsum and softmax that SDPA does
+                not return, and puts ``None`` in the ``attention_weights`` slot;
+                ``attended`` and the prediction are unaffected, since neither is
+                derived from those weights on the SDPA path.
 
         Returns:
             Same dict shape as forward().
@@ -697,7 +705,9 @@ class CognitiveResilienceModel(PyroModule):
         if self.use_pathology_attention:
             attended, attention_weights = self.pathology_attention(
                 fused, path_emb, cell_type_mask=cell_type_mask,
-                return_attention_weights=(not self.training),
+                return_attention_weights=self._want_attention_weights(
+                    return_attention_weights
+                ),
             )
         else:
             if cell_type_mask is not None:
@@ -844,12 +854,18 @@ class CognitiveResilienceModel(PyroModule):
         cell_offsets=None,
         cell_type_mask=None,
         pathology=None,
+        return_attention_weights: bool | None = None,
     ) -> dict[str, torch.Tensor]:
         """Run encoder branches + fusion + attention, skip prediction head.
 
         Used by validation to run the deterministic encoder once and reuse
         the attended vector for both predictions (via head with median weights)
         and metrics, avoiding a redundant full forward pass.
+
+        ``return_attention_weights`` is the same opt-out
+        :meth:`forward_with_cached_cell_emb` carries: ``None`` applies the
+        eval-mode rule, ``False`` skips the weight recovery and leaves
+        ``attended`` untouched.
 
         Returns:
             dict with 'attended' [B, d_fused] and 'attention_weights'
@@ -871,7 +887,9 @@ class CognitiveResilienceModel(PyroModule):
         if self.use_pathology_attention:
             attended, attention_weights = self.pathology_attention(
                 fused, path_emb, cell_type_mask=cell_type_mask,
-                return_attention_weights=(not self.training),
+                return_attention_weights=self._want_attention_weights(
+                    return_attention_weights
+                ),
             )
         else:
             if cell_type_mask is not None:
@@ -882,6 +900,19 @@ class CognitiveResilienceModel(PyroModule):
             attention_weights = None
 
         return {"attended": attended, "attention_weights": attention_weights}
+
+    def _want_attention_weights(self, requested: bool | None) -> bool:
+        """Whether pathology attention should recover its discarded weight tensor.
+
+        ``None`` means the caller expressed no preference and gets the eval-mode
+        rule: weights in eval, none in training. Any other value is the caller's
+        own, so a caller that reads only ``attended`` can decline the second
+        einsum and softmax that SDPA leaves to be redone.
+
+        One resolver for both entry points, so the two cannot come to disagree
+        about what an unspecified request means.
+        """
+        return (not self.training) if requested is None else bool(requested)
 
     def get_region_importance(self) -> dict[str, float]:
         """

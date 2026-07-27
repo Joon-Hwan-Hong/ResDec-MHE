@@ -91,8 +91,12 @@ class _CellSensitiveEncoder(torch.nn.Module):
             self.cell_emb_from(kwargs["cell_data"], kwargs["cell_offsets"]),
         )
 
-    def forward_with_cached_cell_emb(self, batch: dict,
-                                     cell_emb: torch.Tensor) -> dict:
+    def forward_with_cached_cell_emb(
+        self, batch: dict, cell_emb: torch.Tensor,
+        return_attention_weights: bool | None = None,
+    ) -> dict:
+        # The flag is accepted and ignored: this stand-in has no attention weights
+        # to skip, and the wrapper under test passes it on every forward.
         self.cached_cell_embs.append(cell_emb)
         return self._attend(batch["region_pseudobulk"], cell_emb)
 

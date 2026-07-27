@@ -77,6 +77,25 @@ Output (default ``outputs/canonical/interpretability/captum_ig/``):
                                         collapse estimand be computed from disk
                                         instead of from a re-run of the grid.
   - top_pairs_table.csv               — top-100 (cell_type, gene) pairs by mean |attribution|
+  - _partial_folds/fold<N>.npz        — one fold's rows, written the moment that fold
+                                        finishes. Not a result and not read by any
+                                        consumer: it exists so a crash costs the fold in
+                                        flight rather than every fold the invocation had
+                                        already completed. Re-invoking with the same
+                                        arguments serves the finished folds back off disk
+                                        and computes only the rest.
+
+Resume
+------
+Each spill carries a stamp of the producer, the worktree HEAD, the device kind and every
+CLI argument that can move a value, and is reused only on an exact match, so an artifact
+cannot be silently assembled from two different arms. A mismatch names the differing keys
+in the log and recomputes the fold. The clobber refusal is untouched by any of this: the
+spills live in their own subdirectory, outside the guarded output roster, so a directory
+holding a COMPLETE prior result is refused exactly as before and resume is reachable only
+where that refusal did not fire. Deleting ``_partial_folds/`` forces a full recompute.
+``resumed_folds`` on every summary records which folds an artifact took off disk, since
+the ``timing`` block beside it covers only the folds the last invocation ran.
 
 Usage
 -----
@@ -176,8 +195,11 @@ from src.analysis.whole_model.fold_ensemble import (
     PRIMARY_ESTIMAND,
     average_rows_over_folds,
     collapse_or_concat,
+    fold_spill_stamp,
+    run_folds_with_resume,
     save_per_fold_stack,
     stamp_fold_ensemble,
+    stamp_resumed_folds,
 )
 from src.analysis.whole_model.inputs import (
     INPUT_SHUFFLE_NONE,
@@ -197,7 +219,7 @@ from src.data.feature_loaders import compute_age_stats_from_training
 from src.data.splits import load_splits
 from src.utils.cell_types import pad_cell_type_names
 from src.utils.gene_names import load_gene_names as _load_gene_names_util
-from src.utils.provenance import pick_max_r2_ckpt
+from src.utils.provenance import git_sha, pick_max_r2_ckpt
 
 from scripts.resdec_mhe.interpretability._fold_loader import (
     load_fold_model_and_val_batches,
@@ -388,6 +410,14 @@ class _ResDecCompositeWrapper(torch.nn.Module):
     traverses. It is therefore taken through the encoder's cached-cell-branch
     boundary (:meth:`_cell_branch_embedding`), computed under ``no_grad`` and
     reused across the forwards that share one bound batch.
+
+    Both this wrapper and its chunked subclass ask the encoder for
+    ``return_attention_weights=False``. SDPA returns no attention weights, so the
+    encoder's eval-mode default re-derives them from a second Q-K einsum plus
+    softmax, and nothing here reads them: the forward returns the head's
+    ``prediction`` and takes ``attended`` alone off the encoder. Declined per call
+    site rather than by a changed encoder default, which the extract scripts and
+    the attention-attribution driver read.
     """
 
     def __init__(self, lit_module: _WrappedLitModule):
@@ -498,6 +528,7 @@ class _ResDecCompositeWrapper(torch.nn.Module):
 
         enc_out = self.lit_module.encoder.forward_with_cached_cell_emb(
             kwargs, self._cell_branch_embedding(kwargs),
+            return_attention_weights=False,
         )
         z = enc_out["attended"]  # [B, d_subject]
 
@@ -741,7 +772,9 @@ class _ChunkedEncoderCompositeWrapper(_ResDecCompositeWrapper):
         )
         kwargs["region_pseudobulk"] = region_pseudobulk
         kwargs["region_mask"] = region_mask
-        return self.lit_module.encoder.forward_encoder_only(**kwargs)["attended"]
+        return self.lit_module.encoder.forward_encoder_only(
+            **kwargs, return_attention_weights=False,
+        )["attended"]
 
     def forward(self, pseudobulk: torch.Tensor) -> torch.Tensor:
         """pseudobulk: [N_roster, n_cell_types, n_genes] → scalar [N_roster] head output."""
@@ -1407,16 +1440,36 @@ def main(args: argparse.Namespace) -> int:
         _seaad_preflight(args, device)
 
     fold_order = range(N_FOLDS)
-    per_fold: dict[int, dict] = {}
     # One region batch cache and one timer for the WHOLE fold loop: the region is
     # fold-invariant apart from its FiLM metadata (SeaadRegionBatches), and the
     # load-versus-attribute split is a per-run measurement (RunTiming).
     seaad_cache: dict[str, SeaadRegionBatches] = {}
     timing = RunTiming()
-    for f in fold_order:
-        d = attribute_one_fold(args, f, device, seaad_cache=seaad_cache, timing=timing)
-        per_fold[f] = d
-        logger.info("fold %d: %s attributions extracted", f, d["attributions"].shape)
+
+    def _log_fold(fold: int, fold_dict: dict, resumed: bool) -> bool:
+        logger.info("fold %d: %s attributions %s", fold,
+                    fold_dict["attributions"].shape,
+                    "resumed" if resumed else "extracted")
+        return True
+
+    # Each fold reaches disk as it finishes, and a re-invocation with the same
+    # arguments serves the finished ones back instead of recomputing them. Only
+    # reachable when the completed-output guards above did not fire, so resume
+    # never touches a finished result.
+    run = run_folds_with_resume(
+        out_dir, list(fold_order),
+        stamp=fold_spill_stamp("captum_ig", vars(args),
+                               device_type=device.type, git_sha=git_sha(_WORKTREE_ROOT)),
+        compute=lambda fold: attribute_one_fold(
+            args, fold, device, seaad_cache=seaad_cache, timing=timing,
+        ),
+        after_fold=_log_fold,
+    )
+    per_fold = run.per_fold
+    resumed_folds = run.resumed
+    # The tuple holds a SECOND reference to the full per-(fold, donor) stack, so
+    # the ``del per_fold`` below would free nothing while it is alive.
+    del run
     timing.log_totals()
 
     ensemble = args.cohort == "seaad"
@@ -1451,6 +1504,7 @@ def main(args: argparse.Namespace) -> int:
                          estimand=PER_FOLD_ESTIMAND,
                          **shuffle_stamps(args.input_shuffle))
         per_fold_provenance["timing"] = timing.summary_block()
+        stamp_resumed_folds(per_fold_provenance, resumed_folds)
         stamp_fold_ensemble(per_fold_provenance, rows)
         _stamp_encoder_chunk(per_fold_provenance, args)
         per_fold_path = out_dir / PER_FOLD_ATTRIBUTIONS_FILENAME
@@ -1517,6 +1571,9 @@ def main(args: argparse.Namespace) -> int:
     # the artifact rather than off 99 scattered logs. Cohort-symmetric on purpose, so
     # the seaad-only fold-ensemble stamps stay the cohort discriminator.
     summary["timing"] = timing.summary_block()
+    # Which folds came off a spill rather than being run here, so the timing
+    # block above is read as covering this invocation's folds and not the artifact's.
+    stamp_resumed_folds(summary, resumed_folds)
     # The fold-ensemble stamps are SEA-AD ONLY, deliberately. The presence of
     # ``fold_ensembled`` is the content-derived cohort discriminator downstream,
     # so tidying these into both branches would silently kill that guard.
@@ -1535,6 +1592,7 @@ def main(args: argparse.Namespace) -> int:
                          smoke=smoke, estimand=ABSFIRST_ESTIMAND,
                          **shuffle_stamps(args.input_shuffle))
         absfirst["timing"] = timing.summary_block()
+        stamp_resumed_folds(absfirst, resumed_folds)
         stamp_fold_ensemble(absfirst, rows)
         _stamp_encoder_chunk(absfirst, args)
         absfirst_path = out_dir / "composite_attribution_summary_absfirst.json"

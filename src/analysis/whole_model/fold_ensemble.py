@@ -33,6 +33,7 @@ with ``fold_preds.mean(axis=0)``).
 from __future__ import annotations
 
 import json
+import logging
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -44,16 +45,25 @@ import numpy.typing as npt
 __all__ = [
     "ABSFIRST_ESTIMAND",
     "N_FOLDS",
+    "PARTIAL_FOLDS_DIRNAME",
     "PER_FOLD_ATTRIBUTIONS_FILENAME",
     "PER_FOLD_ESTIMAND",
     "PRIMARY_ESTIMAND",
     "FoldRows",
+    "FoldRun",
     "average_over_folds",
     "average_rows_over_folds",
     "collapse_or_concat",
+    "fold_spill_stamp",
+    "load_spilled_fold",
+    "run_folds_with_resume",
     "save_per_fold_stack",
+    "spill_fold",
     "stamp_fold_ensemble",
+    "stamp_resumed_folds",
 ]
+
+logger = logging.getLogger(__name__)
 
 _ID_LIST_LIMIT = 10
 
@@ -92,6 +102,26 @@ PER_FOLD_ESTIMAND = "per_fold_signed"
 # the same thing in each of them and a consumer should not need to know which
 # producer wrote a directory in order to find its per-fold rows.
 PER_FOLD_ATTRIBUTIONS_FILENAME = "per_fold_attributions.npz"
+
+# Where a fold's rows are spilled the moment it finishes, so a crash costs the
+# fold in flight rather than every fold the invocation had completed.
+#
+# A SUBDIRECTORY of the producer's out-dir, and deliberately not one of the names
+# in that producer's output roster. The roster is what ``refuse_existing_outputs``
+# guards, and the two states it must keep apart are a partial spill from an
+# interrupted run, which a retry may consume, and a complete prior result, which
+# a retry must never clobber. Holding them in different places is what separates
+# them: the refusal keeps its full strength over the roster, and a resume is
+# reachable only in a directory where the refusal did not fire.
+#
+# The leading underscore keeps it out of the way of the glob patterns consumers
+# use over an arm directory, and its contents are never an input to any of them.
+PARTIAL_FOLDS_DIRNAME = "_partial_folds"
+
+# The npz member a spill's run-identity stamp is written to, alongside the fold's
+# own arrays. ``spill_fold`` refuses a fold dict that already carries this name,
+# so a collision cannot leave either the stamp or an array unreadable.
+_SPILL_STAMP_KEY = "spill_stamp_json"
 
 
 def _format_ids(ids: list[str]) -> str:
@@ -597,6 +627,288 @@ def save_per_fold_stack(
     # suppression covers. Pickling is wanted either way, because ``subject_ids``
     # is an object array.
     np.savez(path, **arrays)  # ty: ignore[invalid-argument-type]
+
+
+# CLI arguments a spill's stamp deliberately ignores.
+#
+# An EXCLUSION list rather than an inclusion one, so an argument added to either
+# producer later is covered by default and the failure mode of forgetting to
+# maintain this set is a needless recompute rather than a silently reused fold
+# from a different arm.
+#
+#   top_k -- how many rows the summaries surface, applied after every fold;
+#   ig_npz_path -- the cross-method comparison axis the GradientSHAP producer
+#     reads at the end, never an input to attribution;
+#   smoke_max_min -- a wall-clock budget for aborting, not a parameter of the
+#     computation.
+#
+# The overwrite flags are deliberately NOT here even though neither can move a
+# value. Passing one is an operator saying they mean to regenerate a directory
+# that already holds a result, and a spill served into that run would hand back
+# the very numbers they asked to replace, with the artifact rewritten and nothing
+# recomputed. Keeping them in the stamp costs a run its resume when a retry
+# carries a flag the interrupted attempt did not, which is a visible, logged
+# recompute rather than a silently stale result.
+_SPILL_STAMP_IGNORED_ARGS = frozenset({
+    "top_k",
+    "ig_npz_path",
+    "smoke_max_min",
+})
+
+
+def fold_spill_stamp(
+    producer: str,
+    args: Mapping[str, object],
+    *,
+    device_type: str,
+    git_sha: str,
+) -> dict[str, object]:
+    """The run-identity stamp a per-fold spill is written with and matched on.
+
+    Carries the producer name, the build, the device kind and every CLI argument
+    outside :data:`_SPILL_STAMP_IGNORED_ARGS`. Between them these pin the code
+    and the arm: a spill from another region, another floor arm, another sampling
+    setting, another checkpoint root or another build will not match, and the
+    fold is recomputed.
+
+    ``device_type`` is in because the two device kinds do not produce the same
+    floats, so a CPU spill served into a CUDA run would leave one fold of an
+    otherwise GPU artifact computed on another arithmetic.
+
+    Takes a plain mapping, so the caller passes ``vars(args)`` and this module
+    stays independent of any particular argument parser.
+    """
+    return {
+        "producer": producer,
+        "git_sha": git_sha,
+        "device_type": device_type,
+        "args": {
+            key: value
+            for key, value in sorted(args.items())
+            if key not in _SPILL_STAMP_IGNORED_ARGS
+        },
+    }
+
+
+def stamp_resumed_folds(summary: dict, resumed: Sequence[int]) -> None:
+    """Record IN PLACE which folds an artifact took off a spill rather than ran.
+
+    An artifact assembled across several invocations should say so: its timing
+    block covers only the folds the LAST invocation computed, and a reader
+    comparing wall times across a grid would otherwise read a resumed run as a
+    fast one. Empty on a run that computed every fold itself.
+
+    One key name across both producers and all their artifacts, so a consumer
+    does not need to know which producer wrote a directory to find it.
+    """
+    summary["resumed_folds"] = [int(fold) for fold in resumed]
+
+
+def _spill_path(out_dir: Path | str, fold: int) -> Path:
+    """The npz a given fold's rows are spilled to under ``out_dir``."""
+    return Path(out_dir) / PARTIAL_FOLDS_DIRNAME / f"fold{int(fold)}.npz"
+
+
+def _stamp_json(stamp: Mapping[str, object]) -> str:
+    """The stamp as a canonical JSON string.
+
+    ``sort_keys`` so two equal stamps cannot differ by dict ordering, and
+    ``default=str`` so a stamp carrying a ``Path`` or a ``numpy`` scalar
+    serialises instead of raising. Coercion is the right call here because the
+    string is compared against another string built the same way, so a lossy
+    rendering costs a recompute rather than a wrong reuse.
+    """
+    return json.dumps(dict(stamp), sort_keys=True, default=str)
+
+
+def spill_fold(
+    out_dir: Path | str,
+    fold: int,
+    arrays: Mapping[str, npt.NDArray],
+    *,
+    stamp: Mapping[str, object],
+) -> Path:
+    """Persist ONE completed fold's rows, so a later crash cannot discard it.
+
+    Written as the fold finishes rather than at the end of the loop, which is the
+    whole point: a producer that accumulates five folds in memory and writes
+    nothing until the fifth turns a fold-4 failure into a full re-run of every
+    fold. Arrays go to disk exactly as the producer holds them, dtype included,
+    so a resumed fold is byte-identical to the rows the spilling invocation
+    computed.
+
+    ``stamp`` records which code and which arm produced the rows and is checked
+    on the way back in by :func:`load_spilled_fold`. It is what keeps a resumed
+    artifact from being a silent hybrid of two different runs.
+
+    Returns the path written, so a caller can log it.
+    """
+    path = _spill_path(out_dir, fold)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = dict(arrays)
+    if _SPILL_STAMP_KEY in payload:
+        raise ValueError(
+            f"fold {fold} carries an array named {_SPILL_STAMP_KEY!r}, which is "
+            "the spill's own stamp key: writing both would leave the stamp or "
+            "the array unreadable. Rename the array."
+        )
+    payload[_SPILL_STAMP_KEY] = np.array(_stamp_json(stamp))
+    # ``subject_ids`` is an object array in both producers, so the file is
+    # written with pickling and must be read with ``allow_pickle=True``.
+    np.savez(path, **payload)  # ty: ignore[invalid-argument-type]
+    return path
+
+
+def load_spilled_fold(
+    out_dir: Path | str,
+    fold: int,
+    *,
+    stamp: Mapping[str, object],
+) -> dict[str, npt.NDArray] | None:
+    """A previously spilled fold's rows, or ``None`` when it must be recomputed.
+
+    ``None`` on every reason not to reuse, because each of them has the same
+    correct response, a recompute, and each is logged with the reason so an
+    operator never sees an unexplained one. The reasons are: no spill on disk, a
+    spill whose stamp differs from ``stamp``, and a spill that will not read back
+    (a truncated file from a kill mid-write is the ordinary case).
+
+    A DIFFERING STAMP IS THE ONE THAT MATTERS. Rows from another arm, another
+    region or another build would collapse into a complete, plausible artifact
+    that is a hybrid of two runs with nothing in it to say so, so the match is
+    exact and the differing keys are named in the log.
+
+    What the match does and does not promise: the rows are byte-identical to what
+    the spilling invocation computed, since an npz round-trips dtype and value.
+    They are not a claim that a fresh recompute would reproduce them bit for bit.
+    No GPU run reproduces even itself, so that claim is unavailable to any
+    producer here; the stamp is what bounds the difference to arithmetic
+    non-determinism within one arm rather than to a different arm.
+    """
+    path = _spill_path(out_dir, fold)
+    if not path.exists():
+        return None
+    try:
+        with np.load(path, allow_pickle=True) as data:
+            found = str(data[_SPILL_STAMP_KEY])
+            arrays = {
+                name: data[name] for name in data.files if name != _SPILL_STAMP_KEY
+            }
+    except Exception as exc:  # noqa: BLE001 - every read failure means recompute
+        logger.warning(
+            "fold %d: spill at %s did not read back (%s); recomputing the fold",
+            fold, path, exc,
+        )
+        return None
+
+    wanted = _stamp_json(stamp)
+    if found != wanted:
+        logger.warning(
+            "fold %d: spill at %s was produced by a different run; recomputing "
+            "the fold. Differing key(s): %s",
+            fold, path, _stamp_diff(found, wanted),
+        )
+        return None
+    return arrays
+
+
+def _stamp_diff(found: str, wanted: str) -> str:
+    """The stamp keys that differ, rendered for a log line.
+
+    Reported key by key rather than as two JSON blobs, because the blobs carry
+    every CLI argument and an operator reading a refusal wants the one that
+    moved. A stamp that will not parse falls back to the raw strings, which is
+    the honest rendering of a spill whose stamp is itself damaged.
+    """
+    try:
+        found_obj = json.loads(found)
+        wanted_obj = json.loads(wanted)
+    except json.JSONDecodeError:
+        return f"unparseable stamp: on disk {found!r}, wanted {wanted!r}"
+    if not isinstance(found_obj, dict) or not isinstance(wanted_obj, dict):
+        return f"on disk {found!r}, wanted {wanted!r}"
+    # A JSON object's keys are strings, so this re-keying is a no-op that makes
+    # the set union orderable.
+    found_map: dict[str, object] = {str(k): v for k, v in found_obj.items()}
+    wanted_map: dict[str, object] = {str(k): v for k, v in wanted_obj.items()}
+    differing = [
+        f"{key}: on disk {found_map.get(key)!r}, wanted {wanted_map.get(key)!r}"
+        for key in sorted(set(found_map) | set(wanted_map))
+        if found_map.get(key) != wanted_map.get(key)
+    ]
+    return "; ".join(differing) if differing else "(none, stamps differ in encoding)"
+
+
+class FoldRun(NamedTuple):
+    """What a resumable fold loop produced.
+
+    ``completed`` is False only when an ``after_fold`` callback asked to stop, so
+    a caller can distinguish a deliberate early exit (the GradientSHAP producer's
+    smoke wall-time abort) from a full pass. A crash is not represented here: it
+    propagates, having left every finished fold on disk.
+    """
+
+    per_fold: dict[int, dict]
+    resumed: list[int]
+    completed: bool
+
+
+def run_folds_with_resume(
+    out_dir: Path | str,
+    folds: Sequence[int],
+    *,
+    stamp: Mapping[str, object],
+    compute: Callable[[int], dict],
+    after_fold: Callable[[int, dict, bool], bool] | None = None,
+) -> FoldRun:
+    """Run ``compute`` over ``folds``, reading and writing per-fold spills.
+
+    Each fold is served from its spill when one matching ``stamp`` is on disk,
+    and computed otherwise; a computed fold is spilled immediately, before the
+    next one starts. A crash therefore costs the fold in flight and nothing else,
+    and re-invoking with the same arguments picks up where it stopped.
+
+    ``after_fold(fold, fold_dict, resumed)`` runs once per fold, after the spill,
+    and returning False stops the loop. It is where a caller puts its per-fold
+    logging and any wall-time budget.
+
+    Parameters
+    ----------
+    out_dir
+        The producer's resolved arm directory. Spills go in its
+        ``PARTIAL_FOLDS_DIRNAME`` subdirectory, never among its output files.
+    folds
+        Fold ids to run, in order.
+    stamp
+        Run identity, matched exactly against each spill's own.
+    compute
+        Called with a fold id, returns that fold's dict of dense arrays.
+    after_fold
+        Optional per-fold hook returning whether to continue.
+
+    Returns
+    -------
+    FoldRun
+        The fold dicts keyed by fold id, the ids that came off disk, and whether
+        every requested fold ran.
+    """
+    per_fold: dict[int, dict] = {}
+    resumed: list[int] = []
+    for fold in folds:
+        spilled = load_spilled_fold(out_dir, fold, stamp=stamp)
+        was_resumed = spilled is not None
+        if spilled is None:
+            fold_dict = compute(fold)
+            path = spill_fold(out_dir, fold, fold_dict, stamp=stamp)
+            logger.info("fold %d: spilled to %s", fold, path)
+        else:
+            fold_dict = spilled
+            resumed.append(fold)
+            logger.info("fold %d: resumed from %s", fold, _spill_path(out_dir, fold))
+        per_fold[fold] = fold_dict
+        if after_fold is not None and not after_fold(fold, fold_dict, was_resumed):
+            return FoldRun(per_fold, resumed, False)
+    return FoldRun(per_fold, resumed, True)
 
 
 def stamp_fold_ensemble(summary: dict, rows: FoldRows) -> None:
