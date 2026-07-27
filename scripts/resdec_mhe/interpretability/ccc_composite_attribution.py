@@ -45,6 +45,11 @@ Usage
 ``--tabpfn-dir`` is no longer a CLI arg — the TabPFN outer cache path is read
 from ``cfg.data.tabpfn_outer_dir`` and recorded in the provenance block.
 
+The default ``--out-dir`` above is a direct child of the deployed attribution tree
+and already holds the published tables, so a run into it is refused unless it passes
+``--allow-canonical-overwrite`` (and ``--allow-overwrite`` for the files themselves).
+A fresh run should point ``--out-dir`` at its own root instead.
+
 Cohort seam
 -----------
 On ``--cohort rosmap`` (default) the 5 folds PARTITION the cohort, so the sweep
@@ -89,7 +94,14 @@ from src.analysis.resdec_ccc_importance import (
     load_liana_reference,
     per_edge_type_ablation,
 )
-from src.analysis.whole_model.batch_provider import build_seaad_region_batch
+from src.analysis.whole_model.batch_provider import (
+    build_seaad_region_batch,
+    seaad_region_roster,
+)
+from src.analysis.whole_model.inputs import (
+    refuse_canonical_interpretability_write,
+    refuse_existing_outputs,
+)
 from src.data.cohorts.seaad import SeaadCohort
 from src.data.constants import (
     ALL_EDGE_TYPES,
@@ -105,6 +117,9 @@ from scripts.resdec_mhe.interpretability._fold_loader import (
     load_fold_model_and_val_batches,
     move_batch_to_device,
 )
+from scripts.resdec_mhe.interpretability.captum_composite_attribution import (
+    SeaadRegionBatches,
+)
 
 # SEA-AD cohort config (relative to the repo-root cwd, matching this script's
 # existing OmegaConf.load("configs/default.yaml") convention). Only read on the
@@ -115,6 +130,15 @@ _SEAAD_COHORT_CONFIG = "configs/cohorts/seaad.yaml"
 # correlation). Rank-percentile columns (magnitude_rank / specificity_rank) are
 # "lower = more important" and are handled with the default sign flip.
 HIGHER_IS_BETTER_LIANA_COLS: frozenset[str] = frozenset({"lrscore", "lr_means"})
+
+# The artifacts THIS script writes, and therefore the ones whose presence in --out-dir
+# means a previous run is about to be clobbered.
+CCC_OUTPUT_FILENAMES = (
+    "ccc_importance.json",
+    "ccc_ablation_table.csv",
+    "ccc_edge_attention.csv",
+    "ccc_celltype_pair_importance.csv",
+)
 
 logger = logging.getLogger(__name__)
 
@@ -132,42 +156,62 @@ def _idx_to_name(idx: int, names: tuple[str, ...] | list[str], prefix: str) -> s
     return f"{prefix}_{i}"
 
 
-def _seaad_val_batches(args: argparse.Namespace, cfg, fold: int) -> list[dict]:
+def _seaad_val_batches(
+    args: argparse.Namespace, cfg, fold: int,
+    cache: dict[str, SeaadRegionBatches] | None = None,
+) -> list[dict]:
     """SEA-AD region batch that replaces ``dm.val_dataloader()`` on the seaad path.
 
     Sources the ROSMAP fold-train ``age_mean`` / ``age_std`` for faithful FiLM
     metadata z-scoring exactly as ``run_fullstack_transport`` does
     (``compute_age_stats_from_training`` on ``splits["folds"][fold]["train"]``),
     reads the ROSMAP ``metadata.csv`` from the same ``cfg.data.metadata_path`` the
-    shared model-load used, builds the region ``SeaadCohort``, and returns a
-    one-element list holding the ``build_seaad_region_batch`` batch (so BOTH the
-    fold attention-extraction loop AND the per-edge-type ablation sweep below
-    consume it unchanged).
+    shared model-load used, builds the region ``SeaadCohort`` (only when the region is
+    not already cached), and returns a one-element list holding the
+    ``build_seaad_region_batch`` batch (so BOTH the fold attention-extraction loop AND
+    the per-edge-type ablation sweep below consume it unchanged).
 
     Returns the FULL region roster for THIS fold (all donors) in a SINGLE batch:
     both consumers here already iterate WITHIN a batch (``extract_hgt_edge_attention``
     over the flat edge set, ``per_edge_type_ablation`` over the concatenated donors),
     so one multi-donor batch matches the ROSMAP val batches. The across-fold
     5-rows-per-donor reduction is a Phase-3 step (see the seaad branch). The ROSMAP
-    ``splits`` / ``metadata.csv`` are re-read here (a small JSON plus the same CSV
-    the model-load already used) so the age stats are guaranteed identical to the
+    ``splits`` / ``metadata.csv`` are re-read on every fold (a small JSON plus the same
+    CSV the model-load already used) so the age stats are guaranteed identical to the
     loaded fold model's, a negligible re-read kept for that faithfulness guarantee.
+
+    ``cache`` is the fold loop's region cache (``main`` owns one per run, keyed by
+    region). With ``cache=None`` the region's ``.pt`` tree is re-read from disk for this
+    fold; the fold-varying part of the batch is the FiLM metadata vector alone, which
+    :class:`SeaadRegionBatches` recomputes per fold from the same builder the provider
+    uses.
     """
     splits = load_splits(str(args.splits_path))
     train_ids = splits["folds"][int(fold)]["train"]
     metadata_csv = Path(cfg.data.metadata_path) / "metadata.csv"
     age_mean, age_std = compute_age_stats_from_training(metadata_csv, train_ids)
-    cohort = SeaadCohort.from_config(_SEAAD_COHORT_CONFIG, region=args.region)
-    batch = build_seaad_region_batch(
-        args.region, cohort, age_mean=age_mean, age_std=age_std,
-    )
-    return [batch]
+
+    region = str(args.region)
+    batches = None if cache is None else cache.get(region)
+    if batches is None:
+        cohort = SeaadCohort.from_config(_SEAAD_COHORT_CONFIG, region=region)
+        batches = SeaadRegionBatches.build(
+            region, cohort,
+            donor_chunks=[seaad_region_roster(cohort)],
+            batch_builder=build_seaad_region_batch,
+            age_mean=age_mean, age_std=age_std,
+        )
+        if cache is not None:
+            cache[region] = batches
+    return batches.for_fold(age_mean=age_mean, age_std=age_std)
 
 
 def analyze_one_fold(
     args: argparse.Namespace,
     fold: int,
     device: torch.device,
+    *,
+    seaad_cache: dict[str, SeaadRegionBatches] | None = None,
 ) -> dict:
     """Run the full CCC analysis on one fold: load ckpt → extract → ablate."""
     if args.cohort == "seaad" and args.region is None:
@@ -209,7 +253,7 @@ def analyze_one_fold(
         # per SEA-AD donor (one per fold). Per-donor fold-averaging (ensemble, as in
         # EXP-074) is still a driver step for this script. The gradient-trio scripts
         # no longer share that state: they collapse in main() via
-        # ensemble_folds_by_donor.
+        # fold_ensemble.collapse_or_concat.
         # NOTE (seaad ablation R2 only): per_edge_type_ablation composes the head
         # residual with lit_module.tabpfn_val_map (the ROSMAP outer cache keyed by
         # ROSMAP subject IDs). On a SEA-AD batch the subject_ids are SEA-AD donors,
@@ -217,7 +261,7 @@ def analyze_one_fold(
         # cache keyed by those donors, else the composite lookup raises. The
         # attention extraction + LIANA correlation (ccc's primary comparison) do NOT
         # touch TabPFN and run cleanly here.
-        val_loader = _seaad_val_batches(args, cfg, fold)
+        val_loader = _seaad_val_batches(args, cfg, fold, cache=seaad_cache)
     else:
         val_loader = dm.val_dataloader()
     n_edge_types = N_EDGE_TYPES  # 5
@@ -238,6 +282,8 @@ def analyze_one_fold(
     val_subject_ids: list[str] = []
 
     logger.info("fold %d: extracting HGT edge attention from val set", fold)
+    # Bound before the loop so the release after it is defined for an empty loader.
+    batch: dict | None = None
     for batch in tqdm(val_loader, desc=f"fold {fold} attention", unit="batch"):
         batch = move_batch_to_device(batch, device)
         attn_out = extract_hgt_edge_attention(
@@ -274,6 +320,13 @@ def analyze_one_fold(
         # Batches are disjoint by val-loader contract; the cross-fold dedup
         # at `set().union(*[fr["val_subject_ids"] ...])` is defensive only.
         val_subject_ids.extend(list(batch["subject_ids"]))
+
+    # Python leaves the loop variable bound after the loop ends, so without this the
+    # last batch's DEVICE copy stays alive through the ablation sweep below, which
+    # materialises its own device copy of every batch. On the SEA-AD path val_loader is
+    # a one-element list, so that is two full device copies of the same roster resident
+    # at once. Nothing below reads the loop variable.
+    del batch
 
     # Cross-batch per-edge-type mean (edge-weighted).
     with np.errstate(invalid="ignore", divide="ignore"):
@@ -353,12 +406,33 @@ def analyze_one_fold(
     }
 
 
+def _tabpfn_outer_dir(base_cfg) -> str | None:
+    """The configured TabPFN outer-cache path for the provenance block, or ``None``.
+
+    ``OmegaConf.select`` yields ``None`` for an absent key, and ``str()`` over that
+    stamps the literal ``"None"``, which a reader of the provenance block cannot
+    distinguish from a path.
+    """
+    value = OmegaConf.select(base_cfg, "data.tabpfn_outer_dir", default=None)
+    return None if value is None else str(value)
+
+
 def main(args: argparse.Namespace) -> int:
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(message)s",
     )
     out_dir = Path(args.out_dir)
+    # Both guards run BEFORE mkdir: this script's default --out-dir is a direct child of
+    # the deployed attribution tree and already holds published artifacts, and a
+    # directory created before the refusal would leave a stray empty dir behind on every
+    # refused run.
+    refuse_canonical_interpretability_write(
+        out_dir, allow_canonical_overwrite=args.allow_canonical_overwrite,
+    )
+    refuse_existing_outputs(
+        out_dir, CCC_OUTPUT_FILENAMES, allow_overwrite=args.allow_overwrite,
+    )
     out_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     logger.info("Device: %s", device)
@@ -371,16 +445,17 @@ def main(args: argparse.Namespace) -> int:
         OmegaConf.load("configs/default.yaml"),
         OmegaConf.load(args.config),
     )
-    tabpfn_outer_dir = str(
-        OmegaConf.select(base_cfg, "data.tabpfn_outer_dir", default=None)
-    )
+    tabpfn_outer_dir = _tabpfn_outer_dir(base_cfg)
 
     # ──────────────────────────────────────────────────────────── #
     # Per-fold sweep                                               #
     # ──────────────────────────────────────────────────────────── #
     fold_results: list[dict] = []
+    # One region batch cache for the WHOLE fold loop: the SEA-AD region is
+    # fold-invariant apart from its FiLM metadata (SeaadRegionBatches).
+    seaad_cache: dict[str, SeaadRegionBatches] = {}
     for f in range(int(args.n_folds)):
-        fr = analyze_one_fold(args, f, device)
+        fr = analyze_one_fold(args, f, device, seaad_cache=seaad_cache)
         fold_results.append(fr)
         logger.info(
             "fold %d done: baseline R²=%.4f",
@@ -639,6 +714,20 @@ def build_parser() -> argparse.ArgumentParser:
         "--region", default=None,
         help="SEA-AD region to analyze (e.g. DFC/MTG/MEC). Required when "
              "--cohort=seaad; ignored for --cohort=rosmap.",
+    )
+    p.add_argument(
+        "--allow-overwrite", action="store_true",
+        help="Permit writing into an --out-dir that already holds this script's "
+             "tables or json. Off by default: a retry writes to a NEW directory, so "
+             "a rerun cannot silently replace an artifact a consumer has already read.",
+    )
+    p.add_argument(
+        "--allow-canonical-overwrite", action="store_true",
+        help="Permit writing into a DIRECT CHILD of "
+             "outputs/canonical/interpretability/, the deployed attribution tree the "
+             "supplementary tables and figures read. Off by default: regenerating "
+             "those artifacts is legitimate but must be intentional. This script's "
+             "own default --out-dir is such a child.",
     )
     return p
 

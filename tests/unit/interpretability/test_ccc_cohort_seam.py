@@ -61,9 +61,15 @@ class _FakeDataModule:
 
 
 class _FakeCohort:
-    """SeaadCohort stub -- ``from_config`` records the region it was built for."""
+    """SeaadCohort stub -- ``from_config`` records the region it was built for.
+
+    ``outcome`` and ``covariates`` are the two region-wide reads the batch-building
+    path makes: the roster comes from the outcome index, and the FiLM metadata
+    refresh reads sex / age off the covariate frame.
+    """
 
     last_region = None
+    donors = ("donor_0", "donor_1")
 
     def __init__(self, region):
         self.region = region
@@ -72,6 +78,19 @@ class _FakeCohort:
     def from_config(cls, config_path, *, region):
         cls.last_region = region
         return cls(region)
+
+    def outcome(self, name):
+        return pd.Series(
+            [0.0] * len(self.donors),
+            index=pd.Index(self.donors, name="subject_id"),
+            name=name,
+        )
+
+    def covariates(self):
+        return pd.DataFrame(
+            {"sex": [0.0, 1.0], "age": [80.0, 90.0]},
+            index=pd.Index(self.donors, name="subject_id"),
+        )
 
 
 def _empty_pair_df() -> pd.DataFrame:
@@ -101,10 +120,11 @@ def _fake_ablation(**kwargs):
 
 def _fake_batch(n=2):
     """A minimal batch dict analyze_one_fold consumes (subject_ids + a tensor the
-    device-move touches)."""
+    device-move touches + the FiLM metadata the per-fold refresh replaces)."""
     return {
         "subject_ids": [f"donor_{i}" for i in range(n)],
         "ccc_edge_type": torch.zeros(0, dtype=torch.long),
+        "metadata": torch.zeros(n, 8),
     }
 
 
@@ -209,7 +229,14 @@ def test_seaad_branch_feeds_batch_to_extract_and_ablation(monkeypatch):
     assert _fake_extract.batches
     assert _fake_extract.batches[0]["subject_ids"] == seaad_batch["subject_ids"]
     assert _fake_ablation.val_dataloaders
-    assert list(_fake_ablation.val_dataloaders[0]) == [seaad_batch]
+    # The ablation receives the one-element seaad list. Its element is the per-fold
+    # metadata refresh of the provider's batch: a shallow copy over the same tensors,
+    # so identity holds key by key everywhere except the refreshed FiLM vector.
+    ablation_batches = list(_fake_ablation.val_dataloaders[0])
+    assert len(ablation_batches) == 1
+    assert ablation_batches[0]["subject_ids"] is seaad_batch["subject_ids"]
+    assert ablation_batches[0]["ccc_edge_type"] is seaad_batch["ccc_edge_type"]
+    assert ablation_batches[0]["metadata"].shape == seaad_batch["metadata"].shape
     # The seaad branch still produced the standard per-fold result dict.
     assert set(out) == {
         "fold", "ckpt_path", "val_subject_ids",

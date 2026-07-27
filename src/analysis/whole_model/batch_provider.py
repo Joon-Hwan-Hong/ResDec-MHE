@@ -74,8 +74,10 @@ builders' contract).
 from __future__ import annotations
 
 import logging
+import weakref
+from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
@@ -107,6 +109,34 @@ DEFAULT_LIANA_ROOT = _REPO_ROOT / "data" / "liana_cache"
 # Cohort construct names.
 _DEFAULT_COGNITION_OUTCOME = "harmonized_composite"
 _DEFAULT_GPATH_PATHOLOGY = "neuropath_gpath_mirror"
+
+# The region-wide cohort reads (:func:`_region_lookup`), memoised per cohort instance.
+# A cohort serves ONE region, and the three reads below return the whole region's
+# construct, which is then reindexed onto whichever donors a call asks for. Keys are held
+# weakly, so a cohort that goes out of scope takes its entry with it.
+_REGION_LOOKUPS: weakref.WeakKeyDictionary[Any, dict[tuple[str, str], Any]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _region_lookup(cohort: Any, key: tuple[str, str], build: Callable[[], Any]) -> Any:
+    """One region-wide cohort read, computed on first use and reused afterwards.
+
+    ``build_seaad_region_batch`` is called once per donor-chunk (one call per donor on
+    the per-donor attribution paths), and the cognition outcome, the gpath pathology and
+    the covariate frame do not vary with the chunk. ``key`` names the construct as well
+    as its kind, so two constructs of the same kind never collide.
+
+    The returned pandas object is SHARED across calls; every consumer here reindexes it,
+    which copies, and none mutates it in place.
+    """
+    per_cohort = _REGION_LOOKUPS.get(cohort)
+    if per_cohort is None:
+        per_cohort = {}
+        _REGION_LOOKUPS[cohort] = per_cohort
+    if key not in per_cohort:
+        per_cohort[key] = build()
+    return per_cohort[key]
 
 
 def _load_ccc_edges(
@@ -282,7 +312,13 @@ def seaad_region_roster(cohort: "SeaadCohort") -> list[str]:
     caller: the roster is the cohort outcome index (construct-independent; == the donor
     ``.pt`` stems).
     """
-    return list(cohort.outcome(_DEFAULT_COGNITION_OUTCOME).index)
+    return list(
+        _region_lookup(
+            cohort,
+            ("outcome", _DEFAULT_COGNITION_OUTCOME),
+            lambda: cohort.outcome(_DEFAULT_COGNITION_OUTCOME),
+        ).index
+    )
 
 
 def build_seaad_region_batch(
@@ -354,7 +390,11 @@ def build_seaad_region_batch(
         If ``donors`` is empty, or a donor's on-disk tensors violate the shape /
         cell-type-order / cell-offset contract.
     """
-    cognition_series = cohort.outcome(cognition_outcome)
+    cognition_series = _region_lookup(
+        cohort,
+        ("outcome", cognition_outcome),
+        lambda: cohort.outcome(cognition_outcome),
+    )
     if donors is None:
         donors = seaad_region_roster(cohort)
     else:
@@ -368,8 +408,14 @@ def build_seaad_region_batch(
     # Cohort-sourced per-donor vectors, aligned to donor row order (NaN where a
     # donor is absent from a construct; not imputed -- caller's responsibility).
     cognition = cognition_series.reindex(donors).to_numpy(dtype=float)
-    gpath = cohort.pathology(gpath_pathology).reindex(donors).to_numpy(dtype=float)
-    covariates = cohort.covariates().reindex(donors)
+    gpath = _region_lookup(
+        cohort,
+        ("pathology", gpath_pathology),
+        lambda: cohort.pathology(gpath_pathology),
+    ).reindex(donors).to_numpy(dtype=float)
+    covariates = _region_lookup(
+        cohort, ("covariates", ""), cohort.covariates,
+    ).reindex(donors)
     sex = covariates["sex"].to_numpy(dtype=float)
     age = covariates["age"].to_numpy(dtype=float)
 

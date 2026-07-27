@@ -413,7 +413,13 @@ def per_edge_type_ablation(
     cached_batches: list[dict] = []
     if cache_on_device:
         # Materialise every batch on device, run baseline inline, and keep the
-        # batches for ablation passes.
+        # batches for ablation passes. The peak counter is a process-lifetime
+        # high-water mark, so it is reset first: without that, the number logged
+        # below reports whatever the largest allocation of the whole process was
+        # (a previous fold's forward, the checkpoint load) rather than the caching
+        # phase its message names.
+        if torch.cuda.is_available():
+            torch.cuda.reset_peak_memory_stats()
         for b in val_dataloader:
             b_dev = _move_batch(b)
             cached_batches.append(b_dev)
