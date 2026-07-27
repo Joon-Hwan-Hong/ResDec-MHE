@@ -117,9 +117,19 @@ def load_fold_model_and_val_batches(
         When True, cast the loaded module to fp32 (``model.float()``) after
         ``.eval()``, for the gradient-based attribution callers that need it.
     collect_val_batches
-        When True, return ``list(dm.val_dataloader())``. Callers that iterate
-        the dataloader inline (e.g. under a tqdm progress bar) pass False and
-        receive ``None`` so the dataloader is not materialised twice.
+        When True, drain the validation loader into a list and return it.
+        Callers that iterate the dataloader inline (e.g. under a tqdm progress
+        bar) pass False and receive ``None`` so the dataloader is not
+        materialised twice.
+
+        The draining loader is built unpinned. Holding the whole fold at once
+        under the configured pinning page-locks every batch simultaneously and
+        charges one process's locked-memory limit for all of them, while buying
+        nothing: each batch is consumed once and its copy to the device overlaps
+        with nothing. Pinning is a host-allocation attribute, so the batches,
+        their order and the bytes that reach the device are the same either way.
+        The non-collecting path passes no override and reaches the datamodule
+        with its configured pinning.
 
     Returns
     -------
@@ -151,5 +161,7 @@ def load_fold_model_and_val_batches(
     if to_float:
         model = model.float()
 
-    val_batches = list(dm.val_dataloader()) if collect_val_batches else None
+    val_batches = (
+        list(dm.val_dataloader(pin_memory=False)) if collect_val_batches else None
+    )
     return model, dm, val_batches
