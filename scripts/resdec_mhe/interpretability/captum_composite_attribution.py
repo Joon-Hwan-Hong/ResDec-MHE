@@ -501,11 +501,9 @@ class _ResDecCompositeWrapper(torch.nn.Module):
         )
         z = enc_out["attended"]  # [B, d_subject]
 
-        # Metadata wiring is not needed for attribution — fall back to zeros.
-        # FiLM is near-identity init at zero metadata, so prediction is
-        # well-defined; this also matches the canonical zero-metadata FiLM
-        # decision (real metadata HURTS — see project_resdec_mhe_phase5_results
-        # and agent.md).
+        # A ZERO metadata vector, so the attributed function is pseudobulk-only by
+        # construction: nothing here varies with a donor's metadata, and the FiLM
+        # conditioning is near-identity at zero, so the prediction stays well-defined.
         metadata = torch.zeros(B, self._d_metadata, device=device, dtype=dtype)
 
         head_out = self.lit_module.head(z, metadata)
@@ -1097,6 +1095,13 @@ def attribute_one_fold(args: argparse.Namespace, fold: int,
         cfg, ckpt_path, args.splits_path, fold, device,
         to_float=True, collect_val_batches=False,
     )
+    # The attributed function is differentiated with respect to the INPUT alone, so no
+    # parameter gradient is ever computed. But matmul and bmm decide what to SAVE for
+    # backward at FORWARD time, from requires_grad on BOTH operands, so a trainable weight
+    # keeps the other operand resident for a grad_weight that is then pruned. Freezing
+    # drops those saves. It changes no arithmetic that executes, forward or backward, so
+    # the attribution is bitwise unchanged.
+    model.requires_grad_(False)
     load_seconds = time.perf_counter() - load_start
     attribute_start = time.perf_counter()
 
@@ -1200,6 +1205,15 @@ def summarize(attr_npz_path: Path, ct_names: list[str], gene_names: list[str],
     """
     if attr is None:
         attr = np.load(attr_npz_path, allow_pickle=True)["attributions"]  # [N, C, G]
+    # The name lists index the same axes as ``attr``, so a short one is a caller wiring
+    # error. Checked once here rather than absorbed at each lookup: a per-lookup fallback
+    # emits a placeholder name into a summary that is otherwise complete and plausible.
+    if len(ct_names) < attr.shape[1] or len(gene_names) < attr.shape[2]:
+        raise ValueError(
+            f"summarize needs one name per axis entry; got {len(ct_names)} cell-type "
+            f"name(s) and {len(gene_names)} gene name(s) for an attribution of shape "
+            f"{tuple(attr.shape)}"
+        )
     abs_attr = np.abs(attr)
 
     global_importance = abs_attr.mean(axis=(0, 1))  # [G]
@@ -1211,8 +1225,7 @@ def summarize(attr_npz_path: Path, ct_names: list[str], gene_names: list[str],
     # Global top-K genes (averaged over subjects + cell types).
     top_global_idx = np.argsort(-global_importance, kind="stable")[:top_k]
     top_global = [
-        {"gene": gene_names[i] if i < len(gene_names) else f"gene_{i}",
-         "mean_abs_attribution": float(global_importance[i])}
+        {"gene": gene_names[i], "mean_abs_attribution": float(global_importance[i])}
         for i in top_global_idx
     ]
 
@@ -1221,7 +1234,7 @@ def summarize(attr_npz_path: Path, ct_names: list[str], gene_names: list[str],
     for c, ct in enumerate(ct_names[:per_ct_importance.shape[0]]):
         idx = np.argsort(-per_ct_importance[c], kind="stable")[:top_k]
         top_per_ct[ct] = [
-            {"gene": gene_names[i] if i < len(gene_names) else f"gene_{i}",
+            {"gene": gene_names[i],
              "mean_abs_attribution": float(per_ct_importance[c, i])}
             for i in idx
         ]
@@ -1233,16 +1246,15 @@ def summarize(attr_npz_path: Path, ct_names: list[str], gene_names: list[str],
     for k in top_pair_idx:
         c, g = divmod(int(k), per_ct_importance.shape[1])
         top_pairs.append({
-            "cell_type": ct_names[c] if c < len(ct_names) else f"ct_{c}",
-            "gene": gene_names[g] if g < len(gene_names) else f"gene_{g}",
+            "cell_type": ct_names[c],
+            "gene": gene_names[g],
             "mean_abs_attribution": float(per_ct_importance[c, g]),
         })
 
     # Per-cell-type total importance (summed over genes).
     per_ct_total = per_ct_importance.sum(axis=1)
     ct_rank = [
-        {"cell_type": ct_names[c] if c < len(ct_names) else f"ct_{c}",
-         "total_abs_attribution": float(per_ct_total[c])}
+        {"cell_type": ct_names[c], "total_abs_attribution": float(per_ct_total[c])}
         for c in np.argsort(-per_ct_total, kind="stable")
     ]
 
@@ -1418,7 +1430,11 @@ def main(args: argparse.Namespace) -> int:
     preds = rows.arrays["predictions_residual"]
     folds = rows.arrays["fold"]
 
-    smoke = bool(getattr(args, "smoke", False))
+    # This producer has no smoke arm: ``fold_order`` above is the full roster on every
+    # invocation and ``build_parser`` defines no ``--smoke``. The stamp is written anyway
+    # so a consumer reads one schema across both gradient producers, one of which does
+    # have the arm.
+    smoke = False
     attr_absfirst: np.ndarray | None = None
     if ensemble:
         logger.info("Ensembled folds %s -> %d donor(s)",

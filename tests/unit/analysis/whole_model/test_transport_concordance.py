@@ -230,6 +230,18 @@ def test_per_gene_scores_rejects_a_declared_length_mismatch():
         per_gene_scores(payload, "base")
 
 
+def test_per_gene_scores_rejects_a_json_with_no_declared_panel_length():
+    """``n_genes`` is what establishes the panel, so a json without it has no panel.
+
+    Left optional, the length check is skipped exactly when it is needed: two cohorts
+    truncated the same way carry identical index keys, align cleanly under ``fill=None``
+    and report a Spearman over a reduced panel with nothing in the output saying so.
+    """
+    payload = {"per_gene_importance": {"base": [0.5, 0.1, 0.9]}}
+    with pytest.raises(KeyError, match="n_genes"):
+        per_gene_scores(payload, "base")
+
+
 def test_per_gene_panel_mismatch_raises_at_alignment():
     a = per_gene_scores({"n_genes": 3, "per_gene_importance": {"base": [1, 2, 3]}}, "base")
     b = per_gene_scores({"n_genes": 2, "per_gene_importance": {"base": [1, 2]}}, "base")
@@ -294,6 +306,22 @@ def test_pathway_absent_term_fills_at_no_evidence():
 def test_pathway_database_restriction():
     payload = _gsea_json({"DB1": [("A", 0.1)], "DB2": [("B", 0.2)]})
     assert set(pathway_scores(payload, "residual", databases=["DB1"])) == {"DB1::A"}
+
+
+def test_pathway_requested_database_absent_from_the_target_raises():
+    """A typo in an explicitly requested database is a wrong result, not an absence: it
+    contributes no units, the caller's union + fill then makes the vector constant, and
+    Spearman returns NaN with nothing in the output naming the cause."""
+    payload = _gsea_json({"DB1": [("A", 0.1)]})
+    with pytest.raises(KeyError, match="DB2"):
+        pathway_scores(payload, "residual", databases=["DB1", "DB2"])
+
+
+def test_pathway_default_database_set_is_still_whatever_the_target_carries():
+    """The silent path is kept for ``databases=None``, which names no database and so
+    cannot name an absent one."""
+    payload = _gsea_json({"DB1": [("A", 0.1)]})
+    assert set(pathway_scores(payload, "residual")) == {"DB1::A"}
 
 
 def test_pathway_duplicate_term_raises():

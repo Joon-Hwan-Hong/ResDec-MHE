@@ -171,7 +171,7 @@ def _install(monkeypatch) -> None:
     monkeypatch.setattr(mod, "pick_max_r2_ckpt", lambda p: Path("/fake/best.ckpt"))
     monkeypatch.setattr(
         mod, "load_fold_model_and_val_batches",
-        lambda *a, **k: (object(), _FakeDataModule(), None),
+        lambda *a, **k: (torch.nn.Module(), _FakeDataModule(), None),
     )
     monkeypatch.setattr(mod, "_ResDecCompositeWrapper", _TinyWrapper)
     monkeypatch.setattr(mod, "_BatchTilingWrapper", _TinyWrapper)

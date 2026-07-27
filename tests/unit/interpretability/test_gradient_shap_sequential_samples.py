@@ -194,7 +194,7 @@ def _install(monkeypatch, *, nonlinear: bool = True, edge_coupled: bool = True) 
     monkeypatch.setattr(mod, "pick_max_r2_ckpt", lambda p: Path("/fake/best.ckpt"))
     monkeypatch.setattr(
         mod, "load_fold_model_and_val_batches",
-        lambda *a, **k: (object(), _FakeDataModule(), None),
+        lambda *a, **k: (torch.nn.Module(), _FakeDataModule(), None),
     )
     monkeypatch.setattr(
         mod, "_ResDecCompositeWrapper",

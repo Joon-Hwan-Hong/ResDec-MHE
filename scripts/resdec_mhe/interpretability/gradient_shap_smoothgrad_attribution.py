@@ -56,6 +56,22 @@ SmoothGrad (0.48 percent, by at most 1). Read against G1's tolerance of >= 0.99 
 wide margin, and against the 0.997 the unseeded runs gave it is the property the seeding
 buys: rank-stability at the reporting granularity, not bitwise equality.
 
+Why every Captum expansion runs one replica at a time. Two independent reasons, and the
+BINDING one is architectural rather than a defect. ``_ResDecCompositeWrapper.forward``
+makes ONE head call over the whole expanded ``B0*K`` batch, and ``NPTStage.forward``
+reshapes that batch into the attention SEQUENCE (``z_cond.unsqueeze(0)``,
+``src/models/resdec_head/npt_stage.py:122-123``, whose own docstring states the
+batch-composition dependence), so a row's output depends on the other rows it is co-batched
+with. The K replicas of an expansion carry DIFFERENT pseudobulk, one per interpolation step
+or per noise draw, so they are not copies of one donor: under any ``tile_factor > 1`` the
+function attributed at one replica is a function of the other replicas too, which is not
+the single-donor ``f̂_1`` the estimand names. Repairing the CCC edge tiling described next
+would therefore NOT make a batched expansion safe. The only variant that preserves the
+estimand is a PER-REPLICA head call, which is a different attributed function from the
+deployed one and is not implemented here. That is what makes the batched arms
+irreproducible as estimates rather than merely cheaper: the wall-time saving a stacked
+forward offers is unavailable at this estimand.
+
 CCC edges under a Captum-expanded batch (``--gs-batched-samples``):
 ``_BatchTilingWrapper._tile_fixed`` passes the CCC edge tensors through untiled, and
 those tensors ARE batch-indexed (``src/data/collate.py:207`` offsets edge node indices
@@ -173,10 +189,10 @@ below is refused without the flag, deliberately: it is the committed v8 artifact
 G1 anchor, the supplementary tables and the consensus figure read.
 
 ``--ig-npz-path`` is NOT redirected by the ``_shuffle_<kind>`` derivation, so on a floor
-arm it still points at whatever it was given. The IG npz's ARM is read from the summary
-beside it and must match this run's, for the same reason its COHORT must: the npz schema
-is identical across arms, so a mismatch is reported as a method-robustness rho rather
-than caught.
+arm it still points at whatever it was given. The IG npz's ARM and REGION are read from
+the summary beside it and must match this run's, for the same reason its COHORT must: the
+npz schema is identical across arms, regions and cohorts, so a mismatch is reported as a
+method-robustness rho rather than caught.
 """
 from __future__ import annotations
 
@@ -246,6 +262,7 @@ from scripts.resdec_mhe.interpretability._fold_loader import (  # noqa: E402
 # writes, on how its loader is built, on how its input is shuffled, or on what it
 # stamps.
 from scripts.resdec_mhe.interpretability.captum_composite_attribution import (  # noqa: E402
+    IG_OUTPUT_FILENAMES,
     RunTiming,
     SeaadRegionBatches,
     _ResDecCompositeWrapper,
@@ -279,6 +296,15 @@ GS_OUTPUT_FILENAMES = (
     PER_FOLD_ATTRIBUTIONS_FILENAME,
 )
 
+# The IG summary that sits beside an ``--ig-npz-path`` and carries the arm, region and
+# cohort stamps the comparison axis is checked against. Taken from the IG producer's own
+# artifact roster rather than restated, so the file this reads and the file that producer
+# writes are one name. Selected by suffix rather than by position, so a reordering of that
+# roster cannot silently point this at another artifact.
+(_IG_SUMMARY_FILENAME,) = [
+    name for name in IG_OUTPUT_FILENAMES if name.endswith("_summary.json")
+]
+
 logger = logging.getLogger(__name__)
 
 
@@ -291,13 +317,14 @@ def sampling_arm_stamps(args: argparse.Namespace) -> dict[str, object]:
     The same reasoning as ``shuffle_stamps``, one axis over: that one records WHICH
     INPUT was attributed, this one records HOW it was sampled.
 
-    ``getattr`` on the two additive flags, matching this module's convention: an args
-    namespace predating one of them stamps the value its absence selects, rather than
-    failing.
+    Every flag is read DIRECTLY off the namespace. A defaulted read would stamp one arm's
+    identity onto an artifact produced on the other whenever a flag is renamed or dropped,
+    which is a confident lie in the one field whose whole job is to be believed. An
+    AttributeError is the reportable failure instead.
     """
     return {
-        "gs_batched_samples": bool(getattr(args, "gs_batched_samples", False)),
-        "sg_nt_batch_size": int(getattr(args, "sg_nt_batch_size", 1)),
+        "gs_batched_samples": bool(args.gs_batched_samples),
+        "sg_nt_batch_size": int(args.sg_nt_batch_size),
         "internal_batch_size": int(args.internal_batch_size),
     }
 
@@ -809,6 +836,13 @@ def attribute_one_fold(
         cfg, ckpt_path, args.splits_path, fold, device,
         to_float=True, collect_val_batches=False,
     )
+    # The attributed function is differentiated with respect to the INPUT alone, so no
+    # parameter gradient is ever computed. But matmul and bmm decide what to SAVE for
+    # backward at FORWARD time, from requires_grad on BOTH operands, so a trainable weight
+    # keeps the other operand resident for a grad_weight that is then pruned. Freezing
+    # drops those saves. It changes no arithmetic that executes, forward or backward, so
+    # the attribution is bitwise unchanged.
+    model.requires_grad_(False)
     load_seconds = time.perf_counter() - load_start
     attribute_start = time.perf_counter()
 
@@ -886,10 +920,7 @@ def attribute_one_fold(
                 baselines=baselines,
                 n_samples=int(args.gs_n_samples),
                 stdevs=float(args.gs_stdevs),
-                # getattr, matching this function's convention for the other additive
-                # flags: an args namespace carrying no gs_batched_samples runs the
-                # sequential path, which is also what the flag defaults to.
-                sequential=not bool(getattr(args, "gs_batched_samples", False)),
+                sequential=not bool(args.gs_batched_samples),
             )
 
             _seed_noise_streams(
@@ -955,6 +986,15 @@ def _build_comparison(
     summaries: dict[str, dict] = {}
     flat_means: dict[str, np.ndarray] = {}
     for name, arr in method_arrays.items():
+        # The name lists index the same axes as ``arr``, so a short one is a caller
+        # wiring error. Raised rather than absorbed at each lookup, which would emit a
+        # placeholder name into an otherwise complete and plausible top-K list.
+        if len(ct_names) < arr.shape[1] or len(gene_names) < arr.shape[2]:
+            raise ValueError(
+                f"_build_comparison needs one name per axis entry; got {len(ct_names)} "
+                f"cell-type name(s) and {len(gene_names)} gene name(s) for method "
+                f"{name!r} of shape {tuple(arr.shape)}"
+            )
         per_ct = np.abs(arr).mean(axis=0)  # [C, G]
         flat_means[name] = per_ct.flatten()
         # Top-K (ct, gene) pairs. kind="stable" so ties break by original
@@ -964,8 +1004,8 @@ def _build_comparison(
         for k in flat_idx:
             c, g = divmod(int(k), per_ct.shape[1])
             top_pairs.append({
-                "cell_type": ct_names[c] if c < len(ct_names) else f"ct_{c}",
-                "gene": gene_names[g] if g < len(gene_names) else f"gene_{g}",
+                "cell_type": ct_names[c],
+                "gene": gene_names[g],
                 "mean_abs_attribution": float(per_ct[c, g]),
             })
         summaries[name] = {
@@ -994,10 +1034,22 @@ def _build_comparison(
     }
 
 
+def _required_ig_region(args: argparse.Namespace) -> str | None:
+    """The region an IG summary must carry to be comparable with THIS run.
+
+    ``--region`` is accepted unconditionally and documented as ignored on rosmap, and
+    ``inputs.stamp_provenance`` normalises it to ``None`` off the seaad path, so the
+    demanded value is normalised the same way. Otherwise a stray ``--region`` on a ROSMAP
+    run would demand a region no ROSMAP summary carries.
+    """
+    return str(args.region) if args.cohort == "seaad" else None
+
+
 def _refuse_mismatched_ig_arm(
     ig_npz_path: Path, *, require_fold_ensembled: bool, require_input_shuffle: str,
+    require_region: str | None,
 ) -> bool:
-    """Refuse an IG npz that belongs to another cohort or another floor arm.
+    """Refuse an IG npz that belongs to another cohort, region or floor arm.
 
     Returns whether the file is present at all: a missing one is a skipped comparison
     axis rather than an error.
@@ -1022,6 +1074,14 @@ def _refuse_mismatched_ig_arm(
     guard is not to be softened to admit one, because an unstamped summary is exactly
     the case whose arm cannot be established.
 
+    ``require_region`` is the third axis, and it fails the same way. Two SEA-AD regions
+    produce npzs of identical ``(C, G)`` shape, both carry ``n_folds_ensembled``, and both
+    carry the run's own ``input_shuffle``, so an MTG GradientSHAP correlated against a DFC
+    IG passes every other check and is stamped ``ig_loaded: true``. The region lives only
+    in the sibling summary, where ``inputs.stamp_provenance`` writes it, and it is ``None``
+    on ROSMAP by that same function, so the ROSMAP path requires ``None`` rather than
+    skipping: a summary carrying a region has no business in a ROSMAP comparison either.
+
     Run from PRE-FLIGHT, before the first checkpoint load, and again from
     :func:`_load_ig_attribution`. The comparison axis is only read after every fold has
     been attributed and written, so a mismatch caught solely at that point costs a whole
@@ -1045,14 +1105,25 @@ def _refuse_mismatched_ig_arm(
             "output, or pass --ig-npz-path '' to run the 2-way GS x SG "
             "comparison."
         )
-    summary_path = ig_npz_path.parent / "composite_attribution_summary.json"
+    summary_path = ig_npz_path.parent / _IG_SUMMARY_FILENAME
     if not summary_path.is_file():
         raise FileNotFoundError(
             f"--ig-npz-path {ig_npz_path} has no {summary_path.name} beside it, so "
             "the structural-floor ARM it belongs to cannot be identified. The arm "
             "lives only in that summary; the npz schema is identical across arms."
         )
-    ig_shuffle = json.loads(summary_path.read_text()).get("input_shuffle")
+    ig_summary = json.loads(summary_path.read_text())
+    ig_region = ig_summary.get("region")
+    if ig_region != require_region:
+        raise ValueError(
+            f"--region {require_region!r} but --ig-npz-path {ig_npz_path} belongs to "
+            f"region {ig_region!r} (from {summary_path}). The npz schema, its (C, G) "
+            "shape and its fold-ensemble stamps are identical across regions, so "
+            "comparing them would report a region difference as a method-robustness "
+            "rho. Point --ig-npz-path at THIS region's IG output, or pass "
+            "--ig-npz-path '' to run the 2-way GS x SG comparison."
+        )
+    ig_shuffle = ig_summary.get("input_shuffle")
     if ig_shuffle != require_input_shuffle:
         raise ValueError(
             f"--input-shuffle {require_input_shuffle!r} but --ig-npz-path "
@@ -1069,15 +1140,17 @@ def _refuse_mismatched_ig_arm(
 
 def _load_ig_attribution(
     ig_npz_path: Path, *, require_fold_ensembled: bool, require_input_shuffle: str,
+    require_region: str | None,
 ) -> np.ndarray | None:
     """IG attributions for the cross-method Spearman comparison, or ``None``.
 
-    ``None`` means the file is missing and the IG axis is skipped. Cohort and floor-arm
-    identity are :func:`_refuse_mismatched_ig_arm`.
+    ``None`` means the file is missing and the IG axis is skipped. Cohort, region and
+    floor-arm identity are :func:`_refuse_mismatched_ig_arm`.
     """
     if not _refuse_mismatched_ig_arm(
         ig_npz_path, require_fold_ensembled=require_fold_ensembled,
         require_input_shuffle=require_input_shuffle,
+        require_region=require_region,
     ):
         return None
     return np.load(ig_npz_path, allow_pickle=True)["attributions"]
@@ -1106,6 +1179,7 @@ def main(args: argparse.Namespace) -> int:
             Path(args.ig_npz_path),
             require_fold_ensembled=args.cohort == "seaad",
             require_input_shuffle=args.input_shuffle,
+            require_region=_required_ig_region(args),
         )
     out_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -1151,7 +1225,7 @@ def main(args: argparse.Namespace) -> int:
     preds = rows.arrays["predictions_residual"]
     fold_arr = rows.arrays["fold"]
 
-    smoke = bool(getattr(args, "smoke", False))
+    smoke = bool(args.smoke)
     absfirst: dict[str, np.ndarray] = {}
     if ensemble:
         logger.info("Ensembled folds %s -> %d donor(s)",
@@ -1299,6 +1373,7 @@ def main(args: argparse.Namespace) -> int:
         ig_arr = _load_ig_attribution(
             Path(args.ig_npz_path), require_fold_ensembled=ensemble,
             require_input_shuffle=args.input_shuffle,
+            require_region=_required_ig_region(args),
         )
         if ig_arr is None:
             ig_skip_reason = f"file_missing: {args.ig_npz_path}"
@@ -1433,12 +1508,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Captum runs min(max(1, this // n_examples), --n-steps) interpolation "
              "steps per forward (captum/attr/_utils/batching.py:58,78), so it stacks "
              "two or more steps into one forward once it reaches 2 * n_examples. A "
-             "stacked forward is a tiled batch, and the CCC edge tensors "
-             "_BatchTilingWrapper passes through UNTILED then address step 0 alone, "
-             "leaving every other step with zero contribution from each HGT "
-             "convolution. The default 1 never stacks, so together with "
-             "--sg-nt-batch-size 1 it reaches the bypass. It reaches SmoothGrad only; "
-             "GradientSHAP does not run an interpolation path.")
+             "stacked forward is a tiled batch, and two things go wrong in it. The "
+             "BINDING one: the head attends over the BATCH axis (NPTStage reshapes the "
+             "batch into the attention sequence), and one head call covers the whole "
+             "expansion, so each interpolation step's output depends on the other steps "
+             "stacked with it and the attributed function is no longer the single-donor "
+             "f_hat_1. The second: the CCC edge tensors _BatchTilingWrapper passes "
+             "through UNTILED address step 0 alone, leaving every other step with zero "
+             "contribution from each HGT convolution. Only the second is repairable "
+             "without changing the attributed function, so a value above 1 stays "
+             "unavailable at this estimand. The default 1 never stacks, so together "
+             "with --sg-nt-batch-size 1 it reaches the bypass. It reaches SmoothGrad "
+             "only; GradientSHAP does not run an interpolation path.")
     p.add_argument("--top-k", type=int, default=50)
 
     # GradientSHAP knobs:
@@ -1454,14 +1535,17 @@ def build_parser() -> argparse.ArgumentParser:
              "the default --gs-n-samples calls at n_samples=1. Same Monte Carlo "
              "estimator over the same draw distribution, differing only in the order "
              "the RNG streams are consumed in. The batched call expands the input past "
-             "the cached batch size, so _BatchTilingWrapper tiles and the CCC edge "
-             "tensors it passes through UNTILED address replica 0 alone, leaving "
-             "replicas 1..K-1 with zero contribution from every HGT convolution; the "
-             "default sequential path keeps the expanded batch at the cached size, "
-             "takes the bypass, and never reaches that. It also holds K-fold less of "
-             "the expansion in memory, which is the peak-VRAM driver of the whole run. "
-             "This flag keeps the batched path runnable and reproducible; it is not the "
-             "recommended arm.",
+             "the cached batch size, and two things go wrong in that expansion. The "
+             "BINDING one: the head attends over the BATCH axis and one head call covers "
+             "the whole expansion, so each replica's output depends on the other replicas "
+             "and the attributed function is no longer the single-donor f_hat_1. The "
+             "second: the CCC edge tensors _BatchTilingWrapper passes through UNTILED "
+             "address replica 0 alone, leaving replicas 1..K-1 with zero contribution "
+             "from every HGT convolution. The default sequential path keeps the expanded "
+             "batch at the cached size, takes the bypass, and reaches neither. It also "
+             "holds K-fold less of the expansion in memory, which is the peak-VRAM driver "
+             "of the whole run. This flag keeps the batched path runnable and "
+             "reproducible; it is not the recommended arm.",
     )
 
     # SmoothGrad (NoiseTunnel + IG) knobs:
@@ -1474,10 +1558,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="How many of the --sg-n-samples noisy copies NoiseTunnel attributes per "
              "call. The default 1 puts each noisy copy in its own call, so no two "
              "copies share a Captum-expanded batch and none of them is left addressing "
-             "another replica's CCC edges. 0 is the sentinel for captum's "
-             "nt_samples_batch_size=None, which attributes every copy in ONE expanded "
-             "batch; under it the untiled edge tensors address copy 0 alone and the "
-             "rest get zero contribution from every HGT convolution. The sentinel is "
+             "another replica's CCC edges, and none of them co-batched with another copy "
+             "through the batch-axis attention in the head. 0 is the sentinel for "
+             "captum's nt_samples_batch_size=None, which attributes every copy in ONE "
+             "expanded batch; under it each copy's output depends on the other copies "
+             "(the binding constraint, see --internal-batch-size) and the untiled edge "
+             "tensors address copy 0 alone. The sentinel is "
              "kept so that arm stays runnable and reproducible, and is not the "
              "recommended value. Chunking the noise does NOT on its own reach "
              "_BatchTilingWrapper's bypass: Captum then stacks "

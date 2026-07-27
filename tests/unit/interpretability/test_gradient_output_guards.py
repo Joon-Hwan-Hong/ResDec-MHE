@@ -1,6 +1,6 @@
 """The write-side and read-side guards on the two gradient-trio attribution producers.
 
-Three defects, all of which produce a WRONG artifact rather than a missing one:
+Four defects, all of which produce a WRONG artifact rather than a missing one:
 
   * **Writing into the deployed tree.** Both producers default ``--out-dir`` to a direct
     child of ``outputs/canonical/interpretability/`` (``captum_ig`` and
@@ -12,12 +12,19 @@ Three defects, all of which produce a WRONG artifact rather than a missing one:
     Without a guard the producers ``mkdir(exist_ok=True)`` and then
     ``np.savez`` / ``write_text`` unconditionally, so a rerun silently replaces whatever
     the previous attempt left, and a consumer that already read the old file cannot tell.
-  * **Correlating one arm against another.** ``--ig-npz-path`` defaults to the DEPLOYED
-    observed IG npz and is never redirected by the ``_shuffle_<kind>`` derivation, so on
-    a floor arm the file exists, the ``(C, G)`` shape check passes, and the reported
-    ``spearman_rho_over_celltype_x_gene_means`` becomes a floor-GS-versus-observed-IG
-    correlation stamped ``ig_loaded: true``. That is the exact analogue of the COHORT
-    guard already sitting twenty lines above it in ``_load_ig_attribution``.
+  * **Correlating one arm, or one region, against another.** ``--ig-npz-path`` defaults
+    to the DEPLOYED observed IG npz and is never redirected by the ``_shuffle_<kind>``
+    derivation, so on a floor arm the file exists, the ``(C, G)`` shape check passes, and
+    the reported ``spearman_rho_over_celltype_x_gene_means`` becomes a
+    floor-GS-versus-observed-IG correlation stamped ``ig_loaded: true``. REGION fails the
+    same way and is checked the same way: two SEA-AD regions share the npz schema, the
+    ``(C, G)`` shape and the fold-ensemble stamps, so only the sibling summary's ``region``
+    separates them. Both are the exact analogue of the COHORT guard beside them in
+    ``_load_ig_attribution``.
+  * **Naming an axis entry the caller did not name.** Both summary builders index a
+    cell-type and a gene name list by an index taken from the attribution's own shape. A
+    per-lookup fallback to ``ct_{i}`` / ``gene_{i}`` absorbs a short list into a top-K
+    entry that reads as a real one, so the length is checked once up front instead.
 
 Nothing here touches the real ``outputs/canonical/interpretability/`` tree. The deployed
 layout is MIRRORED under ``tmp_path`` and the producers are run with that mirror as their
@@ -153,6 +160,7 @@ def _gs_args(out_dir, **overrides) -> argparse.Namespace:
         "gs_n_samples": 2,
         "gs_n_baselines": 1,
         "gs_stdevs": 0.1,
+        "gs_batched_samples": False,
         "sg_n_samples": 2,
         "sg_stdevs": 0.1,
         "sg_nt_batch_size": 0,
@@ -369,18 +377,33 @@ def test_a_floor_arm_is_not_blocked_by_the_observed_arms_artifacts(
 # --------------------------------------------------------------------------- #
 # 3. the IG comparison npz must come from the SAME arm
 # --------------------------------------------------------------------------- #
-def _write_ig_artifact(out_dir, *, input_shuffle: str | None, stamp: bool = True):
-    """An IG npz plus the sibling summary the arm guard reads, as ``main`` writes them."""
+def _write_ig_artifact(
+    out_dir,
+    *,
+    input_shuffle: str | None,
+    stamp: bool = True,
+    region: str | None = None,
+    fold_ensembled: bool = False,
+):
+    """An IG npz plus the sibling summary the arm guard reads, as ``main`` writes them.
+
+    ``region`` and ``fold_ensembled`` reproduce what ``stamp_provenance`` /
+    ``stamp_fold_ensemble`` put on a SEA-AD artifact, which is what lets a test hand the
+    guard a npz from another region.
+    """
     out_dir.mkdir(parents=True, exist_ok=True)
     npz = out_dir / "composite_attributions.npz"
-    np.savez(
-        npz,
-        subject_ids=np.array(["dA"], dtype=object),
-        attributions=np.zeros((1, _N_CT, _N_GENES), dtype=np.float32),
-        predictions_residual=np.zeros(1, dtype=np.float32),
-        fold=np.zeros(1, dtype=np.int32),
-    )
-    summary: dict = {"n_subjects": 1}
+    arrays: dict = {
+        "subject_ids": np.array(["dA"], dtype=object),
+        "attributions": np.zeros((1, _N_CT, _N_GENES), dtype=np.float32),
+        "predictions_residual": np.zeros(1, dtype=np.float32),
+        "fold": np.zeros(1, dtype=np.int32),
+    }
+    if fold_ensembled:
+        arrays["n_folds_ensembled"] = np.array(5)
+        arrays["folds_ensembled"] = np.arange(5)
+    np.savez(npz, **arrays)
+    summary: dict = {"n_subjects": 1, "region": region}
     if stamp:
         summary["input_shuffle"] = input_shuffle
     (out_dir / "composite_attribution_summary.json").write_text(json.dumps(summary))
@@ -392,6 +415,7 @@ def test_an_ig_npz_from_the_same_arm_is_accepted(tmp_path):
 
     arr = gs_mod._load_ig_attribution(
         npz, require_fold_ensembled=False, require_input_shuffle=INPUT_SHUFFLE_NONE,
+        require_region=None,
     )
 
     assert arr is not None
@@ -407,6 +431,7 @@ def test_a_floor_arm_refuses_the_observed_ig_npz(tmp_path, kind):
     with pytest.raises(ValueError, match="input_shuffle") as excinfo:
         gs_mod._load_ig_attribution(
             npz, require_fold_ensembled=False, require_input_shuffle=kind,
+            require_region=None,
         )
 
     assert str(npz) in str(excinfo.value)
@@ -422,7 +447,7 @@ def test_the_observed_arm_refuses_a_floor_ig_npz(tmp_path, kind):
     with pytest.raises(ValueError, match="input_shuffle"):
         gs_mod._load_ig_attribution(
             npz, require_fold_ensembled=False,
-            require_input_shuffle=INPUT_SHUFFLE_NONE,
+            require_input_shuffle=INPUT_SHUFFLE_NONE, require_region=None,
         )
 
 
@@ -434,7 +459,7 @@ def test_an_unstamped_summary_is_refused_rather_than_assumed_observed(tmp_path):
     with pytest.raises(ValueError, match="input_shuffle"):
         gs_mod._load_ig_attribution(
             npz, require_fold_ensembled=False,
-            require_input_shuffle=INPUT_SHUFFLE_NONE,
+            require_input_shuffle=INPUT_SHUFFLE_NONE, require_region=None,
         )
 
 
@@ -448,7 +473,7 @@ def test_a_missing_sibling_summary_is_fatal(tmp_path):
     with pytest.raises(FileNotFoundError) as excinfo:
         gs_mod._load_ig_attribution(
             npz, require_fold_ensembled=False,
-            require_input_shuffle=INPUT_SHUFFLE_NONE,
+            require_input_shuffle=INPUT_SHUFFLE_NONE, require_region=None,
         )
 
     assert "composite_attribution_summary.json" in str(excinfo.value)
@@ -508,6 +533,97 @@ def test_a_mismatched_ig_arm_is_refused_before_any_fold_is_attributed(
     assert attributed == []
     arm_dir = tmp_path / shuffle_arm_dir_name("captum_robustness", "gene_axis")
     assert not arm_dir.exists()
+
+
+def test_an_ig_npz_from_the_same_region_is_accepted(tmp_path):
+    npz = _write_ig_artifact(
+        tmp_path / "captum_ig", input_shuffle=INPUT_SHUFFLE_NONE,
+        region="MTG", fold_ensembled=True,
+    )
+
+    arr = gs_mod._load_ig_attribution(
+        npz, require_fold_ensembled=True,
+        require_input_shuffle=INPUT_SHUFFLE_NONE, require_region="MTG",
+    )
+
+    assert arr is not None
+
+
+def test_an_ig_npz_from_another_region_is_refused(tmp_path):
+    """The wrong NUMBER, not a missing one, exactly as for cohort and arm.
+
+    A cross-REGION npz passes every other check: it carries ``n_folds_ensembled``, it
+    carries the same ``input_shuffle``, and the ``(C, G)`` shape check matches across
+    regions. So the rho is MTG GradientSHAP against DFC IG, stamped ``ig_loaded: true``.
+    """
+    npz = _write_ig_artifact(
+        tmp_path / "captum_ig", input_shuffle=INPUT_SHUFFLE_NONE,
+        region="DFC", fold_ensembled=True,
+    )
+
+    with pytest.raises(ValueError, match="region") as excinfo:
+        gs_mod._load_ig_attribution(
+            npz, require_fold_ensembled=True,
+            require_input_shuffle=INPUT_SHUFFLE_NONE, require_region="MTG",
+        )
+
+    assert str(npz) in str(excinfo.value)
+
+
+def test_an_ig_summary_with_no_region_is_refused_on_a_seaad_run(tmp_path):
+    """A summary carrying no region has no identifiable region, so it cannot be scored
+    against a region run. The ROSMAP artifacts are exactly this case, which is why the
+    rosmap side requires ``None`` rather than skipping the check."""
+    npz = _write_ig_artifact(
+        tmp_path / "captum_ig", input_shuffle=INPUT_SHUFFLE_NONE, fold_ensembled=True,
+    )
+
+    with pytest.raises(ValueError, match="region"):
+        gs_mod._load_ig_attribution(
+            npz, require_fold_ensembled=True,
+            require_input_shuffle=INPUT_SHUFFLE_NONE, require_region="MTG",
+        )
+
+
+def test_a_rosmap_run_refuses_an_ig_npz_stamped_with_a_region(tmp_path):
+    """The mirror image, so the guard is not one-directional."""
+    npz = _write_ig_artifact(
+        tmp_path / "captum_ig", input_shuffle=INPUT_SHUFFLE_NONE, region="MTG",
+    )
+
+    with pytest.raises(ValueError, match="region"):
+        gs_mod._load_ig_attribution(
+            npz, require_fold_ensembled=False,
+            require_input_shuffle=INPUT_SHUFFLE_NONE, require_region=None,
+        )
+
+
+def test_a_cross_region_ig_is_refused_before_any_fold_is_attributed(
+    monkeypatch, tmp_path
+):
+    """End-to-end, and PRE-FLIGHT: the region guard runs with the cohort and arm ones."""
+    _install_fakes(monkeypatch, gs_mod, _WORKTREE_ROOT)
+    attributed: list[int] = []
+    monkeypatch.setattr(
+        gs_mod, "attribute_one_fold",
+        lambda args, fold, device, seaad_cache=None, timing=None: (
+            attributed.append(int(fold)) or _fold_arrays(
+                int(fold), ("gradientshap", "smoothgrad"),
+            )
+        ),
+    )
+    ig_npz = _write_ig_artifact(
+        tmp_path / "captum_ig", input_shuffle=INPUT_SHUFFLE_NONE,
+        region="DFC", fold_ensembled=True,
+    )
+
+    with pytest.raises(ValueError, match="region"):
+        gs_mod.main(_args_for(
+            gs_mod, tmp_path / "captum_robustness", cohort="seaad", region="MTG",
+            ig_npz_path=str(ig_npz),
+        ))
+
+    assert attributed == []
 
 
 def test_every_artifact_stamps_the_sampling_arm(monkeypatch, tmp_path):
@@ -597,3 +713,32 @@ def test_the_observed_comparison_json_stamps_none(monkeypatch, tmp_path):
     )
     assert comparison["input_shuffle"] == INPUT_SHUFFLE_NONE
     assert comparison["ig_loaded"] is True
+
+
+# --------------------------------------------------------------------------- #
+# 4. the summary name lists must cover the attribution axes
+# --------------------------------------------------------------------------- #
+def test_summarize_refuses_name_lists_shorter_than_the_axes():
+    """A short name list produced a placeholder name inside an otherwise complete and
+    plausible top-K list, which is a wrong summary rather than a missing one."""
+    attr = np.zeros((1, _N_CT, _N_GENES), dtype=np.float32)
+
+    with pytest.raises(ValueError, match="one name per axis entry"):
+        ig_mod.summarize(
+            None, ["only_one_ct"], _GENE_NAMES, top_k=2, attr=attr,
+        )
+    with pytest.raises(ValueError, match="one name per axis entry"):
+        ig_mod.summarize(
+            None, [f"ct{i}" for i in range(_N_CT)], _GENE_NAMES[:1], top_k=2, attr=attr,
+        )
+
+
+def test_build_comparison_refuses_name_lists_shorter_than_the_axes():
+    arrays = {"gradientshap": np.zeros((1, _N_CT, _N_GENES), dtype=np.float32)}
+
+    with pytest.raises(ValueError, match="one name per axis entry"):
+        gs_mod._build_comparison(arrays, ["only_one_ct"], _GENE_NAMES, top_k=2)
+    with pytest.raises(ValueError, match="one name per axis entry"):
+        gs_mod._build_comparison(
+            arrays, [f"ct{i}" for i in range(_N_CT)], _GENE_NAMES[:1], top_k=2,
+        )

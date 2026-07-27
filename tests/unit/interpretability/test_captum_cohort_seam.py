@@ -172,7 +172,7 @@ def _install_common_fakes(monkeypatch, *, dm_batches):
     monkeypatch.setattr(
         mod,
         "load_fold_model_and_val_batches",
-        lambda *a, **k: (object(), dm, None),
+        lambda *a, **k: (torch.nn.Module(), dm, None),
     )
     monkeypatch.setattr(mod, "_ResDecCompositeWrapper", _FakeWrapper)
     monkeypatch.setattr(mod, "_ChunkedEncoderCompositeWrapper", _FakeChunkedWrapper)

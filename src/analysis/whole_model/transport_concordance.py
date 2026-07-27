@@ -39,8 +39,9 @@ Unit vectors
   to the same cell-type-name keying with the P6 consensus score.
 * per-gene -- ``per_gene_importance[target]`` from the Task-2.3 json. That json records
   ``n_genes`` but no gene names, and both cohorts are scored on the one committed 4785
-  HVG panel in panel order, so alignment is by PANEL INDEX with the panel length checked
-  (a length mismatch means the two runs did not share a panel and raises). Keys are
+  HVG panel in panel order, so alignment is by PANEL INDEX with the declared panel length
+  REQUIRED and checked (a length mismatch, or an absent declaration, means the panel the
+  scores belong to cannot be established, and raises). Keys are
   formatted ``g{index}`` so the per-gene granularity flows through the same
   name-keyed machinery as the other two.
 * pathway (the P2 PRIMARY unit) -- from the Task-2.4 ``pathway_gsea.json``
@@ -335,9 +336,15 @@ def per_gene_scores(per_gene_json: Mapping, target: str) -> dict[str, float]:
     """Per-gene unit map from a Task-2.3 json, keyed by PANEL INDEX (``g{index}``).
 
     The json carries no gene names; both cohorts are scored on the one committed HVG
-    panel in panel order, so the index IS the unit identity. ``n_genes`` is checked
-    against the vector length, and the caller aligns two cohorts with ``fill=None`` so
-    a panel-length disagreement raises instead of silently unioning.
+    panel in panel order, so the index IS the unit identity. ``n_genes`` is REQUIRED and
+    is checked against the vector length, and the caller aligns two cohorts with
+    ``fill=None`` so a panel-length disagreement raises instead of silently unioning.
+
+    Required rather than checked-when-present, because a json without it cannot establish
+    its panel at all. Skipped, the check is absent exactly where it is needed: two cohorts
+    truncated the same way carry identical ``g{index}`` keys, align cleanly and report a
+    Spearman over a reduced panel that nothing in the output distinguishes from the full
+    one.
     """
     importance = _require(per_gene_json, "per_gene_importance")
     if target not in importance:
@@ -345,8 +352,8 @@ def per_gene_scores(per_gene_json: Mapping, target: str) -> dict[str, float]:
             f"target {target!r} not in per_gene_importance (have {sorted(importance)})"
         )
     values = importance[target]
-    declared = per_gene_json.get("n_genes")
-    if declared is not None and int(declared) != len(values):
+    declared = _require(per_gene_json, "n_genes")
+    if int(declared) != len(values):
         raise ValueError(
             f"per_gene_importance[{target!r}] has {len(values)} entries but the json "
             f"declares n_genes={int(declared)}"
@@ -366,19 +373,31 @@ def pathway_scores(
     ----------
     databases
         Restrict to these databases; default = every database present for the target.
-        A requested database absent from the target contributes no units (the caller's
-        union + absent fill then handles it), which is the same treatment as an absent
-        term.
+        A database named here and absent from the target RAISES: it is a caller's typo or
+        a mis-pathed input, and swallowed it yields no units, then a constant vector under
+        the caller's union + fill, then a NaN Spearman with nothing saying why. The
+        default (``None``) path reads whatever the target carries and so cannot name an
+        absent one.
     """
     per_target = _require(gsea_json, "per_target")
     if target not in per_target:
         raise KeyError(f"target {target!r} not in per_target (have {sorted(per_target)})")
     enrichment = _require(per_target[target], "enrichment")
-    wanted = list(enrichment) if databases is None else list(databases)
+    if databases is None:
+        wanted = list(enrichment)
+    else:
+        wanted = list(databases)
+        missing = [db for db in wanted if db not in enrichment]
+        if missing:
+            raise KeyError(
+                f"requested database(s) {missing} absent from target {target!r} "
+                f"(have {sorted(enrichment)}); a requested database that contributes no "
+                "units leaves a constant vector and a NaN Spearman"
+            )
 
     scores: dict[str, float] = {}
     for db in wanted:
-        for record in enrichment.get(db, []):
+        for record in enrichment[db]:
             term = record["term"]
             key = f"{db}::{term}"
             if key in scores:

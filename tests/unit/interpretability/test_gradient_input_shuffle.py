@@ -235,8 +235,12 @@ class _CountingIterable:
         return iter(self._batches)
 
 
-class _StubLit:
-    """The one attribute ``_ResDecCompositeWrapper.__init__`` reads off the module."""
+class _StubLit(torch.nn.Module):
+    """The one attribute ``_ResDecCompositeWrapper.__init__`` reads off the module.
+
+    A real ``torch.nn.Module`` because the producers freeze the loaded model's parameters
+    before wrapping it, which a bare object cannot answer.
+    """
 
     _d_metadata = 3
 
@@ -306,6 +310,7 @@ def _gs_args(out_dir, **overrides) -> argparse.Namespace:
         "gs_n_samples": 2,
         "gs_n_baselines": 1,
         "gs_stdevs": 0.1,
+        "gs_batched_samples": False,
         "sg_n_samples": 2,
         "sg_stdevs": 0.1,
         "sg_nt_batch_size": 0,

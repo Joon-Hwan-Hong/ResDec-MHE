@@ -154,6 +154,7 @@ def _args(**overrides) -> argparse.Namespace:
         gs_n_samples=2,
         gs_n_baselines=1,
         gs_stdevs=0.1,
+        gs_batched_samples=False,
         sg_n_samples=2,
         sg_stdevs=0.1,
         sg_nt_batch_size=0,
@@ -177,7 +178,7 @@ def _install_common_fakes(monkeypatch, *, dm_batches):
     monkeypatch.setattr(
         mod,
         "load_fold_model_and_val_batches",
-        lambda *a, **k: (object(), dm, None),
+        lambda *a, **k: (torch.nn.Module(), dm, None),
     )
     monkeypatch.setattr(mod, "_ResDecCompositeWrapper", _FakeWrapper)
     monkeypatch.setattr(mod, "_BatchTilingWrapper", _FakeWrapper)

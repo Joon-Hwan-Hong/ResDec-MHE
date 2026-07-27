@@ -413,6 +413,7 @@ def _gs_args(out_dir, **overrides) -> argparse.Namespace:
         "gs_n_samples": 2,
         "gs_n_baselines": 1,
         "gs_stdevs": 0.1,
+        "gs_batched_samples": False,
         "sg_n_samples": 2,
         "sg_stdevs": 0.1,
         "sg_nt_batch_size": 0,
@@ -518,16 +519,16 @@ def _assert_gs_collapsed(out_dir, n_folds: int, folds_ensembled: list[int]) -> N
     assert comparison["fold_ensembled"] is True
 
 
-def _write_observed_arm_summary(out_dir) -> None:
-    """The sibling summary ``_load_ig_attribution``'s ARM guard reads.
+def _write_observed_arm_summary(out_dir, *, region: str | None = None) -> None:
+    """The sibling summary ``_load_ig_attribution``'s ARM and REGION guards read.
 
-    Written on the OBSERVED arm in both tests below so that guard cannot fire, and the
-    COHORT guard each test is actually about is the only one left that can. A
-    presence-only check has already been found here passing its own tests because a
-    different guard fired first.
+    Written on the OBSERVED arm, and with the region the tests below demand, so neither
+    guard can fire and the COHORT guard each test is actually about is the only one left
+    that can. A presence-only check has already been found here passing its own tests
+    because a different guard fired first.
     """
     (out_dir / "composite_attribution_summary.json").write_text(
-        json.dumps({"input_shuffle": "none"})
+        json.dumps({"input_shuffle": "none", "region": region})
     )
 
 
@@ -545,11 +546,13 @@ def test_seaad_refuses_a_non_ensembled_ig_npz(tmp_path):
     with pytest.raises(ValueError, match="not a fold-ensembled SEA-AD IG"):
         gs_mod._load_ig_attribution(
             rosmap_ig, require_fold_ensembled=True, require_input_shuffle="none",
+            require_region=None,
         )
 
     # The same file is fine on the ROSMAP path, which is what it belongs to.
     arr = gs_mod._load_ig_attribution(
         rosmap_ig, require_fold_ensembled=False, require_input_shuffle="none",
+        require_region=None,
     )
     assert arr is not None
     assert arr.shape == (1, _N_CT, _N_GENES)
@@ -564,10 +567,11 @@ def test_seaad_accepts_an_ensembled_ig_npz(tmp_path):
              fold=np.full(1, -1, dtype=np.int32),
              n_folds_ensembled=np.array(5, dtype=np.int32),
              folds_ensembled=np.arange(5, dtype=np.int32))
-    _write_observed_arm_summary(tmp_path)
+    _write_observed_arm_summary(tmp_path, region="MTG")
 
     arr = gs_mod._load_ig_attribution(
         seaad_ig, require_fold_ensembled=True, require_input_shuffle="none",
+        require_region="MTG",
     )
     assert arr is not None
     assert arr.shape == (1, _N_CT, _N_GENES)

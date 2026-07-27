@@ -10,10 +10,9 @@ cohort, for each of the three gradient methods (IG, GradientSHAP, SmoothGrad):
 
 The floor is floor-vs-floor and never observed-vs-floor: what is being subtracted is
 how much two cohorts' attribution vectors already agree when the input signal has been
-destroyed on BOTH sides. A concordance reported without its floor is not a result (the
-per-CT view in an earlier phase read +0.951 and dissolved to about 0 once its own floor
-was subtracted), so both floors are computed for every comparison and a missing floor
-arm is a hard failure rather than an omitted field.
+destroyed on BOTH sides. A concordance reported without its floor is not a result, so
+both floors are computed for every comparison and a missing floor arm is a hard failure
+rather than an omitted field.
 
 The per-CT score is the P6 consensus definition,
 ``transport_concordance.gradient_per_ct_scores`` (mean of ``mean_abs_attribution`` over
