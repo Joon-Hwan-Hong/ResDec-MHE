@@ -12,11 +12,10 @@ either ROSMAP (default, byte unchanged) or a SEA-AD region (``--cohort seaad
     deployed path is untouched).
 
 They are deliberately GPU-free and run NO real model: the checkpoint load, the
-grad monkey-patch, the encoder / head, the cohort build, the splits / age-stats,
-and the batch provider are all monkeypatched to lightweight fakes. The tiny fake
-encoder DOES keep a real (CPU) autograd connection from the stashed attention
-weights to the head scalar, so the seam's ``torch.autograd.grad`` +
-per-subject attribution loop runs for real on trivial tensors.
+encoder / head, the cohort build, the splits / age-stats, and the batch provider
+are all monkeypatched to lightweight fakes. The forward / backward step is faked
+too; the real one runs against a real encoder in
+``test_attention_attribution_grad_path.py``.
 """
 from __future__ import annotations
 
@@ -24,6 +23,7 @@ import argparse
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 import torch
 
@@ -38,33 +38,16 @@ from scripts.resdec_mhe.interpretability import (  # noqa: E402
 # Lightweight fakes (no GPU, no real model / attribution)
 # --------------------------------------------------------------------------- #
 class _FakePA:
-    """Stands in for ``PathologyStratifiedAttention`` — just a holder for the
-    ``_last_*`` grad stashes the loop reads back off the instance."""
+    """Stands in for ``PathologyStratifiedAttention`` — carries the in-graph flag the
+    producer sets on the loaded module."""
 
     def __init__(self):
-        self._last_attention_weights = None
-        self._last_scores = None
-        self._last_values = None
+        self.compute_attention_with_grad = False
 
 
 class _FakeEncoder:
-    """Encoder stub: ``forward_encoder_only`` stashes a grad-tracked attention
-    tensor on ``pathology_attention`` and returns ``attended`` derived from it,
-    so the seam's ``torch.autograd.grad(scalar, _last_attention_weights)`` has a
-    real (tiny, CPU) graph to differentiate."""
-
     def __init__(self):
         self.pathology_attention = _FakePA()
-
-    def forward_encoder_only(self, **kwargs):
-        rp = kwargs["region_pseudobulk"]
-        B = int(rp.shape[0])
-        H, C = 4, 31
-        A = torch.rand(B, H, C, requires_grad=True)  # [B, H, C]
-        self.pathology_attention._last_attention_weights = A
-        self.pathology_attention._last_scores = torch.rand(B, H, C)
-        z = A.reshape(B, H * C)  # keep z on A's graph
-        return {"attended": z}
 
 
 class _FakeModel:
@@ -77,6 +60,14 @@ class _FakeModel:
 
     def head(self, z, metadata):
         return {"prediction": z.sum(dim=1)}  # [B]
+
+
+def _fake_forward_backward(model, kwargs):
+    """Stand-in for the real forward / backward: A, grad_A and scores on trivial
+    tensors, so the per-subject attribution loop still runs for real."""
+    B = int(kwargs["region_pseudobulk"].shape[0])
+    H, C = 4, 31
+    return torch.rand(B, H, C), torch.rand(B, H, C), torch.rand(B, H, C)
 
 
 class _FakeDataModule:
@@ -92,10 +83,15 @@ class _FakeDataModule:
         return list(self._batches)
 
 
+_FAKE_DONORS = ["donor_0", "donor_1"]
+
+
 class _FakeCohort:
-    """SeaadCohort stub — ``from_config`` records the region it was built for."""
+    """SeaadCohort stub — ``from_config`` records the region it was built for, and
+    ``covariates`` feeds the region cache's per-fold FiLM metadata refresh."""
 
     last_region = None
+    build_count = 0
 
     def __init__(self, region):
         self.region = region
@@ -103,15 +99,26 @@ class _FakeCohort:
     @classmethod
     def from_config(cls, config_path, *, region):
         cls.last_region = region
+        cls.build_count += 1
         return cls(region)
+
+    def outcome(self, name):
+        return pd.Series([0.0, 1.0], index=_FAKE_DONORS, name=name)
+
+    def covariates(self):
+        return pd.DataFrame(
+            {"sex": [0.0, 1.0], "age": [80.0, 90.0]}, index=_FAKE_DONORS,
+        )
 
 
 def _fake_batch(n=2, n_ct=31, n_genes=8):
     """A minimal batch dict the fold attn-attr loop consumes (subject_ids +
-    pseudobulk; every other key is read via ``.get`` and may be absent)."""
+    pseudobulk + the metadata the region cache refreshes; every other key is read
+    via ``.get`` and may be absent)."""
     return {
         "subject_ids": [f"donor_{i}" for i in range(n)],
         "pseudobulk": torch.zeros(n, n_ct, n_genes),
+        "metadata": torch.zeros(n, 8),
     }
 
 
@@ -128,6 +135,8 @@ def _args(**overrides) -> argparse.Namespace:
         precomputed_dir=None,
         cohort="rosmap",
         region=None,
+        allow_overwrite=False,
+        allow_canonical_overwrite=False,
     )
     base.update(overrides)
     return argparse.Namespace(**base)
@@ -135,18 +144,17 @@ def _args(**overrides) -> argparse.Namespace:
 
 def _install_common_fakes(monkeypatch, *, dm_batches):
     """Fake the heavy machinery shared by the branch tests (ckpt / model-load /
-    grad monkey-patch). Returns the _FakeDataModule so callers inspect the spy."""
+    forward-backward). Returns the _FakeDataModule spy and the loaded-model stub."""
     dm = _FakeDataModule(dm_batches)
+    model = _FakeModel()
     monkeypatch.setattr(mod, "pick_max_r2_ckpt", lambda p: Path("/fake/best.ckpt"))
     monkeypatch.setattr(
         mod,
         "load_fold_model_and_val_batches",
-        lambda *a, **k: (_FakeModel(), dm, None),
+        lambda *a, **k: (model, dm, None),
     )
-    # The real grad monkey-patch reaches into a torch attention module; on the
-    # fake encoder there is nothing to patch, so no-op it.
-    monkeypatch.setattr(mod, "_patch_pathology_attention_for_grad", lambda pa: None)
-    return dm
+    monkeypatch.setattr(mod, "attention_forward_backward", _fake_forward_backward)
+    return dm, model
 
 
 # --------------------------------------------------------------------------- #
@@ -171,7 +179,7 @@ def test_seaad_branch_calls_batch_provider(monkeypatch):
     """cohort=seaad sources the batch from build_seaad_region_batch (with the right
     region) and does NOT call dm.val_dataloader()."""
     monkeypatch.chdir(_WORKTREE_ROOT)
-    dm = _install_common_fakes(monkeypatch, dm_batches=[_fake_batch()])
+    dm, _model = _install_common_fakes(monkeypatch, dm_batches=[_fake_batch()])
 
     # Splits + age stats + cohort are monkeypatched so no disk / ROSMAP metadata
     # is touched; the batch provider is a spy returning a tiny fake batch.
@@ -213,11 +221,46 @@ def test_seaad_branch_calls_batch_provider(monkeypatch):
     assert out["attnlrp"].ndim == 2  # [N, C]
 
 
+def test_seaad_region_is_built_once_across_folds(monkeypatch):
+    """A run's region cache rebuilds the SEA-AD region from disk once, not per fold,
+    while every fold still gets its own FiLM metadata refresh."""
+    monkeypatch.chdir(_WORKTREE_ROOT)
+    _dm, _model = _install_common_fakes(monkeypatch, dm_batches=[_fake_batch()])
+    monkeypatch.setattr(
+        mod, "load_splits",
+        lambda p: {"folds": [{"train": ["s1", "s2"]}] * 5, "holdout_test": []},
+    )
+    monkeypatch.setattr(
+        mod, "compute_age_stats_from_training",
+        lambda csv, ids: (70.0, 5.0),
+    )
+    monkeypatch.setattr(mod, "SeaadCohort", _FakeCohort)
+    _FakeCohort.build_count = 0
+
+    provider_calls = []
+
+    def _fake_provider(region, cohort, **kwargs):
+        provider_calls.append(region)
+        return _fake_batch()
+
+    monkeypatch.setattr(mod, "build_seaad_region_batch", _fake_provider)
+
+    cache: dict = {}
+    args = _args(cohort="seaad", region="MTG")
+    for fold in range(3):
+        mod.attribute_one_fold(args, fold=fold, device=torch.device("cpu"),
+                               seaad_cache=cache)
+
+    assert provider_calls == ["MTG"]
+    assert _FakeCohort.build_count == 1
+    assert set(cache) == {"MTG"}
+
+
 def test_rosmap_branch_does_not_touch_seaad(monkeypatch):
     """cohort=rosmap (default) uses dm.val_dataloader() and never calls the SEA-AD
     batch provider (the deployed path is untouched)."""
     monkeypatch.chdir(_WORKTREE_ROOT)
-    dm = _install_common_fakes(monkeypatch, dm_batches=[_fake_batch()])
+    dm, model = _install_common_fakes(monkeypatch, dm_batches=[_fake_batch()])
 
     def _boom(*a, **k):
         raise AssertionError("build_seaad_region_batch must NOT be called for rosmap")
@@ -231,3 +274,5 @@ def test_rosmap_branch_does_not_touch_seaad(monkeypatch):
     # The ROSMAP path used the deployed val dataloader exactly once.
     assert dm.val_dataloader_calls == 1
     assert isinstance(out["attnlrp"], np.ndarray)
+    # The loaded module was switched onto its in-graph attention branch.
+    assert model.encoder.pathology_attention.compute_attention_with_grad is True

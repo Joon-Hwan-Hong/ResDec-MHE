@@ -739,7 +739,7 @@ class CognitiveResilienceModel(PyroModule):
 
         return output
 
-    def forward_encoder_only(
+    def forward_fusion_only(
         self,
         region_pseudobulk=None,
         region_mask=None,
@@ -752,14 +752,24 @@ class CognitiveResilienceModel(PyroModule):
         cell_type_mask=None,
         pathology=None,
     ) -> dict[str, torch.Tensor]:
-        """Run encoder branches + fusion + attention, skip prediction head.
+        """Run encoder branches + fusion + pathology encoding, stop before attention.
 
-        Used by validation to run the deterministic encoder once and reuse
-        the attended vector for both predictions (via head with median weights)
-        and metrics, avoiding a redundant full forward pass.
+        The prefix :meth:`forward_encoder_only` shares, exposed as its own entry
+        point for callers that need the two attention INPUTS rather than the
+        attended vector. Two things they get from it: the fused cell-type
+        embeddings a caller would otherwise have to obtain by re-running the
+        branches, and a seam at which the branch compute can be placed under
+        ``torch.no_grad`` while attention alone stays in the autograd graph
+        (attribution on the attention weights never differentiates the branches,
+        and their activation graph is the dominant memory cost of a whole-roster
+        batch).
+
+        ``cell_type_mask`` is validated but not applied and not returned: it
+        conditions attention, which is the caller's to run and which the caller
+        already holds the mask for.
 
         Returns:
-            dict with 'attended' [B, d_fused] and 'attention_weights'
+            dict with 'fused' [B, n_cell_types, d_fused] and 'path_emb' [B, d_cond]
         """
         # Handle single-region vs multi-region input
         if region_pseudobulk is not None:
@@ -817,9 +827,47 @@ class CognitiveResilienceModel(PyroModule):
         else:
             cell_emb = torch.zeros(B, self.n_cell_types, self.n_pma_seeds * self.d_embed, device=device)
 
-        # Fusion + pathology + attention
+        # Fusion + pathology
         fused = self.fusion_layer(hgt_emb, cell_emb)
         path_emb = self.pathology_encoder(pathology, region_context)
+        return {"fused": fused, "path_emb": path_emb}
+
+    def forward_encoder_only(
+        self,
+        region_pseudobulk=None,
+        region_mask=None,
+        pseudobulk=None,
+        ccc_edge_index=None,
+        ccc_edge_type=None,
+        ccc_edge_attr=None,
+        cell_data=None,
+        cell_offsets=None,
+        cell_type_mask=None,
+        pathology=None,
+    ) -> dict[str, torch.Tensor]:
+        """Run encoder branches + fusion + attention, skip prediction head.
+
+        Used by validation to run the deterministic encoder once and reuse
+        the attended vector for both predictions (via head with median weights)
+        and metrics, avoiding a redundant full forward pass.
+
+        Returns:
+            dict with 'attended' [B, d_fused] and 'attention_weights'
+        """
+        branches = self.forward_fusion_only(
+            region_pseudobulk=region_pseudobulk,
+            region_mask=region_mask,
+            pseudobulk=pseudobulk,
+            ccc_edge_index=ccc_edge_index,
+            ccc_edge_type=ccc_edge_type,
+            ccc_edge_attr=ccc_edge_attr,
+            cell_data=cell_data,
+            cell_offsets=cell_offsets,
+            cell_type_mask=cell_type_mask,
+            pathology=pathology,
+        )
+        fused = branches["fused"]
+        path_emb = branches["path_emb"]
         if self.use_pathology_attention:
             attended, attention_weights = self.pathology_attention(
                 fused, path_emb, cell_type_mask=cell_type_mask,

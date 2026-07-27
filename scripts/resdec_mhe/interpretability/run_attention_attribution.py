@@ -9,17 +9,19 @@ out-of-fold row per subject; on ``--cohort seaad`` every fold model attributes t
 FULL SEA-AD roster, so the raw output carries ~5 rows per donor pending Phase-3
 per-donor fold-averaging -- see the seaad branch in attribute_one_fold.)
 
-Why a monkey-patch is required
-------------------------------
-The canonical ``PathologyStratifiedAttention.forward`` (line 191 in
-``src/models/fusion/pathology_attention.py``) wraps the attention re-compute in
-``torch.no_grad()`` to avoid redundant compute during inference. For AttnLRP /
-GMAR / GAF we need gradients to flow through softmax + matmul. We therefore
-monkey-patch ``forward`` on the loaded *instance* (not the class) so the
-canonical source remains unchanged. The canonical pathology_attention path is
-read-only at attribution time.
+How attention is put into the autograd graph
+--------------------------------------------
+``PathologyStratifiedAttention`` carries a supported in-graph branch, selected by
+its ``compute_attention_with_grad`` flag: it computes the attention weights with
+an explicit einsum + softmax and derives ``attended`` from those weights, so both
+share one node and a gradient taken on the weights reaches the head. The default
+fast path instead runs SDPA and re-derives the weights under ``torch.no_grad()``,
+which no gradient can traverse. This producer therefore sets the flag on the
+loaded module and calls the module's own forward; the only thing that branch does
+not hand back is the softmax INPUT, which AttnLRP's rule needs, so the scores are
+captured off the softmax call itself (:class:`_SoftmaxInputCapture`).
 
-Output (default ``outputs/canonical/interpretability/attention_attribution/``):
+Output (two files under ``--out-dir``):
   - per_subject_attribution.npz       — keys: subject_ids [N], attnlrp [N, C],
                                           gmar [N, C], gaf_af [N, C], gaf_gf [N, C],
                                           gaf_agf [N, C], fold [N]
@@ -27,27 +29,32 @@ Output (default ``outputs/canonical/interpretability/attention_attribution/``):
                                       — per-CT mean importance per method;
                                           rank-1 CT per method; cross-method top-5
 
+An ``--out-dir`` that is a direct child of ``outputs/canonical/interpretability/``
+is REFUSED unless ``--allow-canonical-overwrite`` is passed, and an out-dir already
+holding either file is refused unless ``--allow-overwrite`` is.
+
 Usage
 -----
     PYTHONPATH=<worktree-root> \\
     CUDA_VISIBLE_DEVICES=0 \\
     uv run python scripts/resdec_mhe/interpretability/run_attention_attribution.py \\
         --pred-root outputs/canonical/p5_canonical_seed42 \\
-        --out-dir outputs/canonical/interpretability/attention_attribution
+        --out-dir outputs/canonical/interpretability/attention_attribution \\
+        --allow-canonical-overwrite
 """
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import logging
 import sys
-import types
 from pathlib import Path
 
 import numpy as np
 import torch
-import torch.nn.functional as F
 from omegaconf import OmegaConf
+from torch.overrides import TorchFunctionMode
 from tqdm import tqdm
 
 _WORKTREE_ROOT = Path(__file__).resolve().parents[3]
@@ -59,7 +66,14 @@ if not (_WORKTREE_ROOT / "src").is_dir():
 sys.path.insert(0, str(_WORKTREE_ROOT))
 
 from src.analysis.attention_attribution import attnlrp_softmax
-from src.analysis.whole_model.batch_provider import build_seaad_region_batch
+from src.analysis.whole_model.batch_provider import (
+    build_seaad_region_batch,
+    seaad_region_roster,
+)
+from src.analysis.whole_model.inputs import (
+    refuse_canonical_interpretability_write,
+    refuse_existing_outputs,
+)
 from src.data.cohorts.seaad import SeaadCohort
 from src.data.constants import CELL_TYPE_ORDER, N_REGIONS, PFC_REGION_IDX
 from src.data.feature_loaders import compute_age_stats_from_training
@@ -71,11 +85,21 @@ from scripts.resdec_mhe.interpretability._fold_loader import (
     load_fold_model_and_val_batches,
     move_batch_to_device,
 )
+from scripts.resdec_mhe.interpretability.captum_composite_attribution import (
+    SeaadRegionBatches,
+)
 
 # SEA-AD cohort config (relative to the repo-root cwd, matching this script's
 # existing OmegaConf.load("configs/default.yaml") convention). Only read on the
 # ``--cohort seaad`` path; the default ``rosmap`` path never touches it.
 _SEAAD_COHORT_CONFIG = "configs/cohorts/seaad.yaml"
+
+# The artifacts THIS producer writes, and therefore the ones whose presence in the
+# out-dir means a previous run is about to be clobbered.
+OUTPUT_FILENAMES = (
+    "per_subject_attribution.npz",
+    "attention_attribution_summary.json",
+)
 
 logger = logging.getLogger(__name__)
 
@@ -86,7 +110,7 @@ def _route_region_pseudobulk_per_row(
     """Build ``region_pseudobulk``/``region_mask`` from ``pseudobulk``, per donor row.
 
     Each row lands in its OWN active slot, read from ``batch_mask`` when EVERY row
-    has exactly one active slot (SEA-AD's single-region-per-batch regime, D28: a
+    has exactly one active slot (SEA-AD's single-region-per-batch regime: a
     region's real native anatomical slot, e.g. EC for MEC/LEC). Falls back to
     ``PFC_REGION_IDX`` for every row when ``batch_mask`` is ``None`` or ANY row has
     zero/multiple active slots (the deployed multi-region ROSMAP regime) --
@@ -107,77 +131,93 @@ def _route_region_pseudobulk_per_row(
     return region_pseudobulk, region_mask
 
 
-def _patch_pathology_attention_for_grad(pa_module: torch.nn.Module) -> None:
-    """Monkey-patch ``pa_module.forward`` to expose attention scores in the autograd graph.
+class _SoftmaxInputCapture(TorchFunctionMode):
+    """Record the argument every ``softmax`` call inside the context is applied to.
 
-    The canonical implementation of ``PathologyStratifiedAttention.forward``
-    (a) computes ``attended`` via SDPA, and (b) re-derives ``attention_weights``
-    in a separate ``torch.no_grad()`` block. For attribution we must (i) keep
-    softmax + matmul in the graph, and (ii) stash intermediates (scores, V) on
-    the instance for AttnLRP. We replace the instance's ``forward`` method with
-    one that uses an explicit einsum + softmax path (numerically equivalent to
-    SDPA up to FlashAttention reorderings, sufficient for IG-class attribution).
+    AttnLRP's softmax rule needs the softmax INPUT, and the attention module returns
+    only its output. Recomputing the scores here from the module's projections would
+    put a second copy of the score expression in this file, which is exactly what
+    goes stale when the module changes; intercepting the call records the tensor the
+    module itself passed, so there is no second copy to drift.
+
+    A torch-function mode is disabled while it is servicing a call, so a functional
+    ``softmax`` that dispatches to the tensor method is recorded once rather than
+    twice. :meth:`only` therefore refuses anything but exactly one call, which is
+    what a single-layer, single-query attention makes: more than one means the
+    context wrapped more than the attention module.
     """
-    def grad_forward(self, cell_type_embeddings, path_emb,
-                     cell_type_mask=None, return_attention_weights=True):
-        B, C, D = cell_type_embeddings.shape
-        # Q / K / V (same as canonical forward)
-        query = self.query_generator(path_emb).view(
-            B, self.n_heads, 1, self.d_head)
-        keys = self.key_proj(cell_type_embeddings).view(
-            B, C, self.n_heads, self.d_head).permute(0, 2, 1, 3)
-        values = self.value_proj(cell_type_embeddings).view(
-            B, C, self.n_heads, self.d_head).permute(0, 2, 1, 3)
-        # Pathology-additive bias
-        path_emb_expanded = path_emb.unsqueeze(1).expand(-1, self.n_cell_types, -1)
-        bias_input = torch.cat([path_emb_expanded, cell_type_embeddings], dim=-1)
-        bias = self.pathology_bias(bias_input)
-        attn_bias = bias.permute(0, 2, 1).unsqueeze(2)
-        all_masked = torch.zeros(
-            B, dtype=torch.bool, device=cell_type_embeddings.device)
-        if cell_type_mask is not None:
-            mask = cell_type_mask.unsqueeze(1).unsqueeze(2)
-            attn_bias = attn_bias.masked_fill(~mask, float('-inf'))
-            all_masked = ~cell_type_mask.any(dim=1)
-            if all_masked.any():
-                all_masked_expanded = all_masked.view(-1, 1, 1, 1).expand_as(
-                    attn_bias)
-                attn_bias = attn_bias.masked_fill(all_masked_expanded, -1e9)
-        # Scores + softmax IN-GRAPH (replaces SDPA + no_grad re-compute).
-        # Numerical equivalence to SDPA path: softmax in float32 + masked_fill
-        # matches canonical pathology_attention.py:194-198 to within ~1e-6
-        # absolute tolerance. Drift expected from FlashAttention reorderings
-        # is negligible for AttnLRP relevance rankings.
-        # The masked_fill on attended/attention_weights MUST be applied to a
-        # tensor that is on the path from softmax → attended; otherwise the
-        # downstream stash is detached from the autograd graph (manifested as
-        # "One of the differentiated Tensors appears to not have been used in
-        # the graph"). We therefore apply masked_fill on the [B, H, C] slice
-        # BEFORE building attended, so attended and the stash share one node.
-        scores = torch.einsum('bhqd,bhkd->bhqk', query, keys) / (self.d_head ** 0.5)
-        scores = scores + attn_bias  # [B, H, 1, C]
-        scores_2d = scores.squeeze(2)  # [B, H, C]
-        attention_weights = F.softmax(
-            scores_2d.float(), dim=-1).to(values.dtype)  # [B, H, C]
-        if cell_type_mask is not None and all_masked.any():
-            mask_3d = all_masked.unsqueeze(-1).unsqueeze(-1).expand_as(attention_weights)
-            attention_weights = attention_weights.masked_fill(mask_3d, 0.0)
-        # Attended via in-graph attention × V (using the [B, H, C] weights).
-        attended = torch.einsum(
-            'bhk,bhkd->bhd', attention_weights, values
-        ).reshape(B, self.d_fused)
-        attended = self.out_proj(attended)
-        if cell_type_mask is not None and all_masked.any():
-            attended = attended.masked_fill(
-                all_masked.unsqueeze(-1).expand_as(attended), 0.0)
-        # Stash for post-hoc attribution. attention_weights is in-graph; scores
-        # is also in-graph (used to compute attention_weights via softmax).
-        self._last_scores = scores_2d  # [B, H, C]
-        self._last_attention_weights = attention_weights  # [B, H, C]
-        self._last_values = values  # [B, H, C, d_head]
-        return attended, attention_weights
 
-    pa_module.forward = types.MethodType(grad_forward, pa_module)
+    def __init__(self) -> None:
+        super().__init__()
+        self.inputs: list[torch.Tensor] = []
+
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+        kwargs = {} if kwargs is None else kwargs
+        if getattr(func, "__name__", None) == "softmax" and args:
+            self.inputs.append(args[0])
+        return func(*args, **kwargs)
+
+    def only(self) -> torch.Tensor:
+        """The single recorded softmax input."""
+        if len(self.inputs) != 1:
+            raise RuntimeError(
+                f"expected exactly one softmax call inside the attention forward, "
+                f"recorded {len(self.inputs)}"
+            )
+        return self.inputs[0]
+
+
+def attention_forward_backward(
+    model, kwargs: dict,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Attention weights, ``d prediction / d A`` and the softmax scores for one batch.
+
+    The encoder branches run under ``torch.no_grad``, so the fused representation and
+    the pathology embedding enter attention as constants. The gradient is unaffected:
+    the backward path of the returned gradient is
+    ``prediction -> head -> out_proj -> einsum(A, V) -> A``, which never enters the
+    encoder, so the branches contribute activations to a graph nothing differentiates.
+    They dominate that graph's size (the 3-layer HGT over a whole-roster batch), so
+    excluding them is the difference between a SEA-AD region fitting on one card and
+    not.
+
+    The roster is NOT split, on either side of the seam. ``NPTStage`` attends over the
+    BATCH axis, so a subject's latent depends on the subjects co-batched with it, and
+    chunking either the encoder or the head would change the attributed function and
+    with it the comparability to the other whole-model attributions.
+
+    Returns
+    -------
+    (A, grad_A, scores)
+        Each ``[B, n_heads, n_cell_types]`` and detached.
+    """
+    pa = model.encoder.pathology_attention
+    if not getattr(pa, "compute_attention_with_grad", False):
+        raise ValueError(
+            "pathology_attention.compute_attention_with_grad is False, so the module "
+            "takes its SDPA fast path and re-derives the attention weights under "
+            "torch.no_grad(); a gradient cannot be taken on them. Set the flag before "
+            "attributing."
+        )
+    with torch.no_grad():
+        branches = model.encoder.forward_fusion_only(**kwargs)
+    fused, path_emb = branches["fused"], branches["path_emb"]
+
+    with torch.enable_grad(), _SoftmaxInputCapture() as capture:
+        attended, A = pa(
+            fused, path_emb,
+            cell_type_mask=kwargs.get("cell_type_mask"),
+            return_attention_weights=True,
+        )
+    scores = capture.only()
+    with torch.enable_grad():
+        metadata = torch.zeros(
+            fused.shape[0], model._d_metadata,
+            device=attended.device, dtype=attended.dtype,
+        )
+        scalar = model.head(attended, metadata)["prediction"].sum()
+    grad_A = torch.autograd.grad(scalar, A, retain_graph=False)[0]
+    return A.detach(), grad_A.detach(), scores.detach()
 
 
 def _per_subject_attribution(
@@ -236,42 +276,63 @@ def _per_subject_attribution(
     }
 
 
-def _seaad_val_batches(args: argparse.Namespace, cfg, fold: int) -> list[dict]:
+def _seaad_val_batches(
+    args: argparse.Namespace, cfg, fold: int,
+    cache: dict[str, SeaadRegionBatches] | None = None,
+) -> list[dict]:
     """SEA-AD region batch that replaces ``dm.val_dataloader()`` on the seaad path.
 
     Sources the ROSMAP fold-train ``age_mean`` / ``age_std`` for faithful FiLM
     metadata z-scoring exactly as ``run_fullstack_transport`` does
     (``compute_age_stats_from_training`` on ``splits["folds"][fold]["train"]``),
     reads the ROSMAP ``metadata.csv`` from the same ``cfg.data.metadata_path`` the
-    shared model-load used, builds the region ``SeaadCohort``, and returns a
-    one-element list holding the ``build_seaad_region_batch`` batch (so the fold
-    attn-attr loop below is unchanged).
+    shared model-load used, and returns a one-element list holding the region's
+    ``build_seaad_region_batch`` batch (so the fold attn-attr loop below is
+    unchanged).
 
     Returns the FULL region roster for THIS fold (all donors) in a SINGLE batch:
     ``attribute_one_fold`` already iterates subjects WITHIN a batch (the
     ``for b in range(B)`` loop below), so one multi-subject batch is the natural
-    input, matching the ROSMAP val batches. The across-fold 5-rows-per-donor
-    reduction is a Phase-3 step (see the seaad branch). The ROSMAP
-    ``splits`` / ``metadata.csv`` are re-read here (a small JSON + the same CSV the
-    model-load already used) so the age stats are guaranteed identical to the
-    loaded fold model's -- a negligible re-read, kept for that faithfulness
-    guarantee. Note the attribution here feeds the head zero metadata (see the
-    loop), so these FiLM stats do not change the attribution; they are carried for
-    structural parity with the other seam'd scripts.
+    input, matching the ROSMAP val batches, and the roster is the attributed
+    function's own batch axis (see :func:`attention_forward_backward`). The
+    across-fold 5-rows-per-donor reduction is a Phase-3 step (see the seaad branch).
+
+    ``cache`` is the fold loop's region cache (``main`` owns one per run, keyed by
+    region). The region is fold-invariant apart from its FiLM metadata vector, so a
+    cached region is rebuilt from disk only once per run rather than once per fold;
+    see :class:`SeaadRegionBatches` for what that costs and for what is refreshed per
+    fold. With ``cache=None`` the region is rebuilt for this fold.
+
+    The ROSMAP ``splits`` / ``metadata.csv`` are re-read on EVERY fold either way (a
+    small JSON plus the same CSV the model-load already used) so the age stats are
+    guaranteed identical to the loaded fold model's. Note the attribution here feeds
+    the head zero metadata (see the loop), so these FiLM stats do not change the
+    attribution; they are carried for structural parity with the other seam'd scripts.
     """
     splits = load_splits(str(args.splits_path))
     train_ids = splits["folds"][int(fold)]["train"]
     metadata_csv = Path(cfg.data.metadata_path) / "metadata.csv"
     age_mean, age_std = compute_age_stats_from_training(metadata_csv, train_ids)
-    cohort = SeaadCohort.from_config(_SEAAD_COHORT_CONFIG, region=args.region)
-    batch = build_seaad_region_batch(
-        args.region, cohort, age_mean=age_mean, age_std=age_std,
-    )
-    return [batch]
+
+    region = str(args.region)
+    batches = None if cache is None else cache.get(region)
+    if batches is None:
+        cohort = SeaadCohort.from_config(_SEAAD_COHORT_CONFIG, region=region)
+        batches = SeaadRegionBatches.build(
+            region, cohort,
+            donor_chunks=[seaad_region_roster(cohort)],
+            batch_builder=build_seaad_region_batch,
+            age_mean=age_mean, age_std=age_std,
+        )
+        if cache is not None:
+            cache[region] = batches
+    return batches.for_fold(age_mean=age_mean, age_std=age_std)
 
 
 def attribute_one_fold(args: argparse.Namespace, fold: int,
-                       device: torch.device) -> dict:
+                       device: torch.device,
+                       seaad_cache: dict[str, SeaadRegionBatches] | None = None,
+                       ) -> dict:
     if args.cohort == "seaad" and args.region is None:
         raise ValueError(
             "--region is required when --cohort=seaad (the SEA-AD region to "
@@ -298,7 +359,10 @@ def attribute_one_fold(args: argparse.Namespace, fold: int,
         to_float=True, collect_val_batches=False,
     )
 
-    _patch_pathology_attention_for_grad(model.encoder.pathology_attention)
+    # Select the module's in-graph attention branch for the whole fold. The loaded
+    # checkpoint carries the flag off (the canonical run trains with no loss term on
+    # attention), and with it off no gradient can be taken on the attention weights.
+    model.encoder.pathology_attention.compute_attention_with_grad = True
 
     sids_all: list[str] = []
     out: dict[str, list[np.ndarray]] = {
@@ -307,17 +371,16 @@ def attribute_one_fold(args: argparse.Namespace, fold: int,
 
     if args.cohort == "seaad":
         # Only the batch SOURCE changes: the SEA-AD region batch is structurally
-        # identical to a ROSMAP val batch, so the monkey-patch, the attributed
-        # function (f̂_1 via forward_encoder_only + head), the attention methods,
-        # and the loop below are all unchanged.
+        # identical to a ROSMAP val batch, so the attributed function, the attention
+        # methods and the loop below are all unchanged.
         # NOTE (aggregation, THIS script): ROSMAP folds PARTITION the cohort (one
         # out-of-fold attribution per donor), but every ROSMAP-trained fold model
         # attributes the FULL SEA-AD roster here, so main()'s across-fold concatenate
         # yields ~5 rows per SEA-AD donor (one per fold). The raw seaad npz thus holds
         # 5 rows/donor; per-donor fold-averaging (ensemble, as in EXP-074) is still a
         # driver step for this script. The gradient-trio scripts no longer share that
-        # state: they collapse in main() via ensemble_folds_by_donor.
-        val_loader = _seaad_val_batches(args, cfg, fold)
+        # state: they collapse in main() via fold_ensemble.collapse_or_concat.
+        val_loader = _seaad_val_batches(args, cfg, fold, cache=seaad_cache)
     else:
         val_loader = dm.val_dataloader()
     for batch in tqdm(val_loader, desc=f"fold {fold} attn-attr", unit="batch"):
@@ -341,39 +404,28 @@ def attribute_one_fold(args: argparse.Namespace, fold: int,
             "region_pseudobulk": region_pseudobulk,
             "region_mask": region_mask,
         }
-        with torch.enable_grad():
-            enc_out = model.encoder.forward_encoder_only(**kwargs)
-            z = enc_out["attended"]
-            metadata = torch.zeros(
-                B, model._d_metadata, device=device, dtype=z.dtype)
-            head_out = model.head(z, metadata)
-            scalar = head_out["prediction"].sum()
-
-        pa = model.encoder.pathology_attention
-        A_full = pa._last_attention_weights  # [B, H, C]
-        scores = pa._last_scores  # [B, H, C]
-        grad_A = torch.autograd.grad(scalar, A_full, retain_graph=False)[0]
-        A_np = A_full.detach().cpu().numpy()
-        grad_np = grad_A.detach().cpu().numpy()
-        scores_np = scores.detach().cpu().numpy()  # [B, H, C]
+        A_full, grad_A, scores = attention_forward_backward(model, kwargs)
+        A_np = A_full.cpu().numpy()
+        grad_np = grad_A.cpu().numpy()
+        scores_np = scores.cpu().numpy()  # [B, H, C]
 
         for b in range(B):
             res = _per_subject_attribution(A_np[b], grad_np[b], scores_np[b])
             for k in out:
                 out[k].append(res[k])
 
-        # Release this batch's backward graph before the next batch builds its
-        # own. The patched grad_forward stashes in-graph tensors on the module
-        # instance (_last_scores/_last_attention_weights/_last_values); left
-        # set, they pin this batch's full autograd graph alive, so the next
-        # batch's graph stacks on top and peak memory ~doubles (OOM at
-        # batch_size=24 fp32 on a 47 GB GPU). Clearing the stash + the local
-        # graph handles drops peak from ~50 GB to ~30 GB with no change to the
-        # attribution math.
-        pa._last_scores = None
-        pa._last_attention_weights = None
-        pa._last_values = None
-        del scalar, head_out, A_full, scores, grad_A, enc_out, z
+        # Drop this batch's device tensors before the next batch allocates its own,
+        # so two batches' peaks do not overlap.
+        del A_full, grad_A, scores, kwargs
+        del batch_d, pseudobulk, region_pseudobulk, region_mask
+
+    # Release this fold's model before the next fold's checkpoint is loaded, so two
+    # models are never resident at once. The SEA-AD region cache is unaffected: it
+    # holds CPU batch tensors and is owned by main's fold loop.
+    del model, dm, val_loader
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
     return {
         "subject_ids": np.array(sids_all, dtype=object),
@@ -406,6 +458,14 @@ def main(args: argparse.Namespace) -> int:
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s [%(levelname)s] %(message)s")
     out_dir = Path(args.out_dir)
+    # Both guards run BEFORE mkdir: a directory created before the refusal would leave
+    # a stray empty run dir behind on every refused run.
+    refuse_canonical_interpretability_write(
+        out_dir, allow_canonical_overwrite=args.allow_canonical_overwrite,
+    )
+    refuse_existing_outputs(
+        out_dir, OUTPUT_FILENAMES, allow_overwrite=args.allow_overwrite,
+    )
     out_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     logger.info("Device: %s", device)
@@ -415,8 +475,11 @@ def main(args: argparse.Namespace) -> int:
         "attnlrp": [], "gmar": [], "gaf_af": [], "gaf_gf": [], "gaf_agf": [],
     }
     fold_per: list[np.ndarray] = []
+    # One region cache for the WHOLE fold loop: the region is fold-invariant apart
+    # from its FiLM metadata (SeaadRegionBatches).
+    seaad_cache: dict[str, SeaadRegionBatches] = {}
     for f in range(int(args.n_folds)):
-        d = attribute_one_fold(args, f, device)
+        d = attribute_one_fold(args, f, device, seaad_cache=seaad_cache)
         sids_per.append(d["subject_ids"])
         fold_per.append(d["fold"])
         for k in out_per_method:
@@ -483,6 +546,21 @@ def _build_argparser() -> argparse.ArgumentParser:
         "--region", default=None,
         help="SEA-AD region to attribute (e.g. DFC/MTG/MEC). Required when "
              "--cohort=seaad; ignored for --cohort=rosmap.",
+    )
+    p.add_argument(
+        "--allow-overwrite", action="store_true",
+        help="Permit writing into an out-dir that already holds this producer's npz "
+             "or summary. Off by default: a retry writes to a NEW suffixed directory, "
+             "so a rerun cannot silently replace an artifact a consumer has already "
+             "read.",
+    )
+    p.add_argument(
+        "--allow-canonical-overwrite", action="store_true",
+        help="Permit writing into a DIRECT CHILD of "
+             "outputs/canonical/interpretability/, the deployed v8 attribution tree "
+             "read by run_fidelity_anchor (the G1 gate), the supplementary-table "
+             "builders and the consensus figure. Off by default: regenerating those "
+             "artifacts is legitimate but must be intentional.",
     )
     return p
 
