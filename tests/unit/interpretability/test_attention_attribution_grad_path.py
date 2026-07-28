@@ -20,6 +20,7 @@ import torch
 import torch.nn.functional as F
 from omegaconf import OmegaConf
 
+from src.analysis.whole_model.inputs import INPUT_SHUFFLE_NONE
 from src.models.full_model import build_model_from_config
 from tests.conftest import WORKTREE_ROOT, _build_canonical_batch
 
@@ -242,6 +243,7 @@ def _main_args(out_dir: Path, **overrides) -> argparse.Namespace:
         "precomputed_dir": None,
         "cohort": "rosmap",
         "region": None,
+        "input_shuffle": INPUT_SHUFFLE_NONE,
         "allow_overwrite": False,
         "allow_canonical_overwrite": False,
     }

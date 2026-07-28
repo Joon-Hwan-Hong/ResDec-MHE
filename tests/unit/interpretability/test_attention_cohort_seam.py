@@ -27,6 +27,7 @@ import pandas as pd
 import pytest
 import torch
 
+from src.analysis.whole_model.inputs import INPUT_SHUFFLE_NONE
 from tests.conftest import WORKTREE_ROOT as _WORKTREE_ROOT  # noqa: F401
 
 from scripts.resdec_mhe.interpretability import (  # noqa: E402
@@ -135,6 +136,7 @@ def _args(**overrides) -> argparse.Namespace:
         precomputed_dir=None,
         cohort="rosmap",
         region=None,
+        input_shuffle=INPUT_SHUFFLE_NONE,
         allow_overwrite=False,
         allow_canonical_overwrite=False,
     )

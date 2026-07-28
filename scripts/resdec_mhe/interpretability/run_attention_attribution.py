@@ -45,6 +45,13 @@ co-batch context. The size is stamped into the SEA-AD summary as
 ``encoder_chunk_size``; see :func:`attention_forward_backward` for which half of the
 seam is splittable and why.
 
+Structural floor (``--input-shuffle``): the same attribution recomputed on an input
+whose biological structure is destroyed and whose stated marginal is preserved, seeded
+with the fold index. A floor arm writes to the SIBLING directory
+``<out-dir>_shuffle_<kind>``, leaving the observed arm's path and streaming profile
+untouched, and stamps its kind and seed rule into the summary so a consumer can tell
+the arms apart from their content.
+
 An ``--out-dir`` that is a direct child of ``outputs/canonical/interpretability/``
 is REFUSED unless ``--allow-canonical-overwrite`` is passed, and an out-dir already
 holding either file is refused unless ``--allow-overwrite`` is.
@@ -101,6 +108,7 @@ from src.analysis.whole_model.inputs import (
     refuse_existing_outputs,
     stamp_provenance,
 )
+from src.analysis.whole_model.structural_floor import SHUFFLE_KINDS
 from src.data.cohorts.seaad import SeaadCohort
 from src.data.constants import CELL_TYPE_ORDER, N_REGIONS, PFC_REGION_IDX
 from src.data.feature_loaders import compute_age_stats_from_training
@@ -114,7 +122,11 @@ from scripts.resdec_mhe.interpretability._fold_loader import (
 )
 from scripts.resdec_mhe.interpretability.captum_composite_attribution import (
     SeaadRegionBatches,
+    apply_input_shuffle,
+    rosmap_val_loader,
     seaad_encoder_chunk_size,
+    shuffle_arm_out_dir,
+    shuffle_stamps,
     split_donor_chunks,
     stamp_encoder_chunk,
 )
@@ -545,13 +557,31 @@ def attribute_one_fold(args: argparse.Namespace, fold: int,
         # methods and the loop below are all unchanged. This fold attributes the FULL
         # roster, so its rows are one per donor and main collapses them across folds.
         val_loader = _seaad_val_batches(args, cfg, fold, cache=seaad_cache)
+    else:
+        val_loader = rosmap_val_loader(dm, args.input_shuffle)
+    # STRUCTURAL FLOOR arm. Applied AFTER the cohort's batch source is chosen, so both
+    # cohorts get the identical treatment, and BEFORE the grouping below, because the
+    # shuffle must see the fold's whole roster: a per-batch call would rescope
+    # marginal_matched's moments to one batch and hand every batch of a fold the same
+    # rng stream. On the observed arm this is a pass-through of the very object the
+    # cohort branch produced.
+    #
+    # The returned batches' ``region_pseudobulk`` is NOT a valid multi-slot image (the
+    # shuffled values land in each row's FIRST active slot only, so a multi-slot ROSMAP
+    # row keeps real unshuffled data in its other active slots) and must not be
+    # consumed. It is not: ``_encoder_kwargs`` REBUILDS the region tensor from
+    # ``pseudobulk`` through ``_route_region_pseudobulk_per_row``, which is pinned by a
+    # test because a comment cannot notice when someone starts reading the batch's
+    # region tensor instead.
+    val_loader = apply_input_shuffle(val_loader, args.input_shuffle, fold=fold)
+
+    if args.cohort == "seaad":
         # The region roster is ONE attention group however many donor-chunks the
         # encoder's input was split into: the roster is the attributed function's own
         # batch axis (see :func:`attention_forward_backward`), so it is never split.
         groups: Iterable[list[dict]] = [list(val_loader)]
         n_groups = 1
     else:
-        val_loader = dm.val_dataloader()
         # One group per val batch, drained lazily so the loader holds one batch at a
         # time. A ROSMAP val batch is the as-trained co-batch and is its own group.
         groups = ([batch] for batch in val_loader)
@@ -623,9 +653,11 @@ def summarize(per_subject: dict[str, np.ndarray],
 def main(args: argparse.Namespace) -> int:
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s [%(levelname)s] %(message)s")
-    out_dir = Path(args.out_dir)
-    # Both guards run BEFORE mkdir: a directory created before the refusal would leave
-    # a stray empty run dir behind on every refused run.
+    out_dir = shuffle_arm_out_dir(Path(args.out_dir), args.input_shuffle)
+    # Both guards run on the RESOLVED arm directory, and BEFORE mkdir: a check made on
+    # the un-derived --out-dir would refuse or clear the wrong path, and a directory
+    # created before the refusal would leave a stray empty arm dir behind on every
+    # refused run.
     refuse_canonical_interpretability_write(
         out_dir, allow_canonical_overwrite=args.allow_canonical_overwrite,
     )
@@ -704,8 +736,9 @@ def _write_summary(path: Path, per_subject: dict[str, np.ndarray],
     then reach one artifact and not the other.
 
     ``input_shuffle`` and ``shuffle_seed_rule`` describe the structural-floor arm and
-    are stamped on every run, so a consumer's arm-identity guard can be strict from
-    the start rather than staying lenient until a floor arm exists.
+    are stamped on EVERY run, the observed one included, so a consumer's arm-identity
+    guard can be strict: an unstamped summary is an unidentifiable arm, not an
+    observed one.
     """
     n_subj, n_ct = per_subject["attnlrp"].shape
     summary = summarize(per_subject, ct_names, top_k=int(args.top_k))
@@ -716,7 +749,7 @@ def _write_summary(path: Path, per_subject: dict[str, np.ndarray],
     # without first knowing the cohort.
     stamp_provenance(summary, cohort=args.cohort, region=args.region,
                      smoke=False, estimand=estimand,
-                     input_shuffle=INPUT_SHUFFLE_NONE, shuffle_seed_rule=None)
+                     **shuffle_stamps(args.input_shuffle))
     # The fold-ensemble and encoder-chunk stamps are SEA-AD ONLY, deliberately. The
     # presence of ``fold_ensembled`` is the content-derived cohort discriminator
     # downstream, so tidying these into both branches would silently kill that guard.
@@ -779,6 +812,18 @@ def _build_argparser() -> argparse.ArgumentParser:
              "Must be >= 1. Stamped into the SEA-AD summary as encoder_chunk_size, "
              "because it perturbs the result at float level even though it does not "
              "change the attributed function.",
+    )
+    p.add_argument(
+        "--input-shuffle", choices=[INPUT_SHUFFLE_NONE, *SHUFFLE_KINDS],
+        default=INPUT_SHUFFLE_NONE,
+        help="Structural-floor arm. 'none' (default) is the observed arm and writes "
+             "to --out-dir unchanged. A shuffle kind recomputes the SAME attribution "
+             "on an input whose biological structure is destroyed but whose stated "
+             "marginal is preserved ('gene_axis' permutes the gene axis within each "
+             "(donor, cell type) row; 'marginal_matched' redraws every (cell type, "
+             "gene) feature at its own mean and variance), seeded with the FOLD "
+             "INDEX, and writes to the SIBLING directory <out-dir>_shuffle_<kind>, "
+             "never nested under --out-dir and never a filename suffix.",
     )
     p.add_argument(
         "--allow-overwrite", action="store_true",

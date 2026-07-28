@@ -27,6 +27,7 @@ import torch
 from omegaconf import OmegaConf
 
 from src.analysis.replication.seaad_batch import _N_GENES_CHECKPOINT
+from src.analysis.whole_model.inputs import INPUT_SHUFFLE_NONE
 from src.analysis.whole_model import batch_provider as provider
 from src.data.constants import CELL_TYPE_ORDER, N_CELL_TYPES, N_REGIONS, PFC_REGION_IDX
 from src.models.full_model import build_model_from_config
@@ -300,6 +301,7 @@ def _seaad_args(**overrides) -> argparse.Namespace:
         cohort="seaad",
         region="MTG",
         seaad_encoder_chunk=None,
+        input_shuffle=INPUT_SHUFFLE_NONE,
         allow_overwrite=False,
         allow_canonical_overwrite=False,
     )
@@ -421,6 +423,7 @@ def _main_args(out_dir: Path, **overrides) -> argparse.Namespace:
         "cohort": "rosmap",
         "region": None,
         "seaad_encoder_chunk": None,
+        "input_shuffle": INPUT_SHUFFLE_NONE,
         "allow_overwrite": False,
         "allow_canonical_overwrite": False,
     }

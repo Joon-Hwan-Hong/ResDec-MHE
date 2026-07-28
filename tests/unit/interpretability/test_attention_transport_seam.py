@@ -14,6 +14,13 @@ every per-donor statistic downstream would count a donor once per fold.
 The second is that the seaad-only stamps are ABSENT on ROSMAP. Their presence is the
 consumer's cohort discriminator, so a producer that wrote them on both cohorts would
 make every such consumer silently agree with whatever it was handed.
+
+The structural-floor arm is pinned here too: which directory each arm writes to, what
+it stamps, and the property the arm rests on. The shuffle leaves each batch's
+``region_pseudobulk`` an invalid multi-slot image, so the producer must keep rebuilding
+the region tensor from ``pseudobulk``; a producer that read the batch's region tensor
+would feed the floor real unshuffled data from the rows' other active slots and report a
+plausible, meaningless ``input_driven``.
 """
 from __future__ import annotations
 
@@ -31,8 +38,13 @@ from src.analysis.whole_model.fold_ensemble import (
     ABSFIRST_ESTIMAND,
     PRIMARY_ESTIMAND,
 )
-from src.analysis.whole_model.inputs import INPUT_SHUFFLE_NONE
-from src.data.constants import N_CELL_TYPES
+from src.analysis.whole_model.inputs import (
+    INPUT_SHUFFLE_NONE,
+    SHUFFLE_SEED_RULE,
+    shuffle_arm_dir_name,
+)
+from src.analysis.whole_model.structural_floor import SHUFFLE_KINDS
+from src.data.constants import N_CELL_TYPES, N_REGIONS, PFC_REGION_IDX
 from tests.conftest import WORKTREE_ROOT
 from tests.unit.interpretability.test_attention_encoder_chunk import (
     _REAL_DONORS,
@@ -69,6 +81,7 @@ def _main_args(out_dir: Path, **overrides) -> argparse.Namespace:
         "cohort": "rosmap",
         "region": None,
         "seaad_encoder_chunk": None,
+        "input_shuffle": INPUT_SHUFFLE_NONE,
         "allow_overwrite": False,
         "allow_canonical_overwrite": False,
     }
@@ -383,3 +396,223 @@ def test_a_seaad_run_whose_folds_disagree_on_the_roster_is_refused(
     )
     with pytest.raises(ValueError, match="full donor roster"):
         mod.main(_main_args(tmp_path / "run", cohort="seaad", region="MTG"))
+
+
+# --------------------------------------------------------------------------- #
+# The structural-floor arm: where it writes and what it stamps
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("kind", SHUFFLE_KINDS)
+def test_a_shuffle_arm_writes_a_sibling_dir_and_stamps_its_kind(
+    tmp_path, monkeypatch, kind,
+):
+    """An arm is a SIBLING directory, never nested and never a filename suffix."""
+    _run_main(tmp_path, monkeypatch, _seaad_signed_folds,
+              cohort="seaad", region="MTG", input_shuffle=kind)
+
+    arm = tmp_path / shuffle_arm_dir_name("run", kind)
+    assert arm.is_dir()
+    # Not nested under the observed dir, and not a suffixed filename inside it.
+    assert not (tmp_path / "run").exists()
+
+    payload = json.loads((arm / _SUMMARY).read_text())
+    assert payload["input_shuffle"] == kind
+    assert payload["shuffle_seed_rule"] == SHUFFLE_SEED_RULE
+    # The arm stamp reaches the sensitivity summary through the same call site.
+    absfirst = json.loads((arm / _ABSFIRST_SUMMARY).read_text())
+    assert absfirst["input_shuffle"] == kind
+    assert absfirst["shuffle_seed_rule"] == SHUFFLE_SEED_RULE
+
+
+def test_the_observed_arm_writes_out_dir_itself_and_no_arm_dir(tmp_path, monkeypatch):
+    """The observed path keeps --out-dir exactly, so the deployed layout is unchanged."""
+    out_dir = _run_main(tmp_path, monkeypatch, _rosmap_partitioned_folds)
+    assert (out_dir / _SUMMARY).exists()
+    assert not list(tmp_path.glob("*_shuffle_*"))
+    payload = json.loads((out_dir / _SUMMARY).read_text())
+    assert payload["input_shuffle"] == INPUT_SHUFFLE_NONE
+    assert payload["shuffle_seed_rule"] is None
+
+
+def test_the_canonical_refusal_runs_on_the_DERIVED_arm_directory(tmp_path, monkeypatch):
+    """The refusal must name the directory that would actually be written."""
+    monkeypatch.chdir(tmp_path)
+    deployed = tmp_path / "outputs" / "canonical" / "interpretability"
+    deployed.mkdir(parents=True)
+    with pytest.raises(ValueError) as excinfo:
+        mod.main(_main_args(deployed / "attention_attribution",
+                            input_shuffle="gene_axis"))
+    message = str(excinfo.value)
+    assert "attention_attribution_shuffle_gene_axis" in message
+    assert not (deployed / "attention_attribution").exists()
+
+
+def test_an_occupied_observed_dir_does_not_block_its_shuffle_arm(tmp_path, monkeypatch):
+    """The overwrite guard reads the ARM directory, so the arms are independent."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        mod, "attribute_one_fold",
+        lambda args, fold, device, seaad_cache=None: _rosmap_partitioned_folds(fold),
+    )
+    observed = tmp_path / "run"
+    observed.mkdir()
+    (observed / _SUMMARY).write_text("{}")
+
+    assert mod.main(_main_args(observed, input_shuffle="gene_axis")) == 0
+    arm = tmp_path / shuffle_arm_dir_name("run", "gene_axis")
+    assert json.loads((arm / _SUMMARY).read_text())["input_shuffle"] == "gene_axis"
+    # The occupied observed summary is left exactly as it was.
+    assert (observed / _SUMMARY).read_text() == "{}"
+
+    # And the same guard still fires when the ARM directory is the occupied one.
+    with pytest.raises(FileExistsError, match=str(arm)):
+        mod.main(_main_args(observed, input_shuffle="gene_axis"))
+
+
+# --------------------------------------------------------------------------- #
+# The property the arm rests on: the region tensor is REBUILT, never read
+# --------------------------------------------------------------------------- #
+# A value that appears nowhere in the fixture's pseudobulk, parked in a SECOND active
+# region slot. The shuffle overwrites one slot per row, so this one keeps real
+# unshuffled data; any of it reaching the encoder is the contamination.
+_UNSHUFFLED_SENTINEL = 1000.0
+_N_GENES = 6
+
+
+def _multi_slot_rosmap_batch(n_donors: int = 3) -> dict:
+    """A deployed-shape ROSMAP batch: TWO active region slots per donor row."""
+    rng = np.random.default_rng(7)
+    pseudobulk = torch.tensor(
+        rng.normal(size=(n_donors, N_CELL_TYPES, _N_GENES)), dtype=torch.float32,
+    )
+    other_slot = (PFC_REGION_IDX + 1) % N_REGIONS
+    region_mask = torch.zeros(n_donors, N_REGIONS, dtype=torch.bool)
+    region_mask[:, PFC_REGION_IDX] = True
+    region_mask[:, other_slot] = True
+    region_pseudobulk = torch.zeros(
+        n_donors, N_REGIONS, N_CELL_TYPES, _N_GENES, dtype=torch.float32,
+    )
+    region_pseudobulk[:, PFC_REGION_IDX] = pseudobulk
+    region_pseudobulk[:, other_slot] = _UNSHUFFLED_SENTINEL
+    return {
+        "subject_ids": [f"s{i}" for i in range(n_donors)],
+        "pseudobulk": pseudobulk,
+        "region_mask": region_mask,
+        "region_pseudobulk": region_pseudobulk,
+    }
+
+
+class _RecordingDataModule:
+    """A ``dm`` stand-in that records how its val loader was asked for."""
+
+    def __init__(self, batch: dict) -> None:
+        self._batch = batch
+        self.calls: list[dict] = []
+
+    def val_dataloader(self, **kwargs):
+        self.calls.append(dict(kwargs))
+        return [self._batch]
+
+
+def _run_one_rosmap_fold(monkeypatch, kind: str) -> tuple[dict, dict, list[dict]]:
+    """One REAL ``attribute_one_fold`` on a multi-slot ROSMAP batch.
+
+    Returns the batch it was built from, the encoder kwargs the attention call
+    received, and the datamodule's recorded ``val_dataloader`` calls.
+    """
+    monkeypatch.chdir(WORKTREE_ROOT)
+    batch = _multi_slot_rosmap_batch()
+    dm = _RecordingDataModule(batch)
+    monkeypatch.setattr(mod, "pick_max_r2_ckpt", lambda p: Path("/fake/best.ckpt"))
+    monkeypatch.setattr(
+        mod, "load_fold_model_and_val_batches",
+        lambda *a, **k: (_FakeModel(), dm, None),
+    )
+
+    seen: list[dict] = []
+
+    def _forward(model, encoder_inputs):
+        kwargs = (encoder_inputs if isinstance(encoder_inputs, dict)
+                  else list(encoder_inputs)[0])
+        seen.append(kwargs)
+        rows = int(kwargs["region_pseudobulk"].shape[0])
+        base = torch.full((rows, 4, N_CELL_TYPES), 0.5)
+        return base, base, base
+
+    monkeypatch.setattr(mod, "attention_forward_backward", _forward)
+    mod.attribute_one_fold(
+        _main_args(Path("unused"), input_shuffle=kind), 0, torch.device("cpu"),
+    )
+    assert len(seen) == 1
+    return batch, seen[0], dm.calls
+
+
+@pytest.mark.parametrize("kind", SHUFFLE_KINDS)
+def test_the_floor_arm_encodes_a_rebuilt_region_tensor_not_the_shuffled_one(
+    monkeypatch, kind,
+):
+    """No unshuffled slot reaches the encoder on a floor arm.
+
+    ``apply_input_shuffle`` writes the shuffled values into each row's FIRST active
+    slot only, so a deployed multi-slot batch comes back with real unshuffled data in
+    its other active slots. Reading that tensor would hand the floor genuine biological
+    structure and produce an ``input_driven`` that looks plausible and means nothing.
+    """
+    batch, kwargs, _ = _run_one_rosmap_fold(monkeypatch, kind)
+
+    region = kwargs["region_pseudobulk"]
+    assert not bool((region == _UNSHUFFLED_SENTINEL).any())
+    # The shuffle reached the encoder at all.
+    assert not torch.equal(region[:, PFC_REGION_IDX], batch["pseudobulk"])
+    # Rebuilt: only the PFC slot is populated, every other slot is zero. A multi-slot
+    # row falls back to PFC for every row.
+    cleared = region.clone()
+    cleared[:, PFC_REGION_IDX] = 0.0
+    assert not bool(cleared.any())
+    assert bool(kwargs["region_mask"][:, PFC_REGION_IDX].all())
+    assert int(kwargs["region_mask"].sum()) == region.shape[0]
+
+
+def test_the_observed_arm_encodes_the_loaders_own_pseudobulk(monkeypatch):
+    """The pass-through arm hands the encoder the tensor the loader yielded."""
+    batch, kwargs, calls = _run_one_rosmap_fold(monkeypatch, INPUT_SHUFFLE_NONE)
+    region = kwargs["region_pseudobulk"]
+    assert torch.equal(region[:, PFC_REGION_IDX], batch["pseudobulk"])
+    assert not bool((region == _UNSHUFFLED_SENTINEL).any())
+    # No override at all on the observed arm, so the datamodule is reached as always.
+    assert calls == [{}]
+
+
+@pytest.mark.parametrize("kind", SHUFFLE_KINDS)
+def test_a_floor_arm_builds_the_rosmap_loader_unpinned(monkeypatch, kind):
+    """A materialized fold must not page-lock every batch of the roster at once."""
+    _, _, calls = _run_one_rosmap_fold(monkeypatch, kind)
+    assert calls == [{"pin_memory": False}]
+
+
+# --------------------------------------------------------------------------- #
+# The four non-negative readouts, through the real per-subject function
+# --------------------------------------------------------------------------- #
+def test_the_four_non_signed_readouts_are_non_negative():
+    """``summarize``'s ``|.|`` is the identity on all but ``attnlrp``, and this is why.
+
+    The primary and the abs-first estimands are allowed to differ on the signed readout
+    alone. That licence is a property of ``_per_subject_attribution``: ``gmar`` weights a
+    softmax output by a non-negative head weight, ``gaf_af`` averages that output, and
+    ``gaf_gf`` / ``gaf_agf`` are relu'd. Asserted through the real function on a gradient
+    of BOTH signs, so dropping one of those relus fails here rather than silently
+    splitting the two estimands on a second readout.
+    """
+    rng = np.random.default_rng(11)
+    scores = rng.normal(size=(4, N_CELL_TYPES))
+    exp = np.exp(scores - scores.max(axis=-1, keepdims=True))
+    A = exp / exp.sum(axis=-1, keepdims=True)
+    grad_A = rng.normal(size=(4, N_CELL_TYPES))
+    # The fixture's gradient is genuinely mixed-sign, so the relus are load-bearing.
+    assert (grad_A < 0).any() and (grad_A > 0).any()
+
+    result = mod._per_subject_attribution(A, grad_A, scores)
+    for key in ("gmar", "gaf_af", "gaf_gf", "gaf_agf"):
+        assert (result[key] >= 0).all(), key
+    # And the signed readout does take both signs on the same inputs, so the four
+    # above are non-negative by their own construction rather than by the fixture's.
+    assert (result["attnlrp"] < 0).any()
