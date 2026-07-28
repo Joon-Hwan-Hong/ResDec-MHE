@@ -16,7 +16,9 @@ offsets.
 from __future__ import annotations
 
 import argparse
+import functools
 import json
+import types
 from pathlib import Path
 
 import numpy as np
@@ -25,7 +27,9 @@ import pytest
 import torch
 from omegaconf import OmegaConf
 
-from src.data.constants import N_CELL_TYPES, N_REGIONS, PFC_REGION_IDX
+from src.analysis.replication.seaad_batch import _N_GENES_CHECKPOINT
+from src.analysis.whole_model import batch_provider as provider
+from src.data.constants import CELL_TYPE_ORDER, N_CELL_TYPES, N_REGIONS, PFC_REGION_IDX
 from src.models.full_model import build_model_from_config
 from tests.conftest import WORKTREE_ROOT
 
@@ -457,3 +461,262 @@ def test_encoder_chunk_size_is_absent_on_rosmap(tmp_path, monkeypatch):
     payload = _run_main(tmp_path, monkeypatch, cohort="rosmap",
                         seaad_encoder_chunk=6)
     assert "encoder_chunk_size" not in payload
+
+
+# --------------------------------------------------------------------------- #
+# The REAL collate, crossed on an on-disk fixture
+# --------------------------------------------------------------------------- #
+_REAL_REGION = "LEC"
+_REAL_DONORS = ["D0", "D1", "D2", "D3", "D4"]
+_EDGES_PER_DONOR = (3, 5, 2, 4, 6)
+
+
+class _DiskCohort:
+    """The three region-wide reads ``build_seaad_region_batch`` makes, off a roster."""
+
+    def __init__(self, donors: list[str]) -> None:
+        self._donors = list(donors)
+
+    def _series(self, name: str, base: float) -> pd.Series:
+        return pd.Series(
+            [base + i for i in range(len(self._donors))],
+            index=pd.Index(self._donors, name="subject_id"), name=name,
+        )
+
+    def outcome(self, name: str) -> pd.Series:
+        return self._series(name, 0.5)
+
+    def pathology(self, name: str) -> pd.Series:
+        return self._series(name, 0.25)
+
+    def covariates(self) -> pd.DataFrame:
+        return pd.DataFrame(
+            {"sex": [float(i % 2) for i in range(len(self._donors))],
+             "age": [80.0 + i for i in range(len(self._donors))]},
+            index=pd.Index(self._donors, name="subject_id"),
+        )
+
+
+def _write_seaad_substrate(tmp_path: Path) -> dict:
+    """The per-donor ``.pt`` and LIANA parquet substrate the real loader reads.
+
+    Two properties of the fixture are load-bearing and neither is incidental. Cell
+    counts VARY across donors, so the collate's running ``cell_offsets`` accumulation
+    is not the identity. Every donor carries a NON-EMPTY edge set, so the collate's
+    per-sample CCC node offset is exercised rather than skipped on an empty tensor.
+    """
+    pb_root = tmp_path / "pseudobulk"
+    ct_root = tmp_path / "cell_tensors"
+    liana_root = tmp_path / "liana"
+    (pb_root / _REAL_REGION).mkdir(parents=True, exist_ok=True)
+    (ct_root / _REAL_REGION).mkdir(parents=True, exist_ok=True)
+    (liana_root / f"seaad_{_REAL_REGION}").mkdir(parents=True, exist_ok=True)
+    for i, donor in enumerate(_REAL_DONORS):
+        rng = np.random.default_rng(i)
+        cells_per_ct = 1 + i
+        torch.save(
+            {
+                "pseudobulk": torch.from_numpy(
+                    rng.random((N_CELL_TYPES, _N_GENES_CHECKPOINT), dtype=np.float32)
+                ),
+                "cell_type_order": list(CELL_TYPE_ORDER),
+                "cell_type_mask": torch.ones(N_CELL_TYPES, dtype=torch.bool),
+                "cell_counts": torch.full((N_CELL_TYPES,), cells_per_ct,
+                                          dtype=torch.long),
+                "region_slot": 3,
+            },
+            pb_root / _REAL_REGION / f"{donor}.pt",
+        )
+        torch.save(
+            {
+                "cell_data": torch.from_numpy(
+                    rng.random((cells_per_ct * N_CELL_TYPES, _N_GENES_CHECKPOINT),
+                               dtype=np.float32)
+                ),
+                "cell_offsets": torch.arange(
+                    0, cells_per_ct * N_CELL_TYPES + 1, cells_per_ct, dtype=torch.long,
+                ),
+                "cell_type_order": list(CELL_TYPE_ORDER),
+            },
+            ct_root / _REAL_REGION / f"{donor}.pt",
+        )
+        n_edges = _EDGES_PER_DONOR[i]
+        pd.DataFrame({
+            "source": [CELL_TYPE_ORDER[(i + j) % N_CELL_TYPES] for j in range(n_edges)],
+            "target": [CELL_TYPE_ORDER[(i + 2 * j + 1) % N_CELL_TYPES]
+                       for j in range(n_edges)],
+            "ligand_complex": [f"L{j}" for j in range(n_edges)],
+            "receptor_complex": [f"R{j}" for j in range(n_edges)],
+            "magnitude_rank": [0.1 * (j + 1) for j in range(n_edges)],
+        }).to_parquet(
+            liana_root / f"seaad_{_REAL_REGION}" / f"liana_{donor}.parquet"
+        )
+    return {
+        "pseudobulk_root": pb_root,
+        "cell_tensors_root": ct_root,
+        "liana_root": liana_root,
+    }
+
+
+def _real_seaad_batches(tmp_path, monkeypatch, chunk_size):
+    """``_seaad_val_batches`` with the REAL provider and collate, on the disk fixture."""
+    roots = _write_seaad_substrate(tmp_path)
+    cohort = _DiskCohort(_REAL_DONORS)
+
+    class _Stub:
+        @staticmethod
+        def from_config(config_path, *, region):
+            return cohort
+
+    monkeypatch.setattr(mod, "SeaadCohort", _Stub)
+    monkeypatch.setattr(
+        mod, "load_splits",
+        lambda p: {"folds": [{"train": ["s1", "s2"]}] * 5, "holdout_test": []},
+    )
+    monkeypatch.setattr(
+        mod, "compute_age_stats_from_training", lambda csv, ids: (70.0, 5.0),
+    )
+    # The REAL provider, with only its data roots redirected at the fixture. Nothing
+    # between the chunk split and the collate is stood in for.
+    monkeypatch.setattr(
+        mod, "build_seaad_region_batch",
+        functools.partial(provider.build_seaad_region_batch, **roots),
+    )
+    cfg = OmegaConf.create({"data": {"metadata_path": str(tmp_path)}})
+    return mod._seaad_val_batches(
+        _seaad_args(region=_REAL_REGION, seaad_encoder_chunk=chunk_size),
+        cfg, fold=0, cache=None,
+    )
+
+
+@pytest.mark.parametrize("chunk_size", [1, 2, 3])
+def test_the_real_collate_rebuilds_chunk_relative_numbering(
+    tmp_path, monkeypatch, chunk_size,
+):
+    """Each chunk's batch is a self-contained re-collation, not a slice of a bigger one.
+
+    The correctness of the split rests on the collate PRODUCING chunk-relative
+    numbering rather than a caller repairing it, so this crosses the real
+    ``build_seaad_region_batch`` and ``collate_for_hgt_multiregion`` on an on-disk
+    fixture. Re-basing each chunk by its own donor start must reconstruct the whole
+    roster's batch exactly: cell rows, running cell offsets, CCC node ids, edge types
+    and edge attributes.
+    """
+    whole, = _real_seaad_batches(tmp_path, monkeypatch, None)
+    chunks = _real_seaad_batches(tmp_path, monkeypatch, chunk_size)
+    assert len(chunks) == -(-len(_REAL_DONORS) // chunk_size)
+    # Neither offset rule is exercised by an empty tensor or a single cell per type,
+    # so the fixture's own non-degeneracy is asserted rather than assumed.
+    assert int(whole["ccc_edge_index"].shape[1]) == sum(_EDGES_PER_DONOR)
+    assert int(whole["ccc_edge_index"].max()) >= N_CELL_TYPES
+    assert len(set(torch.diff(whole["cell_offsets"], dim=1)[:, 0].tolist())) > 1
+
+    offsets, edges, edge_types, edge_attrs, cells = [], [], [], [], []
+    donor_start, cell_start = 0, 0
+    for chunk in chunks:
+        n_rows = int(chunk["pseudobulk"].shape[0])
+        # A chunk's own numbering starts at zero: offsets from its first cell row,
+        # node ids inside its own [0, N_CELL_TYPES * n_rows) block.
+        assert int(chunk["cell_offsets"][0, 0]) == 0
+        assert int(chunk["ccc_edge_index"].max()) < N_CELL_TYPES * n_rows
+        offsets.append(chunk["cell_offsets"] + cell_start)
+        edges.append(chunk["ccc_edge_index"] + N_CELL_TYPES * donor_start)
+        edge_types.append(chunk["ccc_edge_type"])
+        edge_attrs.append(chunk["ccc_edge_attr"])
+        cells.append(chunk["cell_data"])
+        donor_start += n_rows
+        cell_start += int(chunk["cell_data"].shape[0])
+
+    assert torch.equal(torch.cat(offsets, dim=0), whole["cell_offsets"])
+    assert torch.equal(torch.cat(edges, dim=1), whole["ccc_edge_index"])
+    assert torch.equal(torch.cat(edge_types), whole["ccc_edge_type"])
+    assert torch.equal(torch.cat(edge_attrs, dim=0), whole["ccc_edge_attr"])
+    assert torch.equal(torch.cat(cells, dim=0), whole["cell_data"])
+    assert [sid for c in chunks for sid in c["subject_ids"]] == \
+        list(whole["subject_ids"])
+
+
+# --------------------------------------------------------------------------- #
+# The two properties the split's memory and G1 arguments rest on
+# --------------------------------------------------------------------------- #
+class _RecordingAttention(torch.nn.Module):
+    """Records the exact tensor objects the attention call receives."""
+
+    def __init__(self, inner) -> None:
+        super().__init__()
+        self.inner = inner
+        self.compute_attention_with_grad = True
+        self.seen: tuple[torch.Tensor, torch.Tensor] | None = None
+
+    def forward(self, fused, path_emb, **kwargs):
+        self.seen = (fused, path_emb)
+        return self.inner(fused, path_emb, **kwargs)
+
+
+def test_a_whole_roster_call_hands_the_branch_output_through_untouched(
+    real_model, monkeypatch,
+):
+    """One chunk reaches attention as the encoder's OWN tensor, with no concatenation.
+
+    Identity, not equality: a one-element concatenation compares equal to its input, so
+    an equality check cannot see the copy. The whole-roster path executing the same
+    arithmetic it did before the split existed is the ROSMAP argument, and that path is
+    reached by every ROSMAP batch.
+    """
+    parts = _donor_parts(n_donors=4, n_genes=48, edges_per_donor=10)
+    device = torch.device("cpu")
+    recorder = _RecordingAttention(real_model.encoder.pathology_attention)
+    monkeypatch.setattr(real_model.encoder, "pathology_attention", recorder)
+
+    returned: list[torch.Tensor] = []
+    real = real_model.encoder.forward_fusion_only
+
+    def _spy(**inner):
+        out = real(**inner)
+        returned.append(out["fused"])
+        return out
+
+    monkeypatch.setattr(real_model.encoder, "forward_fusion_only", _spy)
+
+    mod.attention_forward_backward(
+        real_model, mod._encoder_kwargs(_assemble(parts), device),
+    )
+    assert len(returned) == 1
+    assert recorder.seen[0] is returned[0]
+
+    returned.clear()
+    recorder.seen = None
+    chunks = [_assemble(parts[i:i + 2]) for i in range(0, len(parts), 2)]
+    mod.attention_forward_backward(
+        real_model, mod._encoder_inputs(chunks, device),
+    )
+    assert len(returned) == 2
+    assert recorder.seen[0] is not returned[0]
+
+
+def test_chunk_inputs_are_materialised_one_at_a_time(monkeypatch):
+    """The multi-chunk stream is LAZY, which is the whole of why the split bounds peak.
+
+    A list would hold every chunk's device tensors resident at once, which is the state
+    the split exists to avoid, and it would pass every equality check in this file.
+    """
+    built: list[int] = []
+
+    def _fake_kwargs(batch, device):
+        built.append(batch["tag"])
+        return {"tag": batch["tag"]}
+
+    monkeypatch.setattr(mod, "_encoder_kwargs", _fake_kwargs)
+    group = [{"tag": i} for i in range(4)]
+
+    stream = mod._encoder_inputs(group, torch.device("cpu"))
+    assert isinstance(stream, types.GeneratorType)
+    assert built == []
+
+    iterator = iter(stream)
+    assert next(iterator)["tag"] == 0
+    assert built == [0]
+    assert next(iterator)["tag"] == 1
+    assert built == [0, 1]
+    assert [item["tag"] for item in iterator] == [2, 3]
+    assert built == [0, 1, 2, 3]
