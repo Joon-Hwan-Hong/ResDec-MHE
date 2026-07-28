@@ -351,14 +351,31 @@ def test_n_perm_is_rejected_before_any_input_is_read(tmp_path):
 # --------------------------------------------------------------------------- #
 # identity: a file from the wrong cohort must not score
 # --------------------------------------------------------------------------- #
+def _assert_cohort_guard_fired(excinfo, target):
+    """The COHORT guard must be what fired, not a neighbour.
+
+    The copies below are taken from the SAME arm as their destination, so the arm stamp
+    agrees and the arm guard cannot fire. Asserting on the ``fold_ensembled`` wording
+    keeps it that way: a copy taken from another arm would satisfy a path-only
+    assertion while the arm guard did all the work.
+    """
+    message = str(excinfo.value)
+    assert str(target) in message
+    assert "'fold_ensembled' stamp" in message
+
+
 def test_a_rosmap_summary_copied_into_a_seaad_floor_directory_raises(tmp_path):
     """The C1 case: a mis-pathed copy would otherwise report input_driven of about 0."""
     _write_tree(tmp_path, ["ig"], ["DFC"], _random_scores)
     target = _summary_path(
         tmp_path / "seaad" / "DFC", "ig", shuffle="gene_axis"
     )
-    target.write_text(_summary_path(tmp_path / "rosmap", "ig").read_text())
-    _expect_raise(tmp_path, mod.CorruptInputError, re.escape(str(target)))
+    target.write_text(
+        _summary_path(tmp_path / "rosmap", "ig", shuffle="gene_axis").read_text()
+    )
+    with pytest.raises(mod.CorruptInputError) as excinfo:
+        mod.build_summary(_args(tmp_path, regions=["DFC"], methods=["ig"]))
+    _assert_cohort_guard_fired(excinfo, target)
 
 
 def _restamp_folds(path, folds):
@@ -560,9 +577,13 @@ def test_a_seaad_summary_copied_into_a_rosmap_floor_directory_raises(tmp_path):
     _write_tree(tmp_path, ["ig"], ["DFC"], _random_scores)
     target = _summary_path(tmp_path / "rosmap", "ig", shuffle="marginal_matched")
     target.write_text(
-        _summary_path(tmp_path / "seaad" / "DFC", "ig").read_text()
+        _summary_path(
+            tmp_path / "seaad" / "DFC", "ig", shuffle="marginal_matched"
+        ).read_text()
     )
-    _expect_raise(tmp_path, mod.CorruptInputError, re.escape(str(target)))
+    with pytest.raises(mod.CorruptInputError) as excinfo:
+        mod.build_summary(_args(tmp_path, regions=["DFC"], methods=["ig"]))
+    _assert_cohort_guard_fired(excinfo, target)
 
 
 # --------------------------------------------------------------------------- #

@@ -88,6 +88,7 @@ GRANULARITIES = ("per_ct", "per_gene", "pathway")
 __all__ = [
     "GRANULARITIES",
     "align_scores",
+    "attention_per_ct_scores",
     "concordance",
     "concordance_detail",
     "concordance_with_null",
@@ -330,6 +331,38 @@ def gradient_per_ct_scores(summary: Mapping) -> dict[str, float]:
             np.mean([g["mean_abs_attribution"] for g in genes])
         )
     return scores
+
+
+def attention_per_ct_scores(method_block: Mapping) -> dict[str, float]:
+    """Per-CT unit map from ONE readout block of an attention-attribution summary.
+
+    Score = ``mean_importance`` from that readout's ``rank_by_mean_importance`` list,
+    keyed by cell-type name. This is the consensus definition, restated from
+    ``scripts/resdec_mhe/interpretability/make_consensus_heatmap_figure.py``
+    (``_ct_score_from_attention``) rather than imported, so a cell type is scored
+    identically here and in the deployed cross-method consensus figure. The restatement
+    is deliberate: that module imports matplotlib at module scope, and the transport
+    drivers are CPU-only and figure-free. :func:`gradient_per_ct_scores` carries the
+    same decision for the gradient schema.
+
+    The argument is one READOUT's block, not the whole summary. A single attention
+    producer run emits five readouts (AttnLRP, GMAR, and the three GAF variants) into
+    one file, so the block selection belongs to the caller that knows which readout it
+    is scoring.
+
+    The same block also carries ``top_1_cell_type`` and ``top_k_cell_types``. Those are
+    a DIFFERENT statistic, a TRUNCATED rank list rather than a score over the full
+    cell-type roster, and they are deliberately not read: a vector built from them would
+    cover only the retained head of the ranking while still looking like a per-CT vector.
+
+    Every entry in the list is scored, so the returned map covers exactly the cell types
+    the producer ranked. Combined with the per-CT ``fill=None`` alignment contract, a
+    cohort-to-cohort asymmetry therefore raises instead of being filled.
+    """
+    ranked = _require(method_block, "rank_by_mean_importance")
+    return {
+        str(item["cell_type"]): float(item["mean_importance"]) for item in ranked
+    }
 
 
 def per_gene_scores(per_gene_json: Mapping, target: str) -> dict[str, float]:
