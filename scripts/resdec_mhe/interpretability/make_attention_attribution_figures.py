@@ -13,7 +13,6 @@ Produces one composite figure with four panels:
 
 Inputs:
   outputs/canonical/interpretability/attention_attribution/per_subject_attribution.npz
-  outputs/canonical/interpretability/attention_attribution/attention_attribution_summary.json
 
 Outputs:
   outputs/canonical/interpretability/figures/attention_attribution/fig_attention_attribution_4panel.{png,pdf}
@@ -26,7 +25,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import json
 import logging
 import sys
 from pathlib import Path
@@ -61,26 +59,31 @@ METHOD_LABELS = {
 }
 
 
-def _load_inputs(npz_path: Path, summary_path: Path) -> tuple[dict[str, np.ndarray], dict, list[str]]:
-    """Load per-subject attribution arrays and the summary JSON.
+def _load_inputs(npz_path: Path) -> tuple[dict[str, np.ndarray], int, list[str]]:
+    """Load the per-subject attribution arrays and the counts behind them.
+
+    Every quantity this figure draws comes from the arrays, including the two counts
+    it logs, so the summary json beside them is not read: it carries the same numbers
+    in a shape that differs by cohort, and a figure that read it would render one
+    cohort and fail on the other.
 
     Returns:
-        per_method_per_ct: dict method → [C] mean importance across 516 subjects
-        summary: parsed JSON
+        per_method_per_ct: dict method → [C] mean importance across subjects
+        n_subjects: rows behind those means
         ct_names: ordered list of CT names matching the array axis
     """
     d = np.load(npz_path, allow_pickle=True)
-    summary = json.loads(summary_path.read_text())
     n_ct = int(d[METHODS[0]].shape[1])
     ct_names = pad_cell_type_names(CELL_TYPE_ORDER, n_ct)
     per_method_per_ct = {}
     for m in METHODS:
         arr = d[m]  # [N, C]
-        # AttnLRP can be signed; take mean of absolute for ranking (matches summary)
+        # AttnLRP can be signed; take mean of absolute for ranking (matches the
+        # producer's own per-cell-type statistic)
         if m == "attnlrp":
             arr = np.abs(arr)
         per_method_per_ct[m] = arr.mean(axis=0)  # [C]
-    return per_method_per_ct, summary, ct_names
+    return per_method_per_ct, int(d[METHODS[0]].shape[0]), ct_names
 
 
 def _z_score_per_method(per_method_per_ct: dict[str, np.ndarray]) -> np.ndarray:
@@ -265,14 +268,12 @@ def main(args: argparse.Namespace) -> int:
                         format="%(asctime)s [%(levelname)s] %(message)s")
     apply_theme()
     npz_path = Path(args.npz_path)
-    summary_path = Path(args.summary_path)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    per_method_per_ct, summary, ct_names = _load_inputs(npz_path, summary_path)
+    per_method_per_ct, n_subjects, ct_names = _load_inputs(npz_path)
     logger.info(
         "loaded %d subjects × %d cell types across %d methods",
-        summary["cohort"]["n_subjects"], summary["cohort"]["n_cell_types"],
-        len(METHODS),
+        n_subjects, len(ct_names), len(METHODS),
     )
     fig = make_4panel_figure(per_method_per_ct, ct_names)
     save_fig(fig, out_dir / "fig_attention_attribution_4panel")
@@ -286,10 +287,6 @@ def _build_argparser() -> argparse.ArgumentParser:
     p.add_argument(
         "--npz-path",
         default="outputs/canonical/interpretability/attention_attribution/per_subject_attribution.npz",
-    )
-    p.add_argument(
-        "--summary-path",
-        default="outputs/canonical/interpretability/attention_attribution/attention_attribution_summary.json",
     )
     p.add_argument(
         "--out-dir",

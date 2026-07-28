@@ -4,10 +4,12 @@ For each canonical fold checkpoint, runs forward + backward to obtain per-subjec
 attention weights and gradients on the PathologyStratifiedAttention layer, then
 applies AttnLRP / GMAR / GAF reference implementations from
 ``src/analysis/attention_attribution.py`` to produce per-CT relevance scores.
-(On ``--cohort rosmap`` the 5 folds PARTITION the cohort, so this is one
-out-of-fold row per subject; on ``--cohort seaad`` every fold model attributes the
-FULL SEA-AD roster, so the raw output carries ~5 rows per donor pending Phase-3
-per-donor fold-averaging -- see the seaad branch in attribute_one_fold.)
+
+On ``--cohort rosmap`` the 5 folds PARTITION the cohort, so concatenating them
+yields one out-of-fold row per subject and that order is the published property. On
+``--cohort seaad`` every ROSMAP-trained fold model attributes the FULL SEA-AD
+roster, so the rows are collapsed to one per donor by
+``fold_ensemble.collapse_or_concat`` and come out ordered by donor id.
 
 How attention is put into the autograd graph
 --------------------------------------------
@@ -21,13 +23,19 @@ loaded module and calls the module's own forward; the only thing that branch doe
 not hand back is the softmax INPUT, which AttnLRP's rule needs, so the scores are
 captured off the softmax call itself (:class:`_SoftmaxInputCapture`).
 
-Output (two files under ``--out-dir``):
+Output under ``--out-dir``:
   - per_subject_attribution.npz       — keys: subject_ids [N], attnlrp [N, C],
                                           gmar [N, C], gaf_af [N, C], gaf_gf [N, C],
-                                          gaf_agf [N, C], fold [N]
+                                          gaf_agf [N, C], fold [N], plus the seaad-only
+                                          n_folds_ensembled / folds_ensembled
   - attention_attribution_summary.json
                                       — per-CT mean importance per method;
-                                          rank-1 CT per method; cross-method top-5
+                                          rank-1 CT per method; cross-method top-5,
+                                          with the run's cohort, region, arm and
+                                          fold-roster stamps
+  - attention_attribution_summary_absfirst.json
+                                      — SEA-AD only: the same summary over the
+                                          abs-first collapse (see main)
 
 SEA-AD encoder chunking (``--seaad-encoder-chunk``, SEA-AD only): a region roster is
 attributed as one attention and head call over every donor, and the encoder branches
@@ -79,9 +87,19 @@ from src.analysis.whole_model.batch_provider import (
     build_seaad_region_batch,
     seaad_region_roster,
 )
+from src.analysis.whole_model.fold_ensemble import (
+    ABSFIRST_ESTIMAND,
+    PRIMARY_ESTIMAND,
+    FoldRows,
+    average_rows_over_folds,
+    collapse_or_concat,
+    stamp_fold_ensemble,
+)
 from src.analysis.whole_model.inputs import (
+    INPUT_SHUFFLE_NONE,
     refuse_canonical_interpretability_write,
     refuse_existing_outputs,
+    stamp_provenance,
 )
 from src.data.cohorts.seaad import SeaadCohort
 from src.data.constants import CELL_TYPE_ORDER, N_REGIONS, PFC_REGION_IDX
@@ -106,11 +124,21 @@ from scripts.resdec_mhe.interpretability.captum_composite_attribution import (
 # ``--cohort seaad`` path; the default ``rosmap`` path never touches it.
 _SEAAD_COHORT_CONFIG = "configs/cohorts/seaad.yaml"
 
+# The five per-cell-type readouts this producer emits, named once so the fold loop,
+# the fold reduction and the summary cannot disagree on which arrays exist. AttnLRP
+# is the only SIGNED one; the other four are non-negative by construction.
+READOUTS = ("attnlrp", "gmar", "gaf_af", "gaf_gf", "gaf_agf")
+
 # The artifacts THIS producer writes, and therefore the ones whose presence in the
-# out-dir means a previous run is about to be clobbered.
+# out-dir means a previous run is about to be clobbered. The ``_absfirst`` summary is
+# written on the seaad path only, and it is listed because it is a complete artifact
+# in its own right rather than something derived from the two beside it.
+SUMMARY_FILENAME = "attention_attribution_summary.json"
+ABSFIRST_SUMMARY_FILENAME = "attention_attribution_summary_absfirst.json"
 OUTPUT_FILENAMES = (
     "per_subject_attribution.npz",
-    "attention_attribution_summary.json",
+    SUMMARY_FILENAME,
+    ABSFIRST_SUMMARY_FILENAME,
 )
 
 logger = logging.getLogger(__name__)
@@ -372,7 +400,7 @@ def _seaad_val_batches(
     ``attribute_one_fold`` hands the whole returned list to a single
     :func:`attention_forward_backward` call, which encodes the chunks one at a time and
     concatenates them for ONE attention plus head call over the whole roster. The
-    across-fold 5-rows-per-donor reduction is a Phase-3 step (see the seaad branch).
+    across-fold reduction to one row per donor is ``main``'s job.
 
     Chunking is faithful because ``build_seaad_region_batch`` is called per chunk, so
     the collate's BATCH-RELATIVE quantities (the running ``cell_offsets`` and the
@@ -509,21 +537,13 @@ def attribute_one_fold(args: argparse.Namespace, fold: int,
     model.encoder.pathology_attention.compute_attention_with_grad = True
 
     sids_all: list[str] = []
-    out: dict[str, list[np.ndarray]] = {
-        "attnlrp": [], "gmar": [], "gaf_af": [], "gaf_gf": [], "gaf_agf": [],
-    }
+    out: dict[str, list[np.ndarray]] = {key: [] for key in READOUTS}
 
     if args.cohort == "seaad":
         # Only the batch SOURCE changes: the SEA-AD region batch is structurally
         # identical to a ROSMAP val batch, so the attributed function, the attention
-        # methods and the loop below are all unchanged.
-        # NOTE (aggregation, THIS script): ROSMAP folds PARTITION the cohort (one
-        # out-of-fold attribution per donor), but every ROSMAP-trained fold model
-        # attributes the FULL SEA-AD roster here, so main()'s across-fold concatenate
-        # yields ~5 rows per SEA-AD donor (one per fold). The raw seaad npz thus holds
-        # 5 rows/donor; per-donor fold-averaging (ensemble, as in EXP-074) is still a
-        # driver step for this script. The gradient-trio scripts no longer share that
-        # state: they collapse in main() via fold_ensemble.collapse_or_concat.
+        # methods and the loop below are all unchanged. This fold attributes the FULL
+        # roster, so its rows are one per donor and main collapses them across folds.
         val_loader = _seaad_val_batches(args, cfg, fold, cache=seaad_cache)
         # The region roster is ONE attention group however many donor-chunks the
         # encoder's input was split into: the roster is the attributed function's own
@@ -575,10 +595,17 @@ def attribute_one_fold(args: argparse.Namespace, fold: int,
 
 def summarize(per_subject: dict[str, np.ndarray],
               ct_names: list[str], top_k: int = 10) -> dict:
-    """Aggregate per-subject [N, C] attribution matrices into per-CT ranks per method."""
-    methods = ["attnlrp", "gmar", "gaf_af", "gaf_gf", "gaf_agf"]
+    """Aggregate per-subject [N, C] attribution matrices into per-CT ranks per method.
+
+    ``attnlrp`` is the only signed readout, so it is the only one the ``|.|`` here
+    changes: ``gmar`` is a non-negative weighting of the softmax output, ``gaf_af`` is
+    a mean of that output, and ``gaf_gf`` / ``gaf_agf`` are relu'd. Taken after a fold
+    collapse this is mean-then-abs; taken after a collapse that already applied ``|.|``
+    per fold it is a no-op, which is what makes the abs-first sensitivity arm differ
+    from the primary on ``attnlrp`` alone.
+    """
     summary: dict[str, dict] = {}
-    for m in methods:
+    for m in READOUTS:
         arr = np.abs(per_subject[m]) if m == "attnlrp" else per_subject[m]
         per_ct_mean = arr.mean(axis=0)  # [C]
         order = np.argsort(-per_ct_mean)
@@ -609,42 +636,92 @@ def main(args: argparse.Namespace) -> int:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     logger.info("Device: %s", device)
 
-    sids_per: list[np.ndarray] = []
-    out_per_method: dict[str, list[np.ndarray]] = {
-        "attnlrp": [], "gmar": [], "gaf_af": [], "gaf_gf": [], "gaf_agf": [],
-    }
-    fold_per: list[np.ndarray] = []
+    per_fold: dict[int, dict] = {}
+    fold_order = list(range(int(args.n_folds)))
     # One region cache for the WHOLE fold loop: the region is fold-invariant apart
     # from its FiLM metadata (SeaadRegionBatches).
     seaad_cache: dict[str, SeaadRegionBatches] = {}
-    for f in range(int(args.n_folds)):
-        d = attribute_one_fold(args, f, device, seaad_cache=seaad_cache)
-        sids_per.append(d["subject_ids"])
-        fold_per.append(d["fold"])
-        for k in out_per_method:
-            out_per_method[k].append(d[k])
-        logger.info("fold %d: shape=%s", f, d["attnlrp"].shape)
+    for f in fold_order:
+        per_fold[f] = attribute_one_fold(args, f, device, seaad_cache=seaad_cache)
+        logger.info("fold %d: shape=%s", f, per_fold[f]["attnlrp"].shape)
 
-    sids = np.concatenate(sids_per)
-    folds = np.concatenate(fold_per)
-    merged = {k: np.concatenate(v, axis=0) for k, v in out_per_method.items()}
+    ensemble = args.cohort == "seaad"
+    context = f"cohort={args.cohort} region={args.region} out_dir={out_dir}"
+    rows = collapse_or_concat(
+        per_fold, fold_order, READOUTS, ensemble=ensemble, context=context,
+    )
+    sids = rows.arrays["subject_ids"]
+    folds = rows.arrays["fold"]
+    merged = {key: rows.arrays[key] for key in READOUTS}
+
+    absfirst_merged: dict[str, np.ndarray] | None = None
+    if ensemble:
+        logger.info("Ensembled folds %s -> %d donor(s)",
+                    [int(f) for f in rows.require_stamps()[1]], len(sids))
+        # SENSITIVITY arm, SEA-AD only: summarize() takes |.| AFTER the collapse, so
+        # the primary per-cell-type score for the signed readout is |mean_f attr|
+        # while taking |.| per fold first gives mean_f |attr|. The two agree only
+        # where the folds agree in sign, and where they disagree the primary shrinks
+        # cell-type-dependently, which a rank correlation does not absorb. ROSMAP has
+        # no collapse and therefore no second reading to take.
+        collapsed = average_rows_over_folds(
+            per_fold, READOUTS, expected_n_folds=len(fold_order),
+            context=context, per_fold_transform=np.abs,
+        )
+        absfirst_merged = {key: collapsed[key] for key in READOUTS}
+        del collapsed
+    del per_fold
 
     n_subj, n_ct = merged["attnlrp"].shape
     logger.info("Total: %d subjects × %d cell types per method", n_subj, n_ct)
 
     out_npz = out_dir / "per_subject_attribution.npz"
-    np.savez(out_npz, subject_ids=sids, fold=folds, **merged)
+    if rows.n_folds_ensembled is None:
+        np.savez(out_npz, subject_ids=sids, fold=folds, **merged)
+    else:
+        n_folds_arr, fold_ids_arr = rows.require_stamps()
+        np.savez(out_npz, subject_ids=sids, fold=folds, **merged,
+                 n_folds_ensembled=n_folds_arr, folds_ensembled=fold_ids_arr)
     logger.info("Wrote %s", out_npz)
 
     ct_names = pad_cell_type_names(CELL_TYPE_ORDER, n_ct)
 
-    summary = summarize(merged, ct_names, top_k=int(args.top_k))
-    summary_path = out_dir / "attention_attribution_summary.json"
-    summary["cohort"] = {"n_subjects": int(n_subj), "n_cell_types": int(n_ct),
-                         "n_folds": int(args.n_folds)}
-    if args.cohort == "seaad":
-        # SEA-AD only. The ROSMAP path must gain no seaad-only key: their presence is
-        # the content-derived cohort discriminator a consumer checks against.
+    _write_summary(out_dir / SUMMARY_FILENAME, merged, ct_names,
+                   args=args, rows=rows, estimand=PRIMARY_ESTIMAND)
+    if absfirst_merged is not None:
+        _write_summary(out_dir / ABSFIRST_SUMMARY_FILENAME, absfirst_merged, ct_names,
+                       args=args, rows=rows, estimand=ABSFIRST_ESTIMAND)
+    return 0
+
+
+def _write_summary(path: Path, per_subject: dict[str, np.ndarray],
+                   ct_names: list[str], *, args: argparse.Namespace,
+                   rows: FoldRows, estimand: str) -> None:
+    """Summarize one collapse, stamp its identity, and write it to ``path``.
+
+    The primary and the sensitivity arm differ ONLY in the rows they summarize and in
+    the estimand they name, so they are stamped through one call site: a stamp cannot
+    then reach one artifact and not the other.
+
+    ``input_shuffle`` and ``shuffle_seed_rule`` describe the structural-floor arm and
+    are stamped on every run, so a consumer's arm-identity guard can be strict from
+    the start rather than staying lenient until a floor arm exists.
+    """
+    n_subj, n_ct = per_subject["attnlrp"].shape
+    summary = summarize(per_subject, ct_names, top_k=int(args.top_k))
+    summary["n_subjects"] = int(n_subj)
+    summary["n_cell_types"] = int(n_ct)
+    summary["n_folds"] = int(args.n_folds)
+    # Run provenance goes on BOTH cohorts: a consumer must be able to identify the arm
+    # without first knowing the cohort.
+    stamp_provenance(summary, cohort=args.cohort, region=args.region,
+                     smoke=False, estimand=estimand,
+                     input_shuffle=INPUT_SHUFFLE_NONE, shuffle_seed_rule=None)
+    # The fold-ensemble and encoder-chunk stamps are SEA-AD ONLY, deliberately. The
+    # presence of ``fold_ensembled`` is the content-derived cohort discriminator
+    # downstream, so tidying these into both branches would silently kill that guard.
+    if rows.n_folds_ensembled is not None:
+        stamp_fold_ensemble(summary, rows)
         stamp_encoder_chunk(summary, args)
     summary["provenance"] = {
         "git_commit": git_sha(_WORKTREE_ROOT),
@@ -652,10 +729,8 @@ def main(args: argparse.Namespace) -> int:
         "pred_root": str(args.pred_root),
         "splits_path": str(args.splits_path),
     }
-    with summary_path.open("w") as f:
-        json.dump(summary, f, indent=2)
-    logger.info("Wrote %s", summary_path)
-    return 0
+    path.write_text(json.dumps(summary, indent=2))
+    logger.info("Wrote %s", path)
 
 
 def _build_argparser() -> argparse.ArgumentParser:
@@ -680,10 +755,10 @@ def _build_argparser() -> argparse.ArgumentParser:
         help="Cohort to attribute. 'rosmap' (default) is the deployed ROSMAP val "
              "path, byte-unchanged. 'seaad' attributes the SEA-AD region batch from "
              "build_seaad_region_batch instead of dm.val_dataloader() (requires "
-             "--region); the attributed function, attention methods and outputs are "
-             "identical. NOTE: on seaad every fold attributes the "
-             "full roster, so the raw npz carries ~5 rows/donor (per-donor "
-             "fold-averaging is a Phase-3 step).",
+             "--region); the attributed function and the attention methods are "
+             "identical. On seaad every fold attributes the full roster, so the rows "
+             "are collapsed to one per donor and ordered by donor id, and the "
+             "abs-first sensitivity summary is written beside the primary.",
     )
     p.add_argument(
         "--region", default=None,
