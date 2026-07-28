@@ -96,9 +96,9 @@ from scripts.resdec_mhe.interpretability._fold_loader import (
 )
 from scripts.resdec_mhe.interpretability.captum_composite_attribution import (
     SeaadRegionBatches,
-    _donor_chunks,
-    _seaad_encoder_chunk_size,
-    _stamp_encoder_chunk,
+    seaad_encoder_chunk_size,
+    split_donor_chunks,
+    stamp_encoder_chunk,
 )
 
 # SEA-AD cohort config (relative to the repo-root cwd, matching this script's
@@ -274,7 +274,12 @@ def attention_forward_backward(
     fused = fused_parts[0] if len(fused_parts) == 1 else torch.cat(fused_parts, dim=0)
     path_emb = path_parts[0] if len(path_parts) == 1 else torch.cat(path_parts, dim=0)
     cell_type_mask = _roster_cell_type_mask(mask_parts)
-    del fused_parts, path_parts
+    # Nothing below the encoder reads an encoder INPUT, so every reference to one is
+    # dropped here. Both names are needed: on the mapping path ``chunks`` is a list
+    # holding ``kwargs``, and on the streaming path it IS ``kwargs``, the now-exhausted
+    # generator. Left bound, a whole-roster batch stays resident through attention, the
+    # head and the backward.
+    del fused_parts, path_parts, mask_parts, chunks, kwargs
 
     with torch.enable_grad(), _SoftmaxInputCapture() as capture:
         attended, A = pa(
@@ -362,7 +367,7 @@ def _seaad_val_batches(
     shared model-load used.
 
     Returns the FULL region roster for THIS fold (all donors), as ONE batch when
-    :func:`_seaad_encoder_chunk_size` reads no chunk size off ``args`` and otherwise as
+    :func:`seaad_encoder_chunk_size` reads no chunk size off ``args`` and otherwise as
     one batch per donor-chunk. The chunks are ENCODER inputs, not attention groups:
     ``attribute_one_fold`` hands the whole returned list to a single
     :func:`attention_forward_backward` call, which encodes the chunks one at a time and
@@ -376,7 +381,7 @@ def _seaad_val_batches(
     so the chunk-concatenated donor order is the roster order.
 
     The chunk size is read off ``args`` here rather than passed in, so this function
-    resolves it through the same single :func:`_seaad_encoder_chunk_size` call site the
+    resolves it through the same single :func:`seaad_encoder_chunk_size` call site the
     stamp does and the summary cannot claim a chunking the batches do not have. The
     cache key is the REGION ALONE, so a cached region is served whatever chunk size a
     later call asks for; that holds because the size comes off ``args``, which is fixed
@@ -405,8 +410,8 @@ def _seaad_val_batches(
         cohort = SeaadCohort.from_config(_SEAAD_COHORT_CONFIG, region=region)
         batches = SeaadRegionBatches.build(
             region, cohort,
-            donor_chunks=_donor_chunks(
-                seaad_region_roster(cohort), _seaad_encoder_chunk_size(args),
+            donor_chunks=split_donor_chunks(
+                seaad_region_roster(cohort), seaad_encoder_chunk_size(args),
             ),
             batch_builder=build_seaad_region_batch,
             age_mean=age_mean, age_std=age_std,
@@ -440,17 +445,29 @@ def _encoder_kwargs(batch: dict, device: torch.device) -> dict:
     }
 
 
-def _encoder_inputs(group: list[dict], device: torch.device) -> dict | Iterator[dict]:
+def _encoder_inputs(group: list[dict], device: torch.device, *,
+                    context: str) -> dict | Iterator[dict]:
     """The encoder input for one attention group: a mapping, or a LAZY stream of them.
 
-    A single-batch group is handed over as the mapping itself, which is the shape the
-    whole-roster path has always passed and keeps that path's call unchanged.
+    A single-batch group is handed over as the mapping ITSELF, so the whole-roster call
+    passes exactly the object the branches produced and no concatenation runs on it.
+    That is the arithmetic the deployed ROSMAP attribution is anchored to, and every
+    ROSMAP batch reaches it.
 
     A multi-batch group is handed over as a GENERATOR, not a list. Each donor-chunk's
     device tensors are then materialised immediately before its own encoder call and
     released immediately after it, which is what makes the split bound the peak; a list
     would hold every chunk's inputs resident at once and bound nothing.
+
+    An empty group is FATAL and names ``context``. An empty roster is a malformed input,
+    not an empty attribution, and left to reach the concatenation it raises out of
+    ``torch.cat`` with no cohort, region or fold to act on.
     """
+    if not group:
+        raise ValueError(
+            f"attention group for {context} is empty: there is no donor to encode. An "
+            "empty roster is a malformed input, not an empty attribution."
+        )
     if len(group) == 1:
         return _encoder_kwargs(group[0], device)
     return (_encoder_kwargs(batch, device) for batch in group)
@@ -508,24 +525,23 @@ def attribute_one_fold(args: argparse.Namespace, fold: int,
         # driver step for this script. The gradient-trio scripts no longer share that
         # state: they collapse in main() via fold_ensemble.collapse_or_concat.
         val_loader = _seaad_val_batches(args, cfg, fold, cache=seaad_cache)
-    else:
-        val_loader = dm.val_dataloader()
-    if args.cohort == "seaad":
         # The region roster is ONE attention group however many donor-chunks the
         # encoder's input was split into: the roster is the attributed function's own
         # batch axis (see :func:`attention_forward_backward`), so it is never split.
         groups: Iterable[list[dict]] = [list(val_loader)]
         n_groups = 1
     else:
-        # One group per val batch, lazily, so the loader is drained a batch at a time
-        # as it always has been.
+        val_loader = dm.val_dataloader()
+        # One group per val batch, drained lazily so the loader holds one batch at a
+        # time. A ROSMAP val batch is the as-trained co-batch and is its own group.
         groups = ([batch] for batch in val_loader)
         n_groups = len(val_loader)
+    context = f"attention/{args.cohort}/{args.region}/fold{fold}"
     for group in tqdm(groups, desc=f"fold {fold} attn-attr", unit="batch",
                       total=n_groups):
         sids_all.extend(sid for batch in group for sid in batch["subject_ids"])
         A_full, grad_A, scores = attention_forward_backward(
-            model, _encoder_inputs(group, device),
+            model, _encoder_inputs(group, device, context=context),
         )
         A_np = A_full.cpu().numpy()
         grad_np = grad_A.cpu().numpy()
@@ -536,9 +552,11 @@ def attribute_one_fold(args: argparse.Namespace, fold: int,
             for k in out:
                 out[k].append(res[k])
 
-        # Drop this group's device tensors before the next group allocates its own,
-        # so two groups' peaks do not overlap.
-        del A_full, grad_A, scores, group
+        # The three device tensors this group produced, dropped before the next group
+        # allocates its own so two groups' peaks do not overlap. The group's own batches
+        # are CPU-resident and are released by the loop rebinding, or held by the
+        # single-element seaad list either way.
+        del A_full, grad_A, scores
 
     # Release this fold's model before the next fold's checkpoint is loaded, so two
     # models are never resident at once. The SEA-AD region cache is unaffected: it
@@ -627,7 +645,7 @@ def main(args: argparse.Namespace) -> int:
     if args.cohort == "seaad":
         # SEA-AD only. The ROSMAP path must gain no seaad-only key: their presence is
         # the content-derived cohort discriminator a consumer checks against.
-        _stamp_encoder_chunk(summary, args)
+        stamp_encoder_chunk(summary, args)
     summary["provenance"] = {
         "git_commit": git_sha(_WORKTREE_ROOT),
         "config_path": str(args.config),
@@ -662,8 +680,8 @@ def _build_argparser() -> argparse.ArgumentParser:
         help="Cohort to attribute. 'rosmap' (default) is the deployed ROSMAP val "
              "path, byte-unchanged. 'seaad' attributes the SEA-AD region batch from "
              "build_seaad_region_batch instead of dm.val_dataloader() (requires "
-             "--region); the monkey-patch, attributed function, attention methods, "
-             "and outputs are identical. NOTE: on seaad every fold attributes the "
+             "--region); the attributed function, attention methods and outputs are "
+             "identical. NOTE: on seaad every fold attributes the "
              "full roster, so the raw npz carries ~5 rows/donor (per-donor "
              "fold-averaging is a Phase-3 step).",
     )

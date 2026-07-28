@@ -18,7 +18,6 @@ from __future__ import annotations
 import argparse
 import functools
 import json
-import types
 from pathlib import Path
 
 import numpy as np
@@ -173,7 +172,7 @@ def test_chunked_and_unchunked_agree_on_a_real_encoder(real_model, chunk_size):
         for i in range(0, len(parts), chunk_size)
     ]
     A, grad, scores = mod.attention_forward_backward(
-        real_model, mod._encoder_inputs(chunks, device),
+        real_model, mod._encoder_inputs(chunks, device, context="test"),
     )
 
     assert A.shape == A_ref.shape
@@ -205,7 +204,7 @@ def test_one_chunk_is_the_whole_roster_call_unchanged(real_model):
     batch = _assemble(parts)
     device = torch.device("cpu")
 
-    inputs = mod._encoder_inputs([batch], device)
+    inputs = mod._encoder_inputs([batch], device, context="test")
     assert isinstance(inputs, dict)
 
     A_ref, grad_ref, _ = mod.attention_forward_backward(
@@ -232,7 +231,7 @@ def test_chunk_row_order_is_the_roster_order(real_model):
 
     chunks = [_assemble(parts[i:i + 2]) for i in range(0, len(parts), 2)]
     A, _, _ = mod.attention_forward_backward(
-        real_model, mod._encoder_inputs(chunks, device),
+        real_model, mod._encoder_inputs(chunks, device, context="test"),
     )
     assert torch.allclose(A, A_ref, atol=_CHUNK_TOL, rtol=_CHUNK_TOL)
 
@@ -262,7 +261,7 @@ def test_flag_defaults_to_the_unchunked_roster():
 def test_a_chunk_size_below_one_is_refused_not_clamped():
     args = argparse.Namespace(seaad_encoder_chunk=0)
     with pytest.raises(ValueError, match="seaad-encoder-chunk"):
-        mod._seaad_encoder_chunk_size(args)
+        mod.seaad_encoder_chunk_size(args)
 
 
 _FAKE_DONORS = ["donor_0", "donor_1", "donor_2", "donor_3", "donor_4"]
@@ -660,8 +659,8 @@ def test_a_whole_roster_call_hands_the_branch_output_through_untouched(
 
     Identity, not equality: a one-element concatenation compares equal to its input, so
     an equality check cannot see the copy. The whole-roster path executing the same
-    arithmetic it did before the split existed is the ROSMAP argument, and that path is
-    reached by every ROSMAP batch.
+    arithmetic of the whole-roster path is the ROSMAP argument, and every ROSMAP batch
+    reaches that path.
     """
     parts = _donor_parts(n_donors=4, n_genes=48, edges_per_donor=10)
     device = torch.device("cpu")
@@ -688,10 +687,57 @@ def test_a_whole_roster_call_hands_the_branch_output_through_untouched(
     recorder.seen = None
     chunks = [_assemble(parts[i:i + 2]) for i in range(0, len(parts), 2)]
     mod.attention_forward_backward(
-        real_model, mod._encoder_inputs(chunks, device),
+        real_model, mod._encoder_inputs(chunks, device, context="test"),
     )
     assert len(returned) == 2
     assert recorder.seen[0] is not returned[0]
+
+
+def test_the_encoder_loop_consumes_the_chunk_stream_lazily(real_model, monkeypatch):
+    """Consumption is lazy, which is the half of the bound production cannot supply.
+
+    A chunk's device tensors must not exist before its own encoder call. Producing a
+    lazy stream and then draining it into a list first would leave every chunk resident
+    across every forward, which is the state the split exists to avoid, and it changes
+    no result anywhere so nothing else can see it.
+
+    The readout is how many chunk mappings the stream has yielded at the moment of each
+    encoder call: one more per call when consumption is lazy, all of them at every call
+    when it is not.
+    """
+    parts = _donor_parts(n_donors=8, n_genes=48, edges_per_donor=6)
+    device = torch.device("cpu")
+    chunks = [_assemble(parts[i:i + 2]) for i in range(0, len(parts), 2)]
+    yielded: list[int] = []
+    yielded_at_forward: list[int] = []
+
+    def _stream():
+        for batch in chunks:
+            kwargs = mod._encoder_kwargs(batch, device)
+            yielded.append(1)
+            yield kwargs
+
+    real = real_model.encoder.forward_fusion_only
+
+    def _spy(**inner):
+        yielded_at_forward.append(len(yielded))
+        return real(**inner)
+
+    monkeypatch.setattr(real_model.encoder, "forward_fusion_only", _spy)
+    mod.attention_forward_backward(real_model, _stream())
+
+    assert yielded_at_forward == [1, 2, 3, 4]
+
+
+def test_an_empty_attention_group_is_refused_and_names_its_context():
+    """An empty roster is a malformed input, and the raise is actionable.
+
+    Left to reach the concatenation it surfaces as ``torch.cat``'s own message, which
+    carries no cohort, region or fold to act on.
+    """
+    with pytest.raises(ValueError, match="attention/seaad/MEC/fold3"):
+        mod._encoder_inputs([], torch.device("cpu"),
+                            context="attention/seaad/MEC/fold3")
 
 
 def test_chunk_inputs_are_materialised_one_at_a_time(monkeypatch):
@@ -709,8 +755,7 @@ def test_chunk_inputs_are_materialised_one_at_a_time(monkeypatch):
     monkeypatch.setattr(mod, "_encoder_kwargs", _fake_kwargs)
     group = [{"tag": i} for i in range(4)]
 
-    stream = mod._encoder_inputs(group, torch.device("cpu"))
-    assert isinstance(stream, types.GeneratorType)
+    stream = mod._encoder_inputs(group, torch.device("cpu"), context="ctx")
     assert built == []
 
     iterator = iter(stream)

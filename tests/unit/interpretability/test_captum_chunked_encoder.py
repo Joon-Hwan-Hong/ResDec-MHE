@@ -491,12 +491,12 @@ def test_the_parser_default_chunk_size_is_the_measured_one():
     args = mod.build_parser().parse_args([])
 
     assert args.seaad_encoder_chunk == mod.SEAAD_ENCODER_CHUNK_DEFAULT == 6
-    assert mod._seaad_encoder_chunk_size(args) == 6
+    assert mod.seaad_encoder_chunk_size(args) == 6
 
 
 def test_a_namespace_without_the_field_keeps_the_whole_roster_path():
     """Hand-built Namespaces (every pre-existing test harness) must not be re-routed."""
-    assert mod._seaad_encoder_chunk_size(argparse.Namespace()) is None
+    assert mod.seaad_encoder_chunk_size(argparse.Namespace()) is None
 
 
 @pytest.mark.parametrize("chunk", [0, -1])
@@ -507,7 +507,7 @@ def test_a_chunk_size_below_one_is_refused(chunk):
     args = mod.build_parser().parse_args(["--seaad-encoder-chunk", str(chunk)])
 
     with pytest.raises(ValueError, match="seaad-encoder-chunk"):
-        mod._seaad_encoder_chunk_size(args)
+        mod.seaad_encoder_chunk_size(args)
 
 
 @pytest.mark.parametrize(
@@ -521,7 +521,7 @@ def test_a_chunk_size_below_one_is_refused(chunk):
     ],
 )
 def test_the_roster_splits_into_contiguous_order_preserving_chunks(chunk_size, expected):
-    assert mod._donor_chunks(_ROSTER, chunk_size) == expected
+    assert mod.split_donor_chunks(_ROSTER, chunk_size) == expected
 
 
 # --------------------------------------------------------------------------- #
@@ -938,7 +938,7 @@ def test_the_seaad_summary_stamps_the_chunk_size_it_ran(monkeypatch):
     cannot say which chunking produced it cannot be compared with one that can."""
     summary: dict = {}
 
-    mod._stamp_encoder_chunk(summary, _args(cohort="seaad", seaad_encoder_chunk=6))
+    mod.stamp_encoder_chunk(summary, _args(cohort="seaad", seaad_encoder_chunk=6))
 
     assert summary == {"encoder_chunk_size": 6}
 

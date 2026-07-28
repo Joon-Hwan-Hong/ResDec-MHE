@@ -812,7 +812,7 @@ class _ChunkedEncoderCompositeWrapper(_ResDecCompositeWrapper):
         return head_out["prediction"]  # [N_roster]
 
 
-def _seaad_encoder_chunk_size(args: argparse.Namespace) -> int | None:
+def seaad_encoder_chunk_size(args: argparse.Namespace) -> int | None:
     """The SEA-AD encoder donor-chunk size for this run, or ``None`` for whole-roster.
 
     Read through ``getattr`` with a ``None`` default rather than as a plain attribute, so
@@ -835,13 +835,17 @@ def _seaad_encoder_chunk_size(args: argparse.Namespace) -> int | None:
     return chunk
 
 
-def _donor_chunks(roster: list[str], chunk_size: int | None) -> list[list[str]]:
+def split_donor_chunks(roster: list[str], chunk_size: int | None) -> list[list[str]]:
     """Split a region roster into CONTIGUOUS donor-chunks, preserving roster order.
 
-    ``chunk_size=None`` returns the roster as one chunk (the pre-chunking behaviour). A
-    size at or above the roster length also yields one chunk, which is the degenerate
-    boundary a caller who wants to disable the sub-batching should use; the chunked
-    forward is still taken, so its numbers stay on one code path.
+    ``chunk_size=None`` returns the roster as one chunk. A size at or above the roster
+    length also yields one chunk, so the two are the same SPLIT and a caller that wants
+    to disable the sub-batching may use either.
+
+    What a one-chunk split then executes is the CALLER's, not this function's: one
+    consumer runs its chunked forward unconditionally and another short-circuits a
+    single chunk onto its whole-roster path. Both are single-chunk splits, and neither
+    property is promised here.
     """
     if chunk_size is None:
         return [list(roster)]
@@ -1010,7 +1014,7 @@ def _seaad_val_batches(
     ``splits["folds"][fold]["train"]``, lines 259-265 / 679-682), reads the ROSMAP
     ``metadata.csv`` from the same ``cfg.data.metadata_path`` the shared model-load
     used, and returns the region's batches: one element holding the whole roster when
-    :func:`_seaad_encoder_chunk_size` reads no chunk size off ``args``, otherwise one
+    :func:`seaad_encoder_chunk_size` reads no chunk size off ``args``, otherwise one
     element per donor-chunk.
 
     The ATTRIBUTED roster is never split. Every ResDec-MHE stage routes through
@@ -1026,7 +1030,7 @@ def _seaad_val_batches(
 
     The chunk size is read off ``args`` here rather than passed in, so this function and
     ``attribute_one_fold``'s branch resolve it through the ONE
-    :func:`_seaad_encoder_chunk_size` call site and cannot end up chunking the batches
+    :func:`seaad_encoder_chunk_size` call site and cannot end up chunking the batches
     while attributing them un-chunked, or the reverse.
 
     Chunking is faithful because ``build_seaad_region_batch`` is called per chunk, so the
@@ -1059,8 +1063,8 @@ def _seaad_val_batches(
         cohort = SeaadCohort.from_config(_SEAAD_COHORT_CONFIG, region=region)
         batches = SeaadRegionBatches.build(
             region, cohort,
-            donor_chunks=_donor_chunks(
-                seaad_region_roster(cohort), _seaad_encoder_chunk_size(args),
+            donor_chunks=split_donor_chunks(
+                seaad_region_roster(cohort), seaad_encoder_chunk_size(args),
             ),
             batch_builder=build_seaad_region_batch,
             age_mean=age_mean, age_std=age_std,
@@ -1145,7 +1149,7 @@ def attribute_one_fold(args: argparse.Namespace, fold: int,
     # The SEA-AD encoder donor-chunk size, and the switch between the two attribution
     # paths below. ``None`` on ROSMAP always: its as-trained inference batch is 24 donors,
     # it fits, and it is the G1-anchored deployed path.
-    chunk_size = _seaad_encoder_chunk_size(args) if args.cohort == "seaad" else None
+    chunk_size = seaad_encoder_chunk_size(args) if args.cohort == "seaad" else None
 
     if args.cohort == "seaad":
         # Only the batch SOURCE changes: the SEA-AD region batch is structurally
@@ -1316,12 +1320,13 @@ def _load_gene_names(precomputed_dir: Path, n_genes: int) -> tuple[list[str], bo
     return _load_gene_names_util(precomputed_dir, n_genes)
 
 
-def _stamp_encoder_chunk(summary: dict, args: argparse.Namespace) -> None:
+def stamp_encoder_chunk(summary: dict, args: argparse.Namespace) -> None:
     """Stamp ``encoder_chunk_size`` into a SEA-AD summary.
 
-    SEA-AD ONLY, called from inside the same fold-ensemble branch as
-    ``stamp_fold_ensemble`` so it cannot leak onto ROSMAP, where the presence of
-    ``fold_ensembled`` is the content-derived cohort discriminator.
+    SEA-AD ONLY, and the COHORT GUARD IS THE CALLER'S. This helper stamps whatever
+    summary it is handed, so every call site must already be inside its own
+    ``seaad``-only branch: a seaad-only key on a ROSMAP summary kills the
+    content-derived cohort discriminator a consumer checks against.
 
     Worth a key because the size is a per-invocation choice that the code default does not
     determine: the largest rosters need a smaller value than the small ones tolerate, so
@@ -1331,7 +1336,7 @@ def _stamp_encoder_chunk(summary: dict, args: argparse.Namespace) -> None:
     chunking produced it cannot be compared with one that can. ``null`` means the roster
     was attributed as ONE un-chunked batch.
     """
-    summary["encoder_chunk_size"] = _seaad_encoder_chunk_size(args)
+    summary["encoder_chunk_size"] = seaad_encoder_chunk_size(args)
 
 
 def _require_expandable_segments(region: str) -> None:
@@ -1506,7 +1511,7 @@ def main(args: argparse.Namespace) -> int:
         per_fold_provenance["timing"] = timing.summary_block()
         stamp_resumed_folds(per_fold_provenance, resumed_folds)
         stamp_fold_ensemble(per_fold_provenance, rows)
-        _stamp_encoder_chunk(per_fold_provenance, args)
+        stamp_encoder_chunk(per_fold_provenance, args)
         per_fold_path = out_dir / PER_FOLD_ATTRIBUTIONS_FILENAME
         save_per_fold_stack(per_fold_path, per_fold,
                             provenance=per_fold_provenance)
@@ -1579,7 +1584,7 @@ def main(args: argparse.Namespace) -> int:
     # so tidying these into both branches would silently kill that guard.
     if rows.n_folds_ensembled is not None:
         stamp_fold_ensemble(summary, rows)
-        _stamp_encoder_chunk(summary, args)
+        stamp_encoder_chunk(summary, args)
     summary_path = out_dir / "composite_attribution_summary.json"
     summary_path.write_text(json.dumps(summary, indent=2))
     logger.info("Wrote %s", summary_path)
@@ -1594,7 +1599,7 @@ def main(args: argparse.Namespace) -> int:
         absfirst["timing"] = timing.summary_block()
         stamp_resumed_folds(absfirst, resumed_folds)
         stamp_fold_ensemble(absfirst, rows)
-        _stamp_encoder_chunk(absfirst, args)
+        stamp_encoder_chunk(absfirst, args)
         absfirst_path = out_dir / "composite_attribution_summary_absfirst.json"
         absfirst_path.write_text(json.dumps(absfirst, indent=2))
         logger.info("Wrote %s", absfirst_path)
