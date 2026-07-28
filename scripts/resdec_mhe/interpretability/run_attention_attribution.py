@@ -29,6 +29,14 @@ Output (two files under ``--out-dir``):
                                       — per-CT mean importance per method;
                                           rank-1 CT per method; cross-method top-5
 
+SEA-AD encoder chunking (``--seaad-encoder-chunk``, SEA-AD only): a region roster is
+attributed as one attention and head call over every donor, and the encoder branches
+that feed it are the memory cost. The flag runs those branches one donor-chunk at a
+time and concatenates the result, which bounds the peak without touching the head's
+co-batch context. The size is stamped into the SEA-AD summary as
+``encoder_chunk_size``; see :func:`attention_forward_backward` for which half of the
+seam is splittable and why.
+
 An ``--out-dir`` that is a direct child of ``outputs/canonical/interpretability/``
 is REFUSED unless ``--allow-canonical-overwrite`` is passed, and an out-dir already
 holding either file is refused unless ``--allow-overwrite`` is.
@@ -49,6 +57,7 @@ import gc
 import json
 import logging
 import sys
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 import numpy as np
@@ -87,6 +96,9 @@ from scripts.resdec_mhe.interpretability._fold_loader import (
 )
 from scripts.resdec_mhe.interpretability.captum_composite_attribution import (
     SeaadRegionBatches,
+    _donor_chunks,
+    _seaad_encoder_chunk_size,
+    _stamp_encoder_chunk,
 )
 
 # SEA-AD cohort config (relative to the repo-root cwd, matching this script's
@@ -167,10 +179,37 @@ class _SoftmaxInputCapture(TorchFunctionMode):
         return self.inputs[0]
 
 
+def _roster_cell_type_mask(parts: list[torch.Tensor | None]) -> torch.Tensor | None:
+    """The whole-roster ``cell_type_mask`` from one per-donor-chunk mask each.
+
+    A mask is a dense per-donor-row tensor ``[B, n_cell_types]``, so the roster's mask
+    is the chunks' concatenation along the batch axis, in chunk order. A single chunk
+    returns its own mask unchanged rather than a copy of it.
+
+    A mask present on some chunks and absent on others is REFUSED. Concatenating the
+    present ones would silently shorten the mask against the roster's row count, and
+    substituting an all-active mask for the absent ones would attribute over cell types
+    a donor does not have. Both are complete, plausible, wrong attributions.
+    """
+    if len(parts) == 1:
+        return parts[0]
+    present = [p is not None for p in parts]
+    if not any(present):
+        return None
+    if not all(present):
+        absent = [i for i, p in enumerate(present) if not p]
+        raise ValueError(
+            f"cell_type_mask is present on some donor chunks and absent on chunk(s) "
+            f"{absent} of {len(parts)}; the roster mask cannot be assembled from a "
+            "partial set without either shortening it or inventing active cell types."
+        )
+    return torch.cat(parts, dim=0)
+
+
 def attention_forward_backward(
-    model, kwargs: dict,
+    model, kwargs: dict | Iterable[dict],
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Attention weights, ``d prediction / d A`` and the softmax scores for one batch.
+    """Attention weights, ``d prediction / d A`` and the softmax scores for one roster.
 
     The encoder branches run under ``torch.no_grad``, so the fused representation and
     the pathology embedding enter attention as constants. The gradient is unaffected:
@@ -181,15 +220,35 @@ def attention_forward_backward(
     excluding them is the difference between a SEA-AD region fitting on one card and
     not.
 
-    The roster is NOT split, on either side of the seam. ``NPTStage`` attends over the
-    BATCH axis, so a subject's latent depends on the subjects co-batched with it, and
-    chunking either the encoder or the head would change the attributed function and
-    with it the comparability to the other whole-model attributions.
+    ONE HALF OF THE SEAM IS SPLITTABLE AND THE OTHER IS NOT, and the asymmetry is the
+    gradient path, not memory.
+
+    The ATTENTION and HEAD calls are made ONCE over the whole roster and cannot be
+    split. ``NPTStage`` attends over the BATCH axis, so a subject's latent depends on
+    the subjects co-batched with it, and re-chunking there would change the attributed
+    function itself and with it the comparability to the other whole-model
+    attributions.
+
+    The ENCODER can be, and ``kwargs`` is therefore either one whole-roster mapping or
+    an iterable of donor-chunk mappings whose concatenation is the roster. Nothing
+    inside the branches is differentiated and they run under ``no_grad``, so no chunk's
+    activations are retained for a backward: the live set is one chunk's worth and the
+    peak scales with the chunk size rather than with the roster. Gradient
+    checkpointing, which a chunked encoder inside an autograd graph needs to bound
+    anything, would recompute a forward whose activations are already not being kept.
+
+    Splitting the encoder is not bit-exact and is not claimed to be. It is the same
+    mathematics in a different order: ``CellTransformer`` pads to each chunk's own
+    maximum cell count, the batched einsums reduce in a batch-size-dependent order, and
+    CUDA ``scatter_add_`` accumulates by atomic add in undefined order. On the per-CT
+    estimand the summary ranks, the two are indistinguishable, and the chunk size is
+    stamped into the SEA-AD summary (``encoder_chunk_size``) so an artifact can say
+    which chunking produced it.
 
     Returns
     -------
     (A, grad_A, scores)
-        Each ``[B, n_heads, n_cell_types]`` and detached.
+        Each ``[B, n_heads, n_cell_types]`` and detached, with ``B`` the roster.
     """
     pa = model.encoder.pathology_attention
     if not getattr(pa, "compute_attention_with_grad", False):
@@ -199,14 +258,28 @@ def attention_forward_backward(
             "torch.no_grad(); a gradient cannot be taken on them. Set the flag before "
             "attributing."
         )
+    chunks = [kwargs] if isinstance(kwargs, dict) else kwargs
+    fused_parts: list[torch.Tensor] = []
+    path_parts: list[torch.Tensor] = []
+    mask_parts: list[torch.Tensor | None] = []
     with torch.no_grad():
-        branches = model.encoder.forward_fusion_only(**kwargs)
-    fused, path_emb = branches["fused"], branches["path_emb"]
+        for chunk in chunks:
+            branches = model.encoder.forward_fusion_only(**chunk)
+            fused_parts.append(branches["fused"])
+            path_parts.append(branches["path_emb"])
+            mask_parts.append(chunk.get("cell_type_mask"))
+            # Drop this chunk's encoder inputs and intermediates before the next chunk
+            # allocates its own, which is the whole of what the split buys.
+            del branches, chunk
+    fused = fused_parts[0] if len(fused_parts) == 1 else torch.cat(fused_parts, dim=0)
+    path_emb = path_parts[0] if len(path_parts) == 1 else torch.cat(path_parts, dim=0)
+    cell_type_mask = _roster_cell_type_mask(mask_parts)
+    del fused_parts, path_parts
 
     with torch.enable_grad(), _SoftmaxInputCapture() as capture:
         attended, A = pa(
             fused, path_emb,
-            cell_type_mask=kwargs.get("cell_type_mask"),
+            cell_type_mask=cell_type_mask,
             return_attention_weights=True,
         )
     scores = capture.only()
@@ -280,22 +353,34 @@ def _seaad_val_batches(
     args: argparse.Namespace, cfg, fold: int,
     cache: dict[str, SeaadRegionBatches] | None = None,
 ) -> list[dict]:
-    """SEA-AD region batch that replaces ``dm.val_dataloader()`` on the seaad path.
+    """SEA-AD region batch(es) that replace ``dm.val_dataloader()`` on the seaad path.
 
     Sources the ROSMAP fold-train ``age_mean`` / ``age_std`` for faithful FiLM
     metadata z-scoring exactly as ``run_fullstack_transport`` does
-    (``compute_age_stats_from_training`` on ``splits["folds"][fold]["train"]``),
+    (``compute_age_stats_from_training`` on ``splits["folds"][fold]["train"]``) and
     reads the ROSMAP ``metadata.csv`` from the same ``cfg.data.metadata_path`` the
-    shared model-load used, and returns a one-element list holding the region's
-    ``build_seaad_region_batch`` batch (so the fold attn-attr loop below is
-    unchanged).
+    shared model-load used.
 
-    Returns the FULL region roster for THIS fold (all donors) in a SINGLE batch:
-    ``attribute_one_fold`` already iterates subjects WITHIN a batch (the
-    ``for b in range(B)`` loop below), so one multi-subject batch is the natural
-    input, matching the ROSMAP val batches, and the roster is the attributed
-    function's own batch axis (see :func:`attention_forward_backward`). The
+    Returns the FULL region roster for THIS fold (all donors), as ONE batch when
+    :func:`_seaad_encoder_chunk_size` reads no chunk size off ``args`` and otherwise as
+    one batch per donor-chunk. The chunks are ENCODER inputs, not attention groups:
+    ``attribute_one_fold`` hands the whole returned list to a single
+    :func:`attention_forward_backward` call, which encodes the chunks one at a time and
+    concatenates them for ONE attention plus head call over the whole roster. The
     across-fold 5-rows-per-donor reduction is a Phase-3 step (see the seaad branch).
+
+    Chunking is faithful because ``build_seaad_region_batch`` is called per chunk, so
+    the collate's BATCH-RELATIVE quantities (the running ``cell_offsets`` and the
+    ``31 * i`` CCC node offset) are rebuilt for each chunk rather than sliced out of a
+    full-roster batch, and the chunks are contiguous slices of ``seaad_region_roster``,
+    so the chunk-concatenated donor order is the roster order.
+
+    The chunk size is read off ``args`` here rather than passed in, so this function
+    resolves it through the same single :func:`_seaad_encoder_chunk_size` call site the
+    stamp does and the summary cannot claim a chunking the batches do not have. The
+    cache key is the REGION ALONE, so a cached region is served whatever chunk size a
+    later call asks for; that holds because the size comes off ``args``, which is fixed
+    for a run.
 
     ``cache`` is the fold loop's region cache (``main`` owns one per run, keyed by
     region). The region is fold-invariant apart from its FiLM metadata vector, so a
@@ -320,13 +405,55 @@ def _seaad_val_batches(
         cohort = SeaadCohort.from_config(_SEAAD_COHORT_CONFIG, region=region)
         batches = SeaadRegionBatches.build(
             region, cohort,
-            donor_chunks=[seaad_region_roster(cohort)],
+            donor_chunks=_donor_chunks(
+                seaad_region_roster(cohort), _seaad_encoder_chunk_size(args),
+            ),
             batch_builder=build_seaad_region_batch,
             age_mean=age_mean, age_std=age_std,
         )
         if cache is not None:
             cache[region] = batches
     return batches.for_fold(age_mean=age_mean, age_std=age_std)
+
+
+def _encoder_kwargs(batch: dict, device: torch.device) -> dict:
+    """One batch's encoder keyword arguments, on ``device``.
+
+    ``region_pseudobulk`` / ``region_mask`` are rebuilt from ``pseudobulk`` and
+    ``region_mask`` here rather than read off the batch, so every donor is routed into
+    its own anatomical slot from the one tensor a caller is free to have rewritten.
+    """
+    batch_d = move_batch_to_device(batch, device, cast_float=True)
+    region_pseudobulk, region_mask = _route_region_pseudobulk_per_row(
+        batch_d["pseudobulk"], batch_d.get("region_mask"),
+    )
+    return {
+        "ccc_edge_index": batch_d.get("ccc_edge_index"),
+        "ccc_edge_type": batch_d.get("ccc_edge_type"),
+        "ccc_edge_attr": batch_d.get("ccc_edge_attr"),
+        "cell_type_mask": batch_d.get("cell_type_mask"),
+        "pathology": batch_d.get("pathology"),
+        "cell_data": batch_d.get("cell_data"),
+        "cell_offsets": batch_d.get("cell_offsets"),
+        "region_pseudobulk": region_pseudobulk,
+        "region_mask": region_mask,
+    }
+
+
+def _encoder_inputs(group: list[dict], device: torch.device) -> dict | Iterator[dict]:
+    """The encoder input for one attention group: a mapping, or a LAZY stream of them.
+
+    A single-batch group is handed over as the mapping itself, which is the shape the
+    whole-roster path has always passed and keeps that path's call unchanged.
+
+    A multi-batch group is handed over as a GENERATOR, not a list. Each donor-chunk's
+    device tensors are then materialised immediately before its own encoder call and
+    released immediately after it, which is what makes the split bound the peak; a list
+    would hold every chunk's inputs resident at once and bound nothing.
+    """
+    if len(group) == 1:
+        return _encoder_kwargs(group[0], device)
+    return (_encoder_kwargs(batch, device) for batch in group)
 
 
 def attribute_one_fold(args: argparse.Namespace, fold: int,
@@ -383,41 +510,35 @@ def attribute_one_fold(args: argparse.Namespace, fold: int,
         val_loader = _seaad_val_batches(args, cfg, fold, cache=seaad_cache)
     else:
         val_loader = dm.val_dataloader()
-    for batch in tqdm(val_loader, desc=f"fold {fold} attn-attr", unit="batch"):
-        sids = list(batch["subject_ids"])
-        sids_all.extend(sids)
-        batch_d = move_batch_to_device(batch, device, cast_float=True)
-        pseudobulk = batch_d["pseudobulk"]
-        B = pseudobulk.shape[0]
-        region_pseudobulk, region_mask = _route_region_pseudobulk_per_row(
-            pseudobulk, batch_d.get("region_mask"),
+    if args.cohort == "seaad":
+        # The region roster is ONE attention group however many donor-chunks the
+        # encoder's input was split into: the roster is the attributed function's own
+        # batch axis (see :func:`attention_forward_backward`), so it is never split.
+        groups: Iterable[list[dict]] = [list(val_loader)]
+        n_groups = 1
+    else:
+        # One group per val batch, lazily, so the loader is drained a batch at a time
+        # as it always has been.
+        groups = ([batch] for batch in val_loader)
+        n_groups = len(val_loader)
+    for group in tqdm(groups, desc=f"fold {fold} attn-attr", unit="batch",
+                      total=n_groups):
+        sids_all.extend(sid for batch in group for sid in batch["subject_ids"])
+        A_full, grad_A, scores = attention_forward_backward(
+            model, _encoder_inputs(group, device),
         )
-
-        kwargs = {
-            "ccc_edge_index": batch_d.get("ccc_edge_index"),
-            "ccc_edge_type": batch_d.get("ccc_edge_type"),
-            "ccc_edge_attr": batch_d.get("ccc_edge_attr"),
-            "cell_type_mask": batch_d.get("cell_type_mask"),
-            "pathology": batch_d.get("pathology"),
-            "cell_data": batch_d.get("cell_data"),
-            "cell_offsets": batch_d.get("cell_offsets"),
-            "region_pseudobulk": region_pseudobulk,
-            "region_mask": region_mask,
-        }
-        A_full, grad_A, scores = attention_forward_backward(model, kwargs)
         A_np = A_full.cpu().numpy()
         grad_np = grad_A.cpu().numpy()
         scores_np = scores.cpu().numpy()  # [B, H, C]
 
-        for b in range(B):
+        for b in range(A_np.shape[0]):
             res = _per_subject_attribution(A_np[b], grad_np[b], scores_np[b])
             for k in out:
                 out[k].append(res[k])
 
-        # Drop this batch's device tensors before the next batch allocates its own,
-        # so two batches' peaks do not overlap.
-        del A_full, grad_A, scores, kwargs
-        del batch_d, pseudobulk, region_pseudobulk, region_mask
+        # Drop this group's device tensors before the next group allocates its own,
+        # so two groups' peaks do not overlap.
+        del A_full, grad_A, scores, group
 
     # Release this fold's model before the next fold's checkpoint is loaded, so two
     # models are never resident at once. The SEA-AD region cache is unaffected: it
@@ -503,6 +624,10 @@ def main(args: argparse.Namespace) -> int:
     summary_path = out_dir / "attention_attribution_summary.json"
     summary["cohort"] = {"n_subjects": int(n_subj), "n_cell_types": int(n_ct),
                          "n_folds": int(args.n_folds)}
+    if args.cohort == "seaad":
+        # SEA-AD only. The ROSMAP path must gain no seaad-only key: their presence is
+        # the content-derived cohort discriminator a consumer checks against.
+        _stamp_encoder_chunk(summary, args)
     summary["provenance"] = {
         "git_commit": git_sha(_WORKTREE_ROOT),
         "config_path": str(args.config),
@@ -546,6 +671,21 @@ def _build_argparser() -> argparse.ArgumentParser:
         "--region", default=None,
         help="SEA-AD region to attribute (e.g. DFC/MTG/MEC). Required when "
              "--cohort=seaad; ignored for --cohort=rosmap.",
+    )
+    p.add_argument(
+        "--seaad-encoder-chunk", type=int, default=None,
+        help="Donor-chunk size for the SEA-AD ENCODER sub-batching. Read on --cohort "
+             "seaad only. Default None: the roster is encoded as ONE batch, which is "
+             "what the small regions fit in. The encoder is run one donor-chunk at a "
+             "time under no_grad, then the per-chunk fused representations are "
+             "concatenated for ONE attention and head call over the whole roster, so "
+             "this bounds the encoder's peak without changing the head's co-batch "
+             "context. The largest rosters need it: the HGT edge step's per-edge gather "
+             "scales with the roster's edge count and overruns a 47.4 GB card on the "
+             "biggest regions. A value at or above the roster size gives one chunk. "
+             "Must be >= 1. Stamped into the SEA-AD summary as encoder_chunk_size, "
+             "because it perturbs the result at float level even though it does not "
+             "change the attributed function.",
     )
     p.add_argument(
         "--allow-overwrite", action="store_true",
