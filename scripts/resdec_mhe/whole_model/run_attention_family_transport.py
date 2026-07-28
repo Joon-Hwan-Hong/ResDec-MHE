@@ -165,10 +165,12 @@ _SCORING = (
     "valid under positive dependence, and this is disclosure rather than a defect. "
     "Every input is required and is checked from its own content to come from the "
     "cohort its path implies (SEA-AD summaries carry the fold_ensembled stamp and the "
-    "full fold roster, ROSMAP summaries carry neither) AND from the arm its path implies "
+    "full fold roster, ROSMAP summaries carry neither), from the arm its path implies "
     "(the producer stamps input_shuffle on every run, 'none' on an observed arm and the "
-    "shuffle kind on a floor arm), so a summary copied into another arm's directory "
-    "raises. No non-finite value and no comparison scored on fewer than the full "
+    "shuffle kind on a floor arm), and from the REGION its path implies (the producer "
+    "stamps the region name on SEA-AD and None on ROSMAP), so a summary copied into "
+    "another arm's or another region's directory raises rather than being scored under "
+    "the wrong name. No non-finite value and no comparison scored on fewer than the full "
     "cell-type roster reaches this file: both raise instead."
 )
 

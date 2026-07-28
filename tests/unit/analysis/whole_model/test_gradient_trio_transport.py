@@ -378,6 +378,23 @@ def test_a_rosmap_summary_copied_into_a_seaad_floor_directory_raises(tmp_path):
     _assert_cohort_guard_fired(excinfo, target)
 
 
+def test_a_summary_from_another_region_raises(tmp_path):
+    """One region's vector scored under another's name makes BOTH regions wrong.
+
+    Same cohort, same arm and the same fold roster on both sides, so this copy is
+    invisible to every other guard, and the driver must pass the region its path implies
+    through to the loader for the check to exist at all.
+    """
+    _write_tree(tmp_path, ["ig"], ["DFC", "MTG"], _random_scores)
+    target = _summary_path(tmp_path / "seaad" / "DFC", "ig")
+    target.write_text(_summary_path(tmp_path / "seaad" / "MTG", "ig").read_text())
+    with pytest.raises(mod.CorruptInputError) as excinfo:
+        mod.build_summary(_args(tmp_path, regions=["DFC", "MTG"], methods=["ig"]))
+    message = str(excinfo.value)
+    assert str(target) in message
+    assert "region='MTG'" in message and "region='DFC'" in message
+
+
 def _restamp_folds(path, folds):
     payload = json.loads(path.read_text())
     payload["n_folds_ensembled"] = len(folds)

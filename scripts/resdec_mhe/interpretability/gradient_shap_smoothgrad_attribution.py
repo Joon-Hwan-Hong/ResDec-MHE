@@ -325,6 +325,10 @@ GS_OUTPUT_FILENAMES = (
 # artifact roster rather than restated, so the file this reads and the file that producer
 # writes are one name. Selected by suffix rather than by position, so a reordering of that
 # roster cannot silently point this at another artifact.
+# This unpack REQUIRES exactly one ``_summary.json`` entry in ``IG_OUTPUT_FILENAMES``.
+# Adding a second (an ``_absfirst`` sidecar, say, to bring it under
+# ``refuse_existing_outputs``) makes this module fail at IMPORT time, a long way from
+# the roster that caused it. Widen the selection here in the same change.
 (_IG_SUMMARY_FILENAME,) = [
     name for name in IG_OUTPUT_FILENAMES if name.endswith("_summary.json")
 ]

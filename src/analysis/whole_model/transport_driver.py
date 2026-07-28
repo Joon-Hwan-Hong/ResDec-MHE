@@ -279,6 +279,42 @@ def _check_arm(payload: dict, path: Path, expected_shuffle: str) -> None:
         )
 
 
+def _check_region(payload: dict, path: Path, expected_region: str | None) -> None:
+    """Verify a summary came from the REGION its path implies, from its own content.
+
+    Every producer run stamps ``region``: the region name on the SEA-AD branch and
+    ``None`` on ROSMAP, which ``stamp_provenance`` enforces rather than leaves to a
+    caller's flag. The directory a file sits in is a claim; this stamp is the evidence.
+
+    Without it a summary written for one region and read from another's directory scores
+    that region's per-CT vector under the other's name, and BOTH regions' reported
+    numbers are then wrong while looking entirely reasonable. That is a specific
+    plausible wrong conclusion rather than an absence anyone would question, the same
+    shape as the arm-identity defect, and the region matrix carries it further still: a
+    single mis-pathed file moves a whole row and column of it.
+
+    Strict, not lenient-when-absent, for the reason the arm check is: the producers stamp
+    the key unconditionally, so a payload without it predates the stamp and its region
+    cannot be established at all. A guard that passed in that case would look closed
+    while never firing.
+    """
+    if "region" not in payload:
+        raise CorruptInputError(
+            f"{path} carries no 'region' stamp, so the region it was produced for "
+            f"cannot be established; its path implies region={expected_region!r}. The "
+            "producers stamp this key on every run, so an unstamped summary predates "
+            "the seam and must be REGENERATED rather than read leniently"
+        )
+    observed = payload["region"]
+    if observed != expected_region:
+        raise CorruptInputError(
+            f"{path} carries region={observed!r} but its path implies "
+            f"region={expected_region!r}; refusing to score one region's attribution "
+            "vector under another's name (ROSMAP summaries carry region=None, so a "
+            "region on that branch is a mis-pathed or hand-edited file)"
+        )
+
+
 class LoadedSummary(NamedTuple):
     """One attribution summary's P6 per-CT scores and the fold roster behind them."""
 
@@ -293,15 +329,20 @@ def load_ct_scores(
     expected_cohort: str,
     expected_shuffle: str = INPUT_SHUFFLE_NONE,
     expected_folds: Sequence[int] = EXPECTED_FOLDS,
+    expected_region: str | None = None,
 ) -> LoadedSummary:
     """Per-CT score map from a REQUIRED attribution summary json.
 
-    A file that is missing, unparseable, from the wrong cohort, from the wrong ARM,
-    ensembled over the wrong fold roster, or not shaped like the summary ``scorer``
-    expects raises with the PATH named. Nothing here is optional: an absent floor arm
-    would silently turn an input-driven concordance into a bare observed one, and a grid
-    over several methods, eleven roots and three arms leaves too many candidates to
-    search by hand after an unnamed failure.
+    A file that is missing, unparseable, from the wrong cohort, from the wrong ARM, from
+    the wrong REGION, ensembled over the wrong fold roster, or not shaped like the
+    summary ``scorer`` expects raises with the PATH named. Nothing here is optional: an
+    absent floor arm would silently turn an input-driven concordance into a bare observed
+    one, and a grid over several methods, eleven roots and three arms leaves too many
+    candidates to search by hand after an unnamed failure.
+
+    ``expected_region`` defaults to ``None``, which is the ROSMAP branch's own stamp, so
+    a caller that names no region is asserting the ROSMAP one rather than opting out of
+    the check.
     """
     path = Path(path)
     if not path.is_file():
@@ -313,7 +354,12 @@ def load_ct_scores(
             f"required attribution summary at {path} did not parse: {exc}"
         ) from exc
     _check_arm(payload, path, expected_shuffle)
+    # Cohort BEFORE region: a summary from the other cohort disagrees on both axes, and
+    # the cohort message is the one that names the actual defect. Region last therefore
+    # fires only when cohort and arm already agree, which is exactly the mis-pathed-region
+    # case it is here to catch.
     folds = _check_cohort(payload, path, expected_cohort, expected_folds)
+    _check_region(payload, path, expected_region)
     try:
         scores = scorer(payload)
     except (KeyError, TypeError, ValueError) as exc:
@@ -377,6 +423,9 @@ def build_results(
             expected_cohort="rosmap",
             expected_shuffle=INPUT_SHUFFLE_NONE,
             expected_folds=args.expected_folds,
+            # Named rather than defaulted: this is the ROSMAP branch ASSERTING that its
+            # summaries carry no region, not a caller declining to check.
+            expected_region=None,
         ).scores
         # Built ONCE per method: the ROSMAP floor vectors do not vary by region.
         ros_floor_paths = {
@@ -390,6 +439,7 @@ def build_results(
                 expected_cohort="rosmap",
                 expected_shuffle=kind,
                 expected_folds=args.expected_folds,
+                expected_region=None,
             ).scores
             for kind, path in ros_floor_paths.items()
         }
@@ -407,6 +457,7 @@ def build_results(
                 expected_cohort="seaad",
                 expected_shuffle=INPUT_SHUFFLE_NONE,
                 expected_folds=args.expected_folds,
+                expected_region=region,
             )
             folds_seen[str(region_observed_path)] = list(loaded.folds_ensembled or ())
             observed_vectors[region] = loaded.scores
@@ -436,6 +487,7 @@ def build_results(
                     expected_cohort="seaad",
                     expected_shuffle=kind,
                     expected_folds=args.expected_folds,
+                    expected_region=region,
                 )
                 folds_seen[str(region_floor_path)] = list(
                     region_floor.folds_ensembled or ()

@@ -407,6 +407,75 @@ def test_a_seaad_summary_copied_into_a_rosmap_directory_raises(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
+# identity: the REGION
+# --------------------------------------------------------------------------- #
+def _assert_region_guard_fired(excinfo, target):
+    """The REGION guard must be what fired, not a neighbour.
+
+    Every fixture below leaves the cohort, the arm and the fold roster AGREEING with the
+    destination, so those three guards cannot fire and only the region check can. The
+    assertion is on the region wording for the same reason.
+    """
+    message = str(excinfo.value)
+    assert str(target) in message
+    assert "region=" in message
+
+
+def test_a_summary_from_another_region_raises(tmp_path):
+    """One region's vector scored under another's name makes BOTH regions wrong.
+
+    Same cohort, same arm and the same fold roster on both sides, so this copy is
+    invisible to every other guard while every number it touches, including a whole row
+    and column of the region matrix, would be wrong and look reasonable.
+    """
+    _write_tree(tmp_path, ["DFC", "MTG"], _random_scores)
+    target = _summary_path(tmp_path / "seaad" / "DFC")
+    target.write_text(_summary_path(tmp_path / "seaad" / "MTG").read_text())
+    with pytest.raises(mod.CorruptInputError) as excinfo:
+        mod.build_summary(_args(tmp_path, regions=["DFC", "MTG"], methods=["attnlrp"]))
+    _assert_region_guard_fired(excinfo, target)
+    assert "'MTG'" in str(excinfo.value) and "'DFC'" in str(excinfo.value)
+
+
+def test_a_floor_arm_from_another_region_raises(tmp_path):
+    """The floor arms are checked on the same axis as the observed one."""
+    _write_tree(tmp_path, ["DFC", "MTG"], _random_scores)
+    target = _summary_path(tmp_path / "seaad" / "MTG", shuffle="gene_axis")
+    target.write_text(
+        _summary_path(tmp_path / "seaad" / "DFC", shuffle="gene_axis").read_text()
+    )
+    with pytest.raises(mod.CorruptInputError) as excinfo:
+        mod.build_summary(_args(tmp_path, regions=["DFC", "MTG"], methods=["attnlrp"]))
+    _assert_region_guard_fired(excinfo, target)
+
+
+def test_a_rosmap_summary_carrying_a_region_raises(tmp_path):
+    """``stamp_provenance`` forces region=None off the seaad path, so a region is a lie."""
+    _write_tree(tmp_path, ["DFC"], _random_scores)
+    target = _summary_path(tmp_path / "rosmap")
+    payload = json.loads(target.read_text())
+    payload["region"] = "DFC"
+    target.write_text(json.dumps(payload))
+    with pytest.raises(mod.CorruptInputError) as excinfo:
+        mod.build_summary(_args(tmp_path, regions=["DFC"], methods=["attnlrp"]))
+    _assert_region_guard_fired(excinfo, target)
+
+
+def test_a_summary_with_no_region_stamp_is_rejected_not_read_leniently(tmp_path):
+    """A payload without the stamp cannot have its region established at all."""
+    _write_tree(tmp_path, ["DFC"], _random_scores)
+    target = _summary_path(tmp_path / "seaad" / "DFC", shuffle="marginal_matched")
+    payload = json.loads(target.read_text())
+    payload.pop("region")
+    target.write_text(json.dumps(payload))
+    with pytest.raises(mod.CorruptInputError) as excinfo:
+        mod.build_summary(_args(tmp_path, regions=["DFC"], methods=["attnlrp"]))
+    message = str(excinfo.value)
+    assert str(target) in message
+    assert "no 'region' stamp" in message
+
+
+# --------------------------------------------------------------------------- #
 # identity: the fold ROSTER
 # --------------------------------------------------------------------------- #
 def _restamp_every_arm(tmp_path, region, folds):
