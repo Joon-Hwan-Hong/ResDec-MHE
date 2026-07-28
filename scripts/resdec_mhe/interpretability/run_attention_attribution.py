@@ -654,10 +654,13 @@ def main(args: argparse.Namespace) -> int:
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s [%(levelname)s] %(message)s")
     out_dir = shuffle_arm_out_dir(Path(args.out_dir), args.input_shuffle)
-    # Both guards run on the RESOLVED arm directory, and BEFORE mkdir: a check made on
-    # the un-derived --out-dir would refuse or clear the wrong path, and a directory
-    # created before the refusal would leave a stray empty arm dir behind on every
-    # refused run.
+    # Both guards run on the RESOLVED arm directory, and BEFORE mkdir. The stakes differ
+    # per guard: the overwrite check would clear the WRONG directory if it read the
+    # un-derived --out-dir, while the canonical check's verdict is derivation-invariant
+    # (an arm is a sibling of its observed dir, so both share a parent) and what the
+    # resolved path buys there is a refusal naming the directory that would actually
+    # have been written. Ahead of mkdir either way, so a refused run leaves no stray
+    # empty arm dir behind.
     refuse_canonical_interpretability_write(
         out_dir, allow_canonical_overwrite=args.allow_canonical_overwrite,
     )

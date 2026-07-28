@@ -309,6 +309,33 @@ def _seaad_args(**overrides) -> argparse.Namespace:
     return argparse.Namespace(**base)
 
 
+_SEAAD_FAKE_N_GENES = 4
+
+
+def seaad_fake_pseudobulk(n_donors: int) -> torch.Tensor:
+    """The fake region provider's pseudobulk: seeded, and NON-DEGENERATE on purpose.
+
+    An all-zeros pseudobulk is a FIXED POINT of both structural-floor shuffles
+    (permuting a constant gene axis returns it, and ``marginal_matched`` redraws at
+    mu=0, sd=0), so a floor-arm test built on one would compare a shuffled input with
+    itself and pass whatever the shuffle did or failed to do. Seeded rather than
+    ``torch.rand`` at call time so a roster and its own donor-chunk decomposition get
+    the same values.
+    """
+    gen = torch.Generator(device="cpu").manual_seed(4242)
+    return torch.rand(n_donors, N_CELL_TYPES, _SEAAD_FAKE_N_GENES, generator=gen)
+
+
+def test_the_fake_seaad_pseudobulk_is_not_a_shuffle_fixed_point():
+    """Guards the fixture that every SEA-AD floor-arm assertion below rests on."""
+    pseudobulk = seaad_fake_pseudobulk(len(_FAKE_DONORS))
+    assert pseudobulk.shape == (len(_FAKE_DONORS), N_CELL_TYPES, _SEAAD_FAKE_N_GENES)
+    # Varies ALONG THE GENE AXIS, which is the axis gene_axis permutes, and across
+    # donors, which is the axis marginal_matched takes its moments over.
+    assert float(pseudobulk.std(dim=-1).min()) > 0.0
+    assert float(pseudobulk.std(dim=0).min()) > 0.0
+
+
 def _install_seaad_fakes(monkeypatch, built: list):
     monkeypatch.setattr(
         mod, "load_splits",
@@ -324,7 +351,7 @@ def _install_seaad_fakes(monkeypatch, built: list):
         built.append(list(donors))
         return {
             "subject_ids": list(donors),
-            "pseudobulk": torch.zeros(len(donors), N_CELL_TYPES, 4),
+            "pseudobulk": seaad_fake_pseudobulk(len(donors)),
             "metadata": torch.zeros(len(donors), 8),
         }
 

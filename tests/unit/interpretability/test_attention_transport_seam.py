@@ -34,6 +34,7 @@ import pytest
 import torch
 
 from src.analysis.whole_model import batch_provider as provider
+from src.analysis.whole_model import structural_floor
 from src.analysis.whole_model.fold_ensemble import (
     ABSFIRST_ESTIMAND,
     PRIMARY_ESTIMAND,
@@ -47,12 +48,17 @@ from src.analysis.whole_model.structural_floor import SHUFFLE_KINDS
 from src.data.constants import N_CELL_TYPES, N_REGIONS, PFC_REGION_IDX
 from tests.conftest import WORKTREE_ROOT
 from tests.unit.interpretability.test_attention_encoder_chunk import (
+    _FAKE_DONORS,
     _REAL_DONORS,
     _REAL_REGION,
     _DiskCohort,
+    _install_seaad_fakes,
     _write_seaad_substrate,
 )
 
+from scripts.resdec_mhe.interpretability import (
+    captum_composite_attribution as captum_mod,
+)
 from scripts.resdec_mhe.interpretability import (
     run_attention_attribution as mod,
 )
@@ -310,6 +316,15 @@ class _FakeModel:
         self.encoder = _FakeEncoder()
 
 
+def _constant_forward(model, encoder_inputs):
+    """An attention forward standing in for the trained weights, sized to its input."""
+    chunks = ([encoder_inputs] if isinstance(encoder_inputs, dict)
+              else list(encoder_inputs))
+    rows = sum(int(c["region_pseudobulk"].shape[0]) for c in chunks)
+    base = torch.full((rows, 4, N_CELL_TYPES), 0.5)
+    return base, base, base
+
+
 def test_the_real_driver_collapses_an_on_disk_seaad_roster(tmp_path, monkeypatch):
     """main -> attribute_one_fold -> the real region loader, off disk, five folds.
 
@@ -478,9 +493,10 @@ _UNSHUFFLED_SENTINEL = 1000.0
 _N_GENES = 6
 
 
-def _multi_slot_rosmap_batch(n_donors: int = 3) -> dict:
+def _multi_slot_rosmap_batch(n_donors: int = 3, *, seed: int = 7,
+                             prefix: str = "s") -> dict:
     """A deployed-shape ROSMAP batch: TWO active region slots per donor row."""
-    rng = np.random.default_rng(7)
+    rng = np.random.default_rng(seed)
     pseudobulk = torch.tensor(
         rng.normal(size=(n_donors, N_CELL_TYPES, _N_GENES)), dtype=torch.float32,
     )
@@ -494,7 +510,7 @@ def _multi_slot_rosmap_batch(n_donors: int = 3) -> dict:
     region_pseudobulk[:, PFC_REGION_IDX] = pseudobulk
     region_pseudobulk[:, other_slot] = _UNSHUFFLED_SENTINEL
     return {
-        "subject_ids": [f"s{i}" for i in range(n_donors)],
+        "subject_ids": [f"{prefix}{i}" for i in range(n_donors)],
         "pseudobulk": pseudobulk,
         "region_mask": region_mask,
         "region_pseudobulk": region_pseudobulk,
@@ -502,15 +518,21 @@ def _multi_slot_rosmap_batch(n_donors: int = 3) -> dict:
 
 
 class _RecordingDataModule:
-    """A ``dm`` stand-in that records how its val loader was asked for."""
+    """A ``dm`` stand-in that records how its val loader was asked for.
 
-    def __init__(self, batch: dict) -> None:
-        self._batch = batch
+    ``make_batches`` is called with the fold's ordinal and returns that fold's batch
+    LIST, so a caller can hand out a genuinely multi-batch fold. The deployed ROSMAP
+    val fold is several batches at the configured batch size, and a single-batch
+    stand-in cannot distinguish a per-fold shuffle from a per-batch one.
+    """
+
+    def __init__(self, make_batches) -> None:
+        self._make_batches = make_batches
         self.calls: list[dict] = []
 
     def val_dataloader(self, **kwargs):
         self.calls.append(dict(kwargs))
-        return [self._batch]
+        return self._make_batches(len(self.calls) - 1)
 
 
 def _run_one_rosmap_fold(monkeypatch, kind: str) -> tuple[dict, dict, list[dict]]:
@@ -521,7 +543,7 @@ def _run_one_rosmap_fold(monkeypatch, kind: str) -> tuple[dict, dict, list[dict]
     """
     monkeypatch.chdir(WORKTREE_ROOT)
     batch = _multi_slot_rosmap_batch()
-    dm = _RecordingDataModule(batch)
+    dm = _RecordingDataModule(lambda fold: [batch])
     monkeypatch.setattr(mod, "pick_max_r2_ckpt", lambda p: Path("/fake/best.ckpt"))
     monkeypatch.setattr(
         mod, "load_fold_model_and_val_batches",
@@ -616,3 +638,134 @@ def test_the_four_non_signed_readouts_are_non_negative():
     # And the signed readout does take both signs on the same inputs, so the four
     # above are non-negative by their own construction rather than by the fixture's.
     assert (result["attnlrp"] < 0).any()
+
+
+# --------------------------------------------------------------------------- #
+# The shuffle's SCOPE: once per fold, over the fold's WHOLE roster
+# --------------------------------------------------------------------------- #
+# The deployed ROSMAP val fold is several batches at the configured batch size, so
+# every ROSMAP floor arm runs the multi-batch case. Narrowing the shuffle's scope to
+# one batch corrupts the floor twice over and raises nothing: marginal_matched would
+# take its moments over a 24-donor slice instead of the fold roster, and the fold-index
+# seed would hand every batch of a fold the SAME draw.
+_N_BATCHES_PER_FOLD = 3
+_DONORS_PER_BATCH = 2
+
+
+def _rosmap_fold_batches(fold: int) -> list[dict]:
+    """One fold as SEVERAL batches, with ids and values distinct per (fold, batch)."""
+    return [
+        _multi_slot_rosmap_batch(
+            n_donors=_DONORS_PER_BATCH, seed=100 * fold + b, prefix=f"f{fold}b{b}_",
+        )
+        for b in range(_N_BATCHES_PER_FOLD)
+    ]
+
+
+def _spy_on_the_shuffle_primitive(monkeypatch) -> tuple[list[tuple], list[bool]]:
+    """Record every call the producer makes to the pinned shuffle primitive.
+
+    Patched in the helper module the producer IMPORTS ``apply_input_shuffle`` from, so
+    this pins the shared helper rather than a local copy of it.
+
+    Returns the call log and, per call, whether the draw actually MOVED the input. A
+    constant pseudobulk is a fixed point of both kinds, so a fixture that supplied one
+    would let every assertion about a floor arm pass on an unshuffled input.
+    """
+    calls: list[tuple] = []
+    moved: list[bool] = []
+
+    def _spy(chunk_batches, kind, *, seed):
+        calls.append((
+            kind, seed, len(chunk_batches),
+            tuple(str(sid) for cb in chunk_batches for sid in cb["subject_ids"]),
+        ))
+        out = structural_floor.shuffle_chunk_batches(chunk_batches, kind, seed=seed)
+        moved.append(all(
+            not torch.equal(before["pseudobulk"], after["pseudobulk"])
+            for before, after in zip(chunk_batches, out)
+        ))
+        return out
+
+    monkeypatch.setattr(captum_mod, "shuffle_chunk_batches", _spy)
+    return calls, moved
+
+
+@pytest.mark.parametrize("kind", SHUFFLE_KINDS)
+def test_a_rosmap_floor_arm_shuffles_once_per_fold_over_every_batch(
+    tmp_path, monkeypatch, kind,
+):
+    """One call per fold, carrying the fold's WHOLE roster, seeded with the fold index."""
+    monkeypatch.chdir(WORKTREE_ROOT)
+    dm = _RecordingDataModule(_rosmap_fold_batches)
+    monkeypatch.setattr(mod, "pick_max_r2_ckpt", lambda p: Path("/fake/best.ckpt"))
+    monkeypatch.setattr(
+        mod, "load_fold_model_and_val_batches",
+        lambda *a, **k: (_FakeModel(), dm, None),
+    )
+    monkeypatch.setattr(mod, "attention_forward_backward", _constant_forward)
+    calls, moved = _spy_on_the_shuffle_primitive(monkeypatch)
+
+    assert mod.main(_main_args(tmp_path / "run", input_shuffle=kind)) == 0
+
+    assert moved == [True] * _N_FOLDS
+    assert calls == [
+        (kind, fold, _N_BATCHES_PER_FOLD,
+         tuple(str(sid) for batch in _rosmap_fold_batches(fold)
+               for sid in batch["subject_ids"]))
+        for fold in range(_N_FOLDS)
+    ]
+
+
+@pytest.mark.parametrize("kind", SHUFFLE_KINDS)
+def test_a_seaad_floor_arm_shuffles_once_per_fold_over_every_donor_chunk(
+    tmp_path, monkeypatch, kind,
+):
+    """The encoder's donor-chunking must not rescope the draw either.
+
+    The chunks are an execution artifact of the encoder's memory profile, so a shuffle
+    that saw one chunk at a time would make the floor a function of the chunk size.
+    """
+    monkeypatch.chdir(WORKTREE_ROOT)
+    built: list = []
+    _install_seaad_fakes(monkeypatch, built)
+    monkeypatch.setattr(mod, "pick_max_r2_ckpt", lambda p: Path("/fake/best.ckpt"))
+    monkeypatch.setattr(
+        mod, "load_fold_model_and_val_batches",
+        lambda *a, **k: (_FakeModel(), None, None),
+    )
+    monkeypatch.setattr(mod, "attention_forward_backward", _constant_forward)
+    calls, moved = _spy_on_the_shuffle_primitive(monkeypatch)
+
+    assert mod.main(_main_args(
+        tmp_path / "run", cohort="seaad", region="MTG",
+        metadata_path=tmp_path, seaad_encoder_chunk=2, input_shuffle=kind,
+    )) == 0
+
+    # The region fixture is not a fixed point of either shuffle, so these assertions
+    # are about the producer rather than about an input the draw could not move.
+    assert moved == [True] * _N_FOLDS
+    n_chunks = -(-len(_FAKE_DONORS) // 2)
+    assert n_chunks > 1
+    assert calls == [
+        (kind, fold, n_chunks, tuple(_FAKE_DONORS)) for fold in range(_N_FOLDS)
+    ]
+
+
+@pytest.mark.parametrize("kind", SHUFFLE_KINDS)
+def test_the_fold_roster_draw_differs_from_a_per_batch_draw(monkeypatch, kind):
+    """The scope assertions above are only worth making because the two DIFFER.
+
+    Shuffling a fold's batches together is a different draw from shuffling each batch
+    on its own, so a narrowed scope changes the floor's numbers rather than merely its
+    call pattern.
+    """
+    batches = _rosmap_fold_batches(0)
+    whole = structural_floor.shuffle_chunk_batches(batches, kind, seed=0)
+    per_batch = [
+        structural_floor.shuffle_chunk_batches([b], kind, seed=0)[0] for b in batches
+    ]
+    assert any(
+        not torch.equal(w["pseudobulk"], p["pseudobulk"])
+        for w, p in zip(whole, per_batch)
+    )

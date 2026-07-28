@@ -189,7 +189,7 @@ def stamp_provenance(
     region: str | None,
     smoke: bool,
     estimand: str,
-    input_shuffle: str = INPUT_SHUFFLE_NONE,
+    input_shuffle: str,
     shuffle_seed_rule: str | None = None,
 ) -> None:
     """Record IN PLACE which run produced a summary, on EITHER cohort.
@@ -213,7 +213,15 @@ def stamp_provenance(
 
     ``input_shuffle`` and ``shuffle_seed_rule`` describe the structural-floor arm. They
     are stamped on every run, with ``"none"`` / ``None`` on an observed arm, so a
-    consumer's arm-identity guard can be strict from the start.
+    consumer's arm-identity guard can be strict.
+
+    ``input_shuffle`` is REQUIRED, deliberately, while every other floor-related default
+    in this package is permissive. It is an ARM IDENTITY: a producer that omitted it
+    would stamp its floor summary ``"none"``, and every downstream arm guard would then
+    agree that a shuffled attribution is the observed one. A missing arm must be a
+    ``TypeError`` at the call site, not a plausible artifact. ``shuffle_seed_rule`` keeps
+    its default because it is DERIVED from the arm rather than chosen (see the producers'
+    ``shuffle_stamps``), and an observed arm has no draw to describe.
     """
     summary["cohort"] = cohort
     summary["region"] = region if cohort == "seaad" else None

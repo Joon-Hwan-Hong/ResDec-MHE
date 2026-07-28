@@ -131,7 +131,7 @@ def test_corrupt_input_error_is_a_runtime_error():
 def test_stamp_provenance_seaad_keeps_region():
     summary: dict = {}
     stamp_provenance(summary, cohort="seaad", region="MTG", smoke=False,
-                     estimand=PRIMARY_ESTIMAND)
+                     estimand=PRIMARY_ESTIMAND, input_shuffle=INPUT_SHUFFLE_NONE)
     assert summary == {
         "cohort": "seaad",
         "region": "MTG",
@@ -147,7 +147,7 @@ def test_stamp_provenance_nulls_region_off_seaad():
     must not stamp a region onto an artifact that has none."""
     summary: dict = {}
     stamp_provenance(summary, cohort="rosmap", region="MTG", smoke=True,
-                     estimand=ABSFIRST_ESTIMAND)
+                     estimand=ABSFIRST_ESTIMAND, input_shuffle=INPUT_SHUFFLE_NONE)
     assert summary["region"] is None
     assert summary["cohort"] == "rosmap"
     assert summary["smoke"] is True
@@ -159,9 +159,22 @@ def test_stamp_provenance_writes_shuffle_keys_on_an_observed_arm():
     value rather than introducing a key a consumer's guard must tolerate."""
     summary: dict = {}
     stamp_provenance(summary, cohort="seaad", region="DFC", smoke=False,
-                     estimand=PRIMARY_ESTIMAND)
+                     estimand=PRIMARY_ESTIMAND, input_shuffle=INPUT_SHUFFLE_NONE)
     assert summary["input_shuffle"] == INPUT_SHUFFLE_NONE == "none"
     assert summary["shuffle_seed_rule"] is None
+
+
+def test_stamp_provenance_refuses_to_default_the_arm_identity():
+    """An omitted arm must be a TypeError, never a summary that reads ``"none"``.
+
+    A default here would make a producer that forgot the kwarg stamp its FLOOR summary
+    as the observed arm, and every content-based arm guard downstream would agree with
+    it. The seed rule keeps its default because it is derived from the arm rather than
+    chosen.
+    """
+    with pytest.raises(TypeError, match="input_shuffle"):
+        stamp_provenance({}, cohort="seaad", region="DFC", smoke=False,
+                         estimand=PRIMARY_ESTIMAND)
 
 
 def test_stamp_provenance_records_a_floor_arm():

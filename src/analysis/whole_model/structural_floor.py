@@ -235,20 +235,24 @@ def _apply_pseudobulk(batch: dict, pb_new) -> dict:
     carries the donor's pseudobulk, so it is updated with the same shuffled values to
     keep the encoder's region path consistent with its pseudobulk path.
 
-    TWO callers, with different licences, and only the first gets a valid
+    TWO CLASSES OF CALLER, with different licences, and only the first gets a valid
     ``region_pseudobulk`` back. The occlusion floor driver calls
     :func:`region_path_matches_pseudobulk` first and hard-stops on False, so by the time
     it reaches here exactly one slot per row is active and ``region_mask`` is trusted
-    without re-validating. The gradient-trio producers
-    (``captum_composite_attribution.apply_input_shuffle``) call
+    without re-validating. Every attribution producer reaching this through
+    ``captum_composite_attribution.apply_input_shuffle`` (the gradient trio and the
+    attention family alike, which import that one helper rather than restating it) calls
     :func:`shuffle_chunk_batches` on DEPLOYED multi-slot ROSMAP batches with no such
     precondition: each returned batch's ``region_pseudobulk`` then has only its FIRST
     active slot overwritten (``argmax`` picks one) while its other active slots keep real
-    UNSHUFFLED data. That is licensed there, and only there, because the gradient wrapper
-    reads ``pseudobulk`` alone and rebuilds the region tensor from it
-    (``_ResDecCompositeWrapper.set_fixed_inputs`` never caches ``region_pseudobulk``,
-    pinned by a test). Any future caller that CONSUMES the returned
-    ``region_pseudobulk`` must establish the single-slot precondition first.
+    UNSHUFFLED data.
+
+    That is licensed by a PROPERTY of those callers rather than by their names: each one
+    reads ``pseudobulk`` alone and REBUILDS the region tensor from it, so the invalid
+    image is never consumed. Both rebuilds are pinned by tests, because a comment cannot
+    notice when someone starts consuming the returned tensor. Any future caller that
+    CONSUMES the returned ``region_pseudobulk`` must establish the single-slot
+    precondition first.
     """
     out = dict(batch)
     out["pseudobulk"] = pb_new
