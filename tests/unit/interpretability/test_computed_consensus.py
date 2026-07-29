@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 
 import pytest
 
@@ -46,6 +47,11 @@ _ATTRIBUTION_WASSERSTEIN = (
     "outputs/canonical/interpretability/wasserstein_per_celltype.json"
 )
 
+# The SEA-AD regions the replication cohort carries.
+_SEAAD_REGIONS = [
+    "AnG", "DFC", "FI", "HIP", "ITG", "LEC", "MEC", "MTG", "STG", "V1C",
+]
+
 # The 7 argparse/CLI method names the consensus consumes.
 _METHOD_NAMES = [
     "captum_ig",
@@ -70,41 +76,105 @@ def test_resolve_rosmap_matches_deployed_defaults():
     assert paths == expected
 
 
-def test_resolve_seaad_region_suffixed():
-    """cohort='seaad' resolves the SAME per-method layout under a region-suffixed
-    dir (outputs/replication/seaad/interpretability/<region>/...)."""
-    paths = mod.resolve_method_json_paths("seaad", region="MTG")
-    base = "outputs/replication/seaad/interpretability/MTG"
-    assert paths["captum_ig"] == f"{base}/captum_ig/composite_attribution_summary.json"
-    assert (
-        paths["gradientshap"]
-        == f"{base}/captum_robustness/gradientshap_attribution_summary.json"
-    )
-    assert (
-        paths["smoothgrad"]
-        == f"{base}/captum_robustness/smoothgrad_attribution_summary.json"
-    )
-    assert (
-        paths["attention"]
-        == f"{base}/attention_attribution/attention_attribution_summary.json"
-    )
-    assert paths["wasserstein"] == f"{base}/{_PSEUDOBULK_WASSERSTEIN_RELPATH}"
-    assert paths["cmi"] == f"{base}/conditional_mi_per_celltype_raw_max.json"
-    assert paths["loco"] == f"{base}/loco_zero_out/loco_per_celltype.json"
-    assert set(paths) == set(_METHOD_NAMES)
+def test_resolve_rosmap_pins_all_seven_literal_paths():
+    """Every ROSMAP path, written out. The literals are the contract: a rewrite of
+    the resolver that changed any of them would move which files the deployed ROSMAP
+    consensus reads, and a test that re-derived them by the same join could not see
+    that."""
+    assert mod.resolve_method_json_paths("rosmap") == {
+        "captum_ig": (
+            "outputs/canonical/interpretability/captum_ig/"
+            "composite_attribution_summary.json"
+        ),
+        "gradientshap": (
+            "outputs/canonical/interpretability/captum_robustness/"
+            "gradientshap_attribution_summary.json"
+        ),
+        "smoothgrad": (
+            "outputs/canonical/interpretability/captum_robustness/"
+            "smoothgrad_attribution_summary.json"
+        ),
+        "attention": (
+            "outputs/canonical/interpretability/attention_attribution/"
+            "attention_attribution_summary.json"
+        ),
+        "wasserstein": (
+            "outputs/canonical/interpretability/distributional_resilience/"
+            "wasserstein_per_celltype_pseudobulk.json"
+        ),
+        "cmi": (
+            "outputs/canonical/interpretability/"
+            "conditional_mi_per_celltype_raw_max.json"
+        ),
+        "loco": (
+            "outputs/canonical/interpretability/loco_zero_out/loco_per_celltype.json"
+        ),
+    }
 
 
-def test_resolve_seaad_mirrors_rosmap_layout():
-    """SEA-AD paths differ from ROSMAP ONLY in the base dir; the per-method
-    relative subpaths (captum_ig/..., loco_zero_out/..., etc.) are identical."""
+def test_resolve_seaad_pins_all_seven_literal_paths():
+    """Every SEA-AD path for one region, written out. Six sit in the mirrored
+    per-region interpretability layout; LOCO sits in the whole-model tree, a SIBLING
+    of that layout and at a different depth, which is the asymmetry the table exists
+    to express."""
+    assert mod.resolve_method_json_paths("seaad", region="MTG") == {
+        "captum_ig": (
+            "outputs/replication/seaad/interpretability/MTG/captum_ig/"
+            "composite_attribution_summary.json"
+        ),
+        "gradientshap": (
+            "outputs/replication/seaad/interpretability/MTG/captum_robustness/"
+            "gradientshap_attribution_summary.json"
+        ),
+        "smoothgrad": (
+            "outputs/replication/seaad/interpretability/MTG/captum_robustness/"
+            "smoothgrad_attribution_summary.json"
+        ),
+        "attention": (
+            "outputs/replication/seaad/interpretability/MTG/attention_attribution/"
+            "attention_attribution_summary.json"
+        ),
+        "wasserstein": (
+            "outputs/replication/seaad/interpretability/MTG/"
+            "distributional_resilience/wasserstein_per_celltype_pseudobulk.json"
+        ),
+        "cmi": (
+            "outputs/replication/seaad/interpretability/MTG/"
+            "conditional_mi_per_celltype_raw_max.json"
+        ),
+        "loco": (
+            "outputs/replication/seaad/whole_model/loco/MTG/loco_per_celltype.json"
+        ),
+    }
+
+
+def test_resolve_seaad_mirrors_rosmap_layout_except_loco():
+    """The six mirrored methods differ from ROSMAP ONLY in the base dir. LOCO does
+    NOT, and is asserted to differ rather than left out silently."""
     ros = mod.resolve_method_json_paths("rosmap")
     sea = mod.resolve_method_json_paths("seaad", region="DFC")
     ros_base = "outputs/canonical/interpretability/"
     sea_base = "outputs/replication/seaad/interpretability/DFC/"
     for name in _METHOD_NAMES:
+        if name == "loco":
+            continue
         assert ros[name].startswith(ros_base)
         assert sea[name].startswith(sea_base)
         assert ros[name][len(ros_base):] == sea[name][len(sea_base):]
+    assert not sea["loco"].startswith(sea_base)
+
+
+def test_resolve_seaad_resolves_real_artifacts_for_every_region():
+    """The SEA-AD paths are not a naming convention this test invented: for all ten
+    regions every one of the seven resolved files EXISTS on disk, which is the wiring
+    no synthetic fixture can check."""
+    missing = [
+        f"{region}/{name}"
+        for region in _SEAAD_REGIONS
+        for name, rel in mod.resolve_method_json_paths("seaad", region=region).items()
+        if not (WORKTREE_ROOT / rel).is_file()
+    ]
+    assert missing == []
 
 
 def test_resolve_seaad_requires_region():
@@ -119,11 +189,179 @@ def test_resolve_unknown_cohort_errors():
 
 
 def test_resolve_base_dir_override():
-    """base_dir overrides the interpretability root for either cohort."""
+    """base_dir overrides the ROOT the cohort's relative paths hang off: the
+    interpretability dir on ROSMAP, and the COHORT ROOT on SEA-AD.
+
+    The SEA-AD root is the cohort root rather than its interpretability dir so that
+    ONE override moves ALL SEVEN paths, LOCO included. LOCO is asserted here because
+    a base_dir that silently left it on the deployed tree would make an override read
+    six methods from one place and the seventh from another.
+    """
     ros = mod.resolve_method_json_paths("rosmap", base_dir="/custom/root")
     assert ros["wasserstein"] == f"/custom/root/{_PSEUDOBULK_WASSERSTEIN_RELPATH}"
+    assert ros["loco"] == "/custom/root/loco_zero_out/loco_per_celltype.json"
+
     sea = mod.resolve_method_json_paths("seaad", region="MTG", base_dir="/custom/root")
-    assert sea["wasserstein"] == f"/custom/root/MTG/{_PSEUDOBULK_WASSERSTEIN_RELPATH}"
+    assert sea["wasserstein"] == (
+        f"/custom/root/interpretability/MTG/{_PSEUDOBULK_WASSERSTEIN_RELPATH}"
+    )
+    assert sea["loco"] == "/custom/root/whole_model/loco/MTG/loco_per_celltype.json"
+
+
+# --------------------------------------------------------------------------- #
+# The LOCO cohort/region identity check
+# --------------------------------------------------------------------------- #
+def _seaad_loco_path(region: str) -> str:
+    return str(
+        WORKTREE_ROOT / mod.resolve_method_json_paths("seaad", region=region)["loco"]
+    )
+
+
+def _load(path: str) -> dict:
+    return json.loads(Path(path).read_text())
+
+
+def _fixture_paths_with_loco(tmp_path, loco_summary: dict) -> dict[str, str]:
+    """The 7 method paths with six VALID synthetic summaries and one given LOCO one.
+
+    The other six are valid so that no earlier load can raise: whatever the call
+    raises is then the LOCO identity check and not the Wasserstein path refusal that
+    runs before it.
+    """
+    paths = _write_synthetic_method_jsons(tmp_path)
+    p = tmp_path / "loco_probe.json"
+    p.write_text(json.dumps(loco_summary))
+    paths["loco"] = str(p)
+    return paths
+
+
+def test_seaad_loco_stamps_match_the_real_artifact():
+    """The real DFC artifact passes its own check, so the guard is not merely
+    unfalsifiable strictness."""
+    summary = _load(_seaad_loco_path("DFC"))
+    mod._check_loco_identity(summary, _seaad_loco_path("DFC"), "seaad", "DFC")
+
+
+def test_seaad_loco_wrong_region_stamp_is_refused(tmp_path):
+    """A summary produced for one region, read under another region's name, is
+    refused by CONTENT."""
+    summary = _load(_seaad_loco_path("MTG"))
+    paths = _fixture_paths_with_loco(tmp_path, summary)
+    with pytest.raises(CorruptInputError, match="region='MTG'"):
+        mod.compute_consensus(paths, top_n_rows=3, cohort="seaad", region="DFC")
+
+
+def test_seaad_loco_wrong_cohort_stamp_is_refused(tmp_path):
+    summary = _load(_seaad_loco_path("DFC"))
+    summary["provenance"]["cohort"] = "rosmap"
+    paths = _fixture_paths_with_loco(tmp_path, summary)
+    with pytest.raises(CorruptInputError, match="cohort='rosmap'"):
+        mod.compute_consensus(paths, top_n_rows=3, cohort="seaad", region="DFC")
+
+
+def test_seaad_loco_unstamped_summary_is_refused(tmp_path):
+    """The ROSMAP artifact read from a SEA-AD path: no stamps at all, so its cohort
+    cannot be established and it is refused rather than read leniently.
+
+    This input is missing BOTH keys, so it is the COHORT branch that answers for it.
+    The region branch needs its own input and has one below.
+    """
+    summary = _load(str(WORKTREE_ROOT / mod.resolve_method_json_paths("rosmap")["loco"]))
+    paths = _fixture_paths_with_loco(tmp_path, summary)
+    with pytest.raises(CorruptInputError, match="no provenance 'cohort' stamp"):
+        mod.compute_consensus(paths, top_n_rows=3, cohort="seaad", region="DFC")
+
+
+def test_seaad_loco_missing_region_stamp_is_refused(tmp_path):
+    """A summary stamped with its cohort but NO region. The cohort check passes on
+    it, so this is the only input shape that reaches the region-missing branch: an
+    input missing both keys is intercepted by the cohort branch first."""
+    summary = _load(_seaad_loco_path("DFC"))
+    summary["provenance"] = {"cohort": "seaad"}
+    paths = _fixture_paths_with_loco(tmp_path, summary)
+    with pytest.raises(CorruptInputError, match="no provenance 'region' stamp"):
+        mod.compute_consensus(paths, top_n_rows=3, cohort="seaad", region="DFC")
+
+
+@pytest.mark.parametrize("cohort,region", [("seaad", "DFC"), ("rosmap", None)])
+@pytest.mark.parametrize("block", [["cohort", "region"], "seaad", 7])
+def test_loco_non_mapping_provenance_is_refused_on_both_cohorts(
+    tmp_path, cohort, region, block
+):
+    """A provenance that is PRESENT but not a mapping is its own failure, distinct
+    from an absent one. Coerced to an empty mapping it would pass the ROSMAP absence
+    check outright and be misreported as a missing stamp on the SEA-AD branch, so it
+    is refused on both and the message names the type rather than a stamp."""
+    summary = _load(_seaad_loco_path("DFC"))
+    summary["provenance"] = block
+    paths = _fixture_paths_with_loco(tmp_path, summary)
+    with pytest.raises(CorruptInputError, match="rather than a mapping"):
+        mod.compute_consensus(paths, top_n_rows=3, cohort=cohort, region=region)
+
+
+def test_loco_absent_provenance_key_is_not_treated_as_malformed(tmp_path):
+    """An ABSENT provenance keeps its per-branch behaviour: the SEA-AD branch reports
+    the missing cohort stamp, and the ROSMAP branch accepts. Pinned so the
+    non-mapping refusal cannot widen to swallow the absent case."""
+    summary = _load(_seaad_loco_path("DFC"))
+    summary.pop("provenance")
+    paths = _fixture_paths_with_loco(tmp_path, summary)
+    with pytest.raises(CorruptInputError, match="no provenance 'cohort' stamp"):
+        mod.compute_consensus(paths, top_n_rows=3, cohort="seaad", region="DFC")
+    result = mod.compute_consensus(paths, top_n_rows=3, cohort="rosmap", region=None)
+    assert result["methods"] == mod.METHOD_ORDER
+
+
+def test_rosmap_loco_refuses_a_stamped_summary(tmp_path):
+    """On the ROSMAP branch the check is for the ABSENCE of the stamps, which still
+    refuses a SEA-AD summary read from the ROSMAP path."""
+    summary = _load(_seaad_loco_path("DFC"))
+    paths = _fixture_paths_with_loco(tmp_path, summary)
+    with pytest.raises(CorruptInputError, match=r"carries \['cohort', 'region'\] in"):
+        mod.compute_consensus(paths, top_n_rows=3, cohort="rosmap")
+
+
+@pytest.mark.parametrize(
+    ("stamps", "rendered"),
+    [
+        ({"cohort": "seaad"}, "['cohort']"),
+        ({"region": "DFC"}, "['region']"),
+    ],
+)
+def test_rosmap_loco_refuses_a_partially_stamped_summary(tmp_path, stamps, rendered):
+    """ONE stamp is enough to refuse, and the list of offending keys is rendered with
+    exactly the keys found. A guard exercised only with both keys present would leave
+    the one-key case, which is the shape a partially rewritten producer emits,
+    unchecked and its message unread."""
+    summary = _load(_seaad_loco_path("DFC"))
+    summary["provenance"] = dict(stamps)
+    paths = _fixture_paths_with_loco(tmp_path, summary)
+    with pytest.raises(CorruptInputError, match=re.escape(f"carries {rendered} in")):
+        mod.compute_consensus(paths, top_n_rows=3, cohort="rosmap")
+
+
+def test_seaad_consensus_runs_end_to_end_on_the_real_dfc_artifacts():
+    """The whole seaad path, on disk: resolve, load all seven real summaries, pass the
+    identity check and produce an 11-column consensus. This is the only test that
+    exercises the real LOCO artifact THROUGH the resolver, so it is what catches a
+    correct-looking path table wired to nothing."""
+    paths = {
+        k: str(WORKTREE_ROOT / v)
+        for k, v in mod.resolve_method_json_paths("seaad", region="DFC").items()
+    }
+    result = mod.compute_consensus(paths, top_n_rows=10, cohort="seaad", region="DFC")
+
+    assert result["methods"] == mod.METHOD_ORDER
+    assert len(result["row_cts"]) == 10
+    assert any(result["ranks"][ct]["LOCO"] is not None for ct in result["row_cts"])
+
+
+def test_rosmap_loco_accepts_the_real_unstamped_artifact():
+    """The deployed ROSMAP LOCO artifact carries neither stamp, which is the state
+    the ROSMAP branch expects. This is the limit of that branch: it establishes no
+    ROSMAP identity positively, so any unstamped file would pass here."""
+    path = str(WORKTREE_ROOT / mod.resolve_method_json_paths("rosmap")["loco"])
+    mod._check_loco_identity(_load(path), path, "rosmap", None)
 
 
 # --------------------------------------------------------------------------- #
