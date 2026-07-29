@@ -19,18 +19,22 @@ logger = logging.getLogger(__name__)
 
 
 def _load_one_subject(
-    sid: str, precomputed_dir: Path,
+    sid: str, precomputed_dir: Path, field: str = "pseudobulk",
 ) -> tuple[str, np.ndarray | None]:
     """Worker for the F13 threaded loader. Returns ``(sid, pb_or_None)``.
 
     ``None`` indicates a missing ``.pt`` file (caller fills the row with NaN).
+    A file present but lacking ``field`` raises with the path named: it is a
+    different artifact than the caller asked for, not an absent subject.
     """
     p = precomputed_dir / f"{sid}.pt"
     if not p.exists():
         logger.warning("missing %s; row will be NaN", p)
         return sid, None
     d = torch.load(p, map_location="cpu", weights_only=False)
-    pb = d["pseudobulk"].numpy().astype(np.float64)
+    if field not in d:
+        raise KeyError(f"{p} carries no {field!r} tensor (has {sorted(d)})")
+    pb = d[field].numpy().astype(np.float64)
     return sid, pb
 
 
@@ -38,6 +42,7 @@ def load_pseudobulk_matrix(
     precomputed_dir: Path,
     subject_ids: list[str],
     *,
+    field: str = "pseudobulk",
     log_every: int = 50,
     n_jobs: int | None = None,
 ) -> np.ndarray:
@@ -54,6 +59,12 @@ def load_pseudobulk_matrix(
         with a ``"pseudobulk"`` tensor of shape ``(n_cell_types, n_genes)``.
     subject_ids
         Subject IDs to assemble the output around, in row order.
+    field
+        Per-subject tensor to stack. Default ``"pseudobulk"``. The same
+        ``.pt`` also carries per-cell-type companions on the same row axis
+        (``cell_counts``, ``cell_type_mask``), and a consumer that needs one
+        of those reads it through THIS loader rather than opening the files a
+        second way; the stacked shape is then ``(n_subjects,) + field.shape``.
     log_every
         Emit a progress info log every this many subjects (default 50;
         set to 0 to silence).
@@ -68,12 +79,15 @@ def load_pseudobulk_matrix(
     Returns
     -------
     np.ndarray
-        Shape ``(len(subject_ids), n_cell_types, n_genes)``, dtype float64.
+        Shape ``(len(subject_ids),) + field.shape``, dtype float64. For the
+        default field that is ``(n_subjects, n_cell_types, n_genes)``.
 
     Raises
     ------
     FileNotFoundError
         If NO ``.pt`` files are loadable in ``precomputed_dir``.
+    KeyError
+        If a loadable ``.pt`` carries no ``field`` tensor.
     """
     n = len(subject_ids)
     if n_jobs is None:
@@ -84,7 +98,7 @@ def load_pseudobulk_matrix(
         # Legacy serial path retained for back-compat (and fast unit tests).
         out: np.ndarray | None = None
         for i, sid in enumerate(subject_ids):
-            _, pb = _load_one_subject(sid, precomputed_dir)
+            _, pb = _load_one_subject(sid, precomputed_dir, field)
             if pb is None:
                 if out is not None:
                     out[i] = np.nan
@@ -102,7 +116,8 @@ def load_pseudobulk_matrix(
     # and fills new tensors per call; ordering of the result is preserved by
     # iterating over the joblib output in submission order.
     results = Parallel(n_jobs=n_jobs, prefer="threads")(
-        delayed(_load_one_subject)(sid, precomputed_dir) for sid in subject_ids
+        delayed(_load_one_subject)(sid, precomputed_dir, field)
+        for sid in subject_ids
     )
 
     out_arr: np.ndarray | None = None
