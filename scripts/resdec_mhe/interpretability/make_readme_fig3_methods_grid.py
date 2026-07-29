@@ -1131,15 +1131,12 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    # --- Idempotent: delete old figure(s) if present ---
-    out_png = args.out_stem.with_suffix(".png")
-    if out_png.exists():
-        logger.info("[fig3] removing existing %s", out_png)
-        out_png.unlink()
-    if args.old_figure.exists():
-        logger.info("[fig3] removing legacy figure %s", args.old_figure)
-        args.old_figure.unlink()
-
+    # Nothing is deleted before the render. ``save_fig`` overwrites the target,
+    # so removing it first buys no idempotency, and a failure between the unlink
+    # and the write, which includes any refusal by an input-provenance guard,
+    # would leave the previous figure destroyed and nothing in its place. The
+    # legacy figure this one replaces is therefore removed only AFTER a
+    # successful render, so a failed run is not a destructive run.
     fig, verify = make_figure(args)
     # Render at the project's standard 600 DPI.
     # CRITICAL: bbox_inches=None — using "tight" would crop our explicit
@@ -1149,6 +1146,10 @@ def main() -> int:
     plt.close(fig)
     for w in written:
         logger.info("[fig3] wrote %s (%.2f MB)", w, w.stat().st_size / 1e6)
+
+    if args.old_figure.exists():
+        logger.info("[fig3] removing legacy figure %s", args.old_figure)
+        args.old_figure.unlink()
 
     _print_verification(verify)
     return 0
