@@ -32,7 +32,6 @@ import numpy as np
 from joblib import Parallel, delayed
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.feature_selection import mutual_info_regression
-from sklearn.linear_model import LinearRegression
 
 
 def _build_linear_residualizer(Z: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -54,6 +53,17 @@ def _build_linear_residualizer(Z: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     bound agreement of the downstream KSG estimator, a k-nearest-neighbour
     method whose neighbour sets are discontinuous in the residuals.
 
+    What closes that gap is a property of the estimator rather than of this
+    factorisation. ``mutual_info_regression`` standardizes each continuous
+    column and then adds seeded Gaussian jitter of relative size ``1e-10``
+    before building neighbour sets, drawn from the ``random_state`` the caller
+    passes, so the jitter is identical across two runs that differ only in
+    residualizer ordering. That jitter is about six orders of magnitude larger
+    than the reassociation discrepancy, which sits near one ulp of float64, so
+    a neighbour ordering can only flip where two jittered points already lie
+    within one ulp of each other. The residual discrepancy is therefore
+    immaterial to the estimate rather than formally bounded by it.
+
     Returns
     -------
     Z_c
@@ -63,8 +73,11 @@ def _build_linear_residualizer(Z: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """
     Z = np.ascontiguousarray(Z, dtype=np.float64)
     Z_c = Z - Z.mean(axis=0, keepdims=True)
-    # pinv handles rank-deficient Z (e.g. constant column or collinear features)
-    # the same way LinearRegression does internally (lstsq).
+    # pinv handles rank-deficient Z (e.g. constant column or collinear
+    # features) by selecting the minimum-norm least-squares solution, the same
+    # solution sklearn's lstsq-based fit selects. The two reach it by different
+    # routines, an explicit pseudoinverse here against a driver-based lstsq
+    # there, which is why they agree to reassociation and not to equality.
     pinv_Z_c = np.linalg.pinv(Z_c)
     return Z_c, pinv_Z_c
 
@@ -136,10 +149,17 @@ def _cmi_one_ct(
         ``regressor == "linear"`` and the same finite-mask applies to every
         cell type (i.e. NaNs only live on Y or Z, not on X), the orchestrator
         computes ``(Z_c, pinv_Z_c)`` once per resample and passes them in. The
-        worker then short-circuits the per-CT ``LinearRegression().fit(Z, X)``
-        call. When ``shared_mask`` is None or the per-CT mask differs (because
-        an X column has its own NaNs), we fall back to the per-CT path —
-        bit-equivalent to the original implementation.
+        worker then skips rebuilding that factor per cell type; it does not
+        skip a different estimator, because both branches residualize through
+        :func:`_apply_linear_residualizer` and neither calls sklearn.
+
+        The two branches differ only in WHERE the factor is built, so on a cell
+        type whose mask equals ``shared_mask`` they consume the same ``Z_c``
+        and ``pinv_Z_c`` values and the residuals are bit-equal. What is NOT
+        bit-equal to a sklearn-based predecessor is the pinv factorisation
+        itself, which agrees with it only to reassociation, near one ulp of
+        float64; see :func:`_build_linear_residualizer` for that comparison and
+        for why it does not disturb the KSG estimate.
     """
     if is_vector_input:
         x_full = arr[:, ct, :].astype(np.float64)

@@ -575,6 +575,33 @@ def test_evaluate_reconstruction_with_cached_codes_matches_per_fold():
             f"expected={expected_slice[key]}"
         )
 
+@pytest.mark.parametrize("n,m", [(512, 2048), (7, 13), (64, 64)])
+def test_project_decoder_unit_norm_is_bit_equal_to_the_out_of_place_chain(n, m):
+    """The in-place ``vector_norm`` + ``clamp_`` + ``div_`` chain must agree
+    BIT-EXACTLY with the out-of-place ``.norm(...).clamp(...)`` expression it
+    replaced. The claim is that two torch ops dispatch to the same reduction,
+    which is not something the surrounding code can guarantee, so a dispatch
+    change under a future torch has to fail here rather than drift silently.
+    """
+    import torch
+
+    from src.analysis.sparse_autoencoder import _SAETorch
+
+    torch.manual_seed(0)
+    sae = _SAETorch(n, m, SAEConfig(architecture="topk", expansion=1, k=1))
+    with torch.no_grad():
+        sae.W_dec.copy_(torch.randn(n, m))
+    reference = sae.W_dec.detach().clone()
+    reference = reference / reference.norm(dim=0, keepdim=True).clamp(min=1e-8)
+
+    sae.project_decoder_unit_norm()
+
+    assert torch.equal(sae.W_dec.detach(), reference), (
+        "in-place decoder renormalisation drifted from the out-of-place chain; "
+        f"max|diff|={(sae.W_dec.detach() - reference).abs().max().item():.3e}"
+    )
+
+
 def test_cross_seed_stability_off_diagonal_consistent_with_transpose():
     """F3: cosine_matrices[sp, s] == cosine_matrices[s, sp].T (bit-exact).
 
@@ -596,12 +623,22 @@ def test_cross_seed_stability_off_diagonal_consistent_with_transpose():
     out = cross_seed_stability(saes, cosine_threshold=0.7)
     cm = out["cosine_matrices"]
     assert cm.shape == (S, S, m, m)
-    # Off-diagonal panels: cm[sp, s] must be cm[s, sp].T bit-exactly.
+
+    # The claim is that the triangular-plus-mirror path reproduces the full
+    # S*S cube, so the reference is an INDEPENDENT computation of every panel
+    # directly. Asserting only ``cm[sp, s] == cm[s, sp].T`` would compare the
+    # mirrored panel with the expression it was assigned from and could not
+    # fail: it passes even when every off-diagonal panel is transposed away
+    # from the value the direct product gives.
+    a_unit = [
+        sae.W_dec / (np.linalg.norm(sae.W_dec, axis=0, keepdims=True) + 1e-12)
+        for sae in saes
+    ]
     for s in range(S):
         for sp in range(S):
-            if s == sp:
-                continue
-            np.testing.assert_array_equal(cm[sp, s], cm[s, sp].T)
+            direct = (a_unit[s].T @ a_unit[sp]).astype(np.float32)
+            np.testing.assert_array_equal(cm[s, sp], direct)
+
     # Self-pair diagonals are unit (unit-norm columns).
     for s in range(S):
         np.testing.assert_allclose(np.diag(cm[s, s]), 1.0, atol=1e-5)

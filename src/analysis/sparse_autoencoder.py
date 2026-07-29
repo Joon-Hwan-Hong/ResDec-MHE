@@ -359,9 +359,13 @@ class _SAETorch(nn.Module):
 
         F5: in-place norm + clamp + div to avoid the temporary tensors that
         the ``.norm(...).clamp(...)`` chain would otherwise produce. Numerics
-        are bit-equivalent to the prior expression because ``vector_norm`` is
-        the same reduction as ``.norm`` and the clamp + div are element-wise
-        operations on identical inputs.
+        are bit-equal to that chain because ``vector_norm`` dispatches to the
+        same reduction as ``.norm`` for the default 2-norm, and clamp and div
+        are element-wise on identical inputs, so no value is reassociated.
+        The equality is a claim about two torch ops agreeing rather than about
+        arithmetic this function performs, which is why it is pinned by a test
+        rather than argued: a dispatch change under a future torch would break
+        it silently otherwise.
         """
         norms = torch.linalg.vector_norm(self.W_dec, dim=0, keepdim=True)
         norms.clamp_(min=1e-8)
@@ -1042,8 +1046,10 @@ def evaluate_reconstruction_with_cached_codes(
     Numerically identical to calling :func:`evaluate_reconstruction` on
     ``activations``, plus the same per-fold slice yields bit-equivalent
     metrics to calling :func:`evaluate_reconstruction` on
-    ``activations[mask]`` (verified at fp32 epsilon by the unit test
-    ``test_evaluate_reconstruction_with_cached_codes_matches_per_fold``).
+    ``activations[mask]``. Slicing moves no value and no metric is recomputed
+    across a different reduction order, so the agreement is exact rather than
+    tolerated, and the unit test named after this function asserts it at
+    ``rel=0.0, abs=0.0``.
     """
     if activations.ndim != 2:
         raise ValueError(
@@ -1364,9 +1370,13 @@ def cross_seed_stability(
     # via cheap transposes / self-pair shortcuts. The original cube allocates
     # ``S*S*m*m`` entries (≈150 MB at S=3, m=2048) and runs ``S*S = 9``
     # matmuls; the new path runs ``S*(S-1)/2 = 3`` upper-triangular matmuls
-    # plus ``S`` self-pair matmuls, with bit-equivalent results for the
-    # off-diagonal panels (``cm[sp, s] = (A_s.T @ A_{sp}).T`` exactly under
-    # fp32 since transpose is a memory layout op).
+    # plus ``S`` self-pair matmuls, with results bit-equal to the full cube on
+    # the off-diagonal panels. The reason is NOT that transpose is a layout op,
+    # which on its own says nothing about two different matmuls: it is that
+    # entry ``(i, j)`` of ``A_sp.T @ A_s`` and entry ``(j, i)`` of
+    # ``A_s.T @ A_sp`` are the same dot product over the same contraction axis
+    # in the same order, so the mirrored panel carries the bits the direct
+    # product would have produced.
     cosine_matrices = np.zeros((S, S, m, m), dtype=np.float32)
     A_unit: list[np.ndarray] = []
     for sae in sae_models:
@@ -1378,8 +1388,9 @@ def cross_seed_stability(
         cosine_matrices[s, s] = (A_unit[s].T @ A_unit[s]).astype(np.float32)
 
     # Upper-triangular off-diagonal pairs; mirror to the lower triangle via
-    # transpose (cosine is bilinear: (A.T @ B).T == B.T @ A bit-exactly in
-    # fp32 since both are the same product after transpose layout).
+    # transpose. ``(A.T @ B).T`` and ``B.T @ A`` agree bit-exactly in fp32
+    # because each output entry is the same dot product over the same
+    # contraction axis, not because the transpose itself is exact.
     for s in range(S):
         for sp in range(s + 1, S):
             block = (A_unit[s].T @ A_unit[sp]).astype(np.float32)  # [m, m]
