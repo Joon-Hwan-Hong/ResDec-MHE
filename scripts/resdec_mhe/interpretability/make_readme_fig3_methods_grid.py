@@ -97,6 +97,9 @@ if str(_WORKTREE_ROOT) not in sys.path:
     sys.path.insert(0, str(_WORKTREE_ROOT))
 
 from src.analysis.pseudobulk_io import load_pseudobulk_matrix  # noqa: E402
+from src.analysis.resilience_distributional import (  # noqa: E402
+    load_wasserstein_summary,
+)
 from src.visualization.theme import (  # noqa: E402
     PALETTES,
     apply_theme,
@@ -863,7 +866,11 @@ def make_figure(args: argparse.Namespace) -> tuple[plt.Figure, dict[str, object]
     gs = json.loads(args.gradientshap.read_text())
     sg = json.loads(args.smoothgrad.read_text())
     attn_npz = _load_attention_npz(args.attention_npz)
-    w1 = json.loads(args.wasserstein.read_text())
+    # A summary of this shape can be computed on raw pseudobulk expression or on an
+    # attribution tensor; the two differ by orders of magnitude and rank cell types
+    # differently, and only the provenance block distinguishes them, so the read goes
+    # through the checking loader rather than bare json.
+    w1 = load_wasserstein_summary(args.wasserstein)
     cmi = json.loads(args.cmi.read_text())
     loco = json.loads(args.loco.read_text())
     consensus = json.loads(args.consensus.read_text())

@@ -87,6 +87,9 @@ _WORKTREE_ROOT = Path(__file__).resolve().parents[3]
 if str(_WORKTREE_ROOT) not in sys.path:
     sys.path.insert(0, str(_WORKTREE_ROOT))
 
+from src.analysis.resilience_distributional import (  # noqa: E402
+    load_wasserstein_summary,
+)
 from src.visualization.config import CELL_TYPE_COLORS, get_cell_type_color  # noqa: E402
 from src.visualization.theme import (  # noqa: E402
     apply_theme,
@@ -229,7 +232,11 @@ def load_method_top5(args: argparse.Namespace) -> dict[str, list[tuple[str, floa
     top5["GAF AGF"] = _attention_ct_values(attn["gaf_agf"])[:5]
     top5["GAF GF"]  = _attention_ct_values(attn["gaf_gf"])[:5]
 
-    wass = json.loads(Path(args.wasserstein).read_text())
+    # A summary of this shape can be computed on raw pseudobulk expression or on an
+    # attribution tensor; the two differ by orders of magnitude and rank cell types
+    # differently, and only the provenance block distinguishes them, so the read goes
+    # through the checking loader rather than bare json.
+    wass = load_wasserstein_summary(args.wasserstein)
     top5["Wasserstein"] = _wasserstein_ct_values(wass)[:5]
 
     cmi = json.loads(Path(args.cmi).read_text())
