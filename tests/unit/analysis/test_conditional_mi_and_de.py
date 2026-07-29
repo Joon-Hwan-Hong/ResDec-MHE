@@ -226,11 +226,11 @@ def test_cmi_handles_nan_subjects():
     assert out["per_cell_type"][1]["n_used"] == 100  # CT 1 unaffected
 
 def test_cmi_linear_residualizer_matches_sklearn_linear_regression():
-    """F1: hat-matrix-based linear residualization is bit-equivalent to
-    sklearn.LinearRegression().fit(Z, X).predict(Z) up to fp64 ordering.
+    """F1: hat-matrix-based linear residualization is algebraically identical
+    to sklearn.LinearRegression().fit(Z, X).predict(Z), agreeing to within
+    fp64 reassociation rather than exactly.
 
-    Verified at rtol=1e-12, atol=1e-10 — well within machine epsilon for
-    fp64 OLS.
+    Pinned at rtol=1e-12, atol=1e-10, and asserted on the residual matrix.
     """
     from sklearn.linear_model import LinearRegression
 

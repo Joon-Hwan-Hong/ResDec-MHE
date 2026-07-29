@@ -46,10 +46,13 @@ def _build_linear_residualizer(Z: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
     where ``Z_c = Z - mean(Z)``. This factorisation only depends on ``Z`` (and
     the boolean finite-mask the caller supplies), so we compute it once per
-    resample and reuse it for every cell type. Mathematically identical to
-    sklearn's per-column OLS up to floating-point ordering — verified
-    bit-equivalent under ``np.allclose(rtol=1e-12, atol=1e-10)`` in the unit
-    test suite.
+    resample and reuse it for every cell type. Algebraically identical to
+    sklearn's per-column OLS, and agreeing with it to within floating-point
+    reassociation: the two orderings are pinned by an ``np.allclose(rtol=1e-12,
+    atol=1e-10)`` tolerance in the unit test suite, not by equality. That
+    tolerance is asserted on the residual matrix, which does not by itself
+    bound agreement of the downstream KSG estimator, a k-nearest-neighbour
+    method whose neighbour sets are discontinuous in the residuals.
 
     Returns
     -------

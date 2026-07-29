@@ -1218,13 +1218,14 @@ def interpret_features(
             top_k_subjects, n_subjects, top_k_eff,
         )
 
-    # F14: parallelise the per-feature MW + CT-decomposition loop with joblib
-    # threading. The inner work is mostly numpy + scipy.stats.mannwhitneyu —
-    # both release the GIL — so threads avoid the loky pickle of ``sae`` and
-    # the activation arrays. Numerics are deterministic per-feature and do
-    # not depend on iteration order, so the threaded results are bit-equal
-    # to the serial path.
-    from joblib import Parallel, delayed
+    # The per-feature MW + CT-decomposition loop below runs serially, and
+    # measurably should. Its inner work (one argsort of an [N] score column,
+    # two scipy.stats.mannwhitneyu calls on top_k-length vectors, and a
+    # [C, n] @ [n] matvec) is small-array Python bytecode that holds the GIL,
+    # so an 8-way joblib threading pool draws only ~1.1 cores and runs ~3.7x
+    # slower than serial on the canonical m=2048 dictionary. A loky pool is
+    # slower still: each of the m tasks re-pickles ``sae`` and the [N, m]
+    # subject-score matrix.
 
     def _mw(values_top: np.ndarray, values_bot: np.ndarray) -> float:
         v_top = values_top[~np.isnan(values_top)]
@@ -1294,16 +1295,7 @@ def interpret_features(
             "flags": flags,
         }
 
-    # Heuristic: only spawn threads when m > 64 (the loop is fast enough that
-    # thread setup overhead dominates for tiny dictionaries used in tests).
-    if m > 64:
-        reports = Parallel(n_jobs=8, prefer="threads")(
-            delayed(_per_feature_report)(j) for j in range(m)
-        )
-    else:
-        reports = [_per_feature_report(j) for j in range(m)]
-
-    return list(reports)
+    return [_per_feature_report(j) for j in range(m)]
 
 
 def cross_seed_stability(
