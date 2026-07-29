@@ -572,11 +572,16 @@ def verify_results(results: dict, expected_n_units: int) -> list[str]:
     support, which is the harder failure to spot. An EMPTY family is degenerate too:
     producing nothing at all must not read as producing nothing wrong.
 
-    Two floor arms with exactly equal Spearman are RECORDED, not raised: that is what a
-    ``gene_axis`` summary copied into the ``marginal_matched`` directory looks like, and
-    it leaves two identical ``input_driven`` values carrying no independent signal. Exact
-    equality is conceivable on genuinely distinct arms, so it is a suspicion for the
-    operator rather than a hard stop.
+    Two floor arms with exactly equal Spearman are RECORDED, not raised. Two causes
+    produce it and they call for opposite responses, so the note names both. One is a
+    ``gene_axis`` summary copied into the ``marginal_matched`` directory, which leaves
+    two identical ``input_driven`` values carrying no independent signal. The other is
+    benign: a cell type that is structurally absent from a region scores as a tie, and a
+    per-CT vector carrying a large tie block ranks on a much coarser lattice than an
+    untied one, on which two genuinely distinct arms collide often enough for an exact
+    match to be unremarkable. The two are told apart by the arms' per-CT score VECTORS,
+    which a copy leaves identical and a coarse lattice does not, and that comparison is
+    outside this function's inputs. Hence a suspicion for the operator, not a hard stop.
     """
     bad: list[str] = []
     suspicious: list[str] = []
@@ -620,8 +625,15 @@ def verify_results(results: dict, expected_n_units: int) -> list[str]:
                     if arm_rhos[first] == arm_rhos[second]:
                         suspicious.append(
                             f"{stem}: floor arms {first} and {second} have identical "
-                            f"spearman={arm_rhos[first]}, which is what one arm's "
-                            "summary copied into the other's directory looks like"
+                            f"spearman={arm_rhos[first]}. That is what one arm's summary "
+                            "copied into the other's directory looks like, and it is "
+                            "also what two genuinely distinct arms produce when the "
+                            "per-cell-type vectors carry a large tie block (cell types "
+                            "structurally absent from the region), which coarsens the "
+                            "rank lattice until exact collisions are unremarkable. "
+                            "Compare the two arms' per-cell-type score VECTORS before "
+                            "concluding a copy: a copy leaves them identical, a coarse "
+                            "lattice leaves them different"
                         )
     if not n_comparisons:
         bad.append("no comparisons were produced (empty family)")

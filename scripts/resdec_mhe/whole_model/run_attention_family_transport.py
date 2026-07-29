@@ -170,7 +170,11 @@ _SCORING = (
     "shuffle kind on a floor arm), and from the REGION its path implies (the producer "
     "stamps the region name on SEA-AD and None on ROSMAP), so a summary copied into "
     "another arm's or another region's directory raises rather than being scored under "
-    "the wrong name. No non-finite value and no comparison scored on fewer than the full "
+    "the wrong name. WHAT THOSE IDENTITY CHECKS COVER: each compares a stamp against the "
+    "path the file was read from, so it catches a MIS-PATHED artifact and not a "
+    "MIS-STAMPED one. A producer that wrote the wrong cohort, arm or region into an "
+    "otherwise correctly named directory agrees with its path and is not detectable from "
+    "content. No non-finite value and no comparison scored on fewer than the full "
     "cell-type roster reaches this file: both raise instead."
 )
 
