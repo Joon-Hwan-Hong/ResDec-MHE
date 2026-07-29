@@ -1,10 +1,15 @@
 """Distributional resilience analyses on raw per-subject pseudobulk.
 
-Model-free complement to ``run_resilience_analyses.py`` (which operates on
-Captum attributions). Here we treat raw pseudobulk as the signal and
-answer: does resilient vs. vulnerable expression differ distributionally
-(Wasserstein) or is any gene reproducibly selected across subject
-resamples (stability selection)?
+Complement to ``run_resilience_analyses.py`` (which operates on Captum
+attributions). Here raw pseudobulk is the signal and the question is: does
+resilient vs. vulnerable expression differ distributionally (Wasserstein) or
+is any gene reproducibly selected across subject resamples (stability
+selection)?
+
+These are MODEL-DEFINED probes. The resilient / vulnerable split is a
+quantile split of the MODEL's signed error (``target - prediction``), so what
+they characterise is the structure of the model's own errors on raw
+expression, not a property of the data alone.
 
 Subcommands (each writes a JSON to ``--out-dir``):
 
@@ -14,18 +19,28 @@ Subcommands (each writes a JSON to ``--out-dir``):
     stability    — per cell type stability selection (|rank-biserial| ≥
                    threshold in ≥ pi_threshold of resamples).
 
-Inputs (defaults; CLI-overridable):
-    --residual-csv    outputs/canonical/interpretability/residual_per_subject.csv
-    --precomputed-dir data/precomputed
-    --gene-names-npy  data/precomputed/gene_names.npy
-    --out-dir         outputs/canonical/interpretability/distributional_resilience
+Cohorts
+-------
+``--cohort rosmap`` (default) is the deployed path: the canonical residual
+CSV, ``data/precomputed`` pseudobulk, the canonical output dir.
+
+``--cohort seaad`` requires ``--region`` and swaps ONLY the input SOURCES for
+that region's SEA-AD substrate: the pinned per-region residual CSV under
+``outputs/replication/seaad/whole_model/composite_predictions``, the region's
+pseudobulk ``.pt`` directory, and the shared SEA-AD gene panel. The split
+rule, the statistic and the per-cell-type reduction are identical on both
+cohorts, and the split is quantile-based, hence rank-based: SEA-AD's
+``prediction`` column is on the ROSMAP cognition scale while its ``target``
+is SEA-AD's harmonized composite, and only the RANK ordering of that
+difference transports.
 
 Cell-type names come from :data:`src.data.constants.CELL_TYPE_ORDER` —
 this is the same CT-index convention used everywhere else in the
 codebase (pseudobulk loader, model forward, Captum orchestrator).
 
 Provenance JSON lists input paths, quartile config, n_resilient /
-n_vulnerable, seed, and git SHA.
+n_vulnerable, seed, and git SHA, plus the flat cohort / region / arm stamps
+:func:`src.analysis.whole_model.inputs.stamp_provenance` writes.
 """
 from __future__ import annotations
 
@@ -48,10 +63,44 @@ from src.analysis.resilience_distributional import (
     stability_selection,
     wasserstein_per_celltype,
 )
+from src.analysis.whole_model.inputs import (
+    INPUT_SHUFFLE_NONE,
+    SEAAD_REGIONS,
+    stamp_provenance,
+)
 from src.data.constants import CELL_TYPE_ORDER
 from src.utils.provenance import git_sha
 
 logger = logging.getLogger(__name__)
+
+# ROSMAP input / output defaults, resolved in :func:`_resolve_cohort_paths` rather
+# than as argparse defaults so the cohort branch can supply its own without losing
+# the ability to tell an explicit flag from an untouched default.
+_ROSMAP_RESIDUAL_CSV = "outputs/canonical/interpretability/residual_per_subject.csv"
+_ROSMAP_PRECOMPUTED_DIR = "data/precomputed"
+_ROSMAP_GENE_NAMES_NPY = "data/precomputed/gene_names.npy"
+_ROSMAP_OUT_DIR = "outputs/canonical/interpretability/distributional_resilience"
+
+# SEA-AD substrate roots, relative to the repo-root cwd this script is run from.
+# The residual CSV is the PINNED per-region collapse of the composite predictions
+# (columns ``subject_id, target, prediction, residual``), the same file the
+# counterfactual driver selects SEA-AD subjects from.
+_SEAAD_RESIDUAL_ROOT = "outputs/replication/seaad/whole_model/composite_predictions"
+_SEAAD_PSEUDOBULK_ROOT = "outputs/replication/seaad/pseudobulk"
+_SEAAD_INTERP_ROOT = "outputs/replication/seaad/interpretability"
+
+# Estimand stamps: what the per-cell-type payload of each subcommand IS.
+_ESTIMAND_WASSERSTEIN = "wasserstein1_resilient_vs_vulnerable"
+_ESTIMAND_STABILITY = "selection_frequency_over_resamples"
+
+# The one property of the SEA-AD label that changes how its numbers are read.
+# Stated once, on the seaad path only.
+_SEAAD_LABEL_SCALE_NOTE = (
+    "SEA-AD 'prediction' is on the ROSMAP cognition scale while 'target' is "
+    "SEA-AD's harmonized composite; the frozen base rank-transfers but its "
+    "absolute scale does not. This split is quantile-based, hence rank-based, "
+    "and is well defined under that property."
+)
 
 
 def _load_cell_type_names(n_ct: int) -> list[str]:
@@ -91,6 +140,68 @@ def _split_resilient_vs_vulnerable(
     return ids, is_resilient, int(is_resilient.sum()), int((~is_resilient).sum())
 
 
+def _resolve_cohort_paths(args: argparse.Namespace) -> None:
+    """Fill the four input / output paths IN PLACE for ``args.cohort``.
+
+    An explicitly passed flag always wins, on either cohort. Only the untouched
+    ``None`` defaults are resolved here, which is what lets one flag override a
+    single SEA-AD path without reverting the other three to ROSMAP's.
+
+    Raises
+    ------
+    ValueError
+        If ``--cohort seaad`` was passed without ``--region``, or with a region
+        outside the SEA-AD roster. A mistyped region would otherwise resolve to a
+        directory that does not exist and fail as a bare loader error.
+    """
+    if args.cohort == "seaad":
+        if args.region is None:
+            raise ValueError(
+                "--region is required when --cohort=seaad (the SEA-AD region to "
+                f"analyse, one of {', '.join(SEAAD_REGIONS)}); got --region=None."
+            )
+        if args.region not in SEAAD_REGIONS:
+            raise ValueError(
+                f"unknown SEA-AD region {args.region!r}; expected one of "
+                f"{', '.join(SEAAD_REGIONS)}."
+            )
+        defaults = {
+            "residual_csv": f"{_SEAAD_RESIDUAL_ROOT}/{args.region}/residual_per_subject.csv",
+            "precomputed_dir": f"{_SEAAD_PSEUDOBULK_ROOT}/{args.region}",
+            "gene_names_npy": f"{_SEAAD_PSEUDOBULK_ROOT}/gene_names.npy",
+            "out_dir": f"{_SEAAD_INTERP_ROOT}/{args.region}/distributional_resilience",
+        }
+    else:
+        defaults = {
+            "residual_csv": _ROSMAP_RESIDUAL_CSV,
+            "precomputed_dir": _ROSMAP_PRECOMPUTED_DIR,
+            "gene_names_npy": _ROSMAP_GENE_NAMES_NPY,
+            "out_dir": _ROSMAP_OUT_DIR,
+        }
+    for name, value in defaults.items():
+        if getattr(args, name) is None:
+            setattr(args, name, value)
+
+
+def _stamp(result: dict, args: argparse.Namespace, estimand: str) -> None:
+    """Write the flat cohort / region / arm stamps into ``result``.
+
+    ``input_shuffle`` is stamped ``"none"`` unconditionally: these methods have no
+    structural-floor arm, and a summary carrying no arm stamp cannot have its arm
+    established by a consumer at all.
+    """
+    stamp_provenance(
+        result,
+        cohort=args.cohort,
+        region=args.region,
+        smoke=False,
+        estimand=estimand,
+        input_shuffle=INPUT_SHUFFLE_NONE,
+    )
+    if args.cohort == "seaad":
+        result["provenance"]["label_scale"] = _SEAAD_LABEL_SCALE_NOTE
+
+
 def _run_wasserstein(args: argparse.Namespace) -> dict:
     ids, is_resilient, n_res, n_vul = _split_resilient_vs_vulnerable(
         Path(args.residual_csv), args.quartile_fraction,
@@ -126,6 +237,7 @@ def _run_wasserstein(args: argparse.Namespace) -> dict:
         "elapsed_s": round(time.time() - t0, 1),
         "git_commit": git_sha(_WORKTREE_ROOT),
     }
+    _stamp(result, args, _ESTIMAND_WASSERSTEIN)
     return result
 
 
@@ -174,7 +286,7 @@ def _run_stability(args: argparse.Namespace) -> dict:
             "n_stable": len(res["stable_indices"]),
             "stable_genes": res["stable_genes"],
         })
-    return {
+    result = {
         "per_cell_type": per_ct,
         "provenance": {
             "analysis": "stability_selection",
@@ -193,24 +305,39 @@ def _run_stability(args: argparse.Namespace) -> dict:
             "git_commit": git_sha(_WORKTREE_ROOT),
         },
     }
+    _stamp(result, args, _ESTIMAND_STABILITY)
+    return result
 
 
-def main():
+def build_parser() -> argparse.ArgumentParser:
+    """The CLI.
+
+    Split out of ``main`` so the cohort-dependent path defaults can be exercised
+    through the REAL parser. Every path argument defaults to ``None`` here and is
+    resolved by :func:`_resolve_cohort_paths`; a concrete default on any of them
+    would silently pin one cohort's path onto the other.
+    """
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument(
         "subcommand", choices=["wasserstein", "stability"],
         help="Which analysis to run.",
     )
     p.add_argument(
-        "--residual-csv",
-        default="outputs/canonical/interpretability/residual_per_subject.csv",
+        "--cohort", choices=["rosmap", "seaad"], default="rosmap",
+        help="Cohort to analyse. 'rosmap' (default) is the deployed path. 'seaad' "
+             "(requires --region) swaps the residual CSV, the pseudobulk directory, "
+             "the gene panel and the output dir for that region's SEA-AD substrate; "
+             "the split rule and the statistic are identical on both cohorts.",
     )
-    p.add_argument("--precomputed-dir", default="data/precomputed")
-    p.add_argument("--gene-names-npy", default="data/precomputed/gene_names.npy")
     p.add_argument(
-        "--out-dir",
-        default="outputs/canonical/interpretability/distributional_resilience",
+        "--region", default=None,
+        help="SEA-AD region (e.g. DFC/MTG/LEC). Required when --cohort=seaad; "
+             "ignored for --cohort=rosmap.",
     )
+    p.add_argument("--residual-csv", default=None)
+    p.add_argument("--precomputed-dir", default=None)
+    p.add_argument("--gene-names-npy", default=None)
+    p.add_argument("--out-dir", default=None)
     p.add_argument("--quartile-fraction", type=float, default=0.25)
     # stability-specific:
     p.add_argument("--n-bootstrap", type=int, default=100)
@@ -218,12 +345,17 @@ def main():
     p.add_argument("--rb-threshold", type=float, default=0.2)
     p.add_argument("--pi-threshold", type=float, default=0.8)
     p.add_argument("--seed", type=int, default=42)
-    args = p.parse_args()
+    return p
+
+
+def main():
+    args = build_parser().parse_args()
 
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s | %(levelname)s | %(message)s",
     )
+    _resolve_cohort_paths(args)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
