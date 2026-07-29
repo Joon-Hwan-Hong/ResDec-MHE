@@ -1,6 +1,7 @@
 """Orchestrator: run resilient-vs-vulnerable analyses on canonical artefacts.
 
-Subcommands (each writes a JSON to outputs/canonical/interpretability/):
+Subcommands (each writes a JSON to ``--out-dir``, which defaults to
+outputs/canonical/interpretability/ on the ROSMAP cohort):
 
     latent_class            — Gaussian mixture on per-subject residuals
                               (BIC + AIC; tests whether resilience is
@@ -15,17 +16,35 @@ Subcommands (each writes a JSON to outputs/canonical/interpretability/):
                               (resampling subjects + per-gene rank-biserial)
                               with optional threshold-path sweep.
 
-    cmi                     — conditional mutual information of cell-type-mean
-                              Captum attribution with the resilience composite,
-                              given pathology covariates (gpath, amyloid,
-                              tangles).
+    cmi                     — conditional mutual information of per-cell-type
+                              expression (raw pseudobulk) or cell-type-mean
+                              Captum attribution with the model's composite
+                              prediction, given pathology covariates.
 
-Inputs (defaults; overridable via CLI):
+Inputs (ROSMAP defaults; overridable via CLI):
   --canonical-dir   outputs/canonical/p5_canonical_seed42
   --captum-npz      outputs/canonical/interpretability/captum_ig/composite_attributions.npz
   --residual-csv    outputs/canonical/interpretability/residual_per_subject.csv
   --metadata-csv    data/metadata_ROSMAP/metadata.csv
   --out-dir         outputs/canonical/interpretability/
+
+Cohorts
+-------
+``--cohort rosmap`` (default) is the deployed path for every subcommand. Its
+``cmi`` conditions on the three pathology columns ROSMAP measures (``gpath``,
+``amylsqrt``, ``tangsqrt``).
+
+``--cohort seaad`` requires ``--region`` and applies to ``cmi`` only, swapping
+the input SOURCES for that region's SEA-AD substrate: the region's pseudobulk
+``.pt`` directory, the ``prediction`` column of the pinned per-region residual
+CSV (the same composite quantity the ROSMAP path assembles from the per-fold
+prediction npzs), and the ONE pathology construct SEA-AD carries (the
+harmonized neuropath gpath-mirror composite). The conditioning vector is
+therefore 1-dimensional against ROSMAP's 3. That is a property of what the two
+cohorts measure rather than a defect: the estimator conditions on the vector
+each cohort HAS, and the dimension is recorded in the output so a reader can
+weigh it. The other three subcommands have their SEA-AD path in
+``run_distributional_resilience.py --cohort seaad``.
 
 Note on attribution-as-proxy: these analyses operate on Captum attributions
 (what the MODEL says is important) rather than on raw pseudobulk. This is
@@ -49,14 +68,67 @@ if str(_WORKTREE_ROOT) not in sys.path:
     sys.path.insert(0, str(_WORKTREE_ROOT))
 
 from src.analysis.conditional_mi import conditional_mi_per_celltype
+from src.analysis.pseudobulk_io import load_pseudobulk_matrix
 from src.analysis.resilience_distributional import (
     latent_class_on_residuals,
     stability_selection,
     wasserstein_per_celltype,
 )
+from src.analysis.whole_model.batch_provider import seaad_region_roster
+from src.analysis.whole_model.inputs import (
+    INPUT_SHUFFLE_NONE,
+    SEAAD_REGIONS,
+    stamp_provenance,
+)
+from src.data.cohorts.seaad import SeaadCohort
 
 
 logger = logging.getLogger(__name__)
+
+# ROSMAP input / output defaults, resolved in :func:`_resolve_cohort_paths` rather
+# than as argparse defaults so the cohort branch can supply its own without losing
+# the ability to tell an explicit flag from an untouched default.
+_ROSMAP_CANONICAL_DIR = "outputs/canonical/p5_canonical_seed42"
+_ROSMAP_CAPTUM_NPZ = (
+    "outputs/canonical/interpretability/captum_ig/composite_attributions.npz"
+)
+_ROSMAP_RESIDUAL_CSV = "outputs/canonical/interpretability/residual_per_subject.csv"
+_ROSMAP_METADATA_CSV = "data/metadata_ROSMAP/metadata.csv"
+_ROSMAP_OUT_DIR = "outputs/canonical/interpretability"
+_ROSMAP_PRECOMPUTED_DIR = "data/precomputed"
+_ROSMAP_Z_COLS = ("gpath", "amylsqrt", "tangsqrt")
+
+# SEA-AD substrate. The residual CSV is the PINNED per-region collapse of the
+# composite predictions (columns ``subject_id, target, prediction, residual``); its
+# ``prediction`` column is the same composite quantity the ROSMAP path assembles
+# from the per-fold ``val_predictions_best.npz``.
+_SEAAD_COHORT_CONFIG = "configs/cohorts/seaad.yaml"
+_SEAAD_RESIDUAL_ROOT = "outputs/replication/seaad/whole_model/composite_predictions"
+_SEAAD_PSEUDOBULK_ROOT = "outputs/replication/seaad/pseudobulk"
+_SEAAD_INTERP_ROOT = "outputs/replication/seaad/interpretability"
+# The single pathology construct SEA-AD carries: the harmonized neuropath
+# gpath-mirror composite. amylsqrt / tangsqrt have no SEA-AD analog on the ROSMAP
+# silver-stain-count scale and are NOT padded with zeros, which would enter the
+# residualizer as data.
+_SEAAD_Z_COLS = ("neuropath_gpath_mirror",)
+
+_SEAAD_CONDITIONING_NOTE = (
+    "SEA-AD conditions on 1 pathology construct (the harmonized neuropath "
+    "gpath-mirror composite) against ROSMAP's 3 (gpath, amylsqrt, tangsqrt). "
+    "The conditioning vector is the one each cohort measures, so the two "
+    "conditional MIs residualize against different-dimension covariate spaces."
+)
+
+# The seaad cmi path aligns every input on the region ROSTER, which is not the row
+# order of the SEA-AD attribution NPZ (sorted by donor id), and no consumer reads a
+# SEA-AD attribution-source CMI.
+_SEAAD_SOURCES = ("raw",)
+
+_ESTIMAND_CMI = "ksg_conditional_mi_given_pathology"
+
+# Subcommands whose SEA-AD path lives here. The other three are seamed in
+# ``run_distributional_resilience.py``, against the same per-region substrate.
+_SEAAD_SUBCOMMANDS = ("cmi",)
 
 
 def _load_residuals(csv_path: Path) -> pd.DataFrame:
@@ -208,43 +280,71 @@ def cmd_stability(args):
     )
 
 
-def _load_raw_pseudobulk(precomputed_dir: Path, subject_ids: list[str]) -> np.ndarray:
-    """Per-subject raw pseudobulk, shape (n_subjects, n_cell_types, n_genes).
+def _resolve_cohort_paths(args) -> None:
+    """Fill the input / output paths IN PLACE for ``args.cohort``.
 
-    Subjects missing a .pt file get an all-NaN row. Mirrors the helper in
-    ``run_distributional_resilience.py`` (kept duplicated to avoid coupling
-    interpretability scripts).
+    An explicitly passed flag always wins, on either cohort. Only the untouched
+    ``None`` defaults are resolved here, which is what lets one flag override a
+    single SEA-AD path without reverting the others to ROSMAP's. Names absent from
+    the selected subparser's namespace (``precomputed_dir`` exists on ``cmi`` only)
+    are skipped.
+
+    Raises
+    ------
+    ValueError
+        If ``--cohort seaad`` was passed on a subcommand with no SEA-AD path, or
+        without ``--region``, or with a region outside the SEA-AD roster. A mistyped
+        region would otherwise resolve to a directory that does not exist and fail
+        as a bare loader error.
     """
-    import torch  # local import — only needed for this path
-    n = len(subject_ids)
-    out: np.ndarray | None = None
-    for i, sid in enumerate(subject_ids):
-        p = precomputed_dir / f"{sid}.pt"
-        if not p.exists():
-            if out is not None:
-                out[i] = np.nan
-            continue
-        d = torch.load(p, map_location="cpu", weights_only=False)
-        pb = d["pseudobulk"].numpy().astype(np.float64)
-        if out is None:
-            out = np.full((n,) + pb.shape, np.nan, dtype=np.float64)
-        out[i] = pb
-        if (i + 1) % 50 == 0:
-            logger.info("loaded %d/%d subjects", i + 1, n)
-    if out is None:
-        raise FileNotFoundError(f"no .pt files loadable from {precomputed_dir}")
-    return out
+    if args.cohort == "seaad":
+        if args.cmd not in _SEAAD_SUBCOMMANDS:
+            raise ValueError(
+                f"--cohort seaad is available on {', '.join(_SEAAD_SUBCOMMANDS)} "
+                f"only; got subcommand {args.cmd!r}. The SEA-AD path for "
+                "latent_class / wasserstein / stability is "
+                "run_distributional_resilience.py --cohort seaad."
+            )
+        if args.region is None:
+            raise ValueError(
+                "--region is required when --cohort=seaad (the SEA-AD region to "
+                f"score, one of {', '.join(SEAAD_REGIONS)}); got --region=None."
+            )
+        if args.region not in SEAAD_REGIONS:
+            raise ValueError(
+                f"unknown SEA-AD region {args.region!r}; expected one of "
+                f"{', '.join(SEAAD_REGIONS)}."
+            )
+        defaults = {
+            "precomputed_dir": f"{_SEAAD_PSEUDOBULK_ROOT}/{args.region}",
+            "residual_csv": f"{_SEAAD_RESIDUAL_ROOT}/{args.region}/residual_per_subject.csv",
+            # The relpath the consensus builder's ``resolve_method_json_paths``
+            # returns for this method, so a region's CMI lands where it is read.
+            "out_dir": f"{_SEAAD_INTERP_ROOT}/{args.region}",
+            # Unused on the seaad cmi path; resolved so no ROSMAP path leaks in.
+            "canonical_dir": None,
+            "captum_npz": None,
+            "metadata_csv": None,
+        }
+    else:
+        defaults = {
+            "precomputed_dir": _ROSMAP_PRECOMPUTED_DIR,
+            "residual_csv": _ROSMAP_RESIDUAL_CSV,
+            "out_dir": _ROSMAP_OUT_DIR,
+            "canonical_dir": _ROSMAP_CANONICAL_DIR,
+            "captum_npz": _ROSMAP_CAPTUM_NPZ,
+            "metadata_csv": _ROSMAP_METADATA_CSV,
+        }
+    for name, value in defaults.items():
+        if value is not None and getattr(args, name, value) is None:
+            setattr(args, name, value)
 
 
-def cmd_cmi(args):
-    """Conditional MI per CT given pathology.
+def _load_rosmap_cmi_inputs(args) -> tuple[np.ndarray, list[str], np.ndarray, np.ndarray]:
+    """Attributions, subject order, composite-prediction Y and 3-column Z for ROSMAP.
 
-    Two input sources:
-      --source attribution (default): per-CT mean Captum attribution, 2D.
-      --source raw:                    per-CT raw pseudobulk genes, 3D.
-
-    Aggregation controls how the per-gene MI is collapsed to a per-CT scalar
-    (irrelevant for attribution-source since the collapse already happened).
+    The subject ORDER is the Captum NPZ's, which is also the row order of the
+    attribution source.
     """
     captum = _load_captum(Path(args.captum_npz))
     attrs = np.asarray(captum["attributions"], dtype=np.float64)
@@ -268,13 +368,93 @@ def cmd_cmi(args):
     # amyloid), tangsqrt (sqrt-transformed tangles).
     md = pd.read_csv(args.metadata_csv)
     md_map = md.set_index("ROSMAP_IndividualID").to_dict("index")
-    Z_cols = ["gpath", "amylsqrt", "tangsqrt"]
     Z = np.array([
-        [md_map.get(s, {}).get(c, np.nan) for c in Z_cols] for s in subj_ids
+        [md_map.get(s, {}).get(c, np.nan) for c in _ROSMAP_Z_COLS] for s in subj_ids
     ], dtype=np.float64)
+    return attrs, subj_ids, Y, Z
+
+
+def _load_seaad_cmi_inputs(args) -> tuple[None, list[str], np.ndarray, np.ndarray]:
+    """Subject order, composite Y and the 1-column Z for one SEA-AD region.
+
+    Row order is the region's full donor roster, which is also the row order every
+    other SEA-AD producer aligns pseudobulk on. ``Y`` is the residual CSV's
+    ``prediction`` column, the same composite quantity the ROSMAP path assembles
+    from the per-fold prediction npzs. ``Z`` is the single pathology construct
+    SEA-AD carries, taken from the cohort adapter rather than rebuilt. There is no
+    attribution array on this path; the caller's source guard has already refused
+    the only source that would read one.
+
+    Raises
+    ------
+    FileNotFoundError
+        If the pinned per-region residual CSV is absent.
+    ValueError
+        If the CSV lacks the ``prediction`` column, or does not cover every donor
+        on the roster. A roster donor with no prediction is a mis-paired input, not
+        an unlabelled donor, so it is fatal rather than filled.
+    """
+    residual_csv = Path(args.residual_csv)
+    if not residual_csv.is_file():
+        raise FileNotFoundError(
+            f"SEA-AD residual CSV {residual_csv} is absent; build it with "
+            "scripts/resdec_mhe/whole_model/run_composite_predictions.py then "
+            "scripts/resdec_mhe/resilience_ops/build_seaad_residual_csv.py "
+            f"--region {args.region}."
+        )
+    cohort = SeaadCohort.from_config(_SEAAD_COHORT_CONFIG, region=args.region)
+    subj_ids = seaad_region_roster(cohort)
+
+    res = pd.read_csv(residual_csv)
+    if "prediction" not in res.columns:
+        raise ValueError(
+            f"{residual_csv} has no 'prediction' column (found "
+            f"{list(res.columns)[:10]}); it is the composite Y this probe scores."
+        )
+    res = res.set_index(res.columns[0])
+    missing = [sid for sid in subj_ids if sid not in res.index]
+    if missing:
+        raise ValueError(
+            f"{residual_csv} covers {len(res.index)} donors but is missing "
+            f"{len(missing)} of region {args.region}'s {len(subj_ids)} roster donors "
+            f"(e.g. {missing[:5]}); the CSV and the roster describe different sets."
+        )
+    Y = res["prediction"].reindex(subj_ids).to_numpy(dtype=float)
+
+    Z = np.column_stack([
+        cohort.pathology(name).reindex(subj_ids).to_numpy(dtype=float)
+        for name in _SEAAD_Z_COLS
+    ])
+    return None, subj_ids, Y, Z
+
+
+def cmd_cmi(args):
+    """Conditional MI per CT given pathology.
+
+    Two input sources:
+      --source attribution (default): per-CT mean Captum attribution, 2D.
+      --source raw:                    per-CT raw pseudobulk genes, 3D.
+
+    Aggregation controls how the per-gene MI is collapsed to a per-CT scalar
+    (irrelevant for attribution-source since the collapse already happened).
+    """
+    source = str(args.source)
+    if args.cohort == "seaad" and source not in _SEAAD_SOURCES:
+        raise ValueError(
+            f"--source {source!r} is not available on --cohort=seaad (available: "
+            f"{', '.join(_SEAAD_SOURCES)}). The SEA-AD attribution NPZ is row-ordered "
+            "by donor id rather than by the region roster this path aligns Y and Z "
+            "on, and no consumer reads a SEA-AD attribution-source CMI."
+        )
+
+    if args.cohort == "seaad":
+        attrs, subj_ids, Y, Z = _load_seaad_cmi_inputs(args)
+        z_cols = list(_SEAAD_Z_COLS)
+    else:
+        attrs, subj_ids, Y, Z = _load_rosmap_cmi_inputs(args)
+        z_cols = list(_ROSMAP_Z_COLS)
 
     from src.data.constants import CELL_TYPE_ORDER
-    source = str(args.source)
 
     if source == "attribution":
         # Per-CT mean attribution (collapse genes).
@@ -283,7 +463,7 @@ def cmd_cmi(args):
         suffix = "attribution"
     elif source == "raw":
         # 3D raw pseudobulk (n_subj, n_ct, n_gene), aligned to subj_ids.
-        X = _load_raw_pseudobulk(Path(args.precomputed_dir), subj_ids)
+        X = load_pseudobulk_matrix(Path(args.precomputed_dir), subj_ids, n_jobs=1)
         aggregation_used = str(args.aggregation)
         suffix = f"raw_{aggregation_used}"
     else:
@@ -301,6 +481,18 @@ def cmd_cmi(args):
         aggregation=aggregation_used,
         n_jobs=int(args.n_jobs),
     )
+    out["conditioning_columns"] = z_cols
+    out["n_conditioning"] = len(z_cols)
+    if args.cohort == "seaad":
+        out["conditioning_note"] = _SEAAD_CONDITIONING_NOTE
+    stamp_provenance(
+        out,
+        cohort=args.cohort,
+        region=args.region,
+        smoke=False,
+        estimand=_ESTIMAND_CMI,
+        input_shuffle=INPUT_SHUFFLE_NONE,
+    )
     out_path = Path(args.out_dir) / f"conditional_mi_per_celltype_{suffix}.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(out, indent=2))
@@ -317,23 +509,34 @@ def cmd_cmi(args):
     logger.info("wrote %s", out_path)
 
 
-def main():
+def build_parser() -> argparse.ArgumentParser:
+    """The CLI.
+
+    Split out of ``main`` so the cohort-dependent path defaults can be exercised
+    through the REAL parser. Every path argument defaults to ``None`` here and is
+    resolved by :func:`_resolve_cohort_paths`; a concrete default on any of them
+    would silently pin one cohort's path onto the other, and on ``--out-dir`` that
+    means a SEA-AD region's CMI written into the canonical ROSMAP tree.
+    """
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument(
-        "--canonical-dir", default="outputs/canonical/p5_canonical_seed42",
+        "--cohort", choices=["rosmap", "seaad"], default="rosmap",
+        help="Cohort to analyse. 'rosmap' (default) is the deployed path for every "
+             "subcommand. 'seaad' (requires --region) applies to cmi only and swaps "
+             "the pseudobulk directory, the Y source and the output dir for that "
+             "region's SEA-AD substrate, conditioning on the one pathology construct "
+             "SEA-AD carries.",
     )
     p.add_argument(
-        "--captum-npz",
-        default="outputs/canonical/interpretability/captum_ig/composite_attributions.npz",
+        "--region", default=None,
+        help="SEA-AD region (e.g. DFC/MTG/LEC). Required when --cohort=seaad; "
+             "ignored for --cohort=rosmap.",
     )
-    p.add_argument(
-        "--residual-csv",
-        default="outputs/canonical/interpretability/residual_per_subject.csv",
-    )
-    p.add_argument("--metadata-csv", default="data/metadata_ROSMAP/metadata.csv")
-    p.add_argument(
-        "--out-dir", default="outputs/canonical/interpretability",
-    )
+    p.add_argument("--canonical-dir", default=None)
+    p.add_argument("--captum-npz", default=None)
+    p.add_argument("--residual-csv", default=None)
+    p.add_argument("--metadata-csv", default=None)
+    p.add_argument("--out-dir", default=None)
     p.add_argument("--seed", type=int, default=42)
 
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -371,14 +574,18 @@ def main():
         help="joblib parallelism over cell types (>1 useful for --source raw)",
     )
     p_c.add_argument(
-        "--precomputed-dir", default="data/precomputed",
+        "--precomputed-dir", default=None,
         help="Per-subject .pt directory; used only when --source raw",
     )
     p_c.set_defaults(func=cmd_cmi)
+    return p
 
-    args = p.parse_args()
+
+def main():
+    args = build_parser().parse_args()
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s | %(levelname)s | %(message)s")
+    _resolve_cohort_paths(args)
     args.func(args)
 
 
