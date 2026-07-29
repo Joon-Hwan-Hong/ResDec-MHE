@@ -37,6 +37,11 @@ Unit vectors
 * per-CT, gradient methods -- the IG / GradientSHAP / SmoothGrad summaries carry no
   ``per_ct_importance`` block, so :func:`gradient_per_ct_scores` adapts their own schema
   to the same cell-type-name keying with the P6 consensus score.
+* per-CT, label-based methods -- the Wasserstein / CMI / LOCO summaries carry a THIRD
+  shape, a ``per_cell_type`` LIST of records each naming its own cell type, so neither
+  of the adapters above reads them; :func:`wasserstein_per_ct_scores`,
+  :func:`cmi_per_ct_scores` and :func:`loco_per_ct_scores` are the adapters for it, one
+  per method because each reads a different field.
 * per-gene -- ``per_gene_importance[target]`` from the Task-2.3 json. That json records
   ``n_genes`` but no gene names, and both cohorts are scored on the one committed 4785
   HVG panel in panel order, so alignment is by PANEL INDEX with the declared panel length
@@ -89,15 +94,18 @@ __all__ = [
     "GRANULARITIES",
     "align_scores",
     "attention_per_ct_scores",
+    "cmi_per_ct_scores",
     "concordance",
     "concordance_detail",
     "concordance_with_null",
     "gradient_per_ct_scores",
     "input_driven",
+    "loco_per_ct_scores",
     "pathway_scores",
     "per_ct_scores",
     "per_gene_scores",
     "region_matrix",
+    "wasserstein_per_ct_scores",
 ]
 
 
@@ -363,6 +371,83 @@ def attention_per_ct_scores(method_block: Mapping) -> dict[str, float]:
     return {
         str(item["cell_type"]): float(item["mean_importance"]) for item in ranked
     }
+
+
+def _per_cell_type_field(
+    summary: Mapping, field: str, *, sign: float = 1.0
+) -> dict[str, float]:
+    """Per-CT unit map from a ``per_cell_type`` LIST of per-cell-type records.
+
+    A third payload shape, distinct from the occlusion ``per_ct_importance`` vector and
+    from the gradient / attention summaries: the label-based producers emit one record
+    per cell type, each naming its own cell type. A duplicated cell type raises rather
+    than silently keeping whichever record came last, because the two records would carry
+    different scores and the surviving one would depend on file order alone.
+    """
+    records = _require(summary, "per_cell_type")
+    scores: dict[str, float] = {}
+    for record in records:
+        cell_type = str(record["cell_type"])
+        if cell_type in scores:
+            raise ValueError(
+                f"duplicate cell type {cell_type!r} in per_cell_type; the table must "
+                "carry one record per cell type"
+            )
+        scores[cell_type] = sign * float(record[field])
+    return scores
+
+
+def wasserstein_per_ct_scores(summary: Mapping) -> dict[str, float]:
+    """Per-CT unit map from a distributional-resilience summary, by CELL-TYPE NAME.
+
+    Score = ``wasserstein_per_gene_mean``, the consensus definition restated from
+    ``scripts/resdec_mhe/interpretability/make_consensus_heatmap_figure.py``
+    (``_ct_score_from_wasserstein``) rather than imported, so a cell type is scored
+    identically here and in the deployed cross-method consensus figure, and this module
+    stays free of that one's module-scope matplotlib import.
+
+    The same record carries ``wasserstein_per_gene_top10``, a mean over the ten
+    largest-shift genes rather than over the whole panel. It is deliberately not read: it
+    is a different statistic, far more sensitive to the panel's tail, and it would still
+    produce a plausible per-CT vector.
+    """
+    return _per_cell_type_field(summary, "wasserstein_per_gene_mean")
+
+
+def cmi_per_ct_scores(summary: Mapping) -> dict[str, float]:
+    """Per-CT unit map from a conditional-MI summary, by CELL-TYPE NAME.
+
+    Score = ``conditional_mi_given_pathology``, restated from
+    ``make_consensus_heatmap_figure._ct_score_from_cmi``.
+
+    The same record carries ``unconditional_mi`` and ``delta``, and NEITHER is the
+    consensus score. ``unconditional_mi`` is the association before pathology is
+    conditioned out, so it ranks cell types partly by how well they track pathology.
+    ``delta`` is ``unconditional_mi - conditional_mi_given_pathology``, is frequently
+    negative, and ranks cell types by how much conditioning MOVED them, which is a
+    measure of pathology confounding rather than of residual association. Either would
+    produce a perfectly finite per-CT vector of a different quantity.
+    """
+    return _per_cell_type_field(summary, "conditional_mi_given_pathology")
+
+
+def loco_per_ct_scores(summary: Mapping) -> dict[str, float]:
+    """Per-CT unit map from a leave-one-cell-type-out summary, by CELL-TYPE NAME.
+
+    Score = ``-delta_r2_vs_canonical``, restated from
+    ``make_consensus_heatmap_figure._ct_score_from_loco``. The delta is POSITIVE when
+    removing the cell type raised R2 and NEGATIVE when removing it hurt, so the sign is
+    flipped to make "most load-bearing" the largest score and put this method on the same
+    more-is-more-important orientation as every other one it is read beside. Scoring the
+    raw delta would invert the ranking and turn a transported pattern into an
+    anti-transported one.
+
+    ``delta_r2_vs_canonical`` is the RESIDUAL target's delta-R2. The SEA-AD payload also
+    carries ``base_delta_r2`` and ``true_composite_delta_r2`` from two further LOCO
+    targets, which the ROSMAP payload does not, so scoring either would compare two
+    cohorts on quantities only one of them reports.
+    """
+    return _per_cell_type_field(summary, "delta_r2_vs_canonical", sign=-1.0)
 
 
 def per_gene_scores(per_gene_json: Mapping, target: str) -> dict[str, float]:

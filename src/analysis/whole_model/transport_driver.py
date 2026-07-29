@@ -8,6 +8,14 @@ or DISSOLVES out of cohort, for each SEA-AD region and each attribution method:
               vector against the region's shuffle-arm vector, per shuffle kind
   input_driven = observed - floor                                               (P12)
 
+The floor arms are OPTIONAL, because whether a method has one is a property of the
+method rather than of this machinery: the prediction-attributing methods get an input
+shuffle, and the LABEL-based ones get the label-permutation null instead
+(``structural_floor``'s module docstring pins which is which). A spec that declares no
+floor arms reports the observed concordance and its null and writes no ``floor`` block
+and no ``input_driven_concordance`` at all, rather than an empty or zero one that would
+read as a floor that was computed and came back at nothing.
+
 Everything in that computation except three things is independent of which attribution
 method produced the summaries: the METHOD TABLE saying where each method's summary
 lives, the SCORER turning one summary payload into a per-CT score map, and the BH
@@ -66,11 +74,19 @@ from src.utils.provenance import git_sha
 
 __all__ = [
     "COHORTS",
+    "COHORT_STAMPS",
+    "COHORT_STAMP_EXPLICIT",
+    "COHORT_STAMP_EXPLICIT_SEAAD_ONLY",
+    "COHORT_STAMP_FOLD_ENSEMBLED",
     "EXPECTED_FOLDS",
     "EXPECTED_N_UNITS",
+    "STAMP_SCOPES",
+    "STAMP_SCOPE_FLAT",
+    "STAMP_SCOPE_PROVENANCE",
     "DegenerateResultError",
     "LoadedSummary",
     "MethodSpec",
+    "StampPolicy",
     "TransportSpec",
     "align_named",
     "attach_bh",
@@ -78,8 +94,10 @@ __all__ = [
     "build_results",
     "build_summary",
     "check_fold_agreement",
+    "donor_overlap",
     "load_ct_scores",
     "method_scorer",
+    "roster",
     "run",
     "summary_path",
     "verify_results",
@@ -109,22 +127,88 @@ class DegenerateResultError(RuntimeError):
     """A computed comparison is non-finite or was scored on the wrong support."""
 
 
-class MethodSpec(NamedTuple):
-    """Where one method's summary lives under a cohort/region root, and what to read.
+# How a summary's COHORT is established from its own content. Three producer families
+# write three different realities, and a consumer that assumed one of them would either
+# refuse a legitimate input or degrade into a check that cannot fire.
+COHORT_STAMP_FOLD_ENSEMBLED = "fold_ensembled"
+COHORT_STAMP_EXPLICIT = "explicit"
+COHORT_STAMP_EXPLICIT_SEAAD_ONLY = "explicit_seaad_only"
+COHORT_STAMPS = (
+    COHORT_STAMP_FOLD_ENSEMBLED,
+    COHORT_STAMP_EXPLICIT,
+    COHORT_STAMP_EXPLICIT_SEAAD_ONLY,
+)
 
-    ``subdir``/``filename`` are the OBSERVED arm's location; a floor arm's directory
-    name comes from ``inputs.shuffle_arm_dir_name``, the single home the producers
-    derive it from too.
+# Where the cohort/region stamps sit within the payload.
+STAMP_SCOPE_FLAT = "flat"
+STAMP_SCOPE_PROVENANCE = "provenance"
+STAMP_SCOPES = (STAMP_SCOPE_FLAT, STAMP_SCOPE_PROVENANCE)
+
+
+class StampPolicy(NamedTuple):
+    """How one method's summaries carry the identity a consumer checks them against.
+
+    ``cohort`` names the EVIDENCE the cohort is established from:
+
+    * ``fold_ensembled`` -- the attribution producers ensemble the ROSMAP-trained folds
+      per donor on the SEA-AD branch only, so the presence of that stamp IS the cohort
+      discriminator, and the fold ROSTER is checked along with it.
+    * ``explicit`` -- the producer writes a ``cohort`` stamp on BOTH branches, which is
+      direct evidence rather than a proxy, and no fold ensemble exists to check.
+    * ``explicit_seaad_only`` -- the producer writes ``cohort``/``region`` on the SEA-AD
+      branch while the ROSMAP artifact predates that seam and carries neither. The
+      ROSMAP branch is then checked for their ABSENCE, which still refuses a SEA-AD
+      summary copied into the ROSMAP path, and what it cannot do (establish the ROSMAP
+      cohort POSITIVELY) is recorded in the output rather than passed over.
+
+    ``scope`` names where those stamps sit: flat in the payload, or inside its
+    ``provenance`` block.
+
+    ``arm`` says whether the producer stamps ``input_shuffle`` at all. A method that has
+    no structural-floor arm anywhere legitimately stamps none, and declaring that per
+    method is what lets the arm check stay STRICT for the producers that do stamp one,
+    instead of being softened to lenient-when-absent for every method at once.
+    """
+
+    cohort: str = COHORT_STAMP_FOLD_ENSEMBLED
+    scope: str = STAMP_SCOPE_FLAT
+    arm: bool = True
+
+
+class MethodSpec(NamedTuple):
+    """Where one method's summary lives under each cohort's root, and what to read.
+
+    ``subdir``/``filename`` are the OBSERVED arm's location under the ROSMAP root, and
+    ``seaad_relpath`` is its counterpart under the SEA-AD root: a ``{region}``-templated
+    RELATIVE PATH rather than a second subdirectory, because the two cohorts do not
+    always mirror each other. A method whose SEA-AD outputs live under a different tree,
+    or place the region at a different depth than ``<root>/<region>/<subdir>``, cannot be
+    expressed by one shared subdirectory at all. ``None`` means exactly that mirrored
+    default, so a method whose two cohorts do agree still names its location once.
+
+    A floor arm's directory name comes from ``inputs.shuffle_arm_dir_name`` applied to
+    the LAST component of either path, the single home the producers derive it from too.
 
     ``block`` names the key WITHIN the payload holding this method's own readout, for
     producers that emit several methods into one file. Its default of ``None`` means the
     payload IS the method's block, which is the one-file-per-method case, so a driver
     with no nested readouts writes no placeholder.
+
+    ``stamps`` declares how this method's producers record identity; see
+    :class:`StampPolicy`. Its default is the attribution producers' convention.
+
+    ``scorer`` overrides :attr:`TransportSpec.scorer` for this method alone, for a family
+    whose members are different METHODS rather than several readouts of one, and whose
+    per-cell-type score therefore has a different definition per member. ``None`` takes
+    the spec's, which is the one-scorer-per-family case.
     """
 
     subdir: str
     filename: str
     block: str | None = None
+    seaad_relpath: str | None = None
+    stamps: StampPolicy = StampPolicy()
+    scorer: Callable[[Mapping], dict[str, float]] | None = None
 
 
 class TransportSpec(NamedTuple):
@@ -135,12 +219,26 @@ class TransportSpec(NamedTuple):
     file and BH adjustment gets its own pair by construction.
 
     ``scorer`` maps one method BLOCK (the payload itself when
-    :attr:`MethodSpec.block` is ``None``) to a cell-type-name -> score map.
+    :attr:`MethodSpec.block` is ``None``) to a cell-type-name -> score map. It is the
+    family DEFAULT and may be ``None`` when every method names its own
+    (:attr:`MethodSpec.scorer`); a method left with neither raises rather than scoring
+    with whichever one happened to be reachable.
+
+    ``extra_summary_blocks`` contributes top-level blocks to the output beyond the shared
+    ones, for a family that must report something about its inputs the shared machinery
+    does not read. It is called with the parsed arguments and its blocks are merged in
+    before ``provenance``.
+
+    ``floors`` is the structural-floor arms this family HAS. Empty means the family has
+    none, and the driver then reports the observed concordance and its label-permutation
+    null with no ``floor`` block and no ``input_driven_concordance`` anywhere in its
+    output: for a label-based method those quantities do not exist, and an empty or zero
+    one would read as a floor that was computed and came back at nothing.
     """
 
     name: str
     methods: Mapping[str, MethodSpec]
-    scorer: Callable[[Mapping], dict[str, float]]
+    scorer: Callable[[Mapping], dict[str, float]] | None
     bh_family: str
     bh_family_description: str
     scoring: str
@@ -148,17 +246,30 @@ class TransportSpec(NamedTuple):
     seaad_root_default: Path
     out_default: Path
     regions: Sequence[str]
+    floors: Sequence[str] = SHUFFLE_KINDS
+    extra_summary_blocks: Callable[[argparse.Namespace], Mapping] | None = None
 
 
 # --------------------------------------------------------------------------- #
 # input loading
 # --------------------------------------------------------------------------- #
 def summary_path(
-    base: Path, method: str, shuffle: str | None = None, *, methods: Mapping[str, MethodSpec]
+    base: Path,
+    method: str,
+    shuffle: str | None = None,
+    *,
+    methods: Mapping[str, MethodSpec],
+    region: str | None = None,
 ) -> Path:
-    """Path of one method's attribution summary under a cohort/region root.
+    """Path of one method's attribution summary under a cohort root.
 
-    ``shuffle=None`` is the observed arm, which keeps the method's subdirectory. A
+    ``region=None`` resolves the ROSMAP branch, ``base / subdir / filename``. A region
+    resolves the SEA-AD branch under the SEA-AD ROOT (not under an already-region-scoped
+    root), through :attr:`MethodSpec.seaad_relpath`, so a method whose SEA-AD outputs sit
+    in another tree or at another depth is expressed where that fact belongs rather than
+    by the caller assembling a path the method table cannot see.
+
+    ``shuffle=None`` is the observed arm, which keeps the method's own directory. A
     shuffle kind resolves the sibling directory holding that structural-floor arm, whose
     name is taken from ``inputs.shuffle_arm_dir_name``: that function is the single home
     of the arm-naming convention, and the producers that WRITE these directories derive
@@ -167,14 +278,20 @@ def summary_path(
     if method not in methods:
         raise KeyError(f"unknown method {method!r}; expected one of {sorted(methods)}")
     entry = methods[method]
-    subdir = entry.subdir
+    if region is None:
+        relpath = Path(entry.subdir)
+    else:
+        template = entry.seaad_relpath
+        if template is None:
+            template = f"{{region}}/{entry.subdir}"
+        relpath = Path(template.format(region=region))
     if shuffle is not None:
         if shuffle not in SHUFFLE_KINDS:
             raise ValueError(
                 f"unknown shuffle kind {shuffle!r}; expected one of {SHUFFLE_KINDS}"
             )
-        subdir = shuffle_arm_dir_name(subdir, shuffle)
-    return Path(base) / subdir / entry.filename
+        relpath = relpath.parent / shuffle_arm_dir_name(relpath.name, shuffle)
+    return Path(base) / relpath / entry.filename
 
 
 def method_scorer(spec: TransportSpec, method: str) -> Callable[[Mapping], dict[str, float]]:
@@ -186,22 +303,110 @@ def method_scorer(spec: TransportSpec, method: str) -> Callable[[Mapping], dict[
     ``CorruptInputError`` naming the path, so a summary from a producer that did not
     emit this readout fails as the mis-pathed input it is.
     """
-    block = spec.methods[method].block
+    entry = spec.methods[method]
+    scorer = spec.scorer if entry.scorer is None else entry.scorer
+    if scorer is None:
+        raise ValueError(
+            f"method {method!r} names no scorer and its spec carries no default; a "
+            "per-cell-type score cannot be extracted from its summary"
+        )
+    block = entry.block
     if block is None:
-        return spec.scorer
-    return lambda payload: spec.scorer(payload[block])
+        return scorer
+    return lambda payload: scorer(payload[block])
+
+
+def _require_policy(stamps: StampPolicy, path: Path) -> None:
+    """Reject an unrecognised stamp policy rather than falling through a branch.
+
+    Each policy value selects a DIFFERENT check, so an unrecognised one would otherwise
+    reach whichever branch happens to be last and silently apply the wrong evidence
+    standard to the wrong producer.
+    """
+    if stamps.cohort not in COHORT_STAMPS:
+        raise ValueError(
+            f"unknown cohort-stamp policy {stamps.cohort!r} for {path}; expected one of "
+            f"{list(COHORT_STAMPS)}"
+        )
+    if stamps.scope not in STAMP_SCOPES:
+        raise ValueError(
+            f"unknown stamp scope {stamps.scope!r} for {path}; expected one of "
+            f"{list(STAMP_SCOPES)}"
+        )
+
+
+def _stamp_block(payload: dict, stamps: StampPolicy) -> Mapping:
+    """The mapping the cohort/region stamps are read from.
+
+    A ``provenance``-scoped payload that carries no such block yields an EMPTY mapping
+    rather than raising here, so the absence is judged by the check that knows what the
+    branch expects: on ROSMAP under ``explicit_seaad_only`` an absent stamp is the
+    expected state, and on every other branch the stamp is required and its absence
+    raises there with the reason attached.
+    """
+    if stamps.scope == STAMP_SCOPE_FLAT:
+        return payload
+    block = payload.get(STAMP_SCOPE_PROVENANCE)
+    return block if isinstance(block, Mapping) else {}
+
+
+def _check_explicit_cohort(
+    payload: dict, path: Path, expected_cohort: str, stamps: StampPolicy
+) -> None:
+    """The COHORT check for a producer that names the cohort rather than implying it.
+
+    Under ``explicit_seaad_only`` the ROSMAP artifact carries no identity stamps at all,
+    so what is checked there is their ABSENCE. That still refuses the defect this guard
+    exists for, a SEA-AD summary read from the ROSMAP path, because a SEA-AD one names
+    both its cohort and its region. What it CANNOT do is establish the ROSMAP file's own
+    cohort positively, and that limit belongs in the output text rather than in a check
+    that quietly passes on anything.
+    """
+    block = _stamp_block(payload, stamps)
+    if stamps.cohort == COHORT_STAMP_EXPLICIT_SEAAD_ONLY and expected_cohort == "rosmap":
+        present = sorted(key for key in ("cohort", "region") if key in block)
+        if present:
+            raise CorruptInputError(
+                f"{path} carries {present} in its {stamps.scope} stamps, which this "
+                "method's producer writes on the SEA-AD branch only, but its path "
+                f"implies cohort='rosmap'; refusing to score a copied or mis-pathed input"
+            )
+        return None
+    if "cohort" not in block:
+        raise CorruptInputError(
+            f"{path} carries no {stamps.scope} 'cohort' stamp, so the cohort it was "
+            f"produced for cannot be established; its path implies "
+            f"cohort={expected_cohort!r}. This method's producer stamps the key on every "
+            "run, so an unstamped summary predates the seam and must be REGENERATED "
+            "rather than read leniently"
+        )
+    observed = block["cohort"]
+    if observed != expected_cohort:
+        raise CorruptInputError(
+            f"{path} carries cohort={observed!r} but its path implies "
+            f"cohort={expected_cohort!r}; refusing to score a copied or mis-pathed input"
+        )
+    return None
 
 
 def _check_cohort(
-    payload: dict, path: Path, expected_cohort: str, expected_folds: Sequence[int]
+    payload: dict,
+    path: Path,
+    expected_cohort: str,
+    expected_folds: Sequence[int],
+    stamps: StampPolicy = StampPolicy(),
 ) -> tuple[int, ...] | None:
-    """Verify a summary's COHORT and, on SEA-AD, the fold ROSTER it was built from.
+    """Verify a summary's COHORT and, where one exists, the fold ROSTER behind it.
 
-    The attribution producers ensemble the ROSMAP-trained folds per donor on the SEA-AD
-    branch only and stamp ``fold_ensembled`` there; the ROSMAP folds partition the
-    cohort and carry no such stamp. So the presence of that key is a content-derived
-    cohort discriminator, and a payload disagreeing with its path is a copied or
-    mis-pathed file.
+    Which evidence establishes the cohort is a property of the producer and is declared
+    by :class:`StampPolicy`; all three readings refuse a summary whose content disagrees
+    with the path it was read from, which is the defect this check exists for.
+
+    Under ``fold_ensembled``, the attribution producers ensemble the ROSMAP-trained folds
+    per donor on the SEA-AD branch only and stamp ``fold_ensembled`` there; the ROSMAP
+    folds partition the cohort and carry no such stamp. So the presence of that key is a
+    content-derived cohort discriminator, and a payload disagreeing with its path is a
+    copied or mis-pathed file.
 
     Presence alone is not enough. A ``--smoke`` producer run ensembles a SINGLE fold and
     still stamps ``fold_ensembled=True`` (a ``captum_robustness_smoke/`` directory
@@ -213,8 +418,9 @@ def _check_cohort(
     the ids precisely because the count alone cannot separate a one-fold smoke artifact
     from a resumed run that lost a fold (``fold_ensemble.stamp_fold_ensemble``).
 
-    Returns the observed roster (``None`` on the ROSMAP branch) so the caller can record
-    it in provenance instead of discarding the one piece of data that proves the point.
+    Returns the observed roster (``None`` on the ROSMAP branch, and on every policy that
+    has no fold ensemble to report) so the caller can record it in provenance instead of
+    discarding the one piece of data that proves the point.
     """
     if expected_cohort not in COHORTS:
         # Not pedantry: the check reads as "stamped iff seaad", so an unrecognised
@@ -222,6 +428,9 @@ def _check_cohort(
         raise ValueError(
             f"unknown cohort {expected_cohort!r}; expected one of {sorted(COHORTS)}"
         )
+    _require_policy(stamps, path)
+    if stamps.cohort != COHORT_STAMP_FOLD_ENSEMBLED:
+        return _check_explicit_cohort(payload, path, expected_cohort, stamps)
     stamped = "fold_ensembled" in payload
     if stamped != (expected_cohort == "seaad"):
         raise CorruptInputError(
@@ -250,8 +459,18 @@ def _check_cohort(
     return observed
 
 
-def _check_arm(payload: dict, path: Path, expected_shuffle: str) -> None:
+def _check_arm(
+    payload: dict,
+    path: Path,
+    expected_shuffle: str,
+    stamps: StampPolicy = StampPolicy(),
+) -> None:
     """Verify a summary came from the ARM its path implies, from its own content.
+
+    Skipped only where :attr:`StampPolicy.arm` declares that this method's producer
+    stamps no arm at all, which is the case for a method that has no structural-floor arm
+    anywhere and so has no other arm to be confused with. Declaring that per method is
+    what keeps the check below STRICT for every producer that does stamp one.
 
     Every producer run stamps ``input_shuffle``: ``INPUT_SHUFFLE_NONE`` on an observed
     arm and the shuffle kind on a floor arm, on BOTH cohorts. The directory a file sits
@@ -264,6 +483,8 @@ def _check_arm(payload: dict, path: Path, expected_shuffle: str) -> None:
     payload without it predates the stamp and its arm cannot be established at all. A
     guard that passed in that case would look closed while never firing.
     """
+    if not stamps.arm:
+        return
     observed = payload.get("input_shuffle")
     if observed != expected_shuffle:
         reason = (
@@ -279,12 +500,22 @@ def _check_arm(payload: dict, path: Path, expected_shuffle: str) -> None:
         )
 
 
-def _check_region(payload: dict, path: Path, expected_region: str | None) -> None:
+def _check_region(
+    payload: dict,
+    path: Path,
+    expected_region: str | None,
+    stamps: StampPolicy = StampPolicy(),
+) -> None:
     """Verify a summary came from the REGION its path implies, from its own content.
 
     Every producer run stamps ``region``: the region name on the SEA-AD branch and
     ``None`` on ROSMAP, which ``stamp_provenance`` enforces rather than leaves to a
     caller's flag. The directory a file sits in is a claim; this stamp is the evidence.
+
+    The one branch that reads no stamp is the ROSMAP side of ``explicit_seaad_only``,
+    where the artifact carries no identity stamps at all and their ABSENCE has ALREADY
+    been required by the cohort check. Requiring the key here as well would refuse that
+    legitimate artifact outright.
 
     Without it a summary written for one region and read from another's directory scores
     that region's per-CT vector under the other's name, and BOTH regions' reported
@@ -298,6 +529,13 @@ def _check_region(payload: dict, path: Path, expected_region: str | None) -> Non
     cannot be established at all. A guard that passed in that case would look closed
     while never firing.
     """
+    _require_policy(stamps, path)
+    if (
+        stamps.cohort == COHORT_STAMP_EXPLICIT_SEAAD_ONLY
+        and expected_region is None
+    ):
+        return
+    payload = _stamp_block(payload, stamps)
     if "region" not in payload:
         raise CorruptInputError(
             f"{path} carries no 'region' stamp, so the region it was produced for "
@@ -330,6 +568,7 @@ def load_ct_scores(
     expected_shuffle: str = INPUT_SHUFFLE_NONE,
     expected_folds: Sequence[int] = EXPECTED_FOLDS,
     expected_region: str | None = None,
+    stamps: StampPolicy = StampPolicy(),
 ) -> LoadedSummary:
     """Per-CT score map from a REQUIRED attribution summary json.
 
@@ -342,7 +581,8 @@ def load_ct_scores(
 
     ``expected_region`` defaults to ``None``, which is the ROSMAP branch's own stamp, so
     a caller that names no region is asserting the ROSMAP one rather than opting out of
-    the check.
+    the check. ``stamps`` declares which evidence this method's producer records
+    (:class:`StampPolicy`); its default is the attribution producers' convention.
     """
     path = Path(path)
     if not path.is_file():
@@ -353,13 +593,13 @@ def load_ct_scores(
         raise CorruptInputError(
             f"required attribution summary at {path} did not parse: {exc}"
         ) from exc
-    _check_arm(payload, path, expected_shuffle)
+    _check_arm(payload, path, expected_shuffle, stamps)
     # Cohort BEFORE region: a summary from the other cohort disagrees on both axes, and
     # the cohort message is the one that names the actual defect. Region last therefore
     # fires only when cohort and arm already agree, which is exactly the mis-pathed-region
     # case it is here to catch.
-    folds = _check_cohort(payload, path, expected_cohort, expected_folds)
-    _check_region(payload, path, expected_region)
+    folds = _check_cohort(payload, path, expected_cohort, expected_folds, stamps)
+    _check_region(payload, path, expected_region, stamps)
     try:
         scores = scorer(payload)
     except (KeyError, TypeError, ValueError) as exc:
@@ -406,16 +646,22 @@ def build_results(
     spec: TransportSpec,
     folds_seen: dict[str, list[int]] | None = None,
 ) -> tuple[dict, dict[str, np.ndarray]]:
-    """Observed + both floors + input-driven per (method, region), plus the null draws.
+    """Observed + any floors + input-driven per (method, region), plus the null draws.
 
     ``folds_seen`` collects the fold roster every SEA-AD input reported, keyed by path,
     so the run records what it actually read rather than only what it demanded.
+
+    A spec declaring no floor arms writes no ``floor`` key at all, so the absence of an
+    ``input_driven_concordance`` in the output is the absence of the quantity rather than
+    a floor that came back empty.
     """
     folds_seen = {} if folds_seen is None else folds_seen
+    floors = tuple(spec.floors)
     results: dict[str, dict] = {}
     null_arrays: dict[str, np.ndarray] = {}
     for method in args.methods:
         scorer = method_scorer(spec, method)
+        stamps = spec.methods[method].stamps
         ros_observed_path = summary_path(args.rosmap_root, method, methods=spec.methods)
         ros_observed = load_ct_scores(
             ros_observed_path,
@@ -426,11 +672,12 @@ def build_results(
             # Named rather than defaulted: this is the ROSMAP branch ASSERTING that its
             # summaries carry no region, not a caller declining to check.
             expected_region=None,
+            stamps=stamps,
         ).scores
         # Built ONCE per method: the ROSMAP floor vectors do not vary by region.
         ros_floor_paths = {
             kind: summary_path(args.rosmap_root, method, kind, methods=spec.methods)
-            for kind in SHUFFLE_KINDS
+            for kind in floors
         }
         ros_floors = {
             kind: load_ct_scores(
@@ -440,6 +687,7 @@ def build_results(
                 expected_shuffle=kind,
                 expected_folds=args.expected_folds,
                 expected_region=None,
+                stamps=stamps,
             ).scores
             for kind, path in ros_floor_paths.items()
         }
@@ -447,9 +695,8 @@ def build_results(
         per_region: dict[str, dict] = {}
         observed_vectors: dict[str, dict[str, float]] = {}
         for region in args.regions:
-            region_root = Path(args.seaad_root) / region
             region_observed_path = summary_path(
-                region_root, method, methods=spec.methods
+                args.seaad_root, method, methods=spec.methods, region=region
             )
             loaded = load_ct_scores(
                 region_observed_path,
@@ -458,6 +705,7 @@ def build_results(
                 expected_shuffle=INPUT_SHUFFLE_NONE,
                 expected_folds=args.expected_folds,
                 expected_region=region,
+                stamps=stamps,
             )
             folds_seen[str(region_observed_path)] = list(loaded.folds_ensembled or ())
             observed_vectors[region] = loaded.scores
@@ -477,9 +725,9 @@ def build_results(
             null_arrays[f"{method}__{region}"] = observed.pop("null")
 
             floor_block: dict[str, dict] = {}
-            for kind in SHUFFLE_KINDS:
+            for kind in floors:
                 region_floor_path = summary_path(
-                    region_root, method, kind, methods=spec.methods
+                    args.seaad_root, method, kind, methods=spec.methods, region=region
                 )
                 region_floor = load_ct_scores(
                     region_floor_path,
@@ -488,6 +736,7 @@ def build_results(
                     expected_shuffle=kind,
                     expected_folds=args.expected_folds,
                     expected_region=region,
+                    stamps=stamps,
                 )
                 folds_seen[str(region_floor_path)] = list(
                     region_floor.folds_ensembled or ()
@@ -511,7 +760,9 @@ def build_results(
                         observed["spearman"], floor["spearman"]
                     ),
                 }
-            per_region[region] = {"observed": observed, "floor": floor_block}
+            per_region[region] = {"observed": observed}
+            if floors:
+                per_region[region]["floor"] = floor_block
 
         results[method] = {
             "rosmap_vs_region": per_region,
@@ -607,7 +858,11 @@ def verify_results(results: dict, expected_n_units: int) -> list[str]:
             for field in ("spearman", "p", "p_bh"):
                 check_finite(observed.get(field), f"{stem}.observed.{field}")
             check_support(observed, f"{stem}.observed")
-            for kind, arm in block["floor"].items():
+            # A family with no floor arms carries no floor block at all, which is the
+            # absence of the quantity rather than an unverified one; the observed record
+            # above is checked identically either way.
+            floor_block = block.get("floor", {})
+            for kind, arm in floor_block.items():
                 floor = arm["floor_concordance"]
                 check_finite(floor.get("spearman"), f"{stem}.floor.{kind}.spearman")
                 check_support(floor, f"{stem}.floor.{kind}")
@@ -617,7 +872,7 @@ def verify_results(results: dict, expected_n_units: int) -> list[str]:
                 )
             arm_rhos = {
                 kind: arm["floor_concordance"].get("spearman")
-                for kind, arm in block["floor"].items()
+                for kind, arm in floor_block.items()
             }
             kinds = sorted(arm_rhos)
             for i, first in enumerate(kinds):
@@ -662,6 +917,48 @@ def check_fold_agreement(folds_seen: dict[str, list[int]]) -> None:
         )
 
 
+def roster(root: Path) -> list[str]:
+    """Sorted per-subject ``.pt`` stems under ``root``, which IS the donor roster.
+
+    Taken from the substrate rather than from a cohort object on purpose: a roster
+    derived from an outcome index would silently restrict it to the donors carrying that
+    label, and the donor structure of a region is a property of the region.
+    """
+    root = Path(root)
+    if not root.is_dir():
+        raise FileNotFoundError(f"required pseudobulk root not found: {root}")
+    ids = sorted(p.stem for p in root.glob("*.pt"))
+    if not ids:
+        raise CorruptInputError(
+            f"no per-subject .pt files under {root}; a root that contributes no donors "
+            "cannot be profiled and must not be reported as an empty comparison"
+        )
+    return ids
+
+
+def donor_overlap(rosters: Mapping[str, Sequence[str]]) -> dict:
+    """Per-pair donor overlap counts, in the same region order as the region matrix.
+
+    Emitted beside the region-to-region concordances because SEA-AD's regions share
+    donors heavily, so the two matrices are read together: a region pair's concordance
+    computed over largely the same people is not the same evidence as one computed over
+    disjoint people. The diagonal is the region's own donor count.
+    """
+    regions = list(rosters)
+    sets = {region: set(rosters[region]) for region in regions}
+    matrix = [
+        [len(sets[a] & sets[b]) for b in regions] for a in regions
+    ]
+    union = set().union(*sets.values()) if sets else set()
+    return {
+        "regions": regions,
+        "matrix": matrix,
+        "n_donors_per_region": {region: len(sets[region]) for region in regions},
+        "n_donors_union": len(union),
+        "n_donor_rows_total": sum(len(sets[region]) for region in regions),
+    }
+
+
 def _require_no_duplicates(name: str, values) -> None:
     """Reject a repeated ``--methods``/``--regions`` entry rather than working twice.
 
@@ -690,10 +987,11 @@ def build_summary(
     summary = {
         "methods": list(args.methods),
         "regions": list(args.regions),
-        "shuffle_kinds": list(SHUFFLE_KINDS),
+        "shuffle_kinds": list(spec.floors),
         "bh_family": bh_family,
         "results": results,
         "suspicious": suspicious,
+        **(spec.extra_summary_blocks(args) if spec.extra_summary_blocks else {}),
         "scoring": spec.scoring,
         "provenance": {
             "git_commit": git_sha(_WORKTREE_ROOT),
@@ -712,42 +1010,60 @@ def build_summary(
                 "add-one p can be re-derived from its draws"
             ),
             "inputs": {
+                method: _input_provenance(args, spec, method)
+                for method in args.methods
+            },
+            # What each method's identity guards were able to establish FROM CONTENT.
+            # Recorded because it varies by producer: a method whose ROSMAP artifact
+            # carries no stamps is checked only for the ABSENCE of the other cohort's,
+            # and a reader auditing this file should not have to infer which guard ran.
+            "identity_checks": {
                 method: {
-                    "rosmap_observed": str(
-                        summary_path(args.rosmap_root, method, methods=spec.methods)
-                    ),
-                    "rosmap_floor": {
-                        kind: str(
-                            summary_path(
-                                args.rosmap_root, method, kind, methods=spec.methods
-                            )
-                        )
-                        for kind in SHUFFLE_KINDS
-                    },
-                    "seaad_observed": str(
-                        summary_path(
-                            Path(args.seaad_root) / "<region>",
-                            method,
-                            methods=spec.methods,
-                        )
-                    ),
-                    "seaad_floor": {
-                        kind: str(
-                            summary_path(
-                                Path(args.seaad_root) / "<region>",
-                                method,
-                                kind,
-                                methods=spec.methods,
-                            )
-                        )
-                        for kind in SHUFFLE_KINDS
-                    },
+                    "cohort_stamp": spec.methods[method].stamps.cohort,
+                    "stamp_scope": spec.methods[method].stamps.scope,
+                    "input_shuffle_stamped": bool(spec.methods[method].stamps.arm),
                 }
                 for method in args.methods
             },
         },
     }
     return summary, null_arrays
+
+
+def _input_provenance(
+    args: argparse.Namespace, spec: TransportSpec, method: str
+) -> dict:
+    """One method's input paths, with the floor entries present only if it has floors.
+
+    ``<region>`` stands in for the region in the SEA-AD paths, which are one template per
+    method rather than one path per region.
+    """
+    block = {
+        "rosmap_observed": str(
+            summary_path(args.rosmap_root, method, methods=spec.methods)
+        ),
+    }
+    if spec.floors:
+        block["rosmap_floor"] = {
+            kind: str(
+                summary_path(args.rosmap_root, method, kind, methods=spec.methods)
+            )
+            for kind in spec.floors
+        }
+    block["seaad_observed"] = str(
+        summary_path(args.seaad_root, method, methods=spec.methods, region="<region>")
+    )
+    if spec.floors:
+        block["seaad_floor"] = {
+            kind: str(
+                summary_path(
+                    args.seaad_root, method, kind, methods=spec.methods,
+                    region="<region>",
+                )
+            )
+            for kind in spec.floors
+        }
+    return block
 
 
 # --------------------------------------------------------------------------- #

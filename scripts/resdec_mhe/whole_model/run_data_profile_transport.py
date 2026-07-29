@@ -45,7 +45,7 @@ import json
 import logging
 import sys
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
@@ -67,6 +67,8 @@ from src.analysis.whole_model.transport_driver import (
     EXPECTED_N_UNITS,
     DegenerateResultError,
     align_named,
+    donor_overlap,
+    roster,
     verify_results,
 )
 from src.data.constants import CELL_TYPE_ORDER
@@ -236,9 +238,11 @@ _SCORING = (
     "both raise instead."
 )
 
-# The shared machinery of the two summary-file drivers is reused where it FITS: the named
+# The shared machinery of the summary-file drivers is reused where it FITS: the named
 # fill=None alignment (align_named), the degeneracy verification (verify_results), the
-# cell-type roster size, the concordance and its permutation null, and the region matrix.
+# cell-type roster size, the concordance and its permutation null, the region matrix, and
+# the donor roster and per-pair overlap (roster, donor_overlap), which every driver that
+# reports a region matrix must define the same way for its overlaps to be comparable.
 # What does not fit is the input layer and the CLI built on it: TransportSpec, MethodSpec,
 # summary_path, load_ct_scores and build_results all describe a per-method attribution
 # SUMMARY JSON carrying cohort, arm, region and fold-roster stamps, and this probe has no
@@ -249,25 +253,6 @@ _SCORING = (
 # imported, the BH family block and the duplicate-argument check, are the parts of the
 # shared driver that take a TransportSpec or its argparse namespace; both delegate the
 # actual adjustment to the same bh_fdr as the shared version.
-
-
-def roster(root: Path) -> list[str]:
-    """Sorted per-subject ``.pt`` stems under ``root``, which IS the donor roster.
-
-    Taken from the substrate rather than from a cohort object on purpose: this probe is
-    label-free, and a roster derived from an outcome index would silently restrict it to
-    donors carrying that label.
-    """
-    root = Path(root)
-    if not root.is_dir():
-        raise FileNotFoundError(f"required pseudobulk root not found: {root}")
-    ids = sorted(p.stem for p in root.glob("*.pt"))
-    if not ids:
-        raise CorruptInputError(
-            f"no per-subject .pt files under {root}; a root that contributes no donors "
-            "cannot be profiled and must not be reported as an empty comparison"
-        )
-    return ids
 
 
 def load_reduction_inputs(
@@ -322,29 +307,6 @@ def per_ct_profile(array: np.ndarray, reduction: Reduction, root: Path) -> dict[
     values = np.asarray(reduction.fn(array), dtype=float)
     names = pad_cell_type_names(CELL_TYPE_ORDER, int(values.shape[0]))
     return {name: float(v) for name, v in zip(names, values)}
-
-
-def donor_overlap(rosters: Mapping[str, Sequence[str]]) -> dict:
-    """Per-pair donor overlap counts, in the same region order as the region matrix.
-
-    Emitted beside the region-to-region concordances because SEA-AD's regions share
-    donors heavily, so the two matrices are read together: a region pair's concordance
-    computed over largely the same people is not the same evidence as one computed over
-    disjoint people. The diagonal is the region's own donor count.
-    """
-    regions = list(rosters)
-    sets = {region: set(rosters[region]) for region in regions}
-    matrix = [
-        [len(sets[a] & sets[b]) for b in regions] for a in regions
-    ]
-    union = set().union(*sets.values()) if sets else set()
-    return {
-        "regions": regions,
-        "matrix": matrix,
-        "n_donors_per_region": {region: len(sets[region]) for region in regions},
-        "n_donors_union": len(union),
-        "n_donor_rows_total": sum(len(sets[region]) for region in regions),
-    }
 
 
 def build_results(args: argparse.Namespace) -> tuple[dict, dict[str, np.ndarray], dict]:
