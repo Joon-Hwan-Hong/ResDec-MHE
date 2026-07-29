@@ -84,14 +84,20 @@ def _apply_linear_residualizer(
 
 def _residualize(
     X: np.ndarray, Z: np.ndarray, regressor: Literal["linear", "rf"], seed: int,
+    rf_n_jobs: int = -1,
 ) -> np.ndarray:
-    """Return X minus the regressor's prediction from Z. Per-column independent."""
+    """Return X minus the regressor's prediction from Z. Per-column independent.
+
+    ``rf_n_jobs`` sets the forest's own thread pool. Every tree draws its seed
+    from ``random_state`` before dispatch, so the fitted forest and therefore
+    the residuals do not depend on this value.
+    """
     if regressor == "linear":
         Z_c, pinv_Z_c = _build_linear_residualizer(Z)
         return _apply_linear_residualizer(X, Z_c, pinv_Z_c)
     if regressor == "rf":
         rf = RandomForestRegressor(
-            n_estimators=200, max_depth=None, n_jobs=-1, random_state=seed,
+            n_estimators=200, max_depth=None, n_jobs=rf_n_jobs, random_state=seed,
         )
         rf.fit(Z, X)
         return X - rf.predict(Z)
@@ -113,11 +119,15 @@ def _cmi_one_ct(
     *,
     shared_mask: np.ndarray | None = None,
     linear_residualizer: tuple[np.ndarray, np.ndarray] | None = None,
+    rf_n_jobs: int = -1,
 ) -> dict:
     """Worker: compute (unconditional, conditional) MI for one cell type.
 
     Parameters
     ----------
+    rf_n_jobs
+        Thread pool size for the ``regressor="rf"`` residualizer. Does not
+        affect the returned values.
     shared_mask, linear_residualizer
         Optional precomputed factors (F1 hat-matrix optimisation). When
         ``regressor == "linear"`` and the same finite-mask applies to every
@@ -171,7 +181,7 @@ def _cmi_one_ct(
         Z_c, pinv_Z_c = linear_residualizer
         x_resid = _apply_linear_residualizer(xs, Z_c, pinv_Z_c)
     else:
-        x_resid = _residualize(xs, zs, regressor, seed=rng_state)
+        x_resid = _residualize(xs, zs, regressor, seed=rng_state, rf_n_jobs=rf_n_jobs)
     if x_resid.ndim == 1:
         x_resid = x_resid.reshape(-1, 1)
     mi_cond_per_feat = mutual_info_regression(
@@ -306,16 +316,24 @@ def conditional_mi_per_celltype(
             for ct in range(n_ct)
         ]
     else:
-        # F2: threading backend — KSG inner loop is mostly numpy + cython that
-        # releases the GIL, and threading avoids the loky pseudobulk pickle
-        # cost (tens of MB × n_celltypes per resample). Identical numerics to
-        # the loky path under the same RNG seed.
-        per_ct = Parallel(n_jobs=n_jobs, backend="threading", prefer="threads")(
+        # F2: process backend. Each cell type is an independent estimate whose
+        # cost sits in Python-level KSG bookkeeping that holds the GIL, so a
+        # thread pool serialises this work instead of overlapping it. Separate
+        # processes are what actually run the cell types concurrently, and
+        # joblib memory-maps the pseudobulk array rather than pickling it per
+        # task. Each result is a pure function of the inputs and the RNG seed,
+        # so the executor does not move any value: this path is bit-identical
+        # to the serial one. ``rf_n_jobs=1`` stops the Random-Forest
+        # residualizer from opening a host-wide thread pool inside every
+        # worker, which exhausts the process thread limit once ``n_jobs``
+        # approaches the core count, and which cannot change the seeded forest.
+        per_ct = Parallel(n_jobs=n_jobs, backend="loky")(
             delayed(_cmi_one_ct)(
                 ct, arr, Y, Z, is_vector_input, rng_state, n_neighbors,
                 regressor, min_samples, aggregation, cell_type_names[ct],
                 shared_mask=shared_mask,
                 linear_residualizer=linear_residualizer,
+                rf_n_jobs=1,
             )
             for ct in range(n_ct)
         )

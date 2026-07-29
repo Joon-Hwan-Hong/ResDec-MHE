@@ -1,6 +1,8 @@
 """Tests for src/analysis/conditional_mi.py and src/analysis/de_resilience.py."""
 from __future__ import annotations
 
+import os
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -253,11 +255,56 @@ def test_cmi_linear_residualizer_matches_sklearn_linear_regression():
 
     np.testing.assert_allclose(sklearn_resid, fast_resid, rtol=1e-12, atol=1e-10)
 
-def test_cmi_serial_matches_threading_numerically():
-    """F2: threading backend yields identical numerics to serial path.
+class _PidStampingWorker:
+    """Delegates to the real per-cell-type worker and records who ran it.
 
-    KSG estimator is deterministic under fixed RNG, so threading must not
-    perturb values.
+    Holds the wrapped callable directly rather than re-importing it, so the
+    delegation is unaffected by the monkeypatch that installs this wrapper.
+    """
+
+    def __init__(self, real):
+        self._real = real
+
+    def __call__(self, *args, **kwargs):
+        entry = self._real(*args, **kwargs)
+        entry["_worker_pid"] = os.getpid()
+        return entry
+
+
+def test_cmi_parallel_path_dispatches_to_worker_processes(monkeypatch):
+    """The n_jobs>1 path must execute cell types in separate processes.
+
+    Per-cell-type KSG work is CPU-bound Python that holds the GIL, so a thread
+    pool would serialise it and n_jobs would buy nothing. Asserts the observable
+    property (a distinct OS process ran each task) rather than the spelling of
+    the backend argument.
+    """
+    from src.analysis import conditional_mi as cmi_mod
+
+    monkeypatch.setattr(
+        cmi_mod, "_cmi_one_ct", _PidStampingWorker(cmi_mod._cmi_one_ct),
+    )
+    rng = np.random.default_rng(0)
+    n, n_ct = 60, 4
+    expr = rng.normal(size=(n, n_ct))
+    y = rng.normal(size=n)
+    z = rng.normal(size=(n, 2))
+    out = conditional_mi_per_celltype(expr, y, z, n_jobs=2)
+    pids = {e["_worker_pid"] for e in out["per_cell_type"]}
+    assert len(out["per_cell_type"]) == n_ct
+    assert pids, "no cell types were dispatched"
+    assert os.getpid() not in pids, (
+        f"parallel path ran in the calling process (pids={pids}); "
+        "the backend is thread-based, so the cell types are serialised"
+    )
+
+
+def test_cmi_serial_matches_parallel_numerically():
+    """F2: the parallel backend yields identical numerics to the serial path.
+
+    KSG is deterministic under a fixed RNG seed and each cell type is computed
+    independently, so the executor cannot re-associate anything: bit equality
+    is the right bar here, not a tolerance.
     """
     rng = np.random.default_rng(0)
     n, n_ct = 80, 5
@@ -265,9 +312,7 @@ def test_cmi_serial_matches_threading_numerically():
     y = rng.normal(size=n)
     z = rng.normal(size=(n, 2))
     out_serial = conditional_mi_per_celltype(expr, y, z, n_jobs=1)
-    out_threads = conditional_mi_per_celltype(expr, y, z, n_jobs=4)
-    for a, b in zip(out_serial["per_cell_type"], out_threads["per_cell_type"]):
-        assert a["unconditional_mi"] == pytest.approx(b["unconditional_mi"], rel=1e-12)
-        assert a["conditional_mi_given_pathology"] == pytest.approx(
-            b["conditional_mi_given_pathology"], rel=1e-12,
-        )
+    out_parallel = conditional_mi_per_celltype(expr, y, z, n_jobs=4)
+    for a, b in zip(out_serial["per_cell_type"], out_parallel["per_cell_type"]):
+        assert a["unconditional_mi"] == b["unconditional_mi"]
+        assert a["conditional_mi_given_pathology"] == b["conditional_mi_given_pathology"]
