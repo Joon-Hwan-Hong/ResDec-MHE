@@ -77,17 +77,35 @@ logger = logging.getLogger(__name__)
 # top-5 placement across N methods (Captum, GradShap, GS-SmoothGrad, attention
 # attribution, raw-pseudobulk CMI max+vector, CCC, counterfactuals
 # {relative,absolute}, Wasserstein-1, LOCO).
-# The three highest-frequency CTs by method count in CONSENSUS_HIGH_FREQ below
-# (the 7-count tie with Miscellaneous is broken toward Upper rhombic lip).
-CONSENSUS_TOP3: tuple[str, ...] = ("Splatter", "Fibroblast", "Upper rhombic lip")
-CONSENSUS_HIGH_FREQ: dict[str, int] = {
-    "Splatter": 11,
-    "Fibroblast": 10,
-    "Upper rhombic lip": 7,
-    "Miscellaneous": 7,
-    "Committed oligodendrocyte precursor": 6,
-    "LAMP5-LHX6 and Chandelier": 5,  # attention-only
-}
+# The consensus reference is COMPUTED, never frozen. A hardcoded top-N is a result
+# copied into code: it cannot track the inputs it summarises, and this one had drifted
+# far enough that its third member no longer appeared in any method's top five while a
+# cell type that did was excluded. ``--consensus-top3`` remains for reproducing a
+# specific historical reference on purpose.
+def consensus_frequencies() -> dict[str, int]:
+    """Per-cell-type top-5 membership count across the RANK consensus methods."""
+    from scripts.resdec_mhe.interpretability.make_consensus_heatmap_figure import (
+        compute_consensus,
+        resolve_method_json_paths,
+    )
+
+    summary = compute_consensus(
+        resolve_method_json_paths("rosmap"), top_n_rows=_CONSENSUS_ROWS,
+        cohort="rosmap", region=None,
+    )
+    return dict(summary["top5_counts"])
+
+
+def consensus_top_n(n: int = 3) -> tuple[str, ...]:
+    """The n highest-frequency cell types, ties broken by name for determinism."""
+    freq = consensus_frequencies()
+    ordered = sorted(freq.items(), key=lambda kv: (-kv[1], kv[0]))
+    return tuple(ct for ct, _ in ordered[:n])
+
+
+# Rows the consensus retains. Frequencies are counted over those rows, matching what
+# the consensus figure reports, so this module and the figure cannot disagree.
+_CONSENSUS_ROWS = 10
 
 # Lower bound for non-dead activation; matches DEAD_FRACTION_THRESHOLD.
 DEAD_FRACTION_THRESHOLD: float = 1e-4
@@ -144,7 +162,7 @@ def _consensus_concentration(counts: dict[str, int]) -> float:
     total = sum(counts.values())
     if total == 0:
         return 0.0
-    in_consensus = sum(counts.get(ct, 0) for ct in CONSENSUS_TOP3)
+    in_consensus = sum(counts.get(ct, 0) for ct in consensus_top_n(3))
     return float(in_consensus / total)
 
 
@@ -269,8 +287,8 @@ def main() -> int:
         "--consensus-top3",
         nargs="+",
         default=None,
-        help="Override the top-3 consensus cell types (default: the canonical "
-             "MASTER-INFO §31.9 CONSENSUS_TOP3 module constant).",
+        help="Override the top-3 consensus cell types. The default COMPUTES them "
+             "from the current consensus rather than reading a frozen list.",
     )
     p.add_argument(
         "--consensus-source",
@@ -287,9 +305,9 @@ def main() -> int:
     )
     args = p.parse_args()
 
-    if args.consensus_top3:
-        global CONSENSUS_TOP3
-        CONSENSUS_TOP3 = tuple(args.consensus_top3)
+    # An explicit override reproduces a specific historical reference; otherwise the
+    # reference is computed from the current consensus.
+    top3 = tuple(args.consensus_top3) if args.consensus_top3 else consensus_top_n(3)
 
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s",
@@ -337,9 +355,9 @@ def main() -> int:
                 args.consensus_source if args.consensus_source
                 else "MASTER-INFO §31.9 11-method (CT, gene) consensus"
             ),
-            "consensus_top3": list(CONSENSUS_TOP3),
+            "consensus_top3": list(top3),
             "high_frequency_cts": (
-                None if args.consensus_top3 else CONSENSUS_HIGH_FREQ
+                None if args.consensus_top3 else consensus_frequencies()
             ),
         },
         "deviation_note": (

@@ -40,6 +40,12 @@ _CACHED_CONSENSUS = (
 _PSEUDOBULK_WASSERSTEIN_RELPATH = (
     "distributional_resilience/wasserstein_per_celltype_pseudobulk.json"
 )
+# On the ROSMAP arm the same statistic is read from the refreshed tree, because the
+# deployed artifact was computed against a superseded model.
+_ROSMAP_WASSERSTEIN_RELPATH = (
+    "whole_model/consensus_refresh/rosmap/"
+    "distributional_resilience/wasserstein_per_celltype_pseudobulk.json"
+)
 # A summary of the same shape computed on the IG attribution tensor, carrying no
 # provenance block. It is a statistic of another method's output, not a model-free
 # distributional distance, so it does not belong in this column.
@@ -99,12 +105,10 @@ def test_resolve_rosmap_pins_all_seven_literal_paths():
             "attention_attribution_summary.json"
         ),
         "wasserstein": (
-            "outputs/canonical/interpretability/distributional_resilience/"
-            "wasserstein_per_celltype_pseudobulk.json"
+            "outputs/canonical/interpretability/whole_model/consensus_refresh/rosmap/distributional_resilience/wasserstein_per_celltype_pseudobulk.json"
         ),
         "cmi": (
-            "outputs/canonical/interpretability/"
-            "conditional_mi_per_celltype_raw_max.json"
+            "outputs/canonical/interpretability/whole_model/consensus_refresh/rosmap/conditional_mi_per_celltype_raw_max.json"
         ),
         "loco": (
             "outputs/canonical/interpretability/loco_zero_out/loco_per_celltype.json"
@@ -148,20 +152,27 @@ def test_resolve_seaad_pins_all_seven_literal_paths():
     }
 
 
-def test_resolve_seaad_mirrors_rosmap_layout_except_loco():
-    """The six mirrored methods differ from ROSMAP ONLY in the base dir. LOCO does
-    NOT, and is asserted to differ rather than left out silently."""
+def test_resolve_seaad_mirrors_rosmap_layout_except_loco_and_the_refreshed_pair():
+    """Four methods differ from ROSMAP ONLY in the base dir. THREE do not, and each
+    is asserted to differ rather than left out silently: LOCO sits in a sibling tree
+    at another depth, and wasserstein and cmi read the REFRESHED ROSMAP tree because
+    their deployed artifacts were computed against a superseded model. SEA-AD has no
+    such split, its per-region summaries being current."""
     ros = mod.resolve_method_json_paths("rosmap")
     sea = mod.resolve_method_json_paths("seaad", region="DFC")
     ros_base = "outputs/canonical/interpretability/"
     sea_base = "outputs/replication/seaad/interpretability/DFC/"
+    diverging = {"loco", "wasserstein", "cmi"}
     for name in _METHOD_NAMES:
-        if name == "loco":
+        if name in diverging:
             continue
         assert ros[name].startswith(ros_base)
         assert sea[name].startswith(sea_base)
         assert ros[name][len(ros_base):] == sea[name][len(sea_base):]
     assert not sea["loco"].startswith(sea_base)
+    for name in ("wasserstein", "cmi"):
+        assert "consensus_refresh" in ros[name]
+        assert "consensus_refresh" not in sea[name]
 
 
 def test_resolve_seaad_resolves_real_artifacts_for_every_region():
@@ -198,10 +209,11 @@ def test_resolve_base_dir_override():
     six methods from one place and the seventh from another.
     """
     ros = mod.resolve_method_json_paths("rosmap", base_dir="/custom/root")
-    assert ros["wasserstein"] == f"/custom/root/{_PSEUDOBULK_WASSERSTEIN_RELPATH}"
+    assert ros["wasserstein"] == f"/custom/root/{_ROSMAP_WASSERSTEIN_RELPATH}"
     assert ros["loco"] == "/custom/root/loco_zero_out/loco_per_celltype.json"
 
     sea = mod.resolve_method_json_paths("seaad", region="MTG", base_dir="/custom/root")
+    # The ROSMAP override carries the refreshed relpath; the SEA-AD one does not.
     assert sea["wasserstein"] == (
         f"/custom/root/interpretability/MTG/{_PSEUDOBULK_WASSERSTEIN_RELPATH}"
     )
@@ -408,13 +420,10 @@ def test_wasserstein_column_ranks_the_pseudobulk_statistic():
     abs_paths = {k: str(WORKTREE_ROOT / v) for k, v in rel_paths.items()}
     result = mod.compute_consensus(abs_paths, top_n_rows=10)
 
-    pseudobulk = json.loads(
-        (
-            WORKTREE_ROOT
-            / "outputs/canonical/interpretability"
-            / _PSEUDOBULK_WASSERSTEIN_RELPATH
-        ).read_text()
-    )
+    # Read the file the RESOLVER returns, not a second literal: on the ROSMAP arm
+    # that is the refreshed tree, and a hardcoded path here would silently test a
+    # file the consensus does not read.
+    pseudobulk = json.loads((WORKTREE_ROOT / rel_paths["wasserstein"]).read_text())
     expected = mod._rank_dict(mod.score_wasserstein(pseudobulk))
 
     for ct in result["row_cts"]:
@@ -532,7 +541,11 @@ def _write_synthetic_method_jsons(tmp_path):
 
 def test_compute_consensus_synthetic_wiring(tmp_path):
     """The P6 extractors + ranking are wired: an A>B>C-dominant synthetic set
-    ranks A first everywhere (rank 1 in all 11 methods, top5_count 11)."""
+    ranks A first everywhere (rank 1 in all 11 DISPLAYED methods).
+
+    top5_count is out of the RANK methods, which is 10: conditional MI is displayed
+    in the grid but does not vote, because its per-cell-type ordering is not
+    identifiable at the cohort N."""
     paths = _write_synthetic_method_jsons(tmp_path)
     result = mod.compute_consensus(paths, top_n_rows=3)
 
@@ -542,4 +555,6 @@ def test_compute_consensus_synthetic_wiring(tmp_path):
     assert all(result["ranks"]["A"][m] == 1 for m in mod.METHOD_ORDER)
     assert all(result["ranks"]["B"][m] == 2 for m in mod.METHOD_ORDER)
     assert all(result["ranks"]["C"][m] == 3 for m in mod.METHOD_ORDER)
-    assert result["top5_counts"] == {"A": 11, "B": 11, "C": 11}
+    assert result["n_rank_methods"] == 10
+    assert result["top5_counts"] == {"A": 10, "B": 10, "C": 10}
+    assert "CMI" in result["methods"] and "CMI" not in result["rank_consensus_methods"]

@@ -25,8 +25,10 @@ _SEAAD_REGIONS = (
 )
 
 
-def test_rosmap_paths_are_the_deployed_defaults_unchanged():
-    """The seven ROSMAP paths, byte-for-byte as the deployed script resolves them."""
+def test_rosmap_paths_are_pinned_literally():
+    """The seven ROSMAP paths. Five are the deployed locations; wasserstein and cmi
+    read the refreshed tree, because their deployed artifacts were computed against a
+    superseded model and both methods consume model-defined labels."""
     assert reg.resolve_method_paths("rosmap") == {
         "captum_ig":
             "outputs/canonical/interpretability/captum_ig/"
@@ -40,12 +42,12 @@ def test_rosmap_paths_are_the_deployed_defaults_unchanged():
         "attention":
             "outputs/canonical/interpretability/attention_attribution/"
             "attention_attribution_summary.json",
+        # The two model-label-consuming methods read the REFRESHED tree: their
+        # deployed artifacts were computed against a superseded model.
         "wasserstein":
-            "outputs/canonical/interpretability/distributional_resilience/"
-            "wasserstein_per_celltype_pseudobulk.json",
+            "outputs/canonical/interpretability/whole_model/consensus_refresh/rosmap/distributional_resilience/wasserstein_per_celltype_pseudobulk.json",
         "cmi":
-            "outputs/canonical/interpretability/"
-            "conditional_mi_per_celltype_raw_max.json",
+            "outputs/canonical/interpretability/whole_model/consensus_refresh/rosmap/conditional_mi_per_celltype_raw_max.json",
         "loco":
             "outputs/canonical/interpretability/loco_zero_out/"
             "loco_per_celltype.json",
@@ -109,6 +111,7 @@ def test_rosmap_root_override_moves_every_rosmap_path():
     )
     assert got["cmi"] == (
         "outputs/canonical/interpretability/whole_model/x/rosmap/"
+        "whole_model/consensus_refresh/rosmap/"
         "conditional_mi_per_celltype_raw_max.json"
     )
     assert got["loco"] == (

@@ -280,6 +280,13 @@ def cmd_stability(args):
     )
 
 
+def _rosmap_cmi_out_dir() -> str:
+    """Directory the consensus resolves the ROSMAP conditional-MI summary from."""
+    from src.analysis.whole_model.method_registry import resolve_method_paths
+
+    return str(Path(resolve_method_paths("rosmap")["cmi"]).parent)
+
+
 def _resolve_cohort_paths(args) -> None:
     """Fill the input / output paths IN PLACE for ``args.cohort``.
 
@@ -330,7 +337,14 @@ def _resolve_cohort_paths(args) -> None:
         defaults = {
             "precomputed_dir": _ROSMAP_PRECOMPUTED_DIR,
             "residual_csv": _ROSMAP_RESIDUAL_CSV,
-            "out_dir": _ROSMAP_OUT_DIR,
+            # The conditional-MI output goes where the CONSUMER reads it, derived
+            # from the shared registry rather than restated. Writing it to the
+            # historical location would leave a fresh run in a directory nothing
+            # reads, which is the drift a producer-to-consumer path check exists to
+            # catch. The other subcommands keep the historical output root.
+            "out_dir": (
+                _rosmap_cmi_out_dir() if args.cmd == "cmi" else _ROSMAP_OUT_DIR
+            ),
             "canonical_dir": _ROSMAP_CANONICAL_DIR,
             "captum_npz": _ROSMAP_CAPTUM_NPZ,
             "metadata_csv": _ROSMAP_METADATA_CSV,

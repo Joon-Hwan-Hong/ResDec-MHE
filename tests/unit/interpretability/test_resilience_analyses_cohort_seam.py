@@ -75,7 +75,14 @@ def test_rosmap_defaults_resolve_to_the_deployed_paths():
         "outputs/canonical/interpretability/residual_per_subject.csv"
     )
     assert args.metadata_csv == "data/metadata_ROSMAP/metadata.csv"
-    assert args.out_dir == "outputs/canonical/interpretability"
+    # The conditional-MI output dir is the directory the CONSENSUS reads, not the
+    # historical interpretability root: a fresh run must land where it is consumed.
+    # Pinned as a literal here and asserted equal to the resolver in
+    # test_rosmap_output_file_is_the_one_the_consensus_builder_resolves, so the two
+    # cannot drift apart without one of them failing.
+    assert args.out_dir == (
+        "outputs/canonical/interpretability/whole_model/consensus_refresh/rosmap"
+    )
     assert args.precomputed_dir == "data/precomputed"
 
 

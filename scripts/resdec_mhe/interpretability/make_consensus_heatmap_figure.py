@@ -48,6 +48,8 @@ from src.analysis.resilience_distributional import load_wasserstein_summary
 from src.analysis.whole_model.method_registry import (
     METHOD_PATHS,
     SEAAD_INTERP_BASE,
+    RANK_CONSENSUS_METHODS,
+    resolve_method_paths,
     check_loco_identity,
     resolve_method_paths,
     score_attention,
@@ -162,9 +164,16 @@ def _load_all_rankings(
 
 
 def _select_rows(rankings: dict[str, dict[str, int]], top_n: int) -> list[str]:
-    """Select rows = top-N CTs by total top-5 frequency across methods."""
+    """Select rows = top-N CTs by total top-5 frequency across the RANK methods.
+
+    Methods outside ``RANK_CONSENSUS_METHODS`` are still displayed in the grid but
+    do not vote for which rows appear, so a method whose ordering is not
+    identifiable cannot pull a cell type into the figure.
+    """
     freq: dict[str, int] = {}
     for method, ranks in rankings.items():
+        if method not in RANK_CONSENSUS_METHODS:
+            continue
         for ct, rank in ranks.items():
             if rank <= 5:
                 freq[ct] = freq.get(ct, 0) + 1
@@ -238,16 +247,21 @@ def compute_consensus(
     rankings = _load_all_rankings(method_json_paths, cohort, region)
     rows = _select_rows(rankings, top_n_rows)
     grid = _build_rank_grid(rankings, rows, METHOD_ORDER)
+    # Columns whose rank votes: the grid still DISPLAYS every method, so a reader
+    # sees the non-ranking method's ordering, but it does not enter any count.
+    rank_cols = [j for j, m in enumerate(METHOD_ORDER) if m in RANK_CONSENSUS_METHODS]
     return {
         "row_cts": rows,
         "methods": METHOD_ORDER,
+        "rank_consensus_methods": list(RANK_CONSENSUS_METHODS),
+        "n_rank_methods": len(RANK_CONSENSUS_METHODS),
         "ranks": {
             ct: {m: int(grid[i, j]) if not np.isnan(grid[i, j]) else None
                  for j, m in enumerate(METHOD_ORDER)}
             for i, ct in enumerate(rows)
         },
         "top5_counts": {
-            ct: int(np.sum((grid[i, :] >= 1) & (grid[i, :] <= 5)))
+            ct: int(np.sum((grid[i, rank_cols] >= 1) & (grid[i, rank_cols] <= 5)))
             for i, ct in enumerate(rows)
         },
     }
@@ -350,38 +364,41 @@ def _plot_heatmap(
     plt.close(fig)
 
 
+# The ROSMAP argparse defaults come from the registry, not from literals. They are
+# what the rosmap branch actually reads, so a literal here would be a SECOND
+# definition able to disagree with the one every other consumer uses.
+_ROSMAP_DEFAULTS = resolve_method_paths("rosmap")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument(
         "--captum-ig",
-        default="outputs/canonical/interpretability/captum_ig/composite_attribution_summary.json",
+        default=_ROSMAP_DEFAULTS["captum_ig"],
     )
     p.add_argument(
         "--gradientshap",
-        default="outputs/canonical/interpretability/captum_robustness/gradientshap_attribution_summary.json",
+        default=_ROSMAP_DEFAULTS["gradientshap"],
     )
     p.add_argument(
         "--smoothgrad",
-        default="outputs/canonical/interpretability/captum_robustness/smoothgrad_attribution_summary.json",
+        default=_ROSMAP_DEFAULTS["smoothgrad"],
     )
     p.add_argument(
         "--attention",
-        default="outputs/canonical/interpretability/attention_attribution/attention_attribution_summary.json",
+        default=_ROSMAP_DEFAULTS["attention"],
     )
     p.add_argument(
         "--wasserstein",
-        default=(
-            "outputs/canonical/interpretability/distributional_resilience/"
-            "wasserstein_per_celltype_pseudobulk.json"
-        ),
+        default=_ROSMAP_DEFAULTS["wasserstein"],
     )
     p.add_argument(
         "--cmi",
-        default="outputs/canonical/interpretability/conditional_mi_per_celltype_raw_max.json",
+        default=_ROSMAP_DEFAULTS["cmi"],
     )
     p.add_argument(
         "--loco",
-        default="outputs/canonical/interpretability/loco_zero_out/loco_per_celltype.json",
+        default=_ROSMAP_DEFAULTS["loco"],
     )
     p.add_argument(
         "--out-dir",

@@ -67,11 +67,18 @@ METHOD_PATHS: dict[str, MethodPaths] = {
         "attention_attribution_summary.json",
     ),
     "wasserstein": MethodPaths(
-        "distributional_resilience/wasserstein_per_celltype_pseudobulk.json",
+        # The refreshed tree, not the deployed one: the deployed artifact was
+        # computed against a superseded model, and this method consumes
+        # model-defined labels, so retraining invalidated it while its filename
+        # and config block stayed identical.
+        "whole_model/consensus_refresh/rosmap/distributional_resilience/"
+        "wasserstein_per_celltype_pseudobulk.json",
         "interpretability/{region}/distributional_resilience/"
         "wasserstein_per_celltype_pseudobulk.json",
     ),
     "cmi": MethodPaths(
+        # Refreshed, for the same reason as wasserstein above.
+        "whole_model/consensus_refresh/rosmap/"
         "conditional_mi_per_celltype_raw_max.json",
         "interpretability/{region}/conditional_mi_per_celltype_raw_max.json",
     ),
@@ -85,6 +92,19 @@ METHOD_PATHS: dict[str, MethodPaths] = {
 # methods live under. SEA-AD = the replication COHORT ROOT, one level above its
 # interpretability tree, because LOCO's SEA-AD artifacts are a sibling of that tree
 # rather than inside it.
+# Display labels of the methods whose per-cell-type RANK enters the consensus.
+# Conditional MI is scored and reported but does NOT rank: its per-cell-type
+# ordering is not identifiable at the cohort N (estimation error exceeds the
+# between-cell-type spread, and no cell-type pair separates), so a rank column
+# drawn from it carries no information while diluting every count that sums over
+# methods. Its two resolvable sibling fields are not substitutes either, each
+# correlating above 0.90 with raw cell abundance, which the consensus already
+# carries as a model-free comparator.
+RANK_CONSENSUS_METHODS: tuple[str, ...] = (
+    "IG", "GradientSHAP", "SmoothGrad", "AttnLRP", "GMAR",
+    "GAF AF", "GAF AGF", "GAF GF", "Wasserstein", "LOCO",
+)
+
 ROSMAP_INTERP_BASE = "outputs/canonical/interpretability"
 SEAAD_COHORT_ROOT = "outputs/replication/seaad"
 SEAAD_INTERP_BASE = f"{SEAAD_COHORT_ROOT}/interpretability"
