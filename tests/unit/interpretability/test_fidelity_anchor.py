@@ -11,7 +11,7 @@ and the exact subprocess invocations, WITHOUT invoking the real GPU attribution
 scripts (subprocess is mocked or --skip-run is used). No GPU, no heavy run.
 
 The P6 extraction is NOT reimplemented: the driver imports
-``_ct_score_from_captum/_attention/_loco`` from ``make_consensus_heatmap_figure``.
+``score_captum/_attention/_loco`` from ``make_consensus_heatmap_figure``.
 The fixtures below use the REAL cached-JSON field names so the extractor wiring is
 exercised end to end.
 """
@@ -37,7 +37,7 @@ _SCORES = {ct: v for ct, v in zip(_CTS, [0.5, 0.4, 0.3, 0.25, 0.1, 0.05])}
 
 
 def _captum_json(scores: dict[str, float], n_genes: int = 3) -> dict:
-    """A captum-style summary. ``_ct_score_from_captum`` = mean over each CT's
+    """A captum-style summary. ``score_captum`` = mean over each CT's
     top genes of ``mean_abs_attribution``; all genes share the CT value so the
     per-CT score equals ``scores[ct]``."""
     return {
@@ -56,7 +56,7 @@ def _captum_json(scores: dict[str, float], n_genes: int = 3) -> dict:
 
 def _attention_json(block_scores: dict[str, dict[str, float]]) -> dict:
     """An attention-style summary. Each method sub-block carries
-    ``rank_by_mean_importance``; ``_ct_score_from_attention`` reads
+    ``rank_by_mean_importance``; ``score_attention`` reads
     ``mean_importance`` per CT. Also includes the non-method ``cohort`` and
     ``provenance`` blocks the real file carries (the driver must ignore them)."""
     out: dict = {}
@@ -73,7 +73,7 @@ def _attention_json(block_scores: dict[str, dict[str, float]]) -> dict:
 
 
 def _loco_json(scores: dict[str, float]) -> dict:
-    """A LOCO-style summary. ``_ct_score_from_loco`` = -delta_r2_vs_canonical, so
+    """A LOCO-style summary. ``score_loco`` = -delta_r2_vs_canonical, so
     to target a score ``s`` we store ``delta = -s``."""
     return {
         "per_cell_type": [
@@ -216,7 +216,7 @@ def test_compare_one_captum_identical(tmp_path):
     cached = tmp_path / "cached.json"
     fresh.write_text(json.dumps(_captum_json(_SCORES)))
     cached.write_text(json.dumps(_captum_json(_SCORES)))
-    rec = mod.compare_one("IG", mod._ct_score_from_captum, fresh, cached)
+    rec = mod.compare_one("IG", mod.score_captum, fresh, cached)
     assert rec["label"] == "IG"
     assert rec["spearman"] == pytest.approx(1.0)
     assert rec["n_shared"] == len(_SCORES)
@@ -239,7 +239,7 @@ def test_compare_one_loco_identical(tmp_path):
     cached = tmp_path / "cached.json"
     fresh.write_text(json.dumps(_loco_json(_SCORES)))
     cached.write_text(json.dumps(_loco_json(_SCORES)))
-    rec = mod.compare_one("LOCO", mod._ct_score_from_loco, fresh, cached)
+    rec = mod.compare_one("LOCO", mod.score_loco, fresh, cached)
     assert rec["spearman"] == pytest.approx(1.0)
 
 

@@ -78,13 +78,14 @@ _WORKTREE_ROOT = Path(__file__).resolve().parents[3]
 if str(_WORKTREE_ROOT) not in sys.path:
     sys.path.insert(0, str(_WORKTREE_ROOT))
 
-# Import the P6 per-CT extractors VERBATIM (never reimplement P6). ``_ct_score_from_*``
+# Import the P6 per-CT extractors from the registry that owns them, never
+# reimplement P6. The registry's scorers
 # read the exact cached-JSON field names; ``resolve_method_json_paths`` documents the
 # per-method file layout the seam'd scripts write.
 from src.analysis.whole_model.method_registry import (  # noqa: E402
-    score_attention as _ct_score_from_attention,
-    score_captum as _ct_score_from_captum,
-    score_loco as _ct_score_from_loco,
+    score_attention,
+    score_captum,
+    score_loco,
 )
 
 logger = logging.getLogger(__name__)
@@ -128,7 +129,7 @@ def attention_block_extractor(block_key: str) -> Callable[[dict], dict]:
     score a different readout than the one it was built for."""
 
     def _extract(summary: dict) -> dict:
-        return _ct_score_from_attention(summary, block_key)
+        return score_attention(summary, block_key)
 
     return _extract
 
@@ -193,7 +194,7 @@ JOBS: tuple[_RerunJob, ...] = (
             "--top-k", "50",
         ),
         comparisons=(
-            _Comparison("IG", "composite_attribution_summary.json", _ct_score_from_captum),
+            _Comparison("IG", "composite_attribution_summary.json", score_captum),
         ),
         supports_allow_overwrite=True,
     ),
@@ -217,10 +218,10 @@ JOBS: tuple[_RerunJob, ...] = (
         ),
         comparisons=(
             _Comparison(
-                "GradientSHAP", "gradientshap_attribution_summary.json", _ct_score_from_captum
+                "GradientSHAP", "gradientshap_attribution_summary.json", score_captum
             ),
             _Comparison(
-                "SmoothGrad", "smoothgrad_attribution_summary.json", _ct_score_from_captum
+                "SmoothGrad", "smoothgrad_attribution_summary.json", score_captum
             ),
         ),
         needs_anchor_ig_npz=True,
@@ -274,7 +275,7 @@ JOBS: tuple[_RerunJob, ...] = (
             "--device", "cuda:0",
         ),
         comparisons=(
-            _Comparison("LOCO", "loco_per_celltype.json", _ct_score_from_loco),
+            _Comparison("LOCO", "loco_per_celltype.json", score_loco),
         ),
     ),
 )

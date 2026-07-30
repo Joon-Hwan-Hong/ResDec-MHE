@@ -314,10 +314,10 @@ def gradient_per_ct_scores(summary: Mapping) -> dict[str, float]:
     """Per-CT unit map from a gradient-attribution summary json, keyed by CELL-TYPE NAME.
 
     Score = the mean of ``mean_abs_attribution`` over the cell type's retained top-K
-    gene list. This is the P6 consensus definition, ported from
-    ``scripts/resdec_mhe/interpretability/make_consensus_heatmap_figure.py``
-    (``_ct_score_from_captum``), so a cell type is scored identically here and in the
-    deployed cross-method consensus figure. The gradient summaries carry no
+    gene list. This is the P6 consensus definition. The reduction itself lives in
+    :mod:`src.analysis.whole_model.method_registry` and is called from here, so a cell
+    type is scored identically by every consumer including the deployed cross-method
+    consensus figure. The gradient summaries carry no
     ``per_ct_importance``/``cell_types`` block, so :func:`per_ct_scores` cannot read
     them; this is the adapter for the IG / GradientSHAP / SmoothGrad schema.
 
@@ -340,7 +340,7 @@ def attention_per_ct_scores(method_block: Mapping) -> dict[str, float]:
     Score = ``mean_importance`` from that readout's ``rank_by_mean_importance`` list,
     keyed by cell-type name. This is the consensus definition, restated from
     ``scripts/resdec_mhe/interpretability/make_consensus_heatmap_figure.py``
-    (``_ct_score_from_attention``) rather than imported, so a cell type is scored
+    through the shared registry, so a cell type is scored
     identically here and in the deployed cross-method consensus figure. The restatement
     is deliberate: that module imports matplotlib at module scope, and the transport
     drivers are CPU-only and figure-free. :func:`gradient_per_ct_scores` carries the
@@ -394,7 +394,7 @@ def wasserstein_per_ct_scores(summary: Mapping) -> dict[str, float]:
 
     Score = ``wasserstein_per_gene_mean``, the consensus definition restated from
     ``scripts/resdec_mhe/interpretability/make_consensus_heatmap_figure.py``
-    (``_ct_score_from_wasserstein``) rather than imported, so a cell type is scored
+    through the shared registry, so a cell type is scored
     identically here and in the deployed cross-method consensus figure, and this module
     stays free of that one's module-scope matplotlib import.
 
@@ -409,8 +409,7 @@ def wasserstein_per_ct_scores(summary: Mapping) -> dict[str, float]:
 def cmi_per_ct_scores(summary: Mapping) -> dict[str, float]:
     """Per-CT unit map from a conditional-MI summary, by CELL-TYPE NAME.
 
-    Score = ``conditional_mi_given_pathology``, restated from
-    ``make_consensus_heatmap_figure._ct_score_from_cmi``.
+    Score = ``conditional_mi_given_pathology``, read through the shared registry.
 
     The same record carries ``unconditional_mi`` and ``delta``, and NEITHER is the
     consensus score. ``unconditional_mi`` is the association before pathology is
@@ -426,8 +425,7 @@ def cmi_per_ct_scores(summary: Mapping) -> dict[str, float]:
 def loco_per_ct_scores(summary: Mapping) -> dict[str, float]:
     """Per-CT unit map from a leave-one-cell-type-out summary, by CELL-TYPE NAME.
 
-    Score = ``-delta_r2_vs_canonical``, restated from
-    ``make_consensus_heatmap_figure._ct_score_from_loco``. The delta is POSITIVE when
+    Score = ``-delta_r2_vs_canonical``, read through the shared registry. The delta is POSITIVE when
     removing the cell type raised R2 and NEGATIVE when removing it hurt, so the sign is
     flipped to make "most load-bearing" the largest score and put this method on the same
     more-is-more-important orientation as every other one it is read beside. Scoring the
