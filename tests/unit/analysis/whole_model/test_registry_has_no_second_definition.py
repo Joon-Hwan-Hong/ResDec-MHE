@@ -28,8 +28,6 @@ from src.analysis.whole_model import method_registry as reg
 _PATH_TABLE_NOT_YET_MIGRATED = {
     "scripts/resdec_mhe/interpretability/make_readme_figbeta_bars.py",
     "scripts/resdec_mhe/interpretability/make_readme_fig3_methods_grid.py",
-    "scripts/resdec_mhe/interpretability/make_readme_fig4_upset.py",
-    "scripts/resdec_mhe/interpretability/run_11method_gene_jaccard.py",
     "scripts/resdec_mhe/resilience_ops/fig_s3_interpretability_panel.py",
     "scripts/resdec_mhe/resilience_ops/build_supp_table_s6.py",
     "scripts/resdec_mhe/whole_model/run_gradient_trio_transport.py",

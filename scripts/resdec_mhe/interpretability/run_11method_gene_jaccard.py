@@ -86,6 +86,13 @@ if str(_WORKTREE_ROOT) not in sys.path:
     sys.path.insert(0, str(_WORKTREE_ROOT))
 
 from src.visualization.theme import apply_theme, fmt_axes, style_paper_axes  # noqa: E402
+from src.analysis.whole_model.method_registry import resolve_method_paths
+
+# The per-method summary locations come from the shared registry, so this module
+# cannot drift from the consensus it is read beside. Only the METHOD summaries are
+# registry-owned: the differential-expression tables and this module's own outputs
+# stay local.
+_METHOD_PATHS = resolve_method_paths("rosmap")
 
 logger = logging.getLogger(__name__)
 
@@ -515,26 +522,22 @@ def main() -> int:
     parser.add_argument(
         "--captum-ig",
         type=Path,
-        default=_WORKTREE_ROOT
-        / "outputs/canonical/interpretability/captum_ig/composite_attribution_summary.json",
+        default=_WORKTREE_ROOT / _METHOD_PATHS["captum_ig"],
     )
     parser.add_argument(
         "--gradientshap",
         type=Path,
-        default=_WORKTREE_ROOT
-        / "outputs/canonical/interpretability/captum_robustness/gradientshap_attribution_summary.json",
+        default=_WORKTREE_ROOT / _METHOD_PATHS["gradientshap"],
     )
     parser.add_argument(
         "--smoothgrad",
         type=Path,
-        default=_WORKTREE_ROOT
-        / "outputs/canonical/interpretability/captum_robustness/smoothgrad_attribution_summary.json",
+        default=_WORKTREE_ROOT / _METHOD_PATHS["smoothgrad"],
     )
     parser.add_argument(
         "--wasserstein",
         type=Path,
-        default=_WORKTREE_ROOT
-        / "outputs/canonical/interpretability/distributional_resilience/wasserstein_per_celltype_pseudobulk.json",
+        default=_WORKTREE_ROOT / _METHOD_PATHS["wasserstein"],
     )
     parser.add_argument(
         "--de-wilcoxon-dir",
