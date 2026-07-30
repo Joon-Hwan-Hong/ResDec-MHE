@@ -28,6 +28,8 @@ from typing import NamedTuple
 
 import numpy as np
 
+from src.analysis.whole_model.inputs import CorruptInputError
+
 
 class MethodPaths(NamedTuple):
     """Where one method's summary sits under each cohort's ROOT.
@@ -253,3 +255,68 @@ def score(method: str, summary: Mapping) -> dict[str, float]:
             "plus 'attention' via score_attention"
         )
     return _SCORERS[method](summary)
+
+
+def check_loco_identity(
+    summary: dict, path: str, cohort: str, region: str | None
+) -> None:
+    """Verify a LOCO summary came from the cohort and region its path implies.
+
+    The directory a file sits in is a claim; the ``provenance`` stamps are the
+    evidence. Without this check a DFC invocation that resolved or was handed
+    another region's summary scores MTG's per-cell-type vector under DFC's name, and
+    the resulting consensus column looks entirely reasonable while being wrong.
+
+    The two branches are not symmetric, and the asymmetry is a property of the
+    producers. The SEA-AD LOCO producer stamps ``cohort`` and ``region`` inside
+    ``provenance``; the ROSMAP producer writes neither, so a ROSMAP artifact carries
+    neither and its branch is checked for their ABSENCE. WHAT THAT CANNOT DO:
+    establish the ROSMAP file's cohort POSITIVELY. It refuses a SEA-AD summary read
+    from the ROSMAP path (a SEA-AD one names both keys) and it cannot distinguish a
+    genuine ROSMAP artifact from any other unstamped file, so an unstamped input on
+    the ROSMAP branch passes on the strength of its path alone.
+
+    A ``provenance`` that is PRESENT but not a mapping is refused on both branches
+    rather than read as an absence. Coercing it to an empty mapping would make a
+    structurally broken file indistinguishable from an unstamped one: it would pass
+    the ROSMAP absence check outright, and on the SEA-AD branch it would be reported
+    as a missing stamp, which points at the producer instead of at the file.
+    """
+    block = summary.get("provenance")
+    if block is not None and not isinstance(block, dict):
+        raise CorruptInputError(
+            f"{path} carries a provenance block of type "
+            f"{type(block).__name__!r} rather than a mapping, so its cohort and "
+            "region stamps cannot be read at all; this is a malformed summary "
+            "rather than an unstamped one, and the file itself is what needs "
+            "fixing"
+        )
+    block = block if isinstance(block, dict) else {}
+    if cohort == "rosmap":
+        present = sorted(key for key in ("cohort", "region") if key in block)
+        if present:
+            raise CorruptInputError(
+                f"{path} carries {present} in its provenance stamps, which the LOCO "
+                "producer writes on the SEA-AD branch only, but its path implies "
+                "cohort='rosmap'; refusing to score a copied or mis-pathed input"
+            )
+        return
+    tails = {
+        "cohort": "refusing to score a copied or mis-pathed input",
+        "region": "refusing to score one region's LOCO vector under another's name",
+    }
+    for key, expected in (("cohort", "seaad"), ("region", region)):
+        if key not in block:
+            raise CorruptInputError(
+                f"{path} carries no provenance {key!r} stamp, so the {key} it was "
+                f"produced for cannot be established; its path implies "
+                f"{key}={expected!r}. The SEA-AD LOCO producer stamps this key on "
+                "every run, so a summary without it did not come from that producer "
+                "and must be REGENERATED rather than read leniently"
+            )
+        observed = block[key]
+        if observed != expected:
+            raise CorruptInputError(
+                f"{path} carries {key}={observed!r} but its path implies "
+                f"{key}={expected!r}; {tails[key]}"
+            )
