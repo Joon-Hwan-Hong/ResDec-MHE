@@ -17,7 +17,8 @@ Panel inventory (top -> bottom, left -> right, 6 rows x 2 cols)
 
 Sunburst format
 ---------------
-  Inner ring : top-15 CTs by total_abs_attribution (sector arc ∝ value)
+  Inner ring : top-15 CTs SELECTED by the registry estimand, sector arc ∝
+               total_abs_attribution (an attribution mass, not a mean)
   Outer ring : top-3 genes per CT (15 x 3 = 45 outer sectors)
                 outer arc ∝ mean_abs_attribution within parent CT
 
@@ -96,7 +97,7 @@ _WORKTREE_ROOT = Path(__file__).resolve().parents[3]
 if str(_WORKTREE_ROOT) not in sys.path:
     sys.path.insert(0, str(_WORKTREE_ROOT))
 
-from src.analysis.whole_model.method_registry import resolve_method_paths
+from src.analysis.whole_model.method_registry import resolve_method_paths, score_captum
 
 # The per-method summary locations come from the shared registry, so this module
 # cannot disagree with the consensus it is read beside about where a method lives.
@@ -239,7 +240,18 @@ def _draw_sunburst(
 ) -> tuple[list[str], list[float], dict[str, list[tuple[str, float]]]]:
     """Render a two-ring sunburst for a captum-style method JSON.
 
-    Inner ring sectors = top-K CTs by total_abs_attribution.
+    SELECTION and MAGNITUDE are deliberately two different statistics here, which
+    is unusual enough to state plainly. Which cell types appear is decided by the
+    registry's per-cell-type estimand, the same one every rank in this paper uses,
+    so the sunburst shows the same cell types the rankings do. How wide each sector
+    is drawn stays proportional to ``total_abs_attribution``, the attribution MASS
+    over the whole gene panel, because an arc length is an area and a top-K mean is
+    not one: drawing means as arcs would make the ring's proportions meaningless.
+
+    So the ring answers "how is the total attribution mass distributed across the
+    cell types the ranking selects", and the axis is labelled as a mass.
+
+    Inner ring sectors = top-K CTs by the registry estimand, arc ~ panel mass.
     Outer ring sectors = top-N genes within each CT, with size ~
     mean_abs_attribution.
 
@@ -248,16 +260,23 @@ def _draw_sunburst(
     top_cts : list[str]
         The top_k_cts CT names actually rendered (for verification logs).
     top_ct_values : list[float]
-        Their total_abs_attribution values (for verification logs).
+        Their total_abs_attribution values, the drawn arc weights (for logs).
     per_ct_genes : dict[str, list[(gene, value)]]
         Top-N gene tuples used for each CT (for verification logs).
     """
-    ranked = summary["cell_types_ranked_by_total_attribution"]
-    ranked_sorted = sorted(
-        ranked, key=lambda d: -float(d["total_abs_attribution"])
-    )[:top_k_cts]
-    top_cts = [d["cell_type"] for d in ranked_sorted]
-    top_ct_values = [float(d["total_abs_attribution"]) for d in ranked_sorted]
+    selection = score_captum(summary)
+    top_cts = sorted(selection, key=lambda ct: -selection[ct])[:top_k_cts]
+    mass = {
+        str(d["cell_type"]): float(d["total_abs_attribution"])
+        for d in summary["cell_types_ranked_by_total_attribution"]
+    }
+    missing = [ct for ct in top_cts if ct not in mass]
+    if missing:
+        raise KeyError(
+            "cell types selected by the registry estimand carry no panel mass "
+            f"to draw an arc from: {missing}"
+        )
+    top_ct_values = [mass[ct] for ct in top_cts]
 
     total_ct_attr = sum(top_ct_values)
     per_ct_genes: dict[str, list[tuple[str, float]]] = {}
@@ -1042,7 +1061,8 @@ def _print_verification(verify: dict[str, object]) -> None:
     print("DPI: 600")
     print("=" * 78)
     for method in SUNBURST_METHODS:
-        print(f"\n  {method} top-15 CTs by total_abs_attribution (sunburst inner ring):")
+        print(f"\n  {method} top-15 CTs by the registry estimand, arc weighted by "
+              f"panel mass (sunburst inner ring):")
         for ct, val in verify[f"{method}_top15_cts"]:
             print(f"    - {ct:42s}: {val:.6e}")
         print(f"  {method} top-3 genes per CT (sunburst outer ring):")

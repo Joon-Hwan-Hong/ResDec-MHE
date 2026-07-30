@@ -380,10 +380,12 @@ def _build_importance_global() -> pd.DataFrame:
             f"method '{name}' cell-type set differs from the integrated-gradients set",
         )
 
-    ig_mean = {
-        str(e["cell_type"]): float(e["total_abs_attribution"]) / _N_GENE
-        for e in ig["cell_types_ranked_by_total_attribution"]
-    }
+    # The magnitude column reports the SAME estimand its neighbouring rank column is
+    # computed from: the mean of mean_abs_attribution over each cell type's own
+    # retained top-K list. It previously divided the whole-panel SUM by the constant
+    # gene count, which is a different statistic from the rank beside it, so a reader
+    # comparing the value against the ordering was comparing two things.
+    ig_mean = score_captum(ig)
     ordered_cts = sorted(cell_types, key=lambda ct: rank_ig[ct])
     rows = []
     for ct in ordered_cts:
@@ -403,10 +405,13 @@ def _build_importance_residual() -> pd.DataFrame:
     res = _load_json(_RESIDUAL_IG)
     _require_key(res, "top_genes_per_cell_type", _REL_RESIDUAL_IG)
     _require_key(res, "cell_types_ranked_by_total_attribution", _REL_RESIDUAL_IG)
-    # The RANK comes from the registry's estimand, as it does on the global target.
-    # The two magnitude columns still report the panel SUM and are unchanged: a rank
-    # and a magnitude are different quantities, and the column names say which is which.
+    # The RANK and the MEAN both come from the registry's estimand, as on the global
+    # target. ``total_abs_ig_residual`` keeps the whole-panel SUM, which is a genuinely
+    # different quantity and is named as one; what was removed is a second column that
+    # called the sum divided by the constant gene count a "mean" while the rank beside
+    # it used the top-K mean.
     rank = _rank_from_captum(res, f"{_REL_RESIDUAL_IG}::top_genes_per_cell_type")
+    means = score_captum(res)
     totals = {
         str(e["cell_type"]): float(e["total_abs_attribution"])
         for e in res["cell_types_ranked_by_total_attribution"]
@@ -424,7 +429,7 @@ def _build_importance_residual() -> pd.DataFrame:
                 "rank_integrated_gradients_residual": rank[ct],
                 "cell_type": ct,
                 "total_abs_ig_residual": total,
-                "mean_abs_ig_residual": total / _N_GENE,
+                "mean_abs_ig_residual": means[ct],
                 "source_file": _REL_RESIDUAL_IG,
             }
         )

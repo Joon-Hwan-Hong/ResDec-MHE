@@ -115,3 +115,38 @@ def test_the_sheet_reports_more_methods_than_the_rank_consensus_counts():
     rank_cols = [c for c in sheet.columns if c.startswith("rank_")]
     assert len(rank_cols) > len(RANK_CONSENSUS_METHODS)
     assert any("conditional_mi" in c for c in rank_cols)
+
+
+def test_the_magnitude_column_reports_the_same_estimand_as_its_rank():
+    """The value column and the rank beside it must be the same statistic.
+
+    It previously divided the whole-panel SUM by a constant gene count while the
+    rank used the top-K mean, so a reader comparing the value against the ordering
+    was comparing two different quantities. Measured at the time of the change, the
+    two disagree on the ordering of 24 of 31 cell types on the global target.
+    """
+    from src.analysis.whole_model.method_registry import score_captum
+
+    expected = score_captum(json.loads(mod._IG_GLOBAL.read_text()))
+    sheet = mod._build_importance_global()
+    got = dict(zip(sheet["cell_type"], sheet["mean_abs_ig_global"]))
+    assert got == pytest.approx(expected)
+
+    # The sheet is ordered by the IG rank, so the value column must be monotone
+    # non-increasing down the sheet. That is the property the mismatch broke.
+    values = list(sheet["mean_abs_ig_global"])
+    assert values == sorted(values, reverse=True)
+
+
+def test_the_residual_magnitude_column_reports_the_same_estimand_as_its_rank():
+    from src.analysis.whole_model.method_registry import score_captum
+
+    expected = score_captum(json.loads(mod._RESIDUAL_IG.read_text()))
+    sheet = mod._build_importance_residual()
+    got = dict(zip(sheet["cell_type"], sheet["mean_abs_ig_residual"]))
+    assert got == pytest.approx(expected)
+
+    # total_abs_ig_residual stays the panel SUM, a genuinely different quantity,
+    # so it must NOT equal the mean column.
+    totals = dict(zip(sheet["cell_type"], sheet["total_abs_ig_residual"]))
+    assert not any(totals[ct] == pytest.approx(expected[ct]) for ct in expected)
