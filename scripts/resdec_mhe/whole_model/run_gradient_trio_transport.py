@@ -37,6 +37,7 @@ _WORKTREE_ROOT = Path(__file__).resolve().parents[3]
 if str(_WORKTREE_ROOT) not in sys.path:
     sys.path.insert(0, str(_WORKTREE_ROOT))
 
+from src.analysis.whole_model.method_registry import METHOD_PATHS
 from src.analysis.whole_model.inputs import SEAAD_REGIONS, CorruptInputError
 from src.analysis.whole_model.structural_floor import SHUFFLE_KINDS
 from src.analysis.whole_model.transport_concordance import gradient_per_ct_scores
@@ -90,14 +91,16 @@ REGIONS = SEAAD_REGIONS
 # ``inputs.shuffle_arm_dir_name``, the single home the producers derive it from too.
 # GradientSHAP and SmoothGrad share the ``captum_robustness`` directory and are told
 # apart by filename, so no readout BLOCK is named: each of these files holds one method.
+# The subdir and filename are DERIVED from the shared registry rather than restated,
+# so this driver and the consensus builder cannot disagree about where a method's
+# summary lives. Only the ROOT differs here, deliberately, and it is declared below.
 METHODS: dict[str, MethodSpec] = {
-    "ig": MethodSpec("captum_ig", "composite_attribution_summary.json"),
-    "gradientshap": MethodSpec(
-        "captum_robustness", "gradientshap_attribution_summary.json"
-    ),
-    "smoothgrad": MethodSpec(
-        "captum_robustness", "smoothgrad_attribution_summary.json"
-    ),
+    driver_name: MethodSpec(*METHOD_PATHS[registry_name].rosmap.rsplit("/", 1))
+    for driver_name, registry_name in (
+        ("ig", "captum_ig"),
+        ("gradientshap", "gradientshap"),
+        ("smoothgrad", "smoothgrad"),
+    )
 }
 
 BH_FAMILY = "gradient_trio_observed_rosmap_vs_region"

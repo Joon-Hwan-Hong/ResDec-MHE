@@ -40,6 +40,7 @@ _WORKTREE_ROOT = Path(__file__).resolve().parents[3]
 if str(_WORKTREE_ROOT) not in sys.path:
     sys.path.insert(0, str(_WORKTREE_ROOT))
 
+from src.analysis.whole_model.method_registry import METHOD_PATHS
 from src.analysis.whole_model.inputs import SEAAD_REGIONS, CorruptInputError
 from src.analysis.whole_model.structural_floor import SHUFFLE_KINDS
 from src.analysis.whole_model.transport_concordance import attention_per_ct_scores
@@ -95,9 +96,12 @@ REGIONS = SEAAD_REGIONS
 # arm's directory name comes from ``inputs.shuffle_arm_dir_name``, the single home the
 # producer derives it from too. All five readouts live in ONE file and are told apart by
 # the BLOCK key, which is why each entry names one.
+# The subdir and filename are DERIVED from the shared registry rather than restated,
+# so this driver and the consensus builder cannot disagree about where a method's
+# summary lives. Only the ROOT differs here, deliberately, and it is declared below.
 METHODS: dict[str, MethodSpec] = {
     name: MethodSpec(
-        "attention_attribution", "attention_attribution_summary.json", name
+        *METHOD_PATHS["attention"].rosmap.rsplit("/", 1), name
     )
     for name in ("attnlrp", "gmar", "gaf_af", "gaf_agf", "gaf_gf")
 }
