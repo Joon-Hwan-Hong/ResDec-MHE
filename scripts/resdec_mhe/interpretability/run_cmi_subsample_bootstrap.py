@@ -116,6 +116,11 @@ logger = logging.getLogger(__name__)
 
 _Z_975 = 1.959963984540054
 
+# The other two per-cell-type fields the CMI estimator emits beside the conditioned
+# one. Their sampling spread is accumulated in the same draws, which costs nothing:
+# every draw already computes all three, and only the conditioned one was retained.
+_SIBLING_FIELDS = ("unconditional_mi", "delta")
+
 # ROSMAP input / output defaults, resolved in :func:`_resolve_cohort_paths` rather
 # than as argparse defaults so the cohort branch can supply its own without losing
 # the ability to tell an explicit flag from an untouched default.
@@ -226,6 +231,14 @@ def cmi_subsample_bootstrap(
     HEARTBEAT_EVERY = max(1, n_boot // 20)
     t0 = time.time()
     boot_per_ct: dict[str, list[float]] = {ct: [] for ct in obs_cmi}
+    # The SIBLING fields of the same estimator, accumulated alongside the conditioned
+    # one so the sampling spread of each is available without a second bootstrap.
+    # Kept in a separate accumulator writing to its own output key, so the existing
+    # ``per_ct`` block and every quantile derived from it are untouched.
+    sibling_boot: dict[str, dict[str, list[float]]] = {
+        field: {ct: [] for ct in obs_cmi}
+        for field in _SIBLING_FIELDS
+    }
     # A draw whose finite-sample count falls below the estimator's ``min_samples``
     # returns NaN rather than raising, so it must be counted as an INVALID draw here.
     # Admitting it would make every quantile of the subsample distribution NaN and
@@ -247,6 +260,10 @@ def cmi_subsample_bootstrap(
             )
             for e in r["per_cell_type"]:
                 value = e["conditional_mi_given_pathology"]
+                for field in _SIBLING_FIELDS:
+                    sib = e.get(field)
+                    if sib is not None and np.isfinite(sib):
+                        sibling_boot[field][e["cell_type"]].append(float(sib))
                 if not np.isfinite(value):
                     nonfinite_per_ct[e["cell_type"]] += 1
                     continue
@@ -338,6 +355,23 @@ def cmi_subsample_bootstrap(
             "scaled by sqrt(m/n)."
         ),
         "per_ct": out,
+        # Sampling spread of the sibling fields, for judging whether THEIR per-cell-type
+        # ranking is identifiable. Only the subsample mean and SD are emitted: the
+        # full-sample point estimates live in the per-cell-type summary the consumer
+        # already reads, so pairing the two needs no observed value duplicated here.
+        "per_ct_sibling_fields": {
+            field: {
+                ct: {
+                    "n_valid_boots": len(vals),
+                    "subsample_mean": float(np.mean(vals)) if len(vals) >= 10 else None,
+                    "subsample_std": (
+                        float(np.std(vals, ddof=1)) if len(vals) >= 10 else None
+                    ),
+                }
+                for ct, vals in per_ct_vals.items()
+            }
+            for field, per_ct_vals in sibling_boot.items()
+        },
     }
 
 
