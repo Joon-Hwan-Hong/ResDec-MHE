@@ -133,13 +133,55 @@ def test_every_resolved_path_exists_on_disk_for_every_region():
     assert missing == []
 
 
-def test_the_registry_imports_nothing_heavy():
-    """The whole point of inverting the dependency is that this module is cheap to
-    import from a CPU-only driver. matplotlib at module scope is what stopped the
-    figure module being importable from src/."""
-    source = Path(reg.__file__).read_text()
-    for banned in ("import matplotlib", "import torch", "import captum"):
-        assert banned not in source, f"{banned} must not be imported by the registry"
+def test_the_registry_declares_no_heavy_import_of_its_own():
+    """The registry's OWN import statements must stay light, checked by AST rather
+    than by scanning source text so a conditional or aliased import cannot slip past.
+
+    Scope, stated because the obvious stronger claim is FALSE here: this does NOT
+    show that importing the registry is cheap. ``src/analysis/__init__.py`` eagerly
+    imports eleven submodules and pulls torch and matplotlib, so ANY
+    ``src.analysis.*`` import is heavy regardless of what this module declares. That
+    is a pre-existing property of the package, not of the registry, and the three
+    transport drivers already pay it through their own ``src.analysis`` imports.
+    What this test protects is the registry never ADDING to that cost.
+    """
+    import ast
+
+    tree = ast.parse(Path(reg.__file__).read_text())
+    roots = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            roots.update(a.name.split(".")[0] for a in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            roots.add(node.module.split(".")[0])
+    allowed = {"__future__", "collections", "typing", "numpy", "src"}
+    assert roots <= allowed, f"registry declares unexpected imports: {roots - allowed}"
+
+
+def test_importing_the_registry_is_heavy_only_because_of_the_package_init():
+    """Records the ACTUAL cost, so nobody reads the test above as a cheapness claim.
+
+    If ``src/analysis/__init__.py`` is ever slimmed, this test fails and should be
+    replaced by a real cheapness assertion. Failing on an IMPROVEMENT is deliberate:
+    it is how the stale expectation gets noticed.
+    """
+    import subprocess
+    import sys
+
+    probe = (
+        "import sys; from src.analysis.whole_model import method_registry; "
+        "print('matplotlib' in sys.modules, 'torch' in sys.modules)"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", probe], cwd=WORKTREE_ROOT,
+        capture_output=True, text=True, env={"PYTHONPATH": str(WORKTREE_ROOT)},
+    )
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.split() == ["True", "True"], (
+        "src/analysis/__init__.py no longer pulls matplotlib and torch; the "
+        "registry may now be genuinely cheap to import, so replace this test with "
+        f"a real cheapness assertion. Observed: {out.stdout.strip()}"
+    )
 
 
 # ---------------------------------------------------------------------------
