@@ -75,6 +75,13 @@ if str(_WORKTREE_ROOT) not in sys.path:
     sys.path.insert(0, str(_WORKTREE_ROOT))
 
 from src.analysis.resilience_distributional import load_wasserstein_summary
+from src.analysis.whole_model.method_registry import (
+    score_attention,
+    score_captum,
+    score_cmi,
+    score_loco,
+    score_wasserstein,
+)
 from src.visualization.theme import (  # noqa: E402
     PALETTES,
     apply_theme,
@@ -104,48 +111,6 @@ METHOD_ORDER: list[str] = [
 # -----------------------------------------------------------------------------
 # Per-method CT score helpers (shared with make_consensus_heatmap_figure.py).
 # -----------------------------------------------------------------------------
-def _ct_score_from_captum(summary: dict) -> dict[str, float]:
-    """CT score = mean(mean_abs_attribution over top genes)."""
-    out: dict[str, float] = {}
-    for ct, genes in summary["top_genes_per_cell_type"].items():
-        if not genes:
-            continue
-        out[ct] = float(np.mean([g["mean_abs_attribution"] for g in genes]))
-    return out
-
-
-def _ct_score_from_attention(method_block: dict) -> dict[str, float]:
-    """CT score = mean_importance from rank_by_mean_importance."""
-    return {
-        item["cell_type"]: float(item["mean_importance"])
-        for item in method_block["rank_by_mean_importance"]
-    }
-
-
-def _ct_score_from_wasserstein(summary: dict) -> dict[str, float]:
-    """CT score = wasserstein_per_gene_mean."""
-    return {
-        item["cell_type"]: float(item["wasserstein_per_gene_mean"])
-        for item in summary["per_cell_type"]
-    }
-
-
-def _ct_score_from_cmi(summary: dict) -> dict[str, float]:
-    """CT score = conditional_mi_given_pathology."""
-    return {
-        item["cell_type"]: float(item["conditional_mi_given_pathology"])
-        for item in summary["per_cell_type"]
-    }
-
-
-def _ct_score_from_loco(summary: dict) -> dict[str, float]:
-    """CT score = -delta_r2_vs_canonical (more-negative delta = more important)."""
-    return {
-        item["cell_type"]: -float(item["delta_r2_vs_canonical"])
-        for item in summary["per_cell_type"]
-    }
-
-
 def _rank_dict(scores: dict[str, float]) -> dict[str, int]:
     """Convert {ct: score} into {ct: rank} (rank 1 = highest score)."""
     sorted_cts = sorted(scores.items(), key=lambda kv: -kv[1])
@@ -162,29 +127,29 @@ def _load_all_rankings(args: argparse.Namespace) -> dict[str, dict[str, int]]:
     out: dict[str, dict[str, int]] = {}
 
     ig = json.loads(Path(args.captum_ig).read_text())
-    out["IG"] = _rank_dict(_ct_score_from_captum(ig))
+    out["IG"] = _rank_dict(score_captum(ig))
 
     gs = json.loads(Path(args.gradientshap).read_text())
-    out["GradientSHAP"] = _rank_dict(_ct_score_from_captum(gs))
+    out["GradientSHAP"] = _rank_dict(score_captum(gs))
 
     sg = json.loads(Path(args.smoothgrad).read_text())
-    out["SmoothGrad"] = _rank_dict(_ct_score_from_captum(sg))
+    out["SmoothGrad"] = _rank_dict(score_captum(sg))
 
     attn = json.loads(Path(args.attention).read_text())
-    out["AttnLRP"] = _rank_dict(_ct_score_from_attention(attn["attnlrp"]))
-    out["GMAR"] = _rank_dict(_ct_score_from_attention(attn["gmar"]))
-    out["GAF AF"] = _rank_dict(_ct_score_from_attention(attn["gaf_af"]))
-    out["GAF AGF"] = _rank_dict(_ct_score_from_attention(attn["gaf_agf"]))
-    out["GAF GF"] = _rank_dict(_ct_score_from_attention(attn["gaf_gf"]))
+    out["AttnLRP"] = _rank_dict(score_attention(attn, "attnlrp"))
+    out["GMAR"] = _rank_dict(score_attention(attn, "gmar"))
+    out["GAF AF"] = _rank_dict(score_attention(attn, "gaf_af"))
+    out["GAF AGF"] = _rank_dict(score_attention(attn, "gaf_agf"))
+    out["GAF GF"] = _rank_dict(score_attention(attn, "gaf_gf"))
 
     wass = load_wasserstein_summary(args.wasserstein)
-    out["Wasserstein"] = _rank_dict(_ct_score_from_wasserstein(wass))
+    out["Wasserstein"] = _rank_dict(score_wasserstein(wass))
 
     cmi = json.loads(Path(args.cmi).read_text())
-    out["CMI"] = _rank_dict(_ct_score_from_cmi(cmi))
+    out["CMI"] = _rank_dict(score_cmi(cmi))
 
     loco = json.loads(Path(args.loco).read_text())
-    out["LOCO"] = _rank_dict(_ct_score_from_loco(loco))
+    out["LOCO"] = _rank_dict(score_loco(loco))
 
     return out
 
