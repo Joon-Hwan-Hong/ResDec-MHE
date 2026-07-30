@@ -1,22 +1,39 @@
 """Driver for the directed CCC-moderation analysis (idea 4).
 
-Loads the per-subject LIANA ligand-receptor scores and cell counts for the
-ROSMAP cohort, assembles the subject-by-channel ``lr_means`` matrix under the
+Loads the per-subject LIANA ligand-receptor scores and cell counts for one
+cohort, assembles the subject-by-channel ``lr_means`` matrix under the
 impute-weak rule, and fits the confound-adjusted OLS-HC3 moderation model plus a
 composition-matched permutation null for every directed substrate channel
 (:func:`src.analysis.cohort_inference.ccc_moderation.fit_all_channels`). Writes
 the per-channel result table, a by-direction-class rollup, and a run manifest
-under ``outputs/canonical/ccc_moderation/``.
+under the cohort's out-dir (ROSMAP: ``outputs/canonical/ccc_moderation/``).
 
 The estimand per channel is the interaction coefficient ``beta_int`` in
-``cogn_global ~ gpath * CCC_score + composition/size confounds``, a signed,
+``cognition ~ pathology * CCC_score + composition/size confounds``, a signed,
 ranked ASSOCIATION (a contribution-ranking of channels that MODERATE the
 pathology-to-cognition slope), never evidence of physiological signaling or
 necessity. LIANA scores are pseudobulk expression products.
 
-This analysis reads raw ``cogn_global`` + ``gpath`` + LIANA + cell counts and
-uses NO TabPFN or deep model, so it is base-independent (unaffected by the
-tabpfn package version).
+This analysis reads the raw cognition outcome + the pathology moderator + LIANA +
+cell counts and uses NO TabPFN or deep model, so it is base-independent
+(unaffected by the tabpfn package version).
+
+Cohorts
+-------
+``--cohort rosmap`` (default) is the deployed path: the ``R<id>.pt`` stems of
+``data/precomputed`` joined to ROSMAP's ``cogn_global`` outcome and ``gpath``
+pathology moderator from ``data/metadata_ROSMAP/metadata.csv``.
+
+``--cohort seaad`` requires ``--region`` and swaps the input SOURCES for that
+region's SEA-AD substrate: the region's LIANA directory
+(``data/liana_cache/seaad_<REGION>``), the region's pseudobulk ``.pt`` directory
+for the cell counts, the region donor ROSTER from the cohort adapter, the PRIMARY
+SEA-AD cognition outcome (the harmonized last-visit composite) and the ONE global
+pathology construct SEA-AD carries (the harmonized neuropath gpath-mirror
+composite). The moderation model is unchanged: it takes one cognition outcome and
+one pathology moderator on either cohort, so the estimand keeps its shape and
+only the CONSTRUCTS behind it differ. Both construct names are recorded in the
+manifest so a reader knows which quantity a result is on.
 
 The assembled (ungated) channel matrix is cached to ``_assembled.parquet`` under
 the out-dir so the primary run and the cell-gate sensitivity re-run reuse one
@@ -30,6 +47,10 @@ Usage:
     # cell-gate sensitivity:
     PYTHONPATH=$PWD uv run python \
         scripts/resdec_mhe/resilience_ops/run_ccc_moderation.py --cell-gate 10
+    # one SEA-AD region:
+    PYTHONPATH=$PWD uv run python \
+        scripts/resdec_mhe/resilience_ops/run_ccc_moderation.py \
+        --cohort seaad --region MTG
 """
 from __future__ import annotations
 
@@ -67,6 +88,14 @@ from src.analysis.cohort_inference.ccc_moderation import (  # noqa: E402
     fit_all_channels,
     load_cell_counts,
 )
+from src.analysis.whole_model.batch_provider import (  # noqa: E402
+    DEFAULT_LIANA_ROOT,
+    DEFAULT_PSEUDOBULK_ROOT,
+    seaad_region_roster,
+)
+from src.analysis.whole_model.inputs import SEAAD_REGIONS  # noqa: E402
+from src.analysis.whole_model.method_registry import SEAAD_COHORT_ROOT  # noqa: E402
+from src.data.cohorts.seaad import SeaadCohort  # noqa: E402
 
 logging.basicConfig(
     level=logging.INFO,
@@ -78,6 +107,27 @@ _DEFAULT_LIANA = _ROOT / "data/liana_cache/rosmap"
 _DEFAULT_PRECOMPUTED = _ROOT / "data/precomputed"
 _DEFAULT_METADATA = _ROOT / "data/metadata_ROSMAP/metadata.csv"
 _DEFAULT_OUT = _ROOT / "outputs/canonical/ccc_moderation"
+
+# ROSMAP metadata schema: the join key, the cognition outcome and the pathology
+# moderator, all three read from one CSV.
+_ROSMAP_ID_COL = "ROSMAP_IndividualID"
+_ROSMAP_OUTCOME = "cogn_global"
+_ROSMAP_PATHOLOGY = "gpath"
+
+# SEA-AD substrate. The donor roster, the outcome and the pathology moderator come
+# from the cohort adapter rather than from a CSV, because SEA-AD's constructs are
+# assembled from four workbooks and the adapter owns that assembly.
+_SEAAD_COHORT_CONFIG = _ROOT / "configs/cohorts/seaad.yaml"
+# A sibling of the SEA-AD interpretability tree rather than inside it, mirroring the
+# ROSMAP layout where ccc_moderation is a sibling of interpretability.
+_SEAAD_OUT_ROOT = _ROOT / SEAAD_COHORT_ROOT / "ccc_moderation"
+# The PRIMARY SEA-AD cognition outcome and the ONE global pathology construct
+# SEA-AD carries. The moderation model takes a single pathology moderator on either
+# cohort, so its design matrix is cohort-invariant and only the construct differs:
+# ROSMAP's gpath is a silver-stain-count composite, SEA-AD's is the harmonized
+# neuropath gpath-mirror composite.
+_SEAAD_OUTCOME = "harmonized_composite"
+_SEAAD_PATHOLOGY = "neuropath_gpath_mirror"
 
 # Channel-key MultiIndex level names (the cache index / Xwide column names).
 _CHANNEL_KEYS = ["source", "target", "ligand_complex", "receptor_complex"]
@@ -122,54 +172,108 @@ def _git_sha() -> str:
         return "unknown"
 
 
-def _load_cohort(
-    *,
-    precomputed_dir: Path,
-    liana_dir: Path,
-    metadata_csv: Path,
-) -> tuple[list[str], np.ndarray, np.ndarray]:
-    """Build the analysis cohort and aligned ``cogn_global`` / ``gpath`` arrays.
+def _rosmap_cohort_sources(
+    *, precomputed_dir: Path, metadata_csv: Path
+) -> tuple[list[str], pd.Series, pd.Series]:
+    """ROSMAP candidate ids plus the outcome and pathology series keyed by id.
 
-    The cohort is the sorted set of ``R<id>.pt`` stems (ignoring ``gene_names.npy``
-    and any non-``R*.pt`` file) that also have a ``liana_{sid}.parquet`` and a
-    metadata row carrying both ``cogn_global`` and ``gpath``. Subjects missing
-    either metadata value are dropped (the design expects none).
+    The candidates are the sorted ``R<id>.pt`` stems (ignoring ``gene_names.npy``
+    and any non-``R*.pt`` file). Both series are keyed by ``ROSMAP_IndividualID``.
+
+    Raises
+    ------
+    ValueError
+        If a required metadata column is absent, or if an id is duplicated, which
+        would make the cohort join ambiguous.
     """
     pt_ids = sorted(p.stem for p in precomputed_dir.glob("R*.pt"))
     logger.info("precomputed: %d R*.pt subjects in %s", len(pt_ids), precomputed_dir)
 
-    with_liana = [
-        sid for sid in pt_ids if (liana_dir / f"liana_{sid}.parquet").is_file()
-    ]
-    n_no_liana = len(pt_ids) - len(with_liana)
-    if n_no_liana:
-        logger.info("dropped %d subject(s) lacking a LIANA parquet", n_no_liana)
-
     meta = pd.read_csv(metadata_csv)
-    for col in ("ROSMAP_IndividualID", "cogn_global", "gpath"):
+    for col in (_ROSMAP_ID_COL, _ROSMAP_OUTCOME, _ROSMAP_PATHOLOGY):
         if col not in meta.columns:
             raise ValueError(f"metadata.csv missing required column '{col}'")
-    _ids = meta["ROSMAP_IndividualID"].astype(str)
+    _ids = meta[_ROSMAP_ID_COL].astype(str)
     n_dup = int(_ids.duplicated().sum())
     if n_dup:
         raise ValueError(
-            f"metadata.csv has {n_dup} duplicate ROSMAP_IndividualID value(s); "
+            f"metadata.csv has {n_dup} duplicate {_ROSMAP_ID_COL} value(s); "
             f"the cohort join would be ambiguous"
         )
     meta = meta.set_index(_ids)
-    cogn_by_id = meta["cogn_global"]
-    gpath_by_id = meta["gpath"]
+    return pt_ids, meta[_ROSMAP_OUTCOME], meta[_ROSMAP_PATHOLOGY]
+
+
+def _seaad_cohort_sources(
+    *, region: str, precomputed_dir: Path, config_path: Path
+) -> tuple[list[str], pd.Series, pd.Series]:
+    """One SEA-AD region's donor roster plus its outcome and pathology series.
+
+    The candidates are the region's full donor ROSTER from the cohort adapter,
+    which is the row order every other SEA-AD producer aligns on. The outcome is
+    the primary SEA-AD cognition construct and the pathology is the one global
+    construct SEA-AD carries, both taken from the adapter rather than rebuilt.
+
+    Raises
+    ------
+    ValueError
+        If ``precomputed_dir`` is not the pseudobulk directory the adapter read the
+        roster from. The cell counts and the roster would then be drawn from two
+        different donor sets, and ``load_cell_counts`` only notices that when the
+        counts directory is a strict subset.
+    """
+    cohort = SeaadCohort.from_config(config_path, region=region)
+    roster_dir = Path(cohort.provenance.source_paths["pseudobulk"])
+    if roster_dir != Path(precomputed_dir):
+        raise ValueError(
+            f"--precomputed-dir {precomputed_dir} is not region {region}'s "
+            f"pseudobulk directory {roster_dir}, which the cohort adapter read the "
+            "donor roster from; the cell counts and the roster would describe "
+            "different donor sets."
+        )
+    roster = seaad_region_roster(cohort)
+    logger.info(
+        "seaad %s roster: %d donors in %s", region, len(roster), precomputed_dir
+    )
+    return (
+        roster,
+        cohort.outcome(_SEAAD_OUTCOME),
+        cohort.pathology(_SEAAD_PATHOLOGY),
+    )
+
+
+def _join_cohort(
+    *,
+    candidate_ids: list[str],
+    outcome_by_id: pd.Series,
+    pathology_by_id: pd.Series,
+    liana_dir: Path,
+) -> tuple[list[str], np.ndarray, np.ndarray]:
+    """Keep the candidates with a LIANA parquet and both per-subject values.
+
+    Cohort-invariant: each cohort's source function supplies the candidate ids in
+    analysis order plus the two per-subject series keyed by id, and the inclusion
+    rule is the same on both. A subject with no ``liana_{sid}.parquet``, or with a
+    missing outcome or pathology value, is dropped (the design expects none of the
+    latter).
+    """
+    with_liana = [
+        sid for sid in candidate_ids if (liana_dir / f"liana_{sid}.parquet").is_file()
+    ]
+    n_no_liana = len(candidate_ids) - len(with_liana)
+    if n_no_liana:
+        logger.info("dropped %d subject(s) lacking a LIANA parquet", n_no_liana)
 
     subject_ids: list[str] = []
     cogn_vals: list[float] = []
     gpath_vals: list[float] = []
     n_no_meta = 0
     for sid in with_liana:
-        if sid not in cogn_by_id.index:
+        if sid not in outcome_by_id.index:
             n_no_meta += 1
             continue
-        c = cogn_by_id.loc[sid]
-        g = gpath_by_id.loc[sid]
+        c = outcome_by_id.loc[sid]
+        g = pathology_by_id.loc[sid]
         if pd.isna(c) or pd.isna(g):
             n_no_meta += 1
             continue
@@ -178,7 +282,8 @@ def _load_cohort(
         gpath_vals.append(float(g))
     if n_no_meta:
         logger.info(
-            "dropped %d subject(s) missing cogn_global/gpath in metadata", n_no_meta
+            "dropped %d subject(s) missing the outcome or the pathology moderator",
+            n_no_meta,
         )
 
     cogn = np.asarray(cogn_vals, dtype=float)
@@ -187,9 +292,57 @@ def _load_cohort(
     return subject_ids, cogn, gpath
 
 
+def _load_cohort(
+    *,
+    cohort: str,
+    region: str | None,
+    precomputed_dir: Path,
+    liana_dir: Path,
+    metadata_csv: Path | None,
+) -> tuple[list[str], np.ndarray, np.ndarray]:
+    """Build the analysis cohort and its aligned outcome / pathology arrays.
+
+    Dispatches on ``cohort`` for the SOURCES only: which ids are candidates and
+    where the two per-subject constructs come from. The inclusion rule and the
+    array assembly are shared, so the two arms cannot drift apart.
+    """
+    if cohort == "seaad":
+        candidate_ids, outcome_by_id, pathology_by_id = _seaad_cohort_sources(
+            region=region,
+            precomputed_dir=precomputed_dir,
+            config_path=_SEAAD_COHORT_CONFIG,
+        )
+    else:
+        candidate_ids, outcome_by_id, pathology_by_id = _rosmap_cohort_sources(
+            precomputed_dir=precomputed_dir, metadata_csv=metadata_csv
+        )
+    return _join_cohort(
+        candidate_ids=candidate_ids,
+        outcome_by_id=outcome_by_id,
+        pathology_by_id=pathology_by_id,
+        liana_dir=liana_dir,
+    )
+
+
 def _s6_sha256(S6: tuple[str, ...]) -> str:
     """Order-invariant SHA-256 of the substrate set, for cache provenance."""
     return _sha256_of_text("\n".join(sorted(S6)))
+
+
+def _cache_sidecar_fields(
+    *, S6: tuple[str, ...], liana_dir: Path, cohort: str, region: str | None
+) -> dict[str, str | None]:
+    """The identity a cached assembly must match to be reusable.
+
+    One definition serving both the writer and the reader, so the two cannot
+    disagree about which fields identify a cache.
+    """
+    return {
+        "s6_sha256": _s6_sha256(S6),
+        "liana_dir": str(liana_dir),
+        "cohort": cohort,
+        "region": region,
+    }
 
 
 def _write_cache(
@@ -200,21 +353,26 @@ def _write_cache(
     *,
     S6: tuple[str, ...],
     liana_dir: Path,
+    cohort: str,
+    region: str | None,
 ) -> None:
     """Persist the ungated assemble output to a flat parquet (transpose form).
 
     A MultiIndex-column frame plus two Series do not round-trip through parquet,
     so store ``Xwide.T`` (channel-MultiIndex rows, subject columns) with the two
     per-channel count columns appended, then reset the index to plain columns. A
-    provenance sidecar JSON (``{stem}.meta.json``) records the S6-set hash and the
-    liana-dir so a cache built under a different substrate set or input directory
-    is not silently served on a later run.
+    provenance sidecar JSON (``{stem}.meta.json``) records the S6-set hash, the
+    liana-dir and the cohort/region identity so a cache built for a different
+    substrate set, input directory, cohort or region is not silently served on a
+    later run.
     """
     cache = Xwide.T.copy()
     cache[_CACHE_N_DETECTED] = n_detected
     cache[_CACHE_N_USED] = n_used
     cache.reset_index().to_parquet(path, index=False)
-    sidecar = {"s6_sha256": _s6_sha256(S6), "liana_dir": str(liana_dir)}
+    sidecar = _cache_sidecar_fields(
+        S6=S6, liana_dir=liana_dir, cohort=cohort, region=region
+    )
     path.with_suffix(".meta.json").write_text(json.dumps(sidecar, indent=2))
 
 
@@ -243,14 +401,21 @@ def _read_cache(
 
 
 def _validate_cache_provenance(
-    cache_path: Path, *, S6: tuple[str, ...], liana_dir: Path
+    cache_path: Path,
+    *,
+    S6: tuple[str, ...],
+    liana_dir: Path,
+    cohort: str,
+    region: str | None,
 ) -> None:
-    """Reject an on-disk cache built under a different S6 set or liana-dir.
+    """Reject a cache built for a different S6 set, liana-dir, cohort or region.
 
-    The cache parquet is keyed only by its filename, so a cache assembled for a
-    different substrate set or input directory would otherwise be served
-    silently. The ``{stem}.meta.json`` sidecar carries the S6-set hash and the
-    liana-dir; a missing or mismatching sidecar is a stale cache.
+    The cache parquet is keyed only by its filename, so a cache assembled under any
+    other identity would otherwise be served silently, and on the SEA-AD arm that
+    means one region's channel matrix scored under another region's name. The
+    ``{stem}.meta.json`` sidecar carries that identity; a missing or mismatching
+    sidecar is a stale cache. The message names every field that disagrees, since a
+    stale cache usually differs in one of them and the fix depends on which.
     """
     sidecar_path = cache_path.with_suffix(".meta.json")
     if not sidecar_path.is_file():
@@ -259,12 +424,19 @@ def _validate_cache_provenance(
             f"{sidecar_path.name} missing. Delete the cache or pass --no-cache."
         )
     meta = json.loads(sidecar_path.read_text())
-    if meta.get("s6_sha256") != _s6_sha256(S6) or meta.get("liana_dir") != str(
-        liana_dir
-    ):
+    expected = _cache_sidecar_fields(
+        S6=S6, liana_dir=liana_dir, cohort=cohort, region=region
+    )
+    mismatched = [
+        f"{key}={meta.get(key)!r} in the cache, expected {value!r}"
+        for key, value in expected.items()
+        if meta.get(key) != value
+    ]
+    if mismatched:
         raise ValueError(
-            f"stale assembled-matrix cache {cache_path}: S6 set or liana-dir "
-            f"changed since it was built. Delete the cache or pass --no-cache."
+            f"stale assembled-matrix cache {cache_path}: "
+            + "; ".join(mismatched)
+            + ". Delete the cache or pass --no-cache."
         )
 
 
@@ -275,10 +447,14 @@ def _assemble_with_cache(
     S6: tuple[str, ...],
     cache_path: Path,
     use_cache: bool,
+    cohort: str,
+    region: str | None,
 ) -> tuple[pd.DataFrame, pd.Series, pd.Series]:
     """Assemble the channel matrix, reading/writing the ungated cache when enabled."""
     if use_cache and cache_path.is_file():
-        _validate_cache_provenance(cache_path, S6=S6, liana_dir=liana_dir)
+        _validate_cache_provenance(
+            cache_path, S6=S6, liana_dir=liana_dir, cohort=cohort, region=region
+        )
         logger.info("loading assembled channel matrix from cache %s", cache_path)
         return _read_cache(cache_path, subject_ids)
     logger.info("assembling channel matrix from %s", liana_dir)
@@ -286,7 +462,14 @@ def _assemble_with_cache(
     if use_cache:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         _write_cache(
-            cache_path, Xwide, n_detected, n_used, S6=S6, liana_dir=liana_dir
+            cache_path,
+            Xwide,
+            n_detected,
+            n_used,
+            S6=S6,
+            liana_dir=liana_dir,
+            cohort=cohort,
+            region=region,
         )
         logger.info("wrote assembled-matrix cache -> %s", cache_path)
     return Xwide, n_detected, n_used
@@ -381,16 +564,85 @@ def _by_direction_rollup(result: pd.DataFrame) -> pd.DataFrame:
     )
 
 
-def main(argv: list[str] | None = None) -> int:
+def _resolve_cohort_paths(args: argparse.Namespace) -> None:
+    """Fill the input / output paths IN PLACE for ``args.cohort``.
+
+    An explicitly passed flag always wins on either cohort. Only the untouched
+    ``None`` defaults are resolved here, which is what lets one flag override a
+    single SEA-AD path without reverting the others to ROSMAP's, and it is why the
+    paths carry no argparse default: a concrete default there would pin one
+    cohort's path onto the other, and on ``--out-dir`` that means a SEA-AD region's
+    channels written into the canonical ROSMAP tree.
+
+    ``--region`` is ignored on the rosmap arm, which has no region.
+
+    Raises
+    ------
+    ValueError
+        If ``--cohort seaad`` was passed without ``--region``, or with a region
+        outside the SEA-AD roster. A mistyped region would otherwise resolve to a
+        directory that does not exist and fail as a bare loader error.
+    """
+    if args.cohort == "seaad":
+        if args.region is None:
+            raise ValueError(
+                "--region is required when --cohort=seaad (the SEA-AD region to "
+                f"score, one of {', '.join(SEAAD_REGIONS)}); got --region=None."
+            )
+        if args.region not in SEAAD_REGIONS:
+            raise ValueError(
+                f"unknown SEA-AD region {args.region!r}; expected one of "
+                f"{', '.join(SEAAD_REGIONS)}."
+            )
+        defaults = {
+            "liana_dir": DEFAULT_LIANA_ROOT / f"seaad_{args.region}",
+            "precomputed_dir": DEFAULT_PSEUDOBULK_ROOT / args.region,
+            "out_dir": _SEAAD_OUT_ROOT / args.region,
+            # Unused on the seaad arm, left None so no ROSMAP path leaks in.
+            "metadata_csv": None,
+        }
+    else:
+        defaults = {
+            "liana_dir": _DEFAULT_LIANA,
+            "precomputed_dir": _DEFAULT_PRECOMPUTED,
+            "out_dir": _DEFAULT_OUT,
+            "metadata_csv": _DEFAULT_METADATA,
+        }
+    for name, value in defaults.items():
+        if value is not None and getattr(args, name) is None:
+            setattr(args, name, value)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """The CLI.
+
+    Split out of ``main`` so the cohort-dependent path defaults can be exercised
+    through the REAL parser. Every path argument defaults to ``None`` here and is
+    resolved by :func:`_resolve_cohort_paths`.
+    """
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("--liana-dir", type=Path, default=_DEFAULT_LIANA,
-                   help="Directory of per-subject liana_{sid}.parquet files.")
-    p.add_argument("--precomputed-dir", type=Path, default=_DEFAULT_PRECOMPUTED,
-                   help="Directory of per-subject R<id>.pt files (cell counts).")
-    p.add_argument("--metadata-csv", type=Path, default=_DEFAULT_METADATA,
-                   help="ROSMAP metadata CSV (ROSMAP_IndividualID, cogn_global, gpath).")
-    p.add_argument("--out-dir", type=Path, default=_DEFAULT_OUT,
-                   help="Output directory for the table, rollup, manifest, cache.")
+    p.add_argument("--cohort", choices=["rosmap", "seaad"], default="rosmap",
+                   help="Cohort to analyse. 'rosmap' (default) is the deployed "
+                        "path. 'seaad' (requires --region) swaps the LIANA "
+                        "directory, the cell-count directory, the donor roster, the "
+                        "cognition outcome, the pathology moderator and the "
+                        "out-dir for that region's SEA-AD substrate.")
+    p.add_argument("--region", default=None,
+                   help="SEA-AD region (e.g. DFC/MTG/LEC). Required when "
+                        "--cohort=seaad; ignored for --cohort=rosmap.")
+    p.add_argument("--liana-dir", type=Path, default=None,
+                   help="Directory of per-subject liana_{sid}.parquet files. "
+                        "Defaults to the cohort's LIANA directory.")
+    p.add_argument("--precomputed-dir", type=Path, default=None,
+                   help="Directory of per-subject {sid}.pt files (cell counts). "
+                        "Defaults to the cohort's tensor directory.")
+    p.add_argument("--metadata-csv", type=Path, default=None,
+                   help="ROSMAP metadata CSV (ROSMAP_IndividualID, cogn_global, "
+                        "gpath). Unused on --cohort=seaad, whose constructs come "
+                        "from the cohort adapter.")
+    p.add_argument("--out-dir", type=Path, default=None,
+                   help="Output directory for the table, rollup, manifest, cache. "
+                        "Defaults to the cohort's (and region's) own directory.")
     p.add_argument("--k-detected", type=int, default=30,
                    help="Minimum n_detected for a channel to be tested.")
     p.add_argument("--n-min", type=int, default=50,
@@ -409,12 +661,25 @@ def main(argv: list[str] | None = None) -> int:
                    help="joblib worker count for the per-channel pool. Default -1.")
     p.add_argument("--no-cache", action="store_true",
                    help="Skip reading/writing the assembled-matrix cache.")
-    args = p.parse_args(argv)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    _resolve_cohort_paths(args)
 
     t0 = time.time()
     out_dir = args.out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
     use_cache = not args.no_cache
+    # The rosmap arm has no region, so a stray --region never reaches an artifact.
+    region = args.region if args.cohort == "seaad" else None
+    outcome_construct = (
+        _SEAAD_OUTCOME if args.cohort == "seaad" else _ROSMAP_OUTCOME
+    )
+    pathology_construct = (
+        _SEAAD_PATHOLOGY if args.cohort == "seaad" else _ROSMAP_PATHOLOGY
+    )
 
     S6 = tuple(_S6_EXCITATORY) + tuple(_S6_INHIBITORY)
     logger.info("=== run_ccc_moderation ===")
@@ -424,9 +689,15 @@ def main(argv: list[str] | None = None) -> int:
         args.k_detected, args.n_min, args.n_perm, args.seed, args.cell_gate,
         args.substrate_pairs, args.n_jobs, use_cache,
     )
+    logger.info(
+        "COHORT | cohort=%s region=%s outcome=%s pathology_moderator=%s",
+        args.cohort, region, outcome_construct, pathology_construct,
+    )
 
-    # 1. Cohort + aligned cogn/gpath.
+    # 1. Cohort + aligned outcome / pathology-moderator arrays.
     subject_ids, cogn, gpath = _load_cohort(
+        cohort=args.cohort,
+        region=region,
         precomputed_dir=args.precomputed_dir,
         liana_dir=args.liana_dir,
         metadata_csv=args.metadata_csv,
@@ -445,6 +716,8 @@ def main(argv: list[str] | None = None) -> int:
         S6=S6,
         cache_path=cache_path,
         use_cache=use_cache,
+        cohort=args.cohort,
+        region=region,
     )
 
     # 5. Optional pair restriction (fast run).
@@ -532,16 +805,29 @@ def main(argv: list[str] | None = None) -> int:
         "status_breakdown": status_breakdown,
         "provenance": {
             "git_sha": _git_sha(),
-            "metadata_csv_sha256": _sha256_of_file(args.metadata_csv),
+            "metadata_csv_sha256": (
+                _sha256_of_file(args.metadata_csv)
+                if args.metadata_csv is not None
+                else None
+            ),
             "cohort_ids_sha256": cohort_ids_sha256,
             "liana_dir": str(args.liana_dir),
             "precomputed_dir": str(args.precomputed_dir),
             "produced_at": datetime.now(timezone.utc).isoformat(),
+            "cohort": args.cohort,
+            "region": region,
+            "outcome_construct": outcome_construct,
+            "pathology_moderator_construct": pathology_construct,
+            "seaad_cohort_config": (
+                str(_SEAAD_COHORT_CONFIG) if args.cohort == "seaad" else None
+            ),
         },
         "base_independent": True,
+        # Names the constructs actually read, so the note is true on either cohort.
         "base_independent_note": (
-            "Reads raw cogn_global + gpath + LIANA + cell counts; uses NO TabPFN "
-            "or deep model, so it is unaffected by the tabpfn package version."
+            f"Reads raw {outcome_construct} + {pathology_construct} + LIANA + cell "
+            "counts; uses NO TabPFN or deep model, so it is unaffected by the "
+            "tabpfn package version."
         ),
     }
     manifest_path.write_text(json.dumps(manifest, indent=2))

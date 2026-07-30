@@ -580,7 +580,14 @@ def test_read_cache_rejects_stale_cohort(tmp_path):
 
     cache_path = tmp_path / "_assembled.parquet"
     _write_cache(
-        cache_path, Xwide, n_detected, n_used, S6=("A", "B"), liana_dir=tmp_path
+        cache_path,
+        Xwide,
+        n_detected,
+        n_used,
+        S6=("A", "B"),
+        liana_dir=tmp_path,
+        cohort="rosmap",
+        region=None,
     )
 
     # A cohort referencing a subject absent from the cache is a stale-cache error.
@@ -664,6 +671,8 @@ def test_assemble_cache_rejects_changed_s6(tmp_path):
         n_used,
         S6=("A", "B", "C"),
         liana_dir=tmp_path,
+        cohort="rosmap",
+        region=None,
     )
 
     # A re-read under a DIFFERENT S6 set is a stale cache: raises before re-read.
@@ -674,6 +683,8 @@ def test_assemble_cache_rejects_changed_s6(tmp_path):
             S6=("A", "B", "D"),
             cache_path=cache_path,
             use_cache=True,
+            cohort="rosmap",
+            region=None,
         )
 
 
