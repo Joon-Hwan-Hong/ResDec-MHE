@@ -328,6 +328,7 @@ def fit_ccc_channel(
     comp_s: NDArray,
     comp_t: NDArray,
     size: NDArray,
+    min_n: int = 50,
 ) -> dict:
     """Fit the 10-column confound-adjusted OLS-HC3 moderation model for one channel.
 
@@ -398,7 +399,11 @@ def fit_ccc_channel(
         & np.isfinite(comp_t)
         & np.isfinite(size)
     )
-    if int(valid.sum()) < 50:
+    # The SAME minimum the channel-selection gate applies, threaded in rather than
+    # restated. These were two independent constants: the caller advertised an
+    # ``n_min`` while this function enforced its own 50, so lowering the caller's
+    # value passed channels through selection only for every fit to return nan.
+    if int(valid.sum()) < min_n:
         return _nan_row()
     c = cogn[valid]
     g = gpath[valid]
@@ -464,6 +469,7 @@ def permutation_null_channel(
     size: NDArray,
     n_perm: int = 1000,
     seed: int = 42,
+    min_n: int = 50,
 ) -> tuple[float, int]:
     """Composition-stratified within-strata X-permutation null for one channel's ``beta_int``.
 
@@ -548,7 +554,8 @@ def permutation_null_channel(
     strata = np.asarray(strata)
 
     beta_obs = fit_ccc_channel(
-        cogn=cogn, gpath=gpath, X=X, comp_s=comp_s, comp_t=comp_t, size=size
+        cogn=cogn, gpath=gpath, X=X, comp_s=comp_s, comp_t=comp_t, size=size,
+        min_n=min_n,
     )["beta_int"]
     if not np.isfinite(beta_obs):
         return float("nan"), 0
@@ -558,7 +565,8 @@ def permutation_null_channel(
     for i in range(n_perm):
         x_perm = _permute_within_strata(X, strata, rng)
         perm[i] = fit_ccc_channel(
-            cogn=cogn, gpath=gpath, X=x_perm, comp_s=comp_s, comp_t=comp_t, size=size
+            cogn=cogn, gpath=gpath, X=x_perm, comp_s=comp_s, comp_t=comp_t, size=size,
+            min_n=min_n,
         )["beta_int"]
 
     finite = perm[np.isfinite(perm)]
@@ -596,6 +604,7 @@ def _fit_one_channel(
     size: NDArray,
     n_perm: int,
     seed: int,
+    min_n: int = 50,
 ) -> dict:
     """Fit one tested channel and its permutation null (picklable loky worker).
 
@@ -606,7 +615,8 @@ def _fit_one_channel(
     it across processes.
     """
     row = fit_ccc_channel(
-        cogn=cogn, gpath=gpath, X=x, comp_s=comp_s, comp_t=comp_t, size=size
+        cogn=cogn, gpath=gpath, X=x, comp_s=comp_s, comp_t=comp_t, size=size,
+        min_n=min_n,
     )
     p_perm, n_finite_perm = permutation_null_channel(
         cogn=cogn,
@@ -617,6 +627,7 @@ def _fit_one_channel(
         size=size,
         n_perm=n_perm,
         seed=seed,
+        min_n=min_n,
     )
     source, target, ligand, receptor = channel
     return {
@@ -772,6 +783,7 @@ def fit_all_channels(
             size,
             n_perm,
             seed,
+            n_min,
         )
         for channel in tested
     )
