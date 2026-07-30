@@ -37,10 +37,18 @@ class MethodPaths(NamedTuple):
     ``rosmap`` is relative to a ROSMAP root. ``seaad`` is a ``{region}``-templated
     path relative to the SEA-AD COHORT ROOT rather than to a per-region dir,
     because the two cohorts do not mirror each other for every method.
+
+    ``rosmap_per_target`` exists for the methods whose ``rosmap`` path points into
+    the refreshed CONSENSUS tree. That tree was produced for the composite target
+    only, so its path is not target-relative and cannot be joined onto a residual
+    target's root. Consumers that build per-target panels take this field for any
+    root other than the composite one. ``None`` means ``rosmap`` is already
+    target-relative and the same subpath serves every target.
     """
 
     rosmap: str
     seaad: str
+    rosmap_per_target: str | None = None
 
 
 # Keys are the CLI/argparse method names the consumers already use. The ROSMAP root
@@ -75,12 +83,20 @@ METHOD_PATHS: dict[str, MethodPaths] = {
         "wasserstein_per_celltype_pseudobulk.json",
         "interpretability/{region}/distributional_resilience/"
         "wasserstein_per_celltype_pseudobulk.json",
+        # The refresh covered the COMPOSITE target only. A residual target has its
+        # own summary at the target-relative location below, and that one has NOT
+        # been refreshed: its resilient/vulnerable label is defined from that
+        # target's residual, so it is stale for exactly the reason the composite
+        # artifact was rebuilt. Producing the refreshed residual summaries is
+        # outstanding WORK, not a property of the residual targets.
+        "distributional_resilience/wasserstein_per_celltype_pseudobulk.json",
     ),
     "cmi": MethodPaths(
         # Refreshed, for the same reason as wasserstein above.
         "whole_model/consensus_refresh/rosmap/"
         "conditional_mi_per_celltype_raw_max.json",
         "interpretability/{region}/conditional_mi_per_celltype_raw_max.json",
+        "conditional_mi_per_celltype_raw_max.json",
     ),
     "loco": MethodPaths(
         "loco_zero_out/loco_per_celltype.json",

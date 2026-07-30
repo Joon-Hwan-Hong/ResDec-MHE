@@ -20,13 +20,13 @@ The eleven methods and the file each per-cell-type value is read from (paths
 relative to the per-target interpretability root):
 
   1.  IG            captum_ig/composite_attribution_summary.json
-                    -> cell_types_ranked_by_total_attribution (total |attr|,
-                       which equals per-CT mean |attr| up to the constant
-                       gene-count divisor; higher = more important)
+                    -> top_genes_per_cell_type, scored as the mean of
+                       mean_abs_attribution over each cell type's own retained
+                       top-K list (higher = more important)
   2.  GradientSHAP  captum_robustness/gradientshap_attribution_summary.json
-                    -> cell_types_ranked_by_total_attribution
+                    -> top_genes_per_cell_type
   3.  SmoothGrad    captum_robustness/smoothgrad_attribution_summary.json
-                    -> cell_types_ranked_by_total_attribution
+                    -> top_genes_per_cell_type
   4.  attn:attnlrp  attention_attribution/attention_attribution_summary.json
   5.  attn:gmar         (five named attention readouts, each a separate
   6.  attn:gaf_af        method; per-CT scalar = mean_importance, higher =
@@ -97,14 +97,37 @@ _ROOT = Path(__file__).resolve().parents[3]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from src.analysis.whole_model.method_registry import METHOD_PATHS
+from src.analysis.whole_model.method_registry import (
+    METHOD_PATHS,
+    score_attention,
+    score_captum,
+    score_cmi,
+    score_loco,
+    score_wasserstein,
+)
 
 # Relative per-method locations from the shared registry. This module joins them onto
-# a per-TARGET root (global or residual) rather than a per-cohort one, so it takes the
-# RELATIVE part directly. Note the relative form must carry no leading separator:
+# a per-TARGET root (composite or residual) rather than a per-cohort one, so it takes
+# the RELATIVE part directly. Note the relative form must carry no leading separator:
 # ``Path(root) / "/a/b"`` discards root, because pathlib reads a rooted string as
 # absolute.
+#
+# Two methods resolve differently per target. Their registry ROSMAP path points into
+# the refreshed consensus tree, which was produced for the COMPOSITE target only and
+# is therefore not target-relative; joining it onto a residual root names a file that
+# does not exist. For a residual target the registry's target-relative path is used
+# instead, and that summary has NOT been refreshed. See ``_relpaths_for``.
 _METHOD_RELPATHS = {name: entry.rosmap for name, entry in METHOD_PATHS.items()}
+
+
+def _relpaths_for(root: Path) -> dict[str, str]:
+    """Per-method relative paths appropriate to one target's interpretability root."""
+    if root == _GLOBAL_ROOT:
+        return dict(_METHOD_RELPATHS)
+    return {
+        name: (entry.rosmap_per_target or entry.rosmap)
+        for name, entry in METHOD_PATHS.items()
+    }
 from src.analysis.resilience_distributional import load_wasserstein_summary
 from src.visualization.config import CELL_TYPE_COLORS  # noqa: E402
 from src.visualization.theme import apply_theme, save_fig  # noqa: E402
@@ -151,57 +174,37 @@ def _load_json(path: Path) -> dict:
 
 
 def _attribution_scores(summary_path: Path) -> dict[str, float]:
-    """Per-CT importance from a Captum summary's ranked-by-total list.
+    """Per-CT importance under the shared registry's Captum estimand.
 
-    ``cell_types_ranked_by_total_attribution`` stores the sum of |attribution|
-    over all genes per cell type. Dividing by the constant gene count gives
-    the per-CT mean |attribution|; since the divisor is identical across cell
-    types the ranking is the same either way, so the stored total is used
-    directly as the importance scalar (higher = more important).
+    The mean of ``mean_abs_attribution`` over each cell type's own retained
+    top-K gene list. The same summary also carries ``total_abs_attribution``,
+    a SUM over the whole gene panel, and the two are not related by a common
+    divisor: each cell type's mean is taken over a DIFFERENT gene subset, so
+    nothing cancels and the two rank cell types differently.
     """
-    d = _load_json(summary_path)
-    key = "cell_types_ranked_by_total_attribution"
-    if key not in d:
-        raise KeyError(f"{summary_path} missing '{key}'")
-    return {e["cell_type"]: float(e["total_abs_attribution"]) for e in d[key]}
+    return score_captum(_load_json(summary_path))
 
 
 def _attention_scores(summary_path: Path) -> dict[str, dict[str, float]]:
     """Per-CT mean importance for each of the five attention readouts."""
     d = _load_json(summary_path)
-    out: dict[str, dict[str, float]] = {}
-    for readout in _ATTENTION_READOUTS:
-        if readout not in d:
-            raise KeyError(
-                f"{summary_path} missing attention readout '{readout}'"
-            )
-        rows = d[readout]["rank_by_mean_importance"]
-        out[readout] = {e["cell_type"]: float(e["mean_importance"]) for e in rows}
-    return out
+    return {readout: score_attention(d, readout) for readout in _ATTENTION_READOUTS}
 
 
 def _wasserstein_scores(path: Path) -> dict[str, float]:
     """Per-CT mean per-gene Wasserstein-1 (higher = more important).
 
-    Read through the provenance-checking loader: the per-cell-type block alone
-    does not say whether the distance was computed on raw pseudobulk expression
-    or on an attribution tensor, and only the former is the model-free
-    statistic this row of the panel is defined as.
+    Read through the provenance-checking loader BEFORE scoring: the
+    per-cell-type block alone does not say whether the distance was computed on
+    raw pseudobulk expression or on an attribution tensor, and only the former
+    is the model-free statistic this row of the panel is defined as.
     """
-    d = load_wasserstein_summary(path)
-    return {
-        e["cell_type"]: float(e["wasserstein_per_gene_mean"])
-        for e in d["per_cell_type"]
-    }
+    return score_wasserstein(load_wasserstein_summary(path))
 
 
 def _cmi_scores(path: Path) -> dict[str, float]:
     """Per-CT conditional MI given pathology (higher = more important)."""
-    d = _load_json(path)
-    return {
-        e["cell_type"]: float(e["conditional_mi_given_pathology"])
-        for e in d["per_cell_type"]
-    }
+    return score_cmi(_load_json(path))
 
 
 def _loco_scores(path: Path) -> dict[str, float]:
@@ -211,44 +214,42 @@ def _loco_scores(path: Path) -> dict[str, float]:
     important, so the importance scalar is the negative of the stored
     ``delta_r2_vs_canonical`` (more negative delta -> higher importance).
     """
-    d = _load_json(path)
-    return {
-        e["cell_type"]: -float(e["delta_r2_vs_canonical"])
-        for e in d["per_cell_type"]
-    }
+    return score_loco(_load_json(path))
 
 
 def load_method_scores(root: Path) -> dict[str, dict[str, float]]:
     """Assemble the eleven {method -> {cell_type -> importance}} mappings.
 
-    Every method reads the same relative path under either target's
-    interpretability root, ``root``, so the two panels are the same eleven
-    measurements on two targets.
+    Nine of the eleven methods read the same relative path under either target's
+    interpretability root, ``root``. Wasserstein and CMI do not: their composite
+    summaries live in the refreshed consensus tree, which exists for the composite
+    target alone, so each target resolves them through ``_relpaths_for``.
     """
     scores: dict[str, dict[str, float]] = {}
+    relpaths = _relpaths_for(root)
 
     scores["IG"] = _attribution_scores(
-        root / _METHOD_RELPATHS["captum_ig"]
+        root / relpaths["captum_ig"]
     )
     scores["GradientSHAP"] = _attribution_scores(
-        root / _METHOD_RELPATHS["gradientshap"]
+        root / relpaths["gradientshap"]
     )
     scores["SmoothGrad"] = _attribution_scores(
-        root / _METHOD_RELPATHS["smoothgrad"]
+        root / relpaths["smoothgrad"]
     )
 
     attn = _attention_scores(
-        root / _METHOD_RELPATHS["attention"]
+        root / relpaths["attention"]
     )
     for readout in _ATTENTION_READOUTS:
         scores[f"attn_{readout}"] = attn[readout]
 
     scores["Wasserstein"] = _wasserstein_scores(
-        root / _METHOD_RELPATHS["wasserstein"]
+        root / relpaths["wasserstein"]
     )
 
-    scores["CMI"] = _cmi_scores(root / _METHOD_RELPATHS["cmi"])
-    scores["LOCO"] = _loco_scores(root / _METHOD_RELPATHS["loco"])
+    scores["CMI"] = _cmi_scores(root / relpaths["cmi"])
+    scores["LOCO"] = _loco_scores(root / relpaths["loco"])
 
     method_keys = [key for key, _ in _METHOD_ROWS]
     missing = [k for k in method_keys if k not in scores]

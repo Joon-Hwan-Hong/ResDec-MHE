@@ -21,12 +21,12 @@ For each panel:
   Method                | source / value formula
   --------------------- | ------------------------------------------------------
   IG                    | captum_ig/composite_attribution_summary.json::
-                        |   cell_types_ranked_by_total_attribution
-                        |   value = total_abs_attribution
+                        |   top_genes_per_cell_type
+                        |   value = mean of mean_abs_attribution over the top-K
   GradientSHAP          | captum_robustness/gradientshap_attribution_summary.json
-                        |   value = total_abs_attribution
+                        |   value = mean of mean_abs_attribution over the top-K
   SmoothGrad            | captum_robustness/smoothgrad_attribution_summary.json
-                        |   value = total_abs_attribution
+                        |   value = mean of mean_abs_attribution over the top-K
   AttnLRP               | attention_attribution/attention_attribution_summary.json::
                         |   attnlrp.rank_by_mean_importance, value = mean_importance
   GMAR                  | (same file).gmar.rank_by_mean_importance
@@ -90,7 +90,13 @@ if str(_WORKTREE_ROOT) not in sys.path:
 from src.analysis.resilience_distributional import (  # noqa: E402
     load_wasserstein_summary,
 )
-from src.analysis.whole_model.method_registry import resolve_method_paths
+from src.analysis.whole_model.method_registry import (
+    resolve_method_paths,
+    score_attention,
+    score_captum,
+    score_cmi,
+    score_wasserstein,
+)
 
 # The per-method summary locations come from the shared registry, so this module
 # cannot disagree with the consensus it is read beside about where a method lives.
@@ -130,7 +136,7 @@ CONSENSUS_METHODS: list[str] = [m for m in METHOD_ORDER if m != "Consensus"]
 
 # x-axis label per panel (varies by method).
 X_AXIS_LABELS: dict[str, str] = {
-    "IG":           "total |attribution|",
+    "IG":           "mean |attribution| (top-K)",
     "GradientSHAP": "total |attribution|",
     "SmoothGrad":   "total |attribution|",
     "AttnLRP":      "mean importance",
@@ -149,46 +155,38 @@ X_AXIS_LABELS: dict[str, str] = {
 # Per-method (CT, value) extraction.
 # -----------------------------------------------------------------------------
 def _captum_ct_values(summary: dict) -> list[tuple[str, float]]:
-    """Return [(ct, total_abs_attribution), ...] in descending value order.
+    """Return [(ct, score), ...] in descending value order, under the registry's estimand.
 
-    Source field: ``cell_types_ranked_by_total_attribution`` (already sorted
-    descending in the producer JSON, but we re-sort defensively).
+    The score is the mean of ``mean_abs_attribution`` over each cell type's own
+    retained top-K gene list. The same summary carries ``total_abs_attribution``,
+    a SUM over the whole gene panel; the two rank cell types differently because
+    each mean is taken over a different gene subset, so no common divisor cancels.
     """
-    items = summary["cell_types_ranked_by_total_attribution"]
-    pairs = [(e["cell_type"], float(e["total_abs_attribution"])) for e in items]
+    pairs = list(score_captum(summary).items())
     pairs.sort(key=lambda kv: -kv[1])
     return pairs
 
 
-def _attention_ct_values(method_block: dict) -> list[tuple[str, float]]:
-    """Return [(ct, mean_importance), ...] in descending value order.
-
-    Source field: ``rank_by_mean_importance`` under one of attnlrp / gmar /
-    gaf_af / gaf_agf / gaf_gf.
-    """
-    items = method_block["rank_by_mean_importance"]
-    pairs = [(e["cell_type"], float(e["mean_importance"])) for e in items]
+def _descending(scores: dict[str, float]) -> list[tuple[str, float]]:
+    """A registry score map as [(ct, value), ...], largest first."""
+    pairs = list(scores.items())
     pairs.sort(key=lambda kv: -kv[1])
     return pairs
+
+
+def _attention_ct_values(method_block: dict, readout: str) -> list[tuple[str, float]]:
+    """Return [(ct, mean_importance), ...] in descending value order."""
+    return _descending(score_attention(method_block, readout))
 
 
 def _wasserstein_ct_values(summary: dict) -> list[tuple[str, float]]:
     """Return [(ct, wasserstein_per_gene_mean), ...] in descending order."""
-    items = summary["per_cell_type"]
-    pairs = [(e["cell_type"], float(e["wasserstein_per_gene_mean"])) for e in items]
-    pairs.sort(key=lambda kv: -kv[1])
-    return pairs
+    return _descending(score_wasserstein(summary))
 
 
 def _cmi_ct_values(summary: dict) -> list[tuple[str, float]]:
     """Return [(ct, conditional_mi_given_pathology), ...] in descending order."""
-    items = summary["per_cell_type"]
-    pairs = [
-        (e["cell_type"], float(e["conditional_mi_given_pathology"]))
-        for e in items
-    ]
-    pairs.sort(key=lambda kv: -kv[1])
-    return pairs
+    return _descending(score_cmi(summary))
 
 
 def _loco_ct_values(summary: dict) -> list[tuple[str, float]]:
@@ -198,6 +196,14 @@ def _loco_ct_values(summary: dict) -> list[tuple[str, float]]:
     causes the biggest drop in R^2). The bar value is the absolute value, so
     longer bar == larger drop == more important. Sorting ASCENDING on the
     signed delta puts the most-load-bearing CT first.
+
+    NOT ``score_loco``, and the difference is not cosmetic. The registry scores
+    ``-delta``, so a cell type whose removal RAISES R-squared scores negative and
+    ranks last; this function takes the magnitude, so the same cell type ranks
+    high. On the deployed summaries 12 of 31 deltas are positive on the composite
+    target and 18 of 31 on the residual, so the two disagree for those cell types.
+    Which one this panel should display moves published bar values and is a
+    pending decision, recorded rather than resolved here.
     """
     items = summary["per_cell_type"]
     items_sorted = sorted(items, key=lambda e: e["delta_r2_vs_canonical"])
@@ -231,11 +237,11 @@ def load_method_top5(args: argparse.Namespace) -> dict[str, list[tuple[str, floa
     top5["SmoothGrad"] = _captum_ct_values(sg)[:5]
 
     attn = json.loads(Path(args.attention).read_text())
-    top5["AttnLRP"] = _attention_ct_values(attn["attnlrp"])[:5]
-    top5["GMAR"]    = _attention_ct_values(attn["gmar"])[:5]
-    top5["GAF AF"]  = _attention_ct_values(attn["gaf_af"])[:5]
-    top5["GAF AGF"] = _attention_ct_values(attn["gaf_agf"])[:5]
-    top5["GAF GF"]  = _attention_ct_values(attn["gaf_gf"])[:5]
+    top5["AttnLRP"] = _attention_ct_values(attn, "attnlrp")[:5]
+    top5["GMAR"]    = _attention_ct_values(attn, "gmar")[:5]
+    top5["GAF AF"]  = _attention_ct_values(attn, "gaf_af")[:5]
+    top5["GAF AGF"] = _attention_ct_values(attn, "gaf_agf")[:5]
+    top5["GAF GF"]  = _attention_ct_values(attn, "gaf_gf")[:5]
 
     # A summary of this shape can be computed on raw pseudobulk expression or on an
     # attribution tensor; the two differ by orders of magnitude and rank cell types

@@ -22,10 +22,11 @@ from src.analysis.whole_model.inputs import CorruptInputError
 from tests.conftest import WORKTREE_ROOT
 
 # The model-free statistic, computed on raw per-subject pseudobulk expression and
-# carrying the provenance block that identifies it as such.
+# carrying the provenance block that identifies it as such. Under the refreshed
+# ROSMAP tree, which is the one the consensus is scored from.
 _PSEUDOBULK_WASSERSTEIN = (
-    "outputs/canonical/interpretability/distributional_resilience/"
-    "wasserstein_per_celltype_pseudobulk.json"
+    "outputs/canonical/interpretability/whole_model/consensus_refresh/rosmap/"
+    "distributional_resilience/wasserstein_per_celltype_pseudobulk.json"
 )
 # A summary of the same shape computed on the integrated-gradient attribution
 # tensor, carrying no provenance block.

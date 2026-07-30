@@ -39,11 +39,33 @@ _PATH_TABLE_NOT_YET_MIGRATED = {
 # two rank cell types differently (Spearman about 0.93 to 0.95, top-5 overlap 3/5 to
 # 4/5), so this is an estimand divergence and not a rescaling. Resolving it changes
 # reported numbers and belongs to the estimand-decisions plan.
+# The modules that still read the panel SUM, and why each one legitimately does.
+# Ranking on it is what the registry refuses; reporting it as a magnitude is not.
 _PANEL_SUM_SCORERS = {
-    "scripts/resdec_mhe/resilience_ops/fig_s3_interpretability_panel.py",
+    # Reports total_abs_attribution as a magnitude COLUMN on both targets, while its
+    # ranks come from the registry. A sum is the honest quantity for that column.
     "scripts/resdec_mhe/resilience_ops/build_supp_table_s6.py",
-    "scripts/resdec_mhe/interpretability/make_readme_figbeta_bars.py",
+    # The sunburst's arc LENGTH is proportional to the panel sum, an attribution mass.
+    # A top-K mean is not a mass, so migrating the arcs would make them meaningless.
     "scripts/resdec_mhe/interpretability/make_readme_fig3_methods_grid.py",
+}
+
+# Scorers that legitimately live outside the registry, named ONE AT A TIME rather than
+# by module. Allowlisting a whole module is what previously hid eight local scorers:
+# two modules were listed for their panel-sum use and that silently exempted every
+# other scorer they defined.
+_LOCAL_SCORERS_WITH_A_REASON = {
+    # Takes |delta_r2_vs_canonical| where the registry takes -delta. Those disagree
+    # for the 12 of 31 cell types whose removal RAISES R-squared on the composite
+    # target (18 of 31 on the residual), so this is a different statistic and not a
+    # restatement. Which one the bar panel should display moves published values.
+    "scripts/resdec_mhe/interpretability/make_readme_figbeta_bars.py::_loco_ct_values",
+    # These two DRAW a field rather than score it. The tornado plots the SIGNED
+    # delta, whose sign is the thing the panel is about, and the slope chart plots
+    # the raw conditional MI on its own axis. Routing either through a registry
+    # scorer would discard exactly what is being displayed.
+    "scripts/resdec_mhe/interpretability/make_readme_fig3_methods_grid.py::_draw_loco_tornado",
+    "scripts/resdec_mhe/interpretability/make_readme_fig3_methods_grid.py::_draw_cmi_slope",
 }
 
 _REGISTRY_RELPATH = "src/analysis/whole_model/method_registry.py"
@@ -182,7 +204,10 @@ def test_no_module_outside_the_registry_defines_a_per_cell_type_scorer():
                 if rel in _PANEL_SUM_SCORERS and hits <= {"mean_abs_attribution"}:
                     continue
                 offenders.append(f"{rel}::{node.name} reads {sorted(hits)}")
-    unexpected = [o for o in offenders if o.split("::")[0] not in _PANEL_SUM_SCORERS]
+    unexpected = [
+        o for o in offenders
+        if o.split(" reads ")[0] not in _LOCAL_SCORERS_WITH_A_REASON
+    ]
     assert unexpected == [], (
         "a per-cell-type scorer is defined outside the registry:\n  "
         + "\n  ".join(unexpected)

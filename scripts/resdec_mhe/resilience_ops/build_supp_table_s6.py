@@ -89,6 +89,11 @@ from scripts.resdec_mhe.resilience_ops._supp_table_helpers import (  # noqa: E40
 from src.analysis.whole_model.method_registry import (
     check_loco_identity,
     resolve_method_paths,
+    score_attention,
+    score_captum,
+    score_cmi,
+    score_loco,
+    score_wasserstein,
 )
 
 # Per-method locations from the shared registry, used for BOTH the paths read and the
@@ -237,6 +242,33 @@ def _rank_from_records(
     return {ct: i for i, (ct, _v) in enumerate(pairs, start=1)}
 
 
+def _rank_from_scores(scores: dict[str, float], where: str) -> dict[str, int]:
+    """Map cell_type to 1-based rank from a registry score map, largest first.
+
+    Every registry scorer is oriented so that a LARGER score means more important,
+    including LOCO's sign flip, so one descending sort serves all of them and no
+    caller has to restate a per-method direction.
+    """
+    _require(
+        len(scores) == _N_CT,
+        f"{where}: expected {_N_CT} scored cell types, found {len(scores)}",
+    )
+    pairs = sorted(scores.items(), key=lambda kv: -kv[1])
+    return {ct: i for i, (ct, _v) in enumerate(pairs, start=1)}
+
+
+def _rank_from_captum(summary: dict, where: str) -> dict[str, int]:
+    """Map cell_type to 1-based rank under the shared registry's Captum estimand.
+
+    The score is the mean of ``mean_abs_attribution`` over each cell type's own
+    retained top-K gene list. The summary also carries a pre-sorted
+    ``cell_types_ranked_by_total_attribution``, a SUM over the whole gene panel;
+    that list's ORDER is not this ranking, because each cell type's mean is taken
+    over a different gene subset and no common divisor relates the two.
+    """
+    return _rank_from_scores(score_captum(summary), where)
+
+
 def _load_ct_order_from_loco() -> list[str]:
     """Canonical cell-type axis order, read from the LOCO per-cell-type CSV.
 
@@ -263,7 +295,7 @@ def _load_ct_order_from_loco() -> list[str]:
 
 def _build_importance_global() -> pd.DataFrame:
     """Per-cell-type rank under each of the eleven methods on the global target."""
-    # Three Captum gradient-family summaries: list pre-sorted by total_abs_attribution.
+    # Three Captum gradient-family summaries, ranked on the registry's estimand.
     ig = _load_json(_IG_GLOBAL)
     gradshap = _load_json(_GRADSHAP)
     smoothgrad = _load_json(_SMOOTHGRAD)
@@ -272,86 +304,45 @@ def _build_importance_global() -> pd.DataFrame:
         (gradshap, _REL_GRADSHAP),
         (smoothgrad, _REL_SMOOTHGRAD),
     ):
-        _require_key(summary, "cell_types_ranked_by_total_attribution", where)
+        _require_key(summary, "top_genes_per_cell_type", where)
 
-    rank_ig = _ranked_list_to_rank_map(
-        ig["cell_types_ranked_by_total_attribution"],
-        "total_abs_attribution",
-        f"{_REL_IG_GLOBAL}::cell_types_ranked_by_total_attribution",
+    rank_ig = _rank_from_captum(
+        ig, f"{_REL_IG_GLOBAL}::top_genes_per_cell_type"
     )
-    rank_gradshap = _ranked_list_to_rank_map(
-        gradshap["cell_types_ranked_by_total_attribution"],
-        "total_abs_attribution",
-        f"{_REL_GRADSHAP}::cell_types_ranked_by_total_attribution",
+    rank_gradshap = _rank_from_captum(
+        gradshap, f"{_REL_GRADSHAP}::top_genes_per_cell_type"
     )
-    rank_smoothgrad = _ranked_list_to_rank_map(
-        smoothgrad["cell_types_ranked_by_total_attribution"],
-        "total_abs_attribution",
-        f"{_REL_SMOOTHGRAD}::cell_types_ranked_by_total_attribution",
+    rank_smoothgrad = _rank_from_captum(
+        smoothgrad, f"{_REL_SMOOTHGRAD}::top_genes_per_cell_type"
     )
 
-    # Five attention-attribution variants: each rank_by_mean_importance is pre-sorted.
+    # Five attention-attribution variants, each scored through the registry.
     attn = _load_json(_ATTENTION)
     attn_variants = ("attnlrp", "gmar", "gaf_af", "gaf_gf", "gaf_agf")
-    attn_ranks: dict[str, dict[str, int]] = {}
-    for variant in attn_variants:
-        _require_key(attn, variant, _REL_ATTENTION)
-        _require_key(attn[variant], "rank_by_mean_importance", f"{_REL_ATTENTION}::{variant}")
-        attn_ranks[variant] = _ranked_list_to_rank_map(
-            attn[variant]["rank_by_mean_importance"],
-            "mean_importance",
-            f"{_REL_ATTENTION}::{variant}::rank_by_mean_importance",
+    attn_ranks: dict[str, dict[str, int]] = {
+        variant: _rank_from_scores(
+            score_attention(attn, variant), f"{_REL_ATTENTION}::{variant}"
         )
+        for variant in attn_variants
+    }
 
-    # Distributional Wasserstein-1: larger mean per-gene distance = rank 1.
+    # Distributional Wasserstein-1, read through the provenance-checking loader so a
+    # summary computed on an attribution tensor cannot be ranked as the model-free one.
     wass = load_wasserstein_summary(_WASSERSTEIN)
-    _require_key(wass, "per_cell_type", _REL_WASSERSTEIN)
-    rank_wass = _rank_from_records(
-        wass["per_cell_type"],
-        "wasserstein_per_gene_mean",
-        f"{_REL_WASSERSTEIN}::per_cell_type",
-        ascending=False,
-    )
+    rank_wass = _rank_from_scores(score_wasserstein(wass), _REL_WASSERSTEIN)
 
-    # Conditional MI (max and vector aggregation): larger conditional MI = rank 1.
+    # Conditional MI under both aggregations.
     cmi_max = _load_json(_CMI_MAX)
     cmi_vec = _load_json(_CMI_VECTOR)
-    _require_key(cmi_max, "per_cell_type", _REL_CMI_MAX)
-    _require_key(cmi_vec, "per_cell_type", _REL_CMI_VECTOR)
-    rank_cmi_max = _rank_from_records(
-        cmi_max["per_cell_type"],
-        "conditional_mi_given_pathology",
-        f"{_REL_CMI_MAX}::per_cell_type",
-        ascending=False,
-    )
-    rank_cmi_vec = _rank_from_records(
-        cmi_vec["per_cell_type"],
-        "conditional_mi_given_pathology",
-        f"{_REL_CMI_VECTOR}::per_cell_type",
-        ascending=False,
-    )
+    rank_cmi_max = _rank_from_scores(score_cmi(cmi_max), _REL_CMI_MAX)
+    rank_cmi_vec = _rank_from_scores(score_cmi(cmi_vec), _REL_CMI_VECTOR)
 
-    # LOCO zero-out: most negative delta_r2_vs_canonical = most load-bearing = rank 1.
+    # LOCO zero-out. The registry negates the delta, so the most negative delta (the
+    # most load-bearing cell type) scores highest and takes rank 1 under the same
+    # descending sort every other method uses.
     loco_summary = json.loads(_LOCO.read_text())
     check_loco_identity(loco_summary, str(_REL_LOCO), "rosmap", None)
-    for col in ("cell_type", "delta_r2_vs_canonical"):
-        _require(
-            all(col in r for r in loco_summary["per_cell_type"]),
-            f"missing column '{col}' in {_REL_LOCO}",
-        )
-    loco_records = [
-        {
-            "cell_type": str(r["cell_type"]),
-            "delta_r2_vs_canonical": float(r["delta_r2_vs_canonical"]),
-        }
-        for r in loco_summary["per_cell_type"]
-    ]
-    rank_loco = _rank_from_records(
-        loco_records,
-        "delta_r2_vs_canonical",
-        f"{_REL_LOCO}::delta_r2_vs_canonical",
-        ascending=True,
-    )
+    rank_loco = _rank_from_scores(score_loco(loco_summary), _REL_LOCO)
 
     # One column per method; rows are the cell types, ordered by IG rank.
     method_ranks: dict[str, dict[str, int]] = {
@@ -397,28 +388,28 @@ def _build_importance_global() -> pd.DataFrame:
 def _build_importance_residual() -> pd.DataFrame:
     """Per-cell-type integrated-gradient ranking on the residual (gpath_only) target."""
     res = _load_json(_RESIDUAL_IG)
+    _require_key(res, "top_genes_per_cell_type", _REL_RESIDUAL_IG)
     _require_key(res, "cell_types_ranked_by_total_attribution", _REL_RESIDUAL_IG)
-    ranked = res["cell_types_ranked_by_total_attribution"]
+    # The RANK comes from the registry's estimand, as it does on the global target.
+    # The two magnitude columns still report the panel SUM and are unchanged: a rank
+    # and a magnitude are different quantities, and the column names say which is which.
+    rank = _rank_from_captum(res, f"{_REL_RESIDUAL_IG}::top_genes_per_cell_type")
+    totals = {
+        str(e["cell_type"]): float(e["total_abs_attribution"])
+        for e in res["cell_types_ranked_by_total_attribution"]
+    }
     _require(
-        len(ranked) == _N_CT,
-        f"{_REL_RESIDUAL_IG}: expected {_N_CT} cell types, found {len(ranked)}",
+        set(totals) == set(rank),
+        f"{_REL_RESIDUAL_IG}: the ranked list and the top-gene table cover "
+        "different cell types",
     )
     rows = []
-    prev = None
-    for i, entry in enumerate(ranked, start=1):
-        _require_key(entry, "cell_type", f"{_REL_RESIDUAL_IG}[{i - 1}]")
-        _require_key(entry, "total_abs_attribution", f"{_REL_RESIDUAL_IG}[{i - 1}]")
-        total = float(entry["total_abs_attribution"])
-        if prev is not None:
-            _require(
-                total <= prev + 1e-12,
-                f"{_REL_RESIDUAL_IG} is not sorted descending at position {i}",
-            )
-        prev = total
+    for ct in sorted(rank, key=lambda c: rank[c]):
+        total = totals[ct]
         rows.append(
             {
-                "rank_integrated_gradients_residual": i,
-                "cell_type": str(entry["cell_type"]),
+                "rank_integrated_gradients_residual": rank[ct],
+                "cell_type": ct,
                 "total_abs_ig_residual": total,
                 "mean_abs_ig_residual": total / _N_GENE,
                 "source_file": _REL_RESIDUAL_IG,

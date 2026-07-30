@@ -37,8 +37,21 @@ _OTHER_INPUTS = (
 )
 
 
+# The composite target reads the REFRESHED consensus summary, which was produced for
+# that target alone. A residual target reads its own target-relative summary, which has
+# not been refreshed. Both must be the pseudobulk statistic; only the location differs.
+_REFRESHED_RELPATH = (
+    "whole_model/consensus_refresh/rosmap/distributional_resilience/"
+    "wasserstein_per_celltype_pseudobulk.json"
+)
+
+
+def _expected_relpath(root: Path) -> str:
+    return _REFRESHED_RELPATH if root == mod._GLOBAL_ROOT else _PSEUDOBULK_RELPATH
+
+
 def _pseudobulk_means(root: Path) -> dict[str, float]:
-    payload = json.loads((root / _PSEUDOBULK_RELPATH).read_text())
+    payload = json.loads((root / _expected_relpath(root)).read_text())
     return {
         str(e["cell_type"]): float(e["wasserstein_per_gene_mean"])
         for e in payload["per_cell_type"]
@@ -63,7 +76,12 @@ def swapped_root(tmp_path: Path) -> Path:
 
 
 def test_load_method_scores_takes_only_the_target_root():
-    """One Wasserstein source serves both targets, so there is no source switch."""
+    """The target root is the ONLY input: any per-target difference is derived from it.
+
+    Two methods do resolve to different locations per target, but that is decided
+    inside ``_relpaths_for`` from the root itself, so no caller can select a source
+    independently of the root whose panel it is drawing.
+    """
     assert list(inspect.signature(mod.load_method_scores).parameters) == ["root"]
     assert "is_global" not in Path(mod.__file__).read_text()
 
@@ -71,7 +89,8 @@ def test_load_method_scores_takes_only_the_target_root():
 @pytest.mark.parametrize("root_attr", ["_GLOBAL_ROOT", "_RESIDUAL_ROOT"])
 def test_both_panels_rank_the_pseudobulk_wasserstein(root_attr: str):
     root = getattr(mod, root_attr)
-    payload = json.loads((root / _PSEUDOBULK_RELPATH).read_text())
+    assert mod._relpaths_for(root)["wasserstein"] == _expected_relpath(root)
+    payload = json.loads((root / _expected_relpath(root)).read_text())
     assert payload["provenance"]["source"] == "pseudobulk"
 
     scores = mod.load_method_scores(root)
