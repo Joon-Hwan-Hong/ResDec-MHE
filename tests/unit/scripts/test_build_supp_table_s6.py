@@ -81,3 +81,37 @@ def test_importance_global_refuses_the_attribution_wasserstein_by_path(monkeypat
 
     with pytest.raises(CorruptInputError, match=re.escape(_ATTRIBUTION_WASSERSTEIN)):
         mod._build_importance_global()
+
+
+def test_the_sheet_carries_twelve_rank_columns_for_eleven_methods():
+    """Conditional MI is ranked under two aggregations, so columns exceed methods by one.
+
+    Pinned because the docstring previously claimed "one rank column per method"
+    while the sheet carried twelve, and nothing compared the two.
+    """
+    sheet = mod._build_importance_global()
+    rank_cols = [c for c in sheet.columns if c.startswith("rank_")]
+    assert len(rank_cols) == 12, sorted(rank_cols)
+    cmi_cols = [c for c in rank_cols if "conditional_mi" in c]
+    assert sorted(cmi_cols) == [
+        "rank_conditional_mi_max",
+        "rank_conditional_mi_vector",
+    ]
+
+
+def test_the_sheet_reports_more_methods_than_the_rank_consensus_counts():
+    """Conditional MI is reported here and excluded from the consensus, deliberately.
+
+    The registry owns consensus membership. This asserts the sheet is a SUPERSET,
+    so dropping a method from the consensus cannot silently drop it from the table
+    and a reader cannot infer the consensus denominator from the column count.
+    """
+    from src.analysis.whole_model.method_registry import RANK_CONSENSUS_METHODS
+
+    assert len(RANK_CONSENSUS_METHODS) == 10
+    assert "CMI" not in RANK_CONSENSUS_METHODS
+
+    sheet = mod._build_importance_global()
+    rank_cols = [c for c in sheet.columns if c.startswith("rank_")]
+    assert len(rank_cols) > len(RANK_CONSENSUS_METHODS)
+    assert any("conditional_mi" in c for c in rank_cols)

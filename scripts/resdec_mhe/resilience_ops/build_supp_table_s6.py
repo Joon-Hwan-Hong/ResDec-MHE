@@ -6,9 +6,11 @@ sorted, ranked, or rounded from a named source file. No statistic is re-derived.
 A source_file column on each sheet records the originating path.
 
 Sheets:
-  1. Importance global    per-cell-type rank under each of the eleven
-                          interpretability methods on the global-cognition
-                          target (one rank column per method, 31 rows).
+  1. Importance global    per-cell-type rank under each interpretability method
+                          on the global-cognition target, 31 rows and TWELVE
+                          rank columns: conditional mutual information carries
+                          two, one per aggregation (max and vector), so the
+                          column count exceeds the method count by one.
   2. Importance residual  per-cell-type integrated-gradient ranking on the
                           residual-cognition (gpath_only) target, for the
                           global-to-residual shift.
@@ -33,6 +35,17 @@ smoothgrad (Captum, gradient family); five attention-attribution variants
 pseudobulk conditional mutual information; and leave-one-cell-type-out zero-out
 ablation. Each stores a readable per-cell-type ranking, so all eleven are
 covered on the global sheet.
+
+TWO COUNTS DIFFER ON THAT SHEET AND BOTH ARE INTENTIONAL. It carries TWELVE rank
+columns for those eleven methods, because conditional mutual information is
+ranked under two aggregations (max and vector). And only TEN of the eleven enter
+the rank CONSENSUS: conditional MI is reported and scored here but does not rank
+in the consensus, because its per-cell-type ordering is not identifiable at this
+cohort size (estimation error exceeds the between-cell-type spread and no pair of
+cell types separates). The consensus membership is owned by
+``method_registry.RANK_CONSENSUS_METHODS``; this sheet reports more than the
+consensus counts, which is why the two numbers are not the same and neither is a
+typo.
 
 The counterfactual feature index decode reuses the exact provenance of the
 published counterfactual figures (make_counterfactual_figures.py): the per-
