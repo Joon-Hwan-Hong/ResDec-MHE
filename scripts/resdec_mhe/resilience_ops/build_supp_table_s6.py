@@ -86,7 +86,10 @@ if str(_ROOT) not in sys.path:
 from scripts.resdec_mhe.resilience_ops._supp_table_helpers import (  # noqa: E402
     write_supp_workbook,
 )
-from src.analysis.whole_model.method_registry import resolve_method_paths
+from src.analysis.whole_model.method_registry import (
+    check_loco_identity,
+    resolve_method_paths,
+)
 
 # Per-method locations from the shared registry, used for BOTH the paths read and the
 # provenance strings recorded, so a recorded path cannot drift from the file opened.
@@ -123,7 +126,7 @@ _ATTENTION = _ROOT / _METHOD_PATHS["attention"]
 _WASSERSTEIN = _ROOT / _METHOD_PATHS["wasserstein"]
 _CMI_MAX = _ROOT / _METHOD_PATHS["cmi"]
 _CMI_VECTOR = _INTERP / "conditional_mi_per_celltype_raw_vector.json"
-_LOCO = _INTERP / "loco_zero_out" / "loco_per_celltype.csv"
+_LOCO = _ROOT / _METHOD_PATHS["loco"]
 _CF_RELATIVE = _INTERP / "counterfactuals_relative" / "counterfactuals_fold0.json"
 _CF_ABSOLUTE = _INTERP / "counterfactuals_absolute" / "counterfactuals_fold0.json"
 _CCC_ABLATION = _INTERP / "ccc" / "ccc_ablation_table.csv"
@@ -138,7 +141,7 @@ _REL_ATTENTION = _METHOD_PATHS["attention"]
 _REL_WASSERSTEIN = _METHOD_PATHS["wasserstein"]
 _REL_CMI_MAX = _METHOD_PATHS["cmi"]
 _REL_CMI_VECTOR = "outputs/canonical/interpretability/conditional_mi_per_celltype_raw_vector.json"
-_REL_LOCO = "outputs/canonical/interpretability/loco_zero_out/loco_per_celltype.csv"
+_REL_LOCO = _METHOD_PATHS["loco"]
 _REL_RESIDUAL_IG = (
     "outputs/canonical/cogn_residual/gpath_only/interpretability/captum_ig/"
     "composite_attribution_summary.json"
@@ -237,14 +240,20 @@ def _rank_from_records(
 def _load_ct_order_from_loco() -> list[str]:
     """Canonical cell-type axis order, read from the LOCO per-cell-type CSV.
 
-    The LOCO CSV carries cell_type_index (0..30) and cell_type. This is the same
+    The LOCO summary carries cell_type_index (0..30) and cell_type. This is the same
     map as src.data.constants.CELL_TYPE_ORDER (verified identical), and is the
     axis order the counterfactual figures decode against.
+
+    Read from the JSON rather than the sibling CSV: only the JSON carries the
+    provenance stamps, so only the JSON read can be checked for the cohort and region
+    it was produced for. The two files agree on every scored value.
     """
-    df = pd.read_csv(_LOCO)
+    summary = json.loads(_LOCO.read_text())
+    check_loco_identity(summary, str(_REL_LOCO), "rosmap", None)
+    records = summary["per_cell_type"]
     for col in ("cell_type_index", "cell_type"):
-        _require(col in df.columns, f"missing column '{col}' in {_REL_LOCO}")
-    index_to_ct = dict(zip(df["cell_type_index"].astype(int), df["cell_type"].astype(str)))
+        _require(all(col in r for r in records), f"missing column '{col}' in {_REL_LOCO}")
+    index_to_ct = {int(r["cell_type_index"]): str(r["cell_type"]) for r in records}
     _require(
         sorted(index_to_ct) == list(range(_N_CT)),
         f"{_REL_LOCO}: cell_type_index is not the contiguous range 0..{_N_CT - 1}",
@@ -323,12 +332,19 @@ def _build_importance_global() -> pd.DataFrame:
     )
 
     # LOCO zero-out: most negative delta_r2_vs_canonical = most load-bearing = rank 1.
-    loco = pd.read_csv(_LOCO)
+    loco_summary = json.loads(_LOCO.read_text())
+    check_loco_identity(loco_summary, str(_REL_LOCO), "rosmap", None)
     for col in ("cell_type", "delta_r2_vs_canonical"):
-        _require(col in loco.columns, f"missing column '{col}' in {_REL_LOCO}")
+        _require(
+            all(col in r for r in loco_summary["per_cell_type"]),
+            f"missing column '{col}' in {_REL_LOCO}",
+        )
     loco_records = [
-        {"cell_type": str(r.cell_type), "delta_r2_vs_canonical": float(r.delta_r2_vs_canonical)}
-        for r in loco.itertuples(index=False)
+        {
+            "cell_type": str(r["cell_type"]),
+            "delta_r2_vs_canonical": float(r["delta_r2_vs_canonical"]),
+        }
+        for r in loco_summary["per_cell_type"]
     ]
     rank_loco = _rank_from_records(
         loco_records,
