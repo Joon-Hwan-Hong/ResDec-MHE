@@ -86,6 +86,13 @@ if str(_ROOT) not in sys.path:
 from scripts.resdec_mhe.resilience_ops._supp_table_helpers import (  # noqa: E402
     write_supp_workbook,
 )
+from src.analysis.whole_model.method_registry import resolve_method_paths
+
+# Per-method locations from the shared registry, used for BOTH the paths read and the
+# provenance strings recorded, so a recorded path cannot drift from the file opened.
+# These are repo-root-relative, which is what the provenance strings carry, so the
+# same mapping serves both uses.
+_METHOD_PATHS = resolve_method_paths("rosmap")
 from src.analysis.resilience_distributional import load_wasserstein_summary
 
 _INTERP = _ROOT / "outputs" / "canonical" / "interpretability"
@@ -103,20 +110,18 @@ _OUT_DIR = _ROOT / "outputs" / "canonical" / "manuscript_figures" / "tables"
 _OUT_PATH = _OUT_DIR / "Table_S6.xlsx"
 
 # Named source files (read-only).
-_IG_GLOBAL = _INTERP / "captum_ig" / "composite_attribution_summary.json"
-_GRADSHAP = _INTERP / "captum_robustness" / "gradientshap_attribution_summary.json"
-_SMOOTHGRAD = _INTERP / "captum_robustness" / "smoothgrad_attribution_summary.json"
-_ATTENTION = _INTERP / "attention_attribution" / "attention_attribution_summary.json"
+_IG_GLOBAL = _ROOT / _METHOD_PATHS["captum_ig"]
+_GRADSHAP = _ROOT / _METHOD_PATHS["gradientshap"]
+_SMOOTHGRAD = _ROOT / _METHOD_PATHS["smoothgrad"]
+_ATTENTION = _ROOT / _METHOD_PATHS["attention"]
 # The Wasserstein-1 column is the model-free distributional statistic, so it is
 # read from the summary computed on raw per-subject pseudobulk expression. A
 # summary of the identical shape and field names can be computed on an
 # attribution tensor, in which case it describes another method's output rather
 # than the expression distributions; only the provenance block distinguishes the
 # two, which is what load_wasserstein_summary checks.
-_WASSERSTEIN = (
-    _INTERP / "distributional_resilience" / "wasserstein_per_celltype_pseudobulk.json"
-)
-_CMI_MAX = _INTERP / "conditional_mi_per_celltype_raw_max.json"
+_WASSERSTEIN = _ROOT / _METHOD_PATHS["wasserstein"]
+_CMI_MAX = _ROOT / _METHOD_PATHS["cmi"]
 _CMI_VECTOR = _INTERP / "conditional_mi_per_celltype_raw_vector.json"
 _LOCO = _INTERP / "loco_zero_out" / "loco_per_celltype.csv"
 _CF_RELATIVE = _INTERP / "counterfactuals_relative" / "counterfactuals_fold0.json"
@@ -126,21 +131,12 @@ _CCC_PAIRS = _INTERP / "ccc" / "ccc_celltype_pair_importance.csv"
 _GENE_NAMES = _ROOT / "data" / "precomputed" / "gene_names.npy"
 
 # Provenance path strings recorded into each sheet (relative to repo root).
-_REL_IG_GLOBAL = "outputs/canonical/interpretability/captum_ig/composite_attribution_summary.json"
-_REL_GRADSHAP = (
-    "outputs/canonical/interpretability/captum_robustness/gradientshap_attribution_summary.json"
-)
-_REL_SMOOTHGRAD = (
-    "outputs/canonical/interpretability/captum_robustness/smoothgrad_attribution_summary.json"
-)
-_REL_ATTENTION = (
-    "outputs/canonical/interpretability/attention_attribution/attention_attribution_summary.json"
-)
-_REL_WASSERSTEIN = (
-    "outputs/canonical/interpretability/distributional_resilience/"
-    "wasserstein_per_celltype_pseudobulk.json"
-)
-_REL_CMI_MAX = "outputs/canonical/interpretability/conditional_mi_per_celltype_raw_max.json"
+_REL_IG_GLOBAL = _METHOD_PATHS["captum_ig"]
+_REL_GRADSHAP = _METHOD_PATHS["gradientshap"]
+_REL_SMOOTHGRAD = _METHOD_PATHS["smoothgrad"]
+_REL_ATTENTION = _METHOD_PATHS["attention"]
+_REL_WASSERSTEIN = _METHOD_PATHS["wasserstein"]
+_REL_CMI_MAX = _METHOD_PATHS["cmi"]
 _REL_CMI_VECTOR = "outputs/canonical/interpretability/conditional_mi_per_celltype_raw_vector.json"
 _REL_LOCO = "outputs/canonical/interpretability/loco_zero_out/loco_per_celltype.csv"
 _REL_RESIDUAL_IG = (

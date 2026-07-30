@@ -97,6 +97,14 @@ _ROOT = Path(__file__).resolve().parents[3]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+from src.analysis.whole_model.method_registry import METHOD_PATHS
+
+# Relative per-method locations from the shared registry. This module joins them onto
+# a per-TARGET root (global or residual) rather than a per-cohort one, so it takes the
+# RELATIVE part directly. Note the relative form must carry no leading separator:
+# ``Path(root) / "/a/b"`` discards root, because pathlib reads a rooted string as
+# absolute.
+_METHOD_RELPATHS = {name: entry.rosmap for name, entry in METHOD_PATHS.items()}
 from src.analysis.resilience_distributional import load_wasserstein_summary
 from src.visualization.config import CELL_TYPE_COLORS  # noqa: E402
 from src.visualization.theme import apply_theme, save_fig  # noqa: E402
@@ -220,27 +228,27 @@ def load_method_scores(root: Path) -> dict[str, dict[str, float]]:
     scores: dict[str, dict[str, float]] = {}
 
     scores["IG"] = _attribution_scores(
-        root / "captum_ig/composite_attribution_summary.json"
+        root / _METHOD_RELPATHS["captum_ig"]
     )
     scores["GradientSHAP"] = _attribution_scores(
-        root / "captum_robustness/gradientshap_attribution_summary.json"
+        root / _METHOD_RELPATHS["gradientshap"]
     )
     scores["SmoothGrad"] = _attribution_scores(
-        root / "captum_robustness/smoothgrad_attribution_summary.json"
+        root / _METHOD_RELPATHS["smoothgrad"]
     )
 
     attn = _attention_scores(
-        root / "attention_attribution/attention_attribution_summary.json"
+        root / _METHOD_RELPATHS["attention"]
     )
     for readout in _ATTENTION_READOUTS:
         scores[f"attn_{readout}"] = attn[readout]
 
     scores["Wasserstein"] = _wasserstein_scores(
-        root / "distributional_resilience/wasserstein_per_celltype_pseudobulk.json"
+        root / _METHOD_RELPATHS["wasserstein"]
     )
 
-    scores["CMI"] = _cmi_scores(root / "conditional_mi_per_celltype_raw_max.json")
-    scores["LOCO"] = _loco_scores(root / "loco_zero_out/loco_per_celltype.json")
+    scores["CMI"] = _cmi_scores(root / _METHOD_RELPATHS["cmi"])
+    scores["LOCO"] = _loco_scores(root / _METHOD_RELPATHS["loco"])
 
     method_keys = [key for key, _ in _METHOD_ROWS]
     missing = [k for k in method_keys if k not in scores]

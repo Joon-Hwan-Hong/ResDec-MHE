@@ -111,6 +111,13 @@ def resolve_method_paths(
     like with like.
     """
     if cohort == "rosmap":
+        if rosmap_root == "":
+            raise ValueError(
+                "rosmap_root='' would yield rooted relative paths like "
+                "'/captum_ig/...', and Path(root) / '/a/b' DISCARDS root because "
+                "pathlib reads a rooted string as absolute. To obtain the relative "
+                "per-method locations, read METHOD_PATHS[name].rosmap directly."
+            )
         root = rosmap_root if rosmap_root is not None else ROSMAP_INTERP_BASE
         return {
             name: f"{root}/{entry.rosmap}" for name, entry in METHOD_PATHS.items()

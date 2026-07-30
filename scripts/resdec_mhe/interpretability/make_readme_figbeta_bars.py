@@ -90,6 +90,11 @@ if str(_WORKTREE_ROOT) not in sys.path:
 from src.analysis.resilience_distributional import (  # noqa: E402
     load_wasserstein_summary,
 )
+from src.analysis.whole_model.method_registry import resolve_method_paths
+
+# The per-method summary locations come from the shared registry, so this module
+# cannot disagree with the consensus it is read beside about where a method lives.
+_METHOD_PATHS = resolve_method_paths("rosmap")
 from src.visualization.config import CELL_TYPE_COLORS, get_cell_type_color  # noqa: E402
 from src.visualization.theme import (  # noqa: E402
     apply_theme,
@@ -486,31 +491,31 @@ def main() -> int:
 
     parser.add_argument(
         "--captum-ig", type=Path,
-        default=_WORKTREE_ROOT / "outputs/canonical/interpretability/captum_ig/composite_attribution_summary.json",
+        default=_WORKTREE_ROOT / _METHOD_PATHS["captum_ig"],
     )
     parser.add_argument(
         "--gradientshap", type=Path,
-        default=_WORKTREE_ROOT / "outputs/canonical/interpretability/captum_robustness/gradientshap_attribution_summary.json",
+        default=_WORKTREE_ROOT / _METHOD_PATHS["gradientshap"],
     )
     parser.add_argument(
         "--smoothgrad", type=Path,
-        default=_WORKTREE_ROOT / "outputs/canonical/interpretability/captum_robustness/smoothgrad_attribution_summary.json",
+        default=_WORKTREE_ROOT / _METHOD_PATHS["smoothgrad"],
     )
     parser.add_argument(
         "--attention", type=Path,
-        default=_WORKTREE_ROOT / "outputs/canonical/interpretability/attention_attribution/attention_attribution_summary.json",
+        default=_WORKTREE_ROOT / _METHOD_PATHS["attention"],
     )
     parser.add_argument(
         "--wasserstein", type=Path,
-        default=_WORKTREE_ROOT / "outputs/canonical/interpretability/distributional_resilience/wasserstein_per_celltype_pseudobulk.json",
+        default=_WORKTREE_ROOT / _METHOD_PATHS["wasserstein"],
     )
     parser.add_argument(
         "--cmi", type=Path,
-        default=_WORKTREE_ROOT / "outputs/canonical/interpretability/conditional_mi_per_celltype_raw_max.json",
+        default=_WORKTREE_ROOT / _METHOD_PATHS["cmi"],
     )
     parser.add_argument(
         "--loco", type=Path,
-        default=_WORKTREE_ROOT / "outputs/canonical/interpretability/loco_zero_out/loco_per_celltype.json",
+        default=_WORKTREE_ROOT / _METHOD_PATHS["loco"],
     )
     parser.add_argument(
         "--coverage", type=Path,
