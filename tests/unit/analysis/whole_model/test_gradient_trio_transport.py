@@ -6,7 +6,7 @@ on ``tmp_path`` in the deployed directory structure.
 
 They pin:
   * ``gradient_per_ct_scores`` as a faithful PORT of the P6 consensus score
-    (``make_consensus_heatmap_figure._ct_score_from_captum``), including the
+    (the registry scorer), including the
     empty-top-gene-list cell type that the source SKIPS rather than scoring 0,
   * that the adapter reads the top-gene means and NOT the summary's other per-CT
     statistic ``cell_types_ranked_by_total_attribution.total_abs_attribution``
@@ -28,9 +28,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from scripts.resdec_mhe.interpretability.make_consensus_heatmap_figure import (
-    _ct_score_from_captum as _p6_reference,
-)
 from scripts.resdec_mhe.whole_model import run_gradient_trio_transport as mod
 from src.analysis.cohort_inference.fdr import bh_fdr
 from src.analysis.replication.transport_metrics import spearman
@@ -219,7 +216,7 @@ def _expect_raise(tmp_path, exc, match, *, regions=("DFC",), methods=("ig",)):
 # --------------------------------------------------------------------------- #
 # the P6 port
 # --------------------------------------------------------------------------- #
-def test_gradient_per_ct_scores_matches_the_p6_reference_including_an_empty_ct():
+def test_gradient_per_ct_scores_averages_top_genes_and_omits_an_empty_ct():
     summary = {
         "top_genes_per_cell_type": {
             "Astrocyte": [
@@ -231,7 +228,6 @@ def test_gradient_per_ct_scores_matches_the_p6_reference_including_an_empty_ct()
         }
     }
     ours = gradient_per_ct_scores(summary)
-    assert ours == _p6_reference(summary)
     assert ours == {"Astrocyte": pytest.approx(0.3), "Microglia": pytest.approx(0.9)}
     # a CT with an empty top-gene list is ABSENT, not scored 0 (as in the source)
     assert "Splatter" not in ours
@@ -922,6 +918,113 @@ def test_a_schema_invalid_input_fails_loudly_naming_the_path(tmp_path):
 # The deployed v8 tree, spelled out rather than derived from the driver: it is the G1
 # REFERENCE that 20+ committed scripts read, and the pilot must never write into it.
 _DEPLOYED_ROSMAP_ROOT = _REPO_ROOT / "outputs/canonical/interpretability"
+# Per-cell-type P6 score for each real deployed gradient summary, pinned as
+# LITERAL values. Generated from the artifacts and hardcoded on purpose: comparing
+# against a second live implementation of the same reduction cannot fail, and the
+# only reference that tests the world is the number itself.
+_REAL_P6_SCORES: dict[str, dict[str, float]] = {
+    "ig": {
+        'Amygdala excitatory': 3.6589569062925876e-05,
+        'Astrocyte': 0.0001901054076733999,
+        'Bergmann glia': 3.906121110048843e-05,
+        'CGE interneuron': 0.00012156126438640059,
+        'Cerebellar inhibitory': 8.665027024107986e-05,
+        'Choroid plexus': 6.658582649833989e-05,
+        'Committed oligodendrocyte precursor': 0.00021444781799800694,
+        'Deep-layer corticothalamic and 6b': 0.0001620737969642505,
+        'Deep-layer intratelencephalic': 0.00014093950754613617,
+        'Deep-layer near-projecting': 0.0001739253316191025,
+        'Eccentric medium spiny neuron': 1.717361070404877e-05,
+        'Ependymal': 7.105705968569964e-05,
+        'Fibroblast': 0.0003174955217400566,
+        'Hippocampal CA1-3': 0.0001708701383904554,
+        'Hippocampal CA4': 2.386154497798998e-05,
+        'Hippocampal dentate gyrus': 1.9833019832731226e-05,
+        'LAMP5-LHX6 and Chandelier': 0.0001712933019734919,
+        'Lower rhombic lip': 1.0717916957219132e-05,
+        'MGE interneuron': 0.00011312679926049896,
+        'Mammillary body': 1.3794271690130699e-05,
+        'Medium spiny neuron': 1.8370751040492904e-05,
+        'Microglia': 0.00020190413226373494,
+        'Midbrain-derived inhibitory': 3.2012297124310864e-05,
+        'Miscellaneous': 0.00027470558416098356,
+        'Oligodendrocyte': 0.00018376950843958185,
+        'Oligodendrocyte precursor': 0.0001656378011102788,
+        'Splatter': 0.0006123598664999008,
+        'Thalamic excitatory': 4.333590077294502e-05,
+        'Upper rhombic lip': 0.0001675959436397534,
+        'Upper-layer intratelencephalic': 0.00011054382674046792,
+        'Vascular': 0.00018428745504934341,
+    },
+    "gradientshap": {
+        'Amygdala excitatory': 3.936373705073493e-05,
+        'Astrocyte': 0.0001678953299415298,
+        'Bergmann glia': 4.258628214302007e-05,
+        'CGE interneuron': 0.00011824597750091926,
+        'Cerebellar inhibitory': 7.655323628569022e-05,
+        'Choroid plexus': 6.2035885930527e-05,
+        'Committed oligodendrocyte precursor': 0.00020947232784237712,
+        'Deep-layer corticothalamic and 6b': 0.0001549376899492927,
+        'Deep-layer intratelencephalic': 0.00013587627530796452,
+        'Deep-layer near-projecting': 0.00016469016118207945,
+        'Eccentric medium spiny neuron': 2.0237056523910724e-05,
+        'Ependymal': 6.71801227144897e-05,
+        'Fibroblast': 0.00033956293191295117,
+        'Hippocampal CA1-3': 0.00016490817099111156,
+        'Hippocampal CA4': 2.6189373129454908e-05,
+        'Hippocampal dentate gyrus': 2.33875932826777e-05,
+        'LAMP5-LHX6 and Chandelier': 0.00016491941263666377,
+        'Lower rhombic lip': 1.5455721550097222e-05,
+        'MGE interneuron': 0.00010993105461238883,
+        'Mammillary body': 1.5810622444405452e-05,
+        'Medium spiny neuron': 1.74273899756372e-05,
+        'Microglia': 0.0001852568268077448,
+        'Midbrain-derived inhibitory': 2.7661306339723525e-05,
+        'Miscellaneous': 0.0002688247096375562,
+        'Oligodendrocyte': 0.0001785860417294316,
+        'Oligodendrocyte precursor': 0.00014833383465884253,
+        'Splatter': 0.0005766359658446163,
+        'Thalamic excitatory': 3.805039694270818e-05,
+        'Upper rhombic lip': 0.0001417944789864123,
+        'Upper-layer intratelencephalic': 0.00010786823680973612,
+        'Vascular': 0.0001859887596219778,
+    },
+    "smoothgrad": {
+        'Amygdala excitatory': 3.891471278620884e-05,
+        'Astrocyte': 0.00017620051425183193,
+        'Bergmann glia': 4.264390252501471e-05,
+        'CGE interneuron': 0.00011985741934040561,
+        'Cerebellar inhibitory': 8.471159984765109e-05,
+        'Choroid plexus': 6.351247437123675e-05,
+        'Committed oligodendrocyte precursor': 0.00021453477180330082,
+        'Deep-layer corticothalamic and 6b': 0.00015747938203276136,
+        'Deep-layer intratelencephalic': 0.00014083500907872805,
+        'Deep-layer near-projecting': 0.00016850745800184086,
+        'Eccentric medium spiny neuron': 2.214650376117788e-05,
+        'Ependymal': 6.803788324759808e-05,
+        'Fibroblast': 0.0003014616656582803,
+        'Hippocampal CA1-3': 0.00018229194247396663,
+        'Hippocampal CA4': 2.7685160603141412e-05,
+        'Hippocampal dentate gyrus': 2.3058726437739096e-05,
+        'LAMP5-LHX6 and Chandelier': 0.0001646490639541298,
+        'Lower rhombic lip': 1.5061610192788066e-05,
+        'MGE interneuron': 0.00011136581539176404,
+        'Mammillary body': 1.800747155357385e-05,
+        'Medium spiny neuron': 2.0837181036768015e-05,
+        'Microglia': 0.00019437555514741688,
+        'Midbrain-derived inhibitory': 3.1746497297717726e-05,
+        'Miscellaneous': 0.0002744500883272849,
+        'Oligodendrocyte': 0.00018018756876699626,
+        'Oligodendrocyte precursor': 0.0001521304529160261,
+        'Splatter': 0.000572437298251316,
+        'Thalamic excitatory': 4.385487707622815e-05,
+        'Upper rhombic lip': 0.00015367289539426566,
+        'Upper-layer intratelencephalic': 0.00010827696343767456,
+        'Vascular': 0.00018047395395115017,
+    },
+}
+
+
 _DEPLOYED_ROSMAP_PATHS = {
     method: mod.summary_path(_DEPLOYED_ROSMAP_ROOT, method) for method in mod.METHODS
 }
@@ -961,7 +1064,7 @@ def test_the_real_committed_rosmap_summary_scores_31_finite_cell_types(method):
     scores = gradient_per_ct_scores(payload)
     assert len(scores) == mod.EXPECTED_N_UNITS == 31
     assert all(np.isfinite(v) for v in scores.values())
-    assert scores == _p6_reference(payload)
+    assert scores == _REAL_P6_SCORES[method]
 
 
 @pytest.mark.skipif(

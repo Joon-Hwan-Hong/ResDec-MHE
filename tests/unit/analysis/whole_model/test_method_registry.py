@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from tests.conftest import WORKTREE_ROOT
@@ -207,34 +208,69 @@ def _deployed_module():
 
 
 @pytest.mark.parametrize(
-    "method",
-    ["captum_ig", "gradientshap", "smoothgrad", "wasserstein", "cmi", "loco"],
+    "method,field,sign",
+    [
+        ("wasserstein", "wasserstein_per_gene_mean", 1.0),
+        ("cmi", "conditional_mi_given_pathology", 1.0),
+        ("loco", "delta_r2_vs_canonical", -1.0),
+    ],
 )
-def test_registry_scorer_is_bit_equal_to_the_deployed_scorer(method):
-    """One assertion per method so a failure names which scorer moved."""
-    deployed = _deployed_module()
-    reference_scorer = {
-        "captum_ig": deployed._ct_score_from_captum,
-        "gradientshap": deployed._ct_score_from_captum,
-        "smoothgrad": deployed._ct_score_from_captum,
-        "wasserstein": deployed._ct_score_from_wasserstein,
-        "cmi": deployed._ct_score_from_cmi,
-        "loco": deployed._ct_score_from_loco,
-    }[method]
-    summary = _load(deployed.resolve_method_json_paths("rosmap")[method])
-    assert reg.score(method, summary) == reference_scorer(summary)
+def test_list_shaped_scorers_read_their_field_and_nothing_else(method, field, sign):
+    """Pinned against the INPUT records, not against a second implementation of the
+    same reduction. The deployed copies these were moved out of no longer exist, and
+    comparing two live copies of one reduction could not fail anyway."""
+    summary = _load(reg.resolve_method_paths("rosmap")[method])
+    expected = {
+        record["cell_type"]: sign * record[field]
+        for record in summary["per_cell_type"]
+    }
+    assert reg.score(method, summary) == expected
+    assert len(expected) == 31
+
+
+@pytest.mark.parametrize("method", ["captum_ig", "gradientshap", "smoothgrad"])
+def test_captum_scorer_averages_each_cell_types_own_retained_gene_list(method):
+    """The P6 estimand: a mean over each cell type's OWN top-K list, so there is no
+    common divisor relating it to a panel-wide sum. Pinned against numpy's mean
+    because Python's sequential sum disagrees with numpy's pairwise sum in the last
+    bits, which would make the substitution a reassociation rather than a rename."""
+    summary = _load(reg.resolve_method_paths("rosmap")[method])
+    expected = {
+        ct: float(np.mean([g["mean_abs_attribution"] for g in genes]))
+        for ct, genes in summary["top_genes_per_cell_type"].items()
+        if genes
+    }
+    assert reg.score(method, summary) == expected
+    assert len(expected) == 31
 
 
 @pytest.mark.parametrize(
     "readout", ["attnlrp", "gmar", "gaf_af", "gaf_agf", "gaf_gf"]
 )
-def test_registry_attention_scorer_is_bit_equal_per_readout(readout):
-    """The attention summary carries five readouts in one file, so the registry
-    takes the readout name and must agree on each independently."""
-    deployed = _deployed_module()
-    summary = _load(deployed.resolve_method_json_paths("rosmap")["attention"])
-    assert reg.score_attention(summary, readout) == \
-        deployed._ct_score_from_attention(summary[readout])
+def test_attention_scorer_reads_mean_importance_per_readout(readout):
+    summary = _load(reg.resolve_method_paths("rosmap")["attention"])
+    expected = {
+        item["cell_type"]: item["mean_importance"]
+        for item in summary[readout]["rank_by_mean_importance"]
+    }
+    assert reg.score_attention(summary, readout) == expected
+
+
+def test_a_duplicate_cell_type_is_refused_rather_than_last_wins():
+    """The guard inherited from the transport scorers: two records for one cell type
+    carry different scores, so silently keeping one makes the result depend on file
+    order."""
+    summary = {"per_cell_type": [
+        {"cell_type": "Astrocyte", "conditional_mi_given_pathology": 0.1},
+        {"cell_type": "Astrocyte", "conditional_mi_given_pathology": 0.2},
+    ]}
+    with pytest.raises(ValueError, match="duplicate cell type"):
+        reg.score("cmi", summary)
+
+
+def test_a_missing_per_cell_type_block_names_the_keys_present():
+    with pytest.raises(KeyError, match="per_cell_type"):
+        reg.score("cmi", {"config": {}})
 
 
 def test_an_unknown_method_is_refused():

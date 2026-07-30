@@ -6,7 +6,7 @@ on ``tmp_path`` in the deployed directory structure.
 
 They pin:
   * ``attention_per_ct_scores`` as a faithful RESTATEMENT of the consensus score
-    (``make_consensus_heatmap_figure._ct_score_from_attention``), reading
+    (the registry scorer), reading
     ``mean_importance`` and not the block's truncated rank lists,
   * that all five readouts are five BLOCKS of ONE file per arm, so a block key is what
     tells them apart and a missing block fails with the path named,
@@ -27,9 +27,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from scripts.resdec_mhe.interpretability.make_consensus_heatmap_figure import (
-    _ct_score_from_attention as _consensus_reference,
-)
 from scripts.resdec_mhe.whole_model import run_attention_family_transport as mod
 from scripts.resdec_mhe.whole_model import run_gradient_trio_transport as trio_mod
 from src.analysis.cohort_inference.fdr import bh_fdr
@@ -208,9 +205,18 @@ def test_attention_per_ct_scores_reads_the_readout_block():
     assert attention_per_ct_scores(block) == {"Splatter": 0.5, "Astrocyte": 0.25}
 
 
-def test_attention_per_ct_scores_matches_the_consensus_reference():
-    block = _block(_random_scores("reference"))
-    assert attention_per_ct_scores(block) == _consensus_reference(block)
+def test_attention_per_ct_scores_reads_mean_importance_and_nothing_else():
+    """Pinned against the INPUT rather than against a second implementation of the
+    same reduction: the scorer must return exactly the mean_importance values it was
+    given, keyed by cell type, so a scorer reading another field fails here."""
+    scores = _random_scores("reference")
+    block = _block(scores)
+    expected = {
+        item["cell_type"]: item["mean_importance"]
+        for item in block["rank_by_mean_importance"]
+    }
+    assert attention_per_ct_scores(block) == expected
+    assert len(expected) == len(block["rank_by_mean_importance"])
 
 
 def test_attention_per_ct_scores_does_not_read_the_truncated_rank_lists():

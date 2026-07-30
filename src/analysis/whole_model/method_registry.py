@@ -141,6 +141,33 @@ def resolve_method_paths(
 # ---------------------------------------------------------------------------
 
 
+def _per_cell_type_field(
+    summary: Mapping, field: str, *, sign: float = 1.0
+) -> dict[str, float]:
+    """Read one field from a ``per_cell_type`` LIST of per-cell-type records.
+
+    A duplicated cell type RAISES rather than silently keeping whichever record came
+    last: the two records carry different scores, so the survivor would depend on file
+    order alone. A missing ``per_cell_type`` block raises naming the keys that are
+    present, because the same field name appears in several payload shapes and a bare
+    KeyError does not say which shape was handed over.
+    """
+    if "per_cell_type" not in summary:
+        raise KeyError(
+            f"missing required key 'per_cell_type' (have {sorted(summary)[:12]})"
+        )
+    scores: dict[str, float] = {}
+    for record in summary["per_cell_type"]:
+        cell_type = str(record["cell_type"])
+        if cell_type in scores:
+            raise ValueError(
+                f"duplicate cell type {cell_type!r} in per_cell_type; the table must "
+                "carry one record per cell type"
+            )
+        scores[cell_type] = sign * float(record[field])
+    return scores
+
+
 def score_captum(summary: Mapping) -> dict[str, float]:
     """Score = mean of ``mean_abs_attribution`` over the retained top-K genes.
 
@@ -178,10 +205,16 @@ def score_attention(summary: Mapping, readout: str) -> dict[str, float]:
             f"attention summary carries no {readout!r} readout; available readouts "
             f"are {sorted(k for k in summary if isinstance(summary[k], dict))}"
         )
-    return {
-        item["cell_type"]: float(item["mean_importance"])
-        for item in summary[readout]["rank_by_mean_importance"]
-    }
+    scores: dict[str, float] = {}
+    for item in summary[readout]["rank_by_mean_importance"]:
+        cell_type = str(item["cell_type"])
+        if cell_type in scores:
+            raise ValueError(
+                f"duplicate cell type {cell_type!r} in {readout!r} "
+                "rank_by_mean_importance; the ranking must list each cell type once"
+            )
+        scores[cell_type] = float(item["mean_importance"])
+    return scores
 
 
 def score_wasserstein(summary: Mapping) -> dict[str, float]:
@@ -193,10 +226,7 @@ def score_wasserstein(summary: Mapping) -> dict[str, float]:
     pseudobulk expression or on an attribution tensor, the two differ by orders of
     magnitude, and ``per_cell_type`` alone does not tell them apart.
     """
-    return {
-        item["cell_type"]: float(item["wasserstein_per_gene_mean"])
-        for item in summary["per_cell_type"]
-    }
+    return _per_cell_type_field(summary, "wasserstein_per_gene_mean")
 
 
 def score_cmi(summary: Mapping) -> dict[str, float]:
@@ -208,10 +238,7 @@ def score_cmi(summary: Mapping) -> dict[str, float]:
     raw cell abundance, so substituting one exchanges this method's estimand for a
     restatement of the data profile.
     """
-    return {
-        item["cell_type"]: float(item["conditional_mi_given_pathology"])
-        for item in summary["per_cell_type"]
-    }
+    return _per_cell_type_field(summary, "conditional_mi_given_pathology")
 
 
 def score_loco(summary: Mapping) -> dict[str, float]:
@@ -226,10 +253,7 @@ def score_loco(summary: Mapping) -> dict[str, float]:
     only, so scoring them would compare two cohorts on a quantity just one of them
     reports.
     """
-    return {
-        item["cell_type"]: -float(item["delta_r2_vs_canonical"])
-        for item in summary["per_cell_type"]
-    }
+    return _per_cell_type_field(summary, "delta_r2_vs_canonical", sign=-1.0)
 
 
 _SCORERS = {

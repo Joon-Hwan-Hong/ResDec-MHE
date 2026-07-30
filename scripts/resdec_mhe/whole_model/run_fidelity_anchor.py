@@ -18,7 +18,7 @@ Two stages:
      against an already-materialized fresh tree) or narrowed via --methods.
   2. Compare (cheap): extract the per-CT P6 score vector from the FRESH JSON and the
      CACHED JSON using the SAME extractors as make_consensus_heatmap_figure
-     (_ct_score_from_captum / _ct_score_from_attention / _ct_score_from_loco -- P6 is
+     (the registry scorers score_captum / score_attention / score_loco -- P6 is
      imported, never reimplemented), align on the shared cell types, and Spearman them.
 
 Methods anchored (the 9 seam'd encoder methods with a cached v8 per-CT ref):
@@ -81,10 +81,10 @@ if str(_WORKTREE_ROOT) not in sys.path:
 # Import the P6 per-CT extractors VERBATIM (never reimplement P6). ``_ct_score_from_*``
 # read the exact cached-JSON field names; ``resolve_method_json_paths`` documents the
 # per-method file layout the seam'd scripts write.
-from scripts.resdec_mhe.interpretability.make_consensus_heatmap_figure import (  # noqa: E402
-    _ct_score_from_attention,
-    _ct_score_from_captum,
-    _ct_score_from_loco,
+from src.analysis.whole_model.method_registry import (  # noqa: E402
+    score_attention as _ct_score_from_attention,
+    score_captum as _ct_score_from_captum,
+    score_loco as _ct_score_from_loco,
 )
 
 logger = logging.getLogger(__name__)
@@ -121,13 +121,14 @@ _INTERP = "scripts/resdec_mhe/interpretability"
 # P6 extractor helpers
 # --------------------------------------------------------------------------- #
 def attention_block_extractor(block_key: str) -> Callable[[dict], dict]:
-    """Return an extractor that pulls one attention method sub-block (attnlrp / gmar /
-    gaf_af / gaf_agf / gaf_gf) out of the attention summary before applying the P6
-    ``_ct_score_from_attention`` (which expects a single method block, not the whole
-    multi-method file)."""
+    """Return an extractor scoring one attention readout (attnlrp / gmar / gaf_af /
+    gaf_agf / gaf_gf) out of the multi-readout attention summary.
+
+    The readout is bound here rather than defaulted, so an extractor cannot silently
+    score a different readout than the one it was built for."""
 
     def _extract(summary: dict) -> dict:
-        return _ct_score_from_attention(summary[block_key])
+        return _ct_score_from_attention(summary, block_key)
 
     return _extract
 

@@ -26,11 +26,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from scripts.resdec_mhe.interpretability.make_consensus_heatmap_figure import (
-    _ct_score_from_cmi as _cmi_reference,
-    _ct_score_from_loco as _loco_reference,
-    _ct_score_from_wasserstein as _wasserstein_reference,
-)
 from scripts.resdec_mhe.whole_model import run_label_based_transport as mod
 from src.analysis.cohort_inference.fdr import bh_fdr
 from src.analysis.whole_model import transport_concordance as tc
@@ -254,7 +249,10 @@ def test_wasserstein_scorer_reads_the_per_gene_mean_not_the_top10():
         ]
     }
     scores = wasserstein_per_ct_scores(summary)
-    assert scores == _wasserstein_reference(summary)
+    assert scores == {
+        record["cell_type"]: record["wasserstein_per_gene_mean"]
+        for record in summary["per_cell_type"]
+    }
     assert scores == {"Astrocyte": pytest.approx(0.1), "Microglia": pytest.approx(0.9)}
     # the top10 field ranks the two cell types the other way round
     assert scores["Astrocyte"] < scores["Microglia"]
@@ -284,7 +282,10 @@ def test_cmi_scorer_reads_the_conditional_mi_not_the_unconditional_and_not_the_d
         ]
     }
     scores = cmi_per_ct_scores(summary)
-    assert scores == _cmi_reference(summary)
+    assert scores == {
+        record["cell_type"]: record["conditional_mi_given_pathology"]
+        for record in summary["per_cell_type"]
+    }
     assert scores == {"Astrocyte": pytest.approx(0.10), "Microglia": pytest.approx(0.70)}
 
     unconditional = {
@@ -318,7 +319,10 @@ def test_loco_scorer_negates_the_residual_delta_r2():
         ]
     }
     scores = loco_per_ct_scores(summary)
-    assert scores == _loco_reference(summary)
+    assert scores == {
+        record["cell_type"]: -record["delta_r2_vs_canonical"]
+        for record in summary["per_cell_type"]
+    }
     assert scores == {"Astrocyte": pytest.approx(-0.02), "Microglia": pytest.approx(0.05)}
     # removing Microglia HURT, so it is the load-bearing one and must score highest
     assert scores["Microglia"] > scores["Astrocyte"]

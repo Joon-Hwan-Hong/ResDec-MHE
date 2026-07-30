@@ -80,6 +80,7 @@ from typing import Mapping, Sequence
 import numpy as np
 
 from src.analysis.replication.transport_metrics import _finite_pair, spearman
+from src.analysis.whole_model import method_registry
 from src.analysis.replication.transport_permutation_null import (
     _MIN_PERM,
     _add_one_upper_p,
@@ -330,15 +331,7 @@ def gradient_per_ct_scores(summary: Mapping) -> dict[str, float]:
     scored 0, exactly as in the source. Combined with the per-CT ``fill=None`` alignment
     contract, a cohort-to-cohort asymmetry therefore raises instead of being filled.
     """
-    top_genes = _require(summary, "top_genes_per_cell_type")
-    scores: dict[str, float] = {}
-    for cell_type, genes in top_genes.items():
-        if not genes:
-            continue
-        scores[str(cell_type)] = float(
-            np.mean([g["mean_abs_attribution"] for g in genes])
-        )
-    return scores
+    return method_registry.score_captum(summary)
 
 
 def attention_per_ct_scores(method_block: Mapping) -> dict[str, float]:
@@ -368,10 +361,9 @@ def attention_per_ct_scores(method_block: Mapping) -> dict[str, float]:
     cohort-to-cohort asymmetry therefore raises instead of being filled.
     """
     ranked = _require(method_block, "rank_by_mean_importance")
-    return {
-        str(item["cell_type"]): float(item["mean_importance"]) for item in ranked
-    }
-
+    return method_registry.score_attention(
+        {"_readout": method_block}, "_readout"
+    )
 
 def _per_cell_type_field(
     summary: Mapping, field: str, *, sign: float = 1.0
@@ -411,7 +403,7 @@ def wasserstein_per_ct_scores(summary: Mapping) -> dict[str, float]:
     is a different statistic, far more sensitive to the panel's tail, and it would still
     produce a plausible per-CT vector.
     """
-    return _per_cell_type_field(summary, "wasserstein_per_gene_mean")
+    return method_registry.score_wasserstein(summary)
 
 
 def cmi_per_ct_scores(summary: Mapping) -> dict[str, float]:
@@ -428,7 +420,7 @@ def cmi_per_ct_scores(summary: Mapping) -> dict[str, float]:
     measure of pathology confounding rather than of residual association. Either would
     produce a perfectly finite per-CT vector of a different quantity.
     """
-    return _per_cell_type_field(summary, "conditional_mi_given_pathology")
+    return method_registry.score_cmi(summary)
 
 
 def loco_per_ct_scores(summary: Mapping) -> dict[str, float]:
@@ -447,7 +439,7 @@ def loco_per_ct_scores(summary: Mapping) -> dict[str, float]:
     targets, which the ROSMAP payload does not, so scoring either would compare two
     cohorts on quantities only one of them reports.
     """
-    return _per_cell_type_field(summary, "delta_r2_vs_canonical", sign=-1.0)
+    return method_registry.score_loco(summary)
 
 
 def per_gene_scores(per_gene_json: Mapping, target: str) -> dict[str, float]:

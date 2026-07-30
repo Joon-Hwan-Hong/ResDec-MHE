@@ -239,7 +239,7 @@ def test_seaad_loco_stamps_match_the_real_artifact():
     """The real DFC artifact passes its own check, so the guard is not merely
     unfalsifiable strictness."""
     summary = _load(_seaad_loco_path("DFC"))
-    mod._check_loco_identity(summary, _seaad_loco_path("DFC"), "seaad", "DFC")
+    mod.check_loco_identity(summary, _seaad_loco_path("DFC"), "seaad", "DFC")
 
 
 def test_seaad_loco_wrong_region_stamp_is_refused(tmp_path):
@@ -361,7 +361,7 @@ def test_rosmap_loco_accepts_the_real_unstamped_artifact():
     the ROSMAP branch expects. This is the limit of that branch: it establishes no
     ROSMAP identity positively, so any unstamped file would pass here."""
     path = str(WORKTREE_ROOT / mod.resolve_method_json_paths("rosmap")["loco"])
-    mod._check_loco_identity(_load(path), path, "rosmap", None)
+    mod.check_loco_identity(_load(path), path, "rosmap", None)
 
 
 # --------------------------------------------------------------------------- #
@@ -415,7 +415,7 @@ def test_wasserstein_column_ranks_the_pseudobulk_statistic():
             / _PSEUDOBULK_WASSERSTEIN_RELPATH
         ).read_text()
     )
-    expected = mod._rank_dict(mod._ct_score_from_wasserstein(pseudobulk))
+    expected = mod._rank_dict(mod.score_wasserstein(pseudobulk))
 
     for ct in result["row_cts"]:
         assert result["ranks"][ct]["Wasserstein"] == expected.get(ct)
