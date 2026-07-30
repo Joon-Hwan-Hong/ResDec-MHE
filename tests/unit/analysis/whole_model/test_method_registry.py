@@ -140,3 +140,71 @@ def test_the_registry_imports_nothing_heavy():
     source = Path(reg.__file__).read_text()
     for banned in ("import matplotlib", "import torch", "import captum"):
         assert banned not in source, f"{banned} must not be imported by the registry"
+
+
+# ---------------------------------------------------------------------------
+# Scorers. The bar is BIT-EQUALITY, not a tolerance: moving a pure-Python
+# reduction over a fixed JSON reassociates nothing, touches no device and draws
+# no RNG, so equality is reachable and anything less would absorb a real change.
+# ---------------------------------------------------------------------------
+
+
+def _load(rel: str) -> dict:
+    import json
+    return json.loads((WORKTREE_ROOT / rel).read_text())
+
+
+def _deployed_module():
+    """The module the scorers are being moved OUT of, for the equality reference."""
+    import sys
+    scripts = str(WORKTREE_ROOT / "scripts" / "resdec_mhe" / "interpretability")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import make_consensus_heatmap_figure as deployed
+    return deployed
+
+
+@pytest.mark.parametrize(
+    "method",
+    ["captum_ig", "gradientshap", "smoothgrad", "wasserstein", "cmi", "loco"],
+)
+def test_registry_scorer_is_bit_equal_to_the_deployed_scorer(method):
+    """One assertion per method so a failure names which scorer moved."""
+    deployed = _deployed_module()
+    reference_scorer = {
+        "captum_ig": deployed._ct_score_from_captum,
+        "gradientshap": deployed._ct_score_from_captum,
+        "smoothgrad": deployed._ct_score_from_captum,
+        "wasserstein": deployed._ct_score_from_wasserstein,
+        "cmi": deployed._ct_score_from_cmi,
+        "loco": deployed._ct_score_from_loco,
+    }[method]
+    summary = _load(deployed.resolve_method_json_paths("rosmap")[method])
+    assert reg.score(method, summary) == reference_scorer(summary)
+
+
+@pytest.mark.parametrize(
+    "readout", ["attnlrp", "gmar", "gaf_af", "gaf_agf", "gaf_gf"]
+)
+def test_registry_attention_scorer_is_bit_equal_per_readout(readout):
+    """The attention summary carries five readouts in one file, so the registry
+    takes the readout name and must agree on each independently."""
+    deployed = _deployed_module()
+    summary = _load(deployed.resolve_method_json_paths("rosmap")["attention"])
+    assert reg.score_attention(summary, readout) == \
+        deployed._ct_score_from_attention(summary[readout])
+
+
+def test_an_unknown_method_is_refused():
+    with pytest.raises(ValueError, match="unknown method"):
+        reg.score("no_such_method", {})
+
+
+def test_every_scored_field_names_its_refused_alternative():
+    """The docstrings that name the WRONG field for each method are the only
+    written record of the estimand decision. A tidy-up that deletes them removes
+    the reason, so their presence is asserted rather than trusted."""
+    for fn in (reg.score_captum, reg.score_wasserstein, reg.score_cmi,
+               reg.score_loco, reg.score_attention):
+        doc = fn.__doc__ or ""
+        assert "NOT" in doc, f"{fn.__name__} must record what it refuses to read"

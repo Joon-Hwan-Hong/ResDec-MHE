@@ -23,7 +23,10 @@ no shared subdirectory can express.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import NamedTuple
+
+import numpy as np
 
 
 class MethodPaths(NamedTuple):
@@ -123,3 +126,130 @@ def resolve_method_paths(
             for name, entry in METHOD_PATHS.items()
         }
     raise ValueError(f"unknown cohort {cohort!r} (expected 'rosmap' or 'seaad').")
+
+
+# ---------------------------------------------------------------------------
+# Scorers: summary -> {cell_type: score}, higher meaning more important.
+#
+# Each docstring names the field it reads AND the plausible alternative in the
+# same file that it refuses. Those refusals are the estimand decision: every one
+# of them would produce a per-cell-type vector that looks reasonable and ranks
+# differently, so recording which was chosen is the only thing standing between a
+# reader and a silent substitution.
+# ---------------------------------------------------------------------------
+
+
+def score_captum(summary: Mapping) -> dict[str, float]:
+    """Score = mean of ``mean_abs_attribution`` over the retained top-K genes.
+
+    NOT ``total_abs_attribution`` from ``cell_types_ranked_by_total_attribution``,
+    which the same summary also carries. That is a SUM over the whole gene panel
+    rather than a mean over each cell type's own retained list, so no common
+    divisor relates the two and they rank cell types differently.
+
+    A cell type whose top-gene list is EMPTY is omitted rather than scored zero,
+    so a cohort-to-cohort roster asymmetry surfaces instead of being filled.
+    """
+    out: dict[str, float] = {}
+    for cell_type, genes in summary["top_genes_per_cell_type"].items():
+        if not genes:
+            continue
+        # ``np.mean``, not ``sum(...)/len(...)``: numpy sums pairwise and Python
+        # sequentially, and the two disagree in the last bits on a majority of
+        # inputs, so substituting one would be a reassociation wearing the name of
+        # a simplification.
+        out[str(cell_type)] = float(
+            np.mean([g["mean_abs_attribution"] for g in genes])
+        )
+    return out
+
+
+def score_attention(summary: Mapping, readout: str) -> dict[str, float]:
+    """Score = ``mean_importance`` from one readout's ``rank_by_mean_importance``.
+
+    The attention summary carries five readouts in one file, so the readout is a
+    required argument: NOT a default, because silently scoring one readout while a
+    caller believed it asked for another is unrecoverable from the output.
+    """
+    if readout not in summary:
+        raise ValueError(
+            f"attention summary carries no {readout!r} readout; available readouts "
+            f"are {sorted(k for k in summary if isinstance(summary[k], dict))}"
+        )
+    return {
+        item["cell_type"]: float(item["mean_importance"])
+        for item in summary[readout]["rank_by_mean_importance"]
+    }
+
+
+def score_wasserstein(summary: Mapping) -> dict[str, float]:
+    """Score = ``wasserstein_per_gene_mean``.
+
+    NOT a per-gene total or the top-gene list also present in the file. Callers
+    must obtain this summary through the checking loader that verifies
+    ``provenance.source``: a summary of this shape can be computed on raw
+    pseudobulk expression or on an attribution tensor, the two differ by orders of
+    magnitude, and ``per_cell_type`` alone does not tell them apart.
+    """
+    return {
+        item["cell_type"]: float(item["wasserstein_per_gene_mean"])
+        for item in summary["per_cell_type"]
+    }
+
+
+def score_cmi(summary: Mapping) -> dict[str, float]:
+    """Score = ``conditional_mi_given_pathology``.
+
+    NOT ``unconditional_mi`` and NOT ``delta``, both of which the same file
+    carries. Those two drop or invert the pathology conditioning that motivated
+    including a conditional-MI method at all, and each correlates above 0.90 with
+    raw cell abundance, so substituting one exchanges this method's estimand for a
+    restatement of the data profile.
+    """
+    return {
+        item["cell_type"]: float(item["conditional_mi_given_pathology"])
+        for item in summary["per_cell_type"]
+    }
+
+
+def score_loco(summary: Mapping) -> dict[str, float]:
+    """Score = ``-delta_r2_vs_canonical``, so more-important sorts first.
+
+    The raw delta is POSITIVE when removing a cell type improved R2 (adversarial)
+    and NEGATIVE when removing it hurt (load-bearing), so the sign is flipped to
+    make "largest score" mean "largest drop".
+
+    NOT ``delta_r2_std`` or the per-fold vector, and on the SEA-AD branch NOT
+    ``base_delta_r2`` or ``true_composite_delta_r2``: those exist on one cohort
+    only, so scoring them would compare two cohorts on a quantity just one of them
+    reports.
+    """
+    return {
+        item["cell_type"]: -float(item["delta_r2_vs_canonical"])
+        for item in summary["per_cell_type"]
+    }
+
+
+_SCORERS = {
+    "captum_ig": score_captum,
+    "gradientshap": score_captum,
+    "smoothgrad": score_captum,
+    "wasserstein": score_wasserstein,
+    "cmi": score_cmi,
+    "loco": score_loco,
+}
+
+
+def score(method: str, summary: Mapping) -> dict[str, float]:
+    """Score one method's summary. ``attention`` goes through :func:`score_attention`."""
+    if method == "attention":
+        raise ValueError(
+            "the attention summary carries five readouts, so use "
+            "score_attention(summary, readout) and name the one you mean"
+        )
+    if method not in _SCORERS:
+        raise ValueError(
+            f"unknown method {method!r}; known methods are {sorted(_SCORERS)} "
+            "plus 'attention' via score_attention"
+        )
+    return _SCORERS[method](summary)
