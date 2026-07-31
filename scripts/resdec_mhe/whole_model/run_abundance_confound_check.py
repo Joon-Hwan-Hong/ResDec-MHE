@@ -104,16 +104,28 @@ def _partial_spearman(x: np.ndarray, y: np.ndarray, z: np.ndarray) -> float:
 def assess(profile_path: Path, cohort: str = "rosmap", region: str | None = None) -> dict:
     """Run the three readouts. Returns a summary dict."""
     import make_consensus_heatmap_figure as consensus
+    from src.analysis.whole_model.method_registry import RANK_CONSENSUS_METHODS
 
     profiles = load_profiles(profile_path)
     paths = consensus.resolve_method_json_paths(cohort, region)
     rankings = consensus._load_all_rankings(paths, cohort, region)
 
     roster = sorted({ct for r in rankings.values() for ct in r})
-    n_methods = len(rankings)
-    # Top-N membership over the FULL roster, one vote per method.
+    # One vote per RANKING method, over the FULL roster. The loaded rankings cover
+    # every displayed method, which is a wider set: a method whose per-cell-type
+    # ordering is not identifiable would otherwise cast a vote into the very vector
+    # this check correlates against abundance, and the abundance question is only
+    # meaningful about the consensus the figures actually report.
+    voting = {m: r for m, r in rankings.items() if m in RANK_CONSENSUS_METHODS}
+    missing = set(RANK_CONSENSUS_METHODS) - set(voting)
+    if missing:
+        raise KeyError(
+            f"the loaded rankings are missing {sorted(missing)}, so the consensus "
+            "vector would be counted over fewer methods than the figures report"
+        )
+    n_methods = len(voting)
     counts = {
-        ct: sum(1 for r in rankings.values() if r.get(ct, len(roster) + 1) <= _TOP_N)
+        ct: sum(1 for r in voting.values() if r.get(ct, len(roster) + 1) <= _TOP_N)
         for ct in roster
     }
 

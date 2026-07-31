@@ -15,6 +15,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from src.analysis.whole_model.method_registry import RANK_CONSENSUS_METHODS
 from tests.conftest import WORKTREE_ROOT
 
 from scripts.resdec_mhe.whole_model import run_abundance_confound_check as mod
@@ -101,7 +102,10 @@ def test_real_artifacts_full_roster_beats_the_selected_subset():
     from scipy.stats import spearmanr
 
     summary = mod.assess(_REAL_PROFILE, "rosmap", None)
-    assert summary["n_methods"] == 11
+    # Pinned to the VOTING set, not to a literal. The consensus vector this check
+    # correlates against abundance must be counted over the same methods the figures
+    # report, or the correlation describes a consensus nothing else publishes.
+    assert summary["n_methods"] == len(RANK_CONSENSUS_METHODS)
     assert summary["n_cell_types_full_roster"] == 31
 
     full_rho = summary["consensus_vs_profile"]["cell_abundance"]["spearman"]
