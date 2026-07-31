@@ -698,17 +698,55 @@ def region_slot_support(subject_batches: list[tuple[str, dict]]) -> dict[int, in
     the roster.
     """
     support: dict[int, int] = {}
-    for _, batch in subject_batches:
+    for sid, batch in subject_batches:
         mask = batch.get("region_mask")
-        if not torch.is_tensor(mask):
-            continue
+        if mask is None:
+            raise ValueError(
+                f"subject {sid} carries no region_mask, so which region slots its data "
+                "occupies is unknown and the support counts would silently understate "
+                "the roster"
+            )
         for slot in mask.nonzero()[:, 1].tolist():
             support[int(slot)] = support.get(int(slot), 0) + 1
     return dict(sorted(support.items()))
 
 
+# The floor destroys these two tensors and nothing else. Every other key
+# (``cell_data`` / ``cell_offsets`` / ``ccc_edge_*`` / ``cell_type_mask`` / ``metadata``)
+# passes through OBSERVED, matching every sibling producer's floor. For THIS producer
+# that is not merely a convention: the closures precompute the cell-branch embedding
+# from the unshuffled ``cell_data`` and reuse it on every gradient step, so
+# ``observed - floor`` bounds the PSEUDOBULK-path signal and must not be read as
+# bounding input-driven signal in general. Stamped so a reader need not infer it.
+CF_SHUFFLED_INPUTS: tuple[str, ...] = ("pseudobulk", "region_pseudobulk")
+
+# How the random key is shared across a donor's several active region slots. "shared" is
+# the module's designated PRIMARY (cross-region gene-identity coherence preserved, so the
+# shuffled input stays in-distribution for RegionHandler's cross-region attention).
+#
+# DEVIATION FROM THE OCCLUSION FLOOR, flagged rather than taken silently: that producer
+# runs BOTH schemes on ROSMAP and reports "independent" as a separate sensitivity arm,
+# on the rationale that this choice is not pin-determined. Here only the PRIMARY runs. A
+# counterfactual arm costs 5.72 h per mode-region against the occlusion floor's whole run
+# of 3.16 h, and this floor exists to decide whether the observed sweep is worth 114.5
+# GPU-h at all, so doubling the deciding measurement before it has decided anything
+# inverts the ordering. The sensitivity arm is a follow-up conditional on the primary's
+# result, not a dropped requirement.
+CF_REGION_SHUFFLE_SCHEME = "shared"
+
+# Below this many supporting donors, a slot's ``marginal_matched`` draw stops destroying
+# joint structure. At n=1 the per-feature variance is zero and the draw reproduces the
+# donor exactly. At n=2 an exactly-standardized draw can only take the values -1 and +1
+# per feature, so it degenerates into a per-feature swap between the two donors, leaving
+# about half the entries at their observed values and reducing to the donor-axis
+# permutation the floor's construction explicitly rules out. Three is the smallest
+# support at which the draw has more than two attainable patterns per feature.
+_MIN_INFORMATIVE_SLOT_SUPPORT = 3
+
+
 def apply_cf_input_shuffle(
     subject_batches: list[tuple[str, dict]], kind: str, *, fold: int,
+    slot_support: dict[int, int] | None = None,
 ) -> list[tuple[str, dict]]:
     """Replace the selected subjects' batches with their structural-floor counterpart.
 
@@ -741,25 +779,11 @@ def apply_cf_input_shuffle(
 
     The per-feature standard deviation is therefore estimated on the selection size
     (20 donors by default) across every (CT, gene) feature. That is a stated property of
-    this floor.
+    this floor, and it degenerates at small SLOT support: see
+    :data:`_MIN_INFORMATIVE_SLOT_SUPPORT`.
     """
     if kind == INPUT_SHUFFLE_NONE:
         return subject_batches
-    if kind == "marginal_matched":
-        thin = {
-            slot: n for slot, n in region_slot_support(subject_batches).items() if n < 2
-        }
-        if thin:
-            logger.warning(
-                "marginal_matched: region slot(s) %s are active for a SINGLE selected "
-                "donor. A one-donor feature has zero variance, so the matched draw IS "
-                "that donor's own values and the slot passes through UNSHUFFLED into "
-                "the search's constant background. This is the floor's estimand at "
-                "n=1, not a fault, and it is stamped as region_slot_support so the "
-                "arm is read with it.", sorted(thin),
-            )
-    sids = [sid for sid, _ in subject_batches]
-    batches = [batch for _, batch in subject_batches]
     for sid, batch in subject_batches:
         if not region_multi_slot_consistent(batch):
             raise ValueError(
@@ -768,8 +792,30 @@ def apply_cf_input_shuffle(
                 f"{kind!r} shuffle un-shuffled and contaminate the floor with real "
                 "input structure. Refusing to run the arm."
             )
+    if kind == "marginal_matched":
+        support = (
+            region_slot_support(subject_batches) if slot_support is None else slot_support
+        )
+        thin = {
+            s: n for s, n in support.items() if n < _MIN_INFORMATIVE_SLOT_SUPPORT
+        }
+        if thin:
+            logger.warning(
+                "marginal_matched: region slot(s) %s are supported by fewer than %d "
+                "selected donors. At n=1 the feature variance is zero and the matched "
+                "draw IS that donor's own values, so the slot passes through UNSHUFFLED. "
+                "At n=2 the standardized draw can only take the values -1 and +1 per "
+                "feature, so the draw collapses into a per-feature swap between the two "
+                "donors and about half the entries are unchanged. Either way that slot "
+                "reaches the search's constant background largely observed. This is the "
+                "floor's estimand at small support, not a fault; it is stamped as "
+                "region_slot_support so the arm is read with it.",
+                sorted(thin), _MIN_INFORMATIVE_SLOT_SUPPORT,
+            )
+    sids = [sid for sid, _ in subject_batches]
+    batches = [batch for _, batch in subject_batches]
     shuffled = shuffle_chunk_batches_multi_slot(
-        batches, kind, scheme="shared", seed=fold,
+        batches, kind, scheme=CF_REGION_SHUFFLE_SCHEME, seed=fold,
     )
     return list(zip(sids, shuffled))
 
@@ -777,7 +823,15 @@ def apply_cf_input_shuffle(
 def _resolve_out_dir(args: argparse.Namespace) -> Path:
     """The cohort's output dir, region-scoped on seaad (mirrors ``run_occlusion``)."""
     if args.out_dir is not None:
-        return Path(args.out_dir)
+        out = Path(args.out_dir)
+        for kind in SHUFFLE_KINDS:
+            if out.name.endswith(f"_shuffle_{kind}"):
+                raise ValueError(
+                    f"--out-dir {out} already names a floor arm, and the arm suffix is "
+                    f"appended again, giving {out.name}_shuffle_<kind>. Pass the "
+                    "OBSERVED directory and select the arm with --input-shuffle."
+                )
+        return out
     if args.cohort == "seaad":
         return _SEAAD_OUT_ROOT / args.region
     return _ROSMAP_OUT_DEFAULT
@@ -1284,8 +1338,14 @@ def main(args):
     # read from the OBSERVED batches, before the shuffle, and is a property of the
     # selection rather than of the arm, so both arms stamp the same numbers.
     slot_support = region_slot_support(subject_batches)
+    # Which slot the search actually perturbs, read the same way the closures read it.
+    # The support counts alone cannot answer it: under the deployed multi-slot ROSMAP
+    # regime _resolve_region_slot falls back to PFC while several slots carry data.
+    slot_perturbed = (
+        _resolve_region_slot(subject_batches[0][1]) if subject_batches else None
+    )
     subject_batches = apply_cf_input_shuffle(
-        subject_batches, args.input_shuffle, fold=args.fold,
+        subject_batches, args.input_shuffle, fold=args.fold, slot_support=slot_support,
     )
 
     if args.per_subject:
@@ -1328,7 +1388,19 @@ def main(args):
         "top_k_per_subject": args.top_k,
         "seed": args.seed,
         **shuffle_stamps(args.input_shuffle),
-        "region_slot_support": slot_support,
+        # A list of records, not an int-keyed dict: json.dumps stringifies int keys, so a
+        # consumer indexing by slot number would KeyError on the round-trip.
+        "region_slot_support": [
+            {"region_slot": s, "n_donors": n} for s, n in slot_support.items()
+        ],
+        "region_slot_perturbed": slot_perturbed,
+        "region_shuffle_scheme": (
+            None if args.input_shuffle == INPUT_SHUFFLE_NONE
+            else CF_REGION_SHUFFLE_SCHEME
+        ),
+        "shuffled_inputs": (
+            [] if args.input_shuffle == INPUT_SHUFFLE_NONE else list(CF_SHUFFLED_INPUTS)
+        ),
         "elapsed_min": elapsed_min,
         "git_commit": git_sha(_WORKTREE_ROOT),
         "results": results_list,

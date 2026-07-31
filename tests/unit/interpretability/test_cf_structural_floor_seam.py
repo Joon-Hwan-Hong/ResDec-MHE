@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import os
 from pathlib import Path
 
 import numpy as np
@@ -33,6 +34,15 @@ from src.analysis.whole_model.structural_floor import (
 )
 
 _C, _G, _R = 3, 6, 4
+
+
+@pytest.fixture(autouse=True)
+def _no_cf_env(monkeypatch):
+    """The parser's defaults read ``CF_*`` environment variables, so an operator shell
+    carrying ``CF_INPUT_SHUFFLE`` makes the default-arm assertions below fail for a
+    reason unrelated to the code under test."""
+    for name in [k for k in os.environ if k.startswith("CF_")]:
+        monkeypatch.delenv(name, raising=False)
 
 
 def _parsed(argv: list[str]) -> argparse.Namespace:
@@ -66,15 +76,17 @@ def _multi_slot_selection() -> list[tuple[str, dict]]:
     correct on the slot the search perturbs, and leaves the second active slot as the
     thing that distinguishes a real floor from a contaminated one.
 
-    BOTH donors share BOTH slots. A slot supported by one donor alone has zero
-    per-feature variance and so is returned unchanged by ``marginal_matched`` for
-    reasons that have nothing to do with which seam is used, which would make the
-    contamination test unable to see its own defect. That degeneracy is real and is
-    pinned separately below.
+    EVERY donor shares BOTH slots, and there are FOUR of them. Support matters twice
+    over. A slot supported by one donor has zero per-feature variance and is returned
+    unchanged by ``marginal_matched`` whatever seam is used, and at two donors the
+    exactly-standardized draw can only take the values -1 and +1 per feature, so it
+    degenerates into a per-feature swap that leaves about half the entries at their
+    observed values. Either regime would leave the contamination test below passing for
+    reasons unrelated to its own defect. Both degeneracies are pinned separately.
     """
     return [
-        ("S1", _batch("S1", [0, 2], seed=1)),
-        ("S2", _batch("S2", [0, 2], seed=2)),
+        (f"S{i}", _batch(f"S{i}", [0, 2], seed=i))
+        for i in range(1, 5)
     ]
 
 
@@ -98,9 +110,8 @@ def test_EVERY_active_region_slot_is_shuffled_not_only_the_first(kind: str):
     """THE DEFECT THIS NAMES: the shared single-slot seam writes into
     ``argmax(region_mask)`` alone, so a deployed ROSMAP donor's other active slots keep
     real biology and form the constant background the counterfactual search runs
-    against. Swapping ``shuffle_chunk_batches_multi_slot`` for the single-slot helper
-    leaves slot 2 (donor S1) and slot 3 (donor S2) byte-identical to the observed input
-    and fails here.
+    against. Slot 0 is ``argmax(region_mask)`` for every donor, so the single-slot helper
+    would shuffle it and leave SLOT 2 byte-identical to the observed input, failing here.
     """
     selection = _multi_slot_selection()
     out = cf.apply_cf_input_shuffle(selection, kind, fold=0)
@@ -241,6 +252,46 @@ def test_a_slot_supported_by_ONE_donor_survives_marginal_matched_unchanged():
     )
 
 
+def test_a_slot_supported_by_TWO_donors_degenerates_into_a_per_feature_swap():
+    """The n=1 case above is the obvious degeneracy; this is the one that hides. An
+    EXACTLY standardized draw over two rows can only take the values -1 and +1 per
+    feature, so ``mu + sd*z`` reproduces the two observed donors' values, either in place
+    or swapped. That is the per-feature donor-axis permutation the floor's construction
+    explicitly rules out, and roughly half the entries are unchanged.
+
+    Pinned because it decides the warning threshold: at n=2 the slot reaches the search's
+    constant background largely observed, so the gate is n < 3, not n < 2.
+    """
+    pair = [
+        ("S1", _batch("S1", [0], seed=41)),
+        ("S2", _batch("S2", [0], seed=42)),
+    ]
+    assert cf.region_slot_support(pair) == {0: 2}
+    out = cf.apply_cf_input_shuffle(pair, "marginal_matched", fold=0)
+
+    obs = np.stack([b["region_pseudobulk"][0, 0].numpy() for _, b in pair])
+    got = np.stack([b["region_pseudobulk"][0, 0].numpy() for _, b in out])
+    # Every entry is one of the two observed values at that feature, never a new one.
+    for r in range(got.shape[0]):
+        same = np.isclose(got[r], obs[r], atol=1e-5)
+        other = np.isclose(got[r], obs[1 - r], atol=1e-5)
+        assert np.all(same | other), (
+            "a marginal-matched draw at n=2 produced a value neither donor had, so the "
+            "degeneracy this threshold is set for no longer holds and _MIN_INFORMATIVE_"
+            "SLOT_SUPPORT should be revisited"
+        )
+    assert cf._MIN_INFORMATIVE_SLOT_SUPPORT == 3
+
+
+def test_the_thin_support_warning_fires_at_two_donors_not_only_at_one(caplog):
+    """THE DEFECT THIS NAMES: a threshold of ``< 2``, which is the intuitive reading and
+    leaves the n=2 degeneracy above completely unreported."""
+    pair = [("S1", _batch("S1", [0], seed=41)), ("S2", _batch("S2", [0], seed=42))]
+    with caplog.at_level("WARNING"):
+        cf.apply_cf_input_shuffle(pair, "marginal_matched", fold=0)
+    assert any("supported by fewer than" in r.getMessage() for r in caplog.records)
+
+
 def test_the_support_counts_are_stamped_so_the_arm_is_read_with_them():
     """The support decides whether the floor could reach a slot at all, so a summary
     without it cannot be interpreted."""
@@ -277,9 +328,14 @@ def test_main_derives_the_arm_directory_BEFORE_the_collision_gate():
     ``--out-dir`` it would compare a floor run against the observed directory's
     summaries and could clear the wrong directory.
 
-    WHAT THIS CANNOT DO: it reads structure rather than executing ``main``, so it fixes
-    the order, not the gate's behaviour on the derived path. That behaviour has its own
-    tests above and in the committed gate tests.
+    WHAT THIS CANNOT DO, stated so nobody mistakes it for coverage. It reads structure,
+    so it sees the presence and relative line number of two nodes and nothing else: not
+    arguments, not values, not whether either node is on a live path. Deriving the arm
+    into a DEAD variable and writing to the un-derived path passes here. The real-driver
+    test ``test_main_really_runs_the_floor_arm_end_to_end`` in the cohort-seam file is
+    what actually pins the behaviour; this only orders the two. It will also report "no
+    longer calls the gate" if a refactor moves that call into a helper, which is a false
+    alarm rather than a defect.
     """
     body = _main_body()
     derive_line = None
@@ -368,6 +424,10 @@ def test_the_seam_does_NOT_use_the_shared_single_slot_helper():
     called = {
         node.func.id for node in ast.walk(tree)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    } | {
+        # Module-attribute calls too (``import ... as cca; cca.apply_input_shuffle(...)``
+        # is an ast.Attribute, which a Name-only scan cannot see).
+        node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)
     }
     # Read from the syntax tree, not from the file's text: the module docstring and
     # this file both NAME the rejected helper in prose, so a substring scan matches

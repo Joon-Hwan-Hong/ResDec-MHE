@@ -590,6 +590,50 @@ def test_shuffle_chunk_batches_multi_slot_actually_shuffles_the_region_tensor():
                 )
 
 
+def test_shuffle_chunk_batches_multi_slot_slices_rows_back_to_their_own_donors():
+    """THE DEFECT THIS NAMES: the wrapper shuffles the concatenated roster once and then
+    slices it back by chunk size, so an off-by-one or a repeated slice would hand one
+    donor another donor's shuffled row. Every other test here is blind to it. The
+    reproducibility test compares two runs of the same function; the moments test is
+    row-order invariant by construction; and the region test above only asks that a row
+    DIFFER from its own observed values, which a swapped row also does.
+
+    Pinned by splitting the SAME roster two ways: the chunking is an execution artifact,
+    so per-donor output must not depend on it.
+    """
+    for kind in sf.SHUFFLE_KINDS:
+        whole = _multi_batch(n=6, seed=50)
+        halves = [
+            {k: (v[:3] if torch.is_tensor(v) else v) for k, v in whole.items()},
+            {k: (v[3:] if torch.is_tensor(v) else v) for k, v in whole.items()},
+        ]
+        one = sf.shuffle_chunk_batches_multi_slot(
+            [whole], kind, scheme="shared", seed=7,
+        )[0]
+        two = sf.shuffle_chunk_batches_multi_slot(
+            halves, kind, scheme="shared", seed=7,
+        )
+        got = torch.cat([two[0]["region_pseudobulk"], two[1]["region_pseudobulk"]], dim=0)
+        assert torch.allclose(one["region_pseudobulk"], got, atol=1e-6), (
+            f"{kind}: a donor's shuffled region rows depend on how the roster was "
+            "split into batches, so the slice-back is misaligned"
+        )
+        got_pb = torch.cat([two[0]["pseudobulk"], two[1]["pseudobulk"]], dim=0)
+        assert torch.allclose(one["pseudobulk"], got_pb, atol=1e-6)
+
+
+def test_shuffle_chunk_batches_multi_slot_refuses_a_roster_that_disagrees_on_the_region_path():
+    """A roster where some batches carry region_pseudobulk and others do not would have
+    the region path shuffled for some donors and left real for others, which is a floor
+    covering less than it claims. Decided over every batch, not from the first."""
+    with_rpb = _multi_batch(n=3, seed=60)
+    without = {k: v for k, v in _multi_batch(n=3, seed=61).items() if k != "region_pseudobulk"}
+    with pytest.raises(ValueError, match="disagree"):
+        sf.shuffle_chunk_batches_multi_slot(
+            [with_rpb, without], "gene_axis", scheme="shared", seed=0,
+        )
+
+
 def test_shuffle_chunk_batches_multi_slot_empty_raises():
     with pytest.raises(ValueError, match="empty"):
         sf.shuffle_chunk_batches_multi_slot([], "gene_axis", scheme="shared", seed=0)

@@ -118,6 +118,16 @@ def _as_f64_region(x) -> np.ndarray:
     return arr.astype(np.float64, copy=False)
 
 
+def _mask_array(mask) -> np.ndarray:
+    """``region_mask`` as a numpy array, accepting a tensor or an array.
+
+    Container type must never decide whether the region path is shuffled: a check that
+    conflates "this is numpy" with "there is no region mask" returns the roster
+    unshuffled and produces a floor carrying the observed arm's region input.
+    """
+    return mask.detach().cpu().numpy() if torch.is_tensor(mask) else np.asarray(mask)
+
+
 def _like(arr: np.ndarray, ref):
     """Return ``arr`` in ``ref``'s container/dtype/device (torch tensor or ndarray)."""
     if torch.is_tensor(ref):
@@ -352,17 +362,15 @@ def region_multi_slot_consistent(batch: dict) -> bool:
     donor).
     """
     rpb = batch.get("region_pseudobulk")
-    if not torch.is_tensor(rpb):
+    if rpb is None:
         return True
     mask = batch.get("region_mask")
-    if not torch.is_tensor(mask):
+    if mask is None:
         return False
-    n_regions = rpb.shape[1]
-    for r in range(n_regions):
-        inactive = ~mask[:, r]
-        if bool(inactive.any()) and not bool(torch.all(rpb[inactive, r] == 0).item()):
-            return False
-    return True
+    # One masked comparison over the whole tensor rather than a per-region loop, which
+    # cost one device sync per (donor, region).
+    inactive = ~torch.as_tensor(mask, dtype=torch.bool, device=rpb.device)
+    return bool(torch.all(rpb[inactive] == 0).item())
 
 
 def _gene_axis_order(shape, rng: np.random.Generator) -> np.ndarray:
@@ -445,22 +453,15 @@ def shuffle_multi_slot(
         pb_z = shared_z if scheme == "shared" else _standardize(rng.standard_normal(shape))
         pb_new = _marginal_matched_from_z(pb, pb_z)
 
-    # ABSENCE, not container type, is what licenses returning the region tensor
-    # untouched. Both arguments are accepted as tensors or as arrays, because
-    # :func:`shuffle_chunk_batches_multi_slot` concatenates the roster with
-    # ``np.concatenate`` and so hands this function numpy: a ``torch.is_tensor`` test
-    # here reads that as "no region path" and returns the roster UNSHUFFLED, which is a
-    # floor arm carrying the observed arm's region input.
+    # ABSENCE, not container type, licenses returning the region tensor untouched. Both
+    # arguments are accepted as tensors or as arrays.
     if region_pseudobulk is None or region_mask is None:
         return pb_new, (
             None if region_pseudobulk is None else _as_f64_region(region_pseudobulk).copy()
         )
 
     rpb = _as_f64_region(region_pseudobulk)
-    mask = (
-        region_mask.detach().cpu().numpy() if torch.is_tensor(region_mask)
-        else np.asarray(region_mask)
-    )
+    mask = _mask_array(region_mask)
     rpb_new = rpb.copy()
     n_regions = rpb.shape[1]
     for r in range(n_regions):
@@ -490,7 +491,8 @@ def _apply_multi_slot(batch: dict, pb_new: np.ndarray, rpb_new) -> dict:
     """
     out = dict(batch)
     out["pseudobulk"] = _like(pb_new, batch["pseudobulk"])
-    if rpb_new is not None and torch.is_tensor(batch.get("region_pseudobulk")):
+    # Absence, not container type: see :func:`_mask_array`.
+    if rpb_new is not None and batch.get("region_pseudobulk") is not None:
         out["region_pseudobulk"] = _like(rpb_new, batch["region_pseudobulk"])
     return out
 
@@ -511,22 +513,30 @@ def shuffle_chunk_batches_multi_slot(
     ref_pb = chunk_batches[0]["pseudobulk"]
     ref_rpb = chunk_batches[0].get("region_pseudobulk")
     full_pb = np.concatenate([_as_f64(cb["pseudobulk"]) for cb in chunk_batches], axis=0)
-    has_rpb = torch.is_tensor(ref_rpb)
+    # Decided over EVERY batch, not from the first. A roster whose batches disagree about
+    # whether they carry a region path would otherwise either drop the region shuffle for
+    # all of them (first batch lacks it) or raise a bare KeyError further down (first
+    # batch has it), and both outcomes are a floor that silently covers less than it
+    # claims. Absence, not container type, is the question here as it is in
+    # :func:`shuffle_multi_slot`.
+    present = {cb.get("region_pseudobulk") is not None for cb in chunk_batches}
+    if len(present) != 1:
+        raise ValueError(
+            "chunk_batches disagree about whether they carry 'region_pseudobulk'; the "
+            "region path would be shuffled for some donors and left real for others, "
+            "which is a partially-observed floor"
+        )
+    has_rpb = present.pop()
     full_rpb = (
         np.concatenate([_as_f64_region(cb["region_pseudobulk"]) for cb in chunk_batches], axis=0)
         if has_rpb else None
     )
     full_mask = (
-        np.concatenate(
-            [cb["region_mask"].detach().cpu().numpy() for cb in chunk_batches], axis=0
-        )
+        np.concatenate([_mask_array(cb["region_mask"]) for cb in chunk_batches], axis=0)
         if has_rpb else None
     )
-    mask_tensor = (
-        torch.as_tensor(full_mask) if full_mask is not None else None
-    )
     pb_shuf, rpb_shuf = shuffle_multi_slot(
-        full_pb, full_rpb, mask_tensor, kind, np.random.default_rng(seed), scheme=scheme
+        full_pb, full_rpb, full_mask, kind, np.random.default_rng(seed), scheme=scheme
     )
     out: list[dict] = []
     start = 0

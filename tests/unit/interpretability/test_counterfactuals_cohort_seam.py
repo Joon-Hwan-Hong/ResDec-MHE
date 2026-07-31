@@ -24,9 +24,13 @@ fakes.
 from __future__ import annotations
 
 import argparse
+import ast
+import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pandas as pd
 import pytest
 import torch
@@ -81,6 +85,17 @@ class _FakeCohort:
 
     def outcome(self, name):
         return pd.Series([0.0] * len(self._roster), index=list(self._roster))
+
+
+@pytest.fixture(autouse=True)
+def _no_cf_env(monkeypatch):
+    """Every parser default here reads a ``CF_*`` environment variable, so an operator
+    shell carrying one silently changes what these tests exercise. Verified: with
+    ``CF_INPUT_SHUFFLE=gene_axis`` exported, the observed-arm tests run a FLOOR arm and
+    the default-value assertions fail for a reason that has nothing to do with the code.
+    """
+    for name in [k for k in os.environ if k.startswith("CF_")]:
+        monkeypatch.delenv(name, raising=False)
 
 
 def _fake_batch(subject_ids=("donor_0",), n_ct=31, n_genes=8):
@@ -139,12 +154,28 @@ def _args(tmp_out: Path, **overrides) -> argparse.Namespace:
     return argparse.Namespace(**base)
 
 
-def test_the_fixture_carries_every_field_main_reads_from_the_real_parser(tmp_path):
-    """THE DEFECT THIS NAMES: a hand-listed fixture going stale the moment the producer
-    gains a flag. Two tests in this file died on exactly that when --input-shuffle
-    landed, which is the second occurrence of this shape in this producer."""
-    produced = set(vars(_args(tmp_path)))
-    assert set(vars(mod.build_parser().parse_args([]))) <= produced
+def test_the_fixture_supplies_every_attribute_main_actually_reads(tmp_path):
+    """THE DEFECT THIS NAMES: ``main`` reading an ``args`` attribute that neither the
+    parser nor this fixture supplies, which surfaces as an AttributeError in every test
+    here rather than as a clear failure.
+
+    Asserting the fixture is a superset of the PARSER would be vacuous, since ``_args``
+    is now built from the parser and only updated; that assertion is true by
+    construction for any future parser. So the demand side is read instead: every
+    ``args.<attr>`` in ``main``'s source must exist on the fixture.
+    """
+    tree = ast.parse(Path(mod.__file__).read_text())
+    main_fn = next(
+        n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main"
+    )
+    read = {
+        node.attr for node in ast.walk(main_fn)
+        if isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name) and node.value.id == "args"
+    }
+    assert read, "main() reads no args attributes; the scan is looking at the wrong node"
+    missing = read - set(vars(_args(tmp_path)))
+    assert not missing, f"main() reads args.{sorted(missing)} which the fixture lacks"
 
 
 def _install_main_fakes(monkeypatch, *, dm):
@@ -270,6 +301,123 @@ def test_seaad_main_uses_per_donor_batches_not_val_dataloader(monkeypatch, tmp_p
     assert dm.val_dataloader_calls == 0
     # The per-fold JSON was still written.
     assert (tmp_path / "counterfactuals_fold0.json").is_file()
+
+
+def _real_batch(sid: str, slots: tuple[int, ...], seed: int, n_ct=4, n_genes=7) -> dict:
+    """A single-donor batch with NONZERO data in ``slots``, so a shuffle is detectable.
+
+    ``_fake_batch``'s zeros cannot express any of this: permuting zeros gives zeros and a
+    marginal-matched draw of a constant is that constant, so every assertion below would
+    hold whether the shuffle ran or not.
+    """
+    rng = np.random.default_rng(seed)
+    pb = torch.as_tensor(rng.normal(size=(1, n_ct, n_genes)), dtype=torch.float32)
+    rpb = torch.zeros(1, 6, n_ct, n_genes)
+    mask = torch.zeros(1, 6, dtype=torch.bool)
+    for s in slots:
+        rpb[0, s] = torch.as_tensor(
+            rng.normal(size=(n_ct, n_genes)), dtype=torch.float32,
+        )
+        mask[0, s] = True
+    return {
+        "subject_ids": [sid],
+        "pseudobulk": pb,
+        "region_pseudobulk": rpb,
+        "region_mask": mask,
+    }
+
+
+def test_main_really_runs_the_floor_arm_end_to_end(monkeypatch, tmp_path):
+    """THE DEFECTS THIS NAMES, all three verified to survive the AST-only guards in
+    test_cf_structural_floor_seam.py: hardcoding ``shuffle_stamps("none")`` so a floor
+    summary claims to be observed; stamping an EMPTY ``region_slot_support``; and
+    deriving the arm directory into a dead variable while the write still uses the
+    observed one. Each keeps the syntactic node the AST tests match, so each stays green
+    there while producing a floor run that reads as a result.
+
+    Only driving ``main`` can see any of them, which is why this lives beside the fakes
+    rather than in the seam file.
+    """
+    monkeypatch.chdir(_WORKTREE_ROOT)
+    observed = [
+        _real_batch("donor_0", (0, 2), seed=1),
+        _real_batch("donor_1", (0, 2), seed=2),
+        _real_batch("donor_2", (0, 2), seed=3),
+    ]
+    dm = _FakeDataModule([{k: v for k, v in b.items()} for b in observed])
+    _install_main_fakes(monkeypatch, dm=dm)
+
+    seen: dict[str, list] = {}
+
+    def _capture(model, subject_batches, regime_map, device, args):
+        seen["batches"] = subject_batches
+        return {"results": [], "__elapsed_min__": 0.0}
+
+    monkeypatch.setattr(mod, "_run_batched", _capture)
+    monkeypatch.setattr(
+        mod.pd, "read_csv",
+        lambda path: pd.DataFrame(
+            {"subject_id": ["donor_0", "donor_1", "donor_2"],
+             "residual": [1.0, 0.0, -1.0]},
+        ),
+    )
+
+    rc = mod.main(
+        _args(
+            tmp_path / "cf", cohort="rosmap", input_shuffle="gene_axis",
+            n_resilient=2, n_vulnerable=1,
+        )
+    )
+    assert rc == 0
+
+    # (a) the arm landed in the SIBLING directory, and the observed one was never made.
+    arm = tmp_path / "cf_shuffle_gene_axis"
+    assert (arm / "counterfactuals_fold0.json").is_file()
+    assert not (tmp_path / "cf" / "counterfactuals_fold0.json").exists()
+
+    # (b) the summary identifies itself as the floor arm it is.
+    summary = json.loads((arm / "counterfactuals_fold0.json").read_text())
+    assert summary["input_shuffle"] == "gene_axis"
+    assert summary["shuffle_seed_rule"]
+    assert summary["region_shuffle_scheme"] == mod.CF_REGION_SHUFFLE_SCHEME
+    assert summary["shuffled_inputs"] == list(mod.CF_SHUFFLED_INPUTS)
+    assert summary["region_slot_perturbed"] == 0
+
+    # (c) the support counts are the real ones, not an empty stamp.
+    assert summary["region_slot_support"] == [
+        {"region_slot": 0, "n_donors": 3}, {"region_slot": 2, "n_donors": 3},
+    ]
+
+    # (d) the batches the SEARCH received are shuffled, in every active slot.
+    by_sid = {sid: b for sid, b in seen["batches"]}
+    assert set(by_sid) == {"donor_0", "donor_1", "donor_2"}
+    for src in observed:
+        got = by_sid[src["subject_ids"][0]]
+        for slot in (0, 2):
+            assert not torch.equal(
+                got["region_pseudobulk"][0, slot], src["region_pseudobulk"][0, slot],
+            ), f"slot {slot} reached the search unshuffled"
+        assert not torch.equal(got["pseudobulk"], src["pseudobulk"])
+
+
+def test_main_observed_arm_writes_where_it_always_did(monkeypatch, tmp_path):
+    """The floor seam must be inert on the default arm, or every deployed
+    counterfactual output path moves."""
+    monkeypatch.chdir(_WORKTREE_ROOT)
+    dm = _FakeDataModule([_real_batch("donor_0", (0,), seed=9)])
+    _install_main_fakes(monkeypatch, dm=dm)
+    monkeypatch.setattr(
+        mod.pd, "read_csv",
+        lambda path: pd.DataFrame({"subject_id": ["donor_0"], "residual": [1.0]}),
+    )
+    assert mod.main(_args(tmp_path / "cf", cohort="rosmap")) == 0
+    summary = json.loads(
+        (tmp_path / "cf" / "counterfactuals_fold0.json").read_text()
+    )
+    assert summary["input_shuffle"] == mod.INPUT_SHUFFLE_NONE
+    assert summary["shuffle_seed_rule"] is None
+    assert summary["region_shuffle_scheme"] is None
+    assert summary["shuffled_inputs"] == []
 
 
 def test_rosmap_main_uses_residual_and_val_dataloader(monkeypatch, tmp_path):
