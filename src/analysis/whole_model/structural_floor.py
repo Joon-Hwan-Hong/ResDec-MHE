@@ -445,13 +445,22 @@ def shuffle_multi_slot(
         pb_z = shared_z if scheme == "shared" else _standardize(rng.standard_normal(shape))
         pb_new = _marginal_matched_from_z(pb, pb_z)
 
-    if not torch.is_tensor(region_pseudobulk) or not torch.is_tensor(region_mask):
+    # ABSENCE, not container type, is what licenses returning the region tensor
+    # untouched. Both arguments are accepted as tensors or as arrays, because
+    # :func:`shuffle_chunk_batches_multi_slot` concatenates the roster with
+    # ``np.concatenate`` and so hands this function numpy: a ``torch.is_tensor`` test
+    # here reads that as "no region path" and returns the roster UNSHUFFLED, which is a
+    # floor arm carrying the observed arm's region input.
+    if region_pseudobulk is None or region_mask is None:
         return pb_new, (
             None if region_pseudobulk is None else _as_f64_region(region_pseudobulk).copy()
         )
 
     rpb = _as_f64_region(region_pseudobulk)
-    mask = region_mask.detach().cpu().numpy()
+    mask = (
+        region_mask.detach().cpu().numpy() if torch.is_tensor(region_mask)
+        else np.asarray(region_mask)
+    )
     rpb_new = rpb.copy()
     n_regions = rpb.shape[1]
     for r in range(n_regions):

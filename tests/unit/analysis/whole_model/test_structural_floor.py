@@ -559,6 +559,37 @@ def test_shuffle_chunk_batches_multi_slot_marginal_matches_over_the_full_roster(
     assert [len(c["subject_ids"]) for c in out] == [5, 5]
 
 
+def test_shuffle_chunk_batches_multi_slot_actually_shuffles_the_region_tensor():
+    """THE DEFECT THIS NAMES: the chunked wrapper concatenates the roster with
+    ``np.concatenate`` and hands ``shuffle_multi_slot`` numpy arrays, so a
+    ``torch.is_tensor`` precondition inside that function reads them as "no region
+    path" and returns ``region_pseudobulk`` UNSHUFFLED. The floor arm then carries the
+    observed arm's entire region input while ``pseudobulk`` alone is shuffled.
+
+    None of this file's other multi-slot tests could see it. The reproducibility test
+    compares two runs of the same function to each other, so an unshuffled tensor is
+    equal to an unshuffled tensor; the marginal test reads ``pseudobulk`` only; and the
+    tests that DO check the region tensor call ``shuffle_multi_slot`` directly with
+    tensors, which is the branch that works. The property is defeated at the wrapper,
+    so the wrapper is where it has to be pinned.
+    """
+    for kind in sf.SHUFFLE_KINDS:
+        chunks = [_multi_batch(n=5, seed=40), _multi_batch(n=5, seed=41)]
+        out = sf.shuffle_chunk_batches_multi_slot(chunks, kind, scheme="shared", seed=3)
+        for before, after in zip(chunks, out):
+            mask = before["region_mask"]
+            active = mask.nonzero().tolist()
+            assert active, "the fixture must carry active region slots"
+            for row, slot in active:
+                assert not torch.equal(
+                    after["region_pseudobulk"][row, slot],
+                    before["region_pseudobulk"][row, slot],
+                ), (
+                    f"{kind}: donor {row} slot {slot} survived the shuffle unchanged; "
+                    "the floor carries real region input"
+                )
+
+
 def test_shuffle_chunk_batches_multi_slot_empty_raises():
     with pytest.raises(ValueError, match="empty"):
         sf.shuffle_chunk_batches_multi_slot([], "gene_axis", scheme="shared", seed=0)
