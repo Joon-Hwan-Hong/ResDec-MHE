@@ -98,8 +98,14 @@ def _fake_batch(subject_ids=("donor_0",), n_ct=31, n_genes=8):
 
 
 def _args(tmp_out: Path, **overrides) -> argparse.Namespace:
-    """A Namespace with every field main() reads; defaults drive the rosmap path."""
-    base = dict(
+    """A Namespace with every field main() reads; defaults drive the rosmap path.
+
+    Seeded from the REAL parser rather than listed by hand, so a field added to the
+    producer arrives here with its production default instead of turning every test in
+    this file into an ``AttributeError`` the moment the flag lands.
+    """
+    base = vars(mod.build_parser().parse_args([]))
+    base.update(
         config="configs/resdec_mhe/canonical.yaml",
         fold=0,
         canonical_dir="outputs/canonical/p5_canonical_seed42",
@@ -131,6 +137,14 @@ def _args(tmp_out: Path, **overrides) -> argparse.Namespace:
     )
     base.update(overrides)
     return argparse.Namespace(**base)
+
+
+def test_the_fixture_carries_every_field_main_reads_from_the_real_parser(tmp_path):
+    """THE DEFECT THIS NAMES: a hand-listed fixture going stale the moment the producer
+    gains a flag. Two tests in this file died on exactly that when --input-shuffle
+    landed, which is the second occurrence of this shape in this producer."""
+    produced = set(vars(_args(tmp_path)))
+    assert set(vars(mod.build_parser().parse_args([]))) <= produced
 
 
 def _install_main_fakes(monkeypatch, *, dm):

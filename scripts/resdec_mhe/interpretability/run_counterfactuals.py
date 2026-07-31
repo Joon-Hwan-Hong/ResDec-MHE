@@ -99,6 +99,11 @@ from src.analysis.whole_model.batch_provider import (  # noqa: E402
     build_seaad_region_batch,
     seaad_region_roster,
 )
+from src.analysis.whole_model.structural_floor import (  # noqa: E402
+    SHUFFLE_KINDS,
+    region_multi_slot_consistent,
+    shuffle_chunk_batches_multi_slot,
+)
 from src.data.cohorts.seaad import SeaadCohort  # noqa: E402
 from src.data.constants import PFC_REGION_IDX  # noqa: E402
 from src.data.feature_loaders import compute_age_stats_from_training  # noqa: E402
@@ -109,6 +114,11 @@ from src.utils.provenance import git_sha, pick_max_r2_ckpt  # noqa: E402
 from scripts.resdec_mhe.interpretability._fold_loader import (  # noqa: E402
     load_fold_model_and_val_batches,
     move_batch_to_device,
+)
+from scripts.resdec_mhe.interpretability.captum_composite_attribution import (  # noqa: E402
+    INPUT_SHUFFLE_NONE,
+    shuffle_arm_out_dir,
+    shuffle_stamps,
 )
 
 # SEA-AD cohort config (relative to the repo-root cwd, matching this script's
@@ -677,6 +687,93 @@ def _seaad_val_batches(
 # ─────────────────────────────────────────────────────────────────────────────
 
 
+def region_slot_support(subject_batches: list[tuple[str, dict]]) -> dict[int, int]:
+    """How many SELECTED donors mark each region slot active.
+
+    ``marginal_matched`` reproduces each (CT, gene) feature's mean and variance over the
+    donors supporting that slot, so a slot with one supporting donor has zero variance
+    and its matched draw is that donor's own values: the slot survives the floor
+    unchanged. Recording the support per slot is what lets a reader tell a floor that
+    reached the whole region path from one that could not, without re-deriving it from
+    the roster.
+    """
+    support: dict[int, int] = {}
+    for _, batch in subject_batches:
+        mask = batch.get("region_mask")
+        if not torch.is_tensor(mask):
+            continue
+        for slot in mask.nonzero()[:, 1].tolist():
+            support[int(slot)] = support.get(int(slot), 0) + 1
+    return dict(sorted(support.items()))
+
+
+def apply_cf_input_shuffle(
+    subject_batches: list[tuple[str, dict]], kind: str, *, fold: int,
+) -> list[tuple[str, dict]]:
+    """Replace the selected subjects' batches with their structural-floor counterpart.
+
+    Applied AFTER both cohort branches converge, so ROSMAP and SEA-AD get identical
+    treatment, and seeded with the FOLD INDEX (P-floor), matching every other floored
+    producer.
+
+    USES THE MULTI-SLOT SHUFFLE, NOT the single-slot ``apply_input_shuffle`` the
+    gradient trio, the attention family and CCC share. Those three are licensed to use
+    the single-slot seam by a PROPERTY: each reads ``pseudobulk`` alone and REBUILDS the
+    region tensor from it, so the invalid multi-slot ``region_pseudobulk`` that seam
+    returns is never consumed. This orchestrator CONSUMES that tensor twice --
+    ``_build_pfc_only_closures`` holds ``region_pseudobulk.clone()`` as the constant
+    background of every gradient step, and the optimized variable is initialized as one
+    of its slots -- so the single-slot seam would hand the search real unshuffled data
+    in a directory named for a floor. The mismatch is not only quantitative: the search
+    perturbs ``_resolve_region_slot``'s slot, which is ``PFC_REGION_IDX`` under the
+    deployed multi-slot ROSMAP regime, while the single-slot seam writes into
+    ``argmax(region_mask)``, and those coincide only for donors whose PFC slot is active.
+
+    The shuffle therefore runs over the SELECTED subjects only, which is also what fixes
+    ``marginal_matched``'s moment scope: per-(CT, gene) mean and variance are reproduced
+    for the donors the observed arm actually searched over, not for the roster they were
+    drawn from. The selected donors are the extremes of the residual distribution, so
+    roster moments would leave the floor differing from the observed arm in its marginal
+    as well as in its joint structure. Selection itself is unaffected either way (it
+    reads a precomputed residual CSV and subject ids, never the input), so scope is the
+    only variable in play. ``gene_axis`` permutes within each (donor, CT) row and is
+    insensitive to the scope entirely.
+
+    The per-feature standard deviation is therefore estimated on the selection size
+    (20 donors by default) across every (CT, gene) feature. That is a stated property of
+    this floor.
+    """
+    if kind == INPUT_SHUFFLE_NONE:
+        return subject_batches
+    if kind == "marginal_matched":
+        thin = {
+            slot: n for slot, n in region_slot_support(subject_batches).items() if n < 2
+        }
+        if thin:
+            logger.warning(
+                "marginal_matched: region slot(s) %s are active for a SINGLE selected "
+                "donor. A one-donor feature has zero variance, so the matched draw IS "
+                "that donor's own values and the slot passes through UNSHUFFLED into "
+                "the search's constant background. This is the floor's estimand at "
+                "n=1, not a fault, and it is stamped as region_slot_support so the "
+                "arm is read with it.", sorted(thin),
+            )
+    sids = [sid for sid, _ in subject_batches]
+    batches = [batch for _, batch in subject_batches]
+    for sid, batch in subject_batches:
+        if not region_multi_slot_consistent(batch):
+            raise ValueError(
+                f"subject {sid}: region_pseudobulk carries nonzero data in a slot "
+                f"region_mask marks INACTIVE, so that slot would survive the "
+                f"{kind!r} shuffle un-shuffled and contaminate the floor with real "
+                "input structure. Refusing to run the arm."
+            )
+    shuffled = shuffle_chunk_batches_multi_slot(
+        batches, kind, scheme="shared", seed=fold,
+    )
+    return list(zip(sids, shuffled))
+
+
 def _resolve_out_dir(args: argparse.Namespace) -> Path:
     """The cohort's output dir, region-scoped on seaad (mirrors ``run_occlusion``)."""
     if args.out_dir is not None:
@@ -834,6 +931,10 @@ def _run_identity(args: argparse.Namespace, region: str | None) -> dict:
         "cohort": args.cohort,
         "region": region,
         "target_delta": args.target_delta,
+        # The arm belongs here for the same reason the mode does: a floor summary and an
+        # observed summary are structurally identical, so nothing else would stop one
+        # being read as the other if it landed in the wrong directory.
+        "input_shuffle": args.input_shuffle,
     }
 
 
@@ -935,6 +1036,18 @@ def build_parser() -> argparse.ArgumentParser:
             "residual). Default: outputs/replication/seaad/whole_model/"
             "composite_predictions/<region>/residual_per_subject.csv. Ignored for "
             "--cohort=rosmap, which reads --residual-csv."
+        ),
+    )
+    p.add_argument(
+        "--input-shuffle",
+        choices=(INPUT_SHUFFLE_NONE, *SHUFFLE_KINDS),
+        default=os.environ.get("CF_INPUT_SHUFFLE", INPUT_SHUFFLE_NONE),
+        help=(
+            "Structural-floor arm. The default runs the observed arm and writes to "
+            "--out-dir unchanged; every other kind recomputes the SAME search on an "
+            "input whose biological structure is destroyed and writes to the sibling "
+            "directory <out-dir>_shuffle_<kind>, so the input-driven signal is "
+            "observed minus floor. Seeded with the fold index."
         ),
     )
     p.add_argument(
@@ -1052,7 +1165,9 @@ def main(args):
         level=logging.INFO,
         format="%(asctime)s | %(levelname)s | %(message)s",
     )
-    out_dir = _resolve_out_dir(args)
+    # The arm's directory is derived BEFORE the collision gate below, so a floor arm
+    # can never be checked against, or written into, the observed arm's directory.
+    out_dir = shuffle_arm_out_dir(_resolve_out_dir(args), args.input_shuffle)
     out_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device(args.device)
 
@@ -1164,6 +1279,15 @@ def main(args):
         by_sid = dict(subject_batches)
         subject_batches = [(s, by_sid[s]) for s in target_order]
 
+    # STRUCTURAL FLOOR arm, applied where both cohort branches converge so ROSMAP and
+    # SEA-AD are treated identically, and seeded with the FOLD INDEX. The support is
+    # read from the OBSERVED batches, before the shuffle, and is a property of the
+    # selection rather than of the arm, so both arms stamp the same numbers.
+    slot_support = region_slot_support(subject_batches)
+    subject_batches = apply_cf_input_shuffle(
+        subject_batches, args.input_shuffle, fold=args.fold,
+    )
+
     if args.per_subject:
         results = _run_per_subject(
             model, subject_batches, regime_map, device, args,
@@ -1203,6 +1327,8 @@ def main(args):
         "target_delta": args.target_delta,
         "top_k_per_subject": args.top_k,
         "seed": args.seed,
+        **shuffle_stamps(args.input_shuffle),
+        "region_slot_support": slot_support,
         "elapsed_min": elapsed_min,
         "git_commit": git_sha(_WORKTREE_ROOT),
         "results": results_list,
