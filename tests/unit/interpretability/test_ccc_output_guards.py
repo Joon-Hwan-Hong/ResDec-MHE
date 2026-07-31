@@ -52,23 +52,22 @@ class _FakeDataModule:
 
 
 def _args(**overrides) -> argparse.Namespace:
-    base = {
-        "config": "configs/resdec_mhe/canonical.yaml",
-        "pred_root": "outputs/canonical/p5_canonical_seed42",
-        "liana_dir": "data/liana_cache/rosmap",
-        "splits_path": "outputs/splits.json",
-        "out_dir": "outputs/tmp",
-        "n_folds": 5,
-        "liana_score_col": "magnitude_rank",
-        "metadata_path": None,
-        "precomputed_dir": None,
-        "cohort": "rosmap",
-        "region": None,
-        "allow_overwrite": False,
-        "allow_canonical_overwrite": False,
-    }
-    base.update(overrides)
-    return argparse.Namespace(**base)
+    """Start from the producer's REAL parser defaults, not a hand-written dict.
+
+    A hand-built namespace silently omits every flag added after it was written, and
+    ``main`` then raises ``AttributeError`` on a flag these tests do not care about,
+    which reads as a guard failure rather than a stale fixture. Taking the defaults
+    from ``build_parser`` means a new flag arrives here already populated.
+    """
+    args = mod.build_parser().parse_args([])
+    args.out_dir = "outputs/tmp"
+    for key, value in overrides.items():
+        assert hasattr(args, key), (
+            f"{key!r} is not a parser argument; the override would create an "
+            "attribute the producer never reads"
+        )
+        setattr(args, key, value)
+    return args
 
 
 def _empty_pair_df() -> pd.DataFrame:

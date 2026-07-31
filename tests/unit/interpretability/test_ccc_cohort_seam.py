@@ -129,22 +129,22 @@ def _fake_batch(n=2):
 
 
 def _args(**overrides) -> argparse.Namespace:
-    """A Namespace with every field analyze_one_fold reads, defaults for rosmap."""
-    base = dict(
-        config="configs/resdec_mhe/canonical.yaml",
-        pred_root="outputs/canonical/p5_canonical_seed42",
-        liana_dir="data/liana_cache/rosmap",
-        splits_path="outputs/splits.json",
-        out_dir="outputs/tmp",
-        n_folds=5,
-        liana_score_col="magnitude_rank",
-        metadata_path=None,
-        precomputed_dir=None,
-        cohort="rosmap",
-        region=None,
-    )
-    base.update(overrides)
-    return argparse.Namespace(**base)
+    """The producer's REAL parser defaults, overridden per test.
+
+    Hand-listing the fields ``analyze_one_fold`` reads makes the fixture go stale on
+    every new flag: the function then raises ``AttributeError`` on an argument the
+    test does not care about, which reads as a seam failure rather than a stale
+    fixture. Deriving from ``build_parser`` keeps them in step.
+    """
+    args = mod.build_parser().parse_args([])
+    args.out_dir = "outputs/tmp"
+    for key, value in overrides.items():
+        assert hasattr(args, key), (
+            f"{key!r} is not a parser argument; the override would create an "
+            "attribute the producer never reads"
+        )
+        setattr(args, key, value)
+    return args
 
 
 def _install_common_fakes(monkeypatch, *, dm_batches):

@@ -102,6 +102,7 @@ from src.analysis.whole_model.inputs import (
     refuse_canonical_interpretability_write,
     refuse_existing_outputs,
 )
+from src.analysis.whole_model.structural_floor import SHUFFLE_KINDS
 from src.data.cohorts.seaad import SeaadCohort
 from src.data.constants import (
     ALL_EDGE_TYPES,
@@ -118,7 +119,12 @@ from scripts.resdec_mhe.interpretability._fold_loader import (
     move_batch_to_device,
 )
 from scripts.resdec_mhe.interpretability.captum_composite_attribution import (
+    INPUT_SHUFFLE_NONE,
     SeaadRegionBatches,
+    apply_input_shuffle,
+    rosmap_val_loader,
+    shuffle_arm_out_dir,
+    shuffle_stamps,
 )
 
 # SEA-AD cohort config (relative to the repo-root cwd, matching this script's
@@ -263,7 +269,11 @@ def analyze_one_fold(
         # touch TabPFN and run cleanly here.
         val_loader = _seaad_val_batches(args, cfg, fold, cache=seaad_cache)
     else:
-        val_loader = dm.val_dataloader()
+        val_loader = rosmap_val_loader(dm, args.input_shuffle)
+    # STRUCTURAL FLOOR arm, applied AFTER the cohort's batch source is chosen so both
+    # cohorts get identical treatment, and seeded with the FOLD INDEX. On the observed
+    # arm this is a pass-through of the object the cohort branch produced.
+    val_loader = apply_input_shuffle(val_loader, args.input_shuffle, fold=fold)
     n_edge_types = N_EDGE_TYPES  # 5
     n_nodes_per_graph = len(CELL_TYPE_ORDER)  # 31
 
@@ -378,14 +388,18 @@ def analyze_one_fold(
     # ---------------------------------------------------------------- #
     # 2. Per-edge-type ablation sweep (1 + n_edge_types passes).       #
     # ---------------------------------------------------------------- #
-    logger.info("fold %d: running per-edge-type ablation", fold)
-    ablation = per_edge_type_ablation(
-        lit_module=lit_module,
-        val_dataloader=val_loader,
-        n_edge_types=n_edge_types,
-        device=device,
-        edge_type_names=list(ALL_EDGE_TYPES),
-    )
+    if args.skip_ablation:
+        logger.info("fold %d: per-edge-type ablation SKIPPED", fold)
+        ablation = None
+    else:
+        logger.info("fold %d: running per-edge-type ablation", fold)
+        ablation = per_edge_type_ablation(
+            lit_module=lit_module,
+            val_dataloader=val_loader,
+            n_edge_types=n_edge_types,
+            device=device,
+            edge_type_names=list(ALL_EDGE_TYPES),
+        )
 
     # ---------------------------------------------------------------- #
     # 3. Release GPU memory before the next fold.                      #
@@ -422,7 +436,10 @@ def main(args: argparse.Namespace) -> int:
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(message)s",
     )
-    out_dir = Path(args.out_dir)
+    # Resolved BEFORE both guards so an arm cannot slip past a check made on the
+    # un-derived --out-dir: the overwrite check would otherwise clear the wrong
+    # directory. A shuffle arm is a SIBLING of the observed dir, never nested under it.
+    out_dir = shuffle_arm_out_dir(Path(args.out_dir), args.input_shuffle)
     # Both guards run BEFORE mkdir: this script's default --out-dir is a direct child of
     # the deployed attribution tree and already holds published artifacts, and a
     # directory created before the refusal would leave a stray empty dir behind on every
@@ -457,16 +474,21 @@ def main(args: argparse.Namespace) -> int:
     for f in range(int(args.n_folds)):
         fr = analyze_one_fold(args, f, device, seaad_cache=seaad_cache)
         fold_results.append(fr)
-        logger.info(
-            "fold %d done: baseline R²=%.4f",
-            f, fr["ablation"]["baseline_r2"],
-        )
+        if fr["ablation"] is None:
+            logger.info("fold %d done (ablation skipped)", f)
+        else:
+            logger.info(
+                "fold %d done: baseline R²=%.4f",
+                f, fr["ablation"]["baseline_r2"],
+            )
 
     # ──────────────────────────────────────────────────────────── #
     # Aggregate ablation table (per-fold × edge-type)               #
     # ──────────────────────────────────────────────────────────── #
     abl_rows: list[dict] = []
     for fr in fold_results:
+        if fr["ablation"] is None:
+            continue
         for row in fr["ablation"]["per_edge_type"]:
             abl_rows.append({
                 "fold": fr["fold"],
@@ -481,14 +503,19 @@ def main(args: argparse.Namespace) -> int:
                 "n_edges_ablated": row["n_edges_ablated"],
             })
     abl_df = pd.DataFrame(abl_rows)
-    abl_csv = out_dir / "ccc_ablation_table.csv"
-    abl_df.to_csv(abl_csv, index=False)
-    logger.info("Wrote %s (%d rows)", abl_csv, len(abl_df))
+    if abl_rows:
+        abl_csv = out_dir / "ccc_ablation_table.csv"
+        abl_df.to_csv(abl_csv, index=False)
+        logger.info("Wrote %s (%d rows)", abl_csv, len(abl_df))
+    else:
+        # No empty table. A zero-row csv is indistinguishable from an ablation that
+        # ran and found nothing, and a consumer would read the absence as a result.
+        logger.info("ablation skipped on every fold; no ablation table written")
 
     # Per-edge-type aggregates across folds (mean R² delta).
     # std uses ddof=0 (pstdev) — project-wide convention matching canonical
     # N=10 perm summary + statistics.pstdev in aggregate_step_d/e.
-    abl_summary = (
+    abl_summary = pd.DataFrame() if abl_df.empty else (
         abl_df.groupby(["edge_type_idx", "edge_type_name", "edge_type_display"], as_index=False)
         .agg(
             mean_baseline_r2=("baseline_r2", "mean"),
@@ -585,6 +612,8 @@ def main(args: argparse.Namespace) -> int:
     # ──────────────────────────────────────────────────────────── #
     report = {
         "provenance": {
+            **shuffle_stamps(args.input_shuffle),
+            "ablation_skipped": bool(args.skip_ablation),
             "pred_root": str(args.pred_root),
             "tabpfn_outer_dir": tabpfn_outer_dir,
             "liana_dir": str(args.liana_dir),
@@ -604,11 +633,20 @@ def main(args: argparse.Namespace) -> int:
         "per_fold": [
             {
                 "fold": fr["fold"],
-                "baseline_r2": fr["ablation"]["baseline_r2"],
-                "baseline_n": fr["ablation"]["baseline_n"],
+                "baseline_r2": (
+                    None if fr["ablation"] is None
+                    else fr["ablation"]["baseline_r2"]
+                ),
+                "baseline_n": (
+                    None if fr["ablation"] is None
+                    else fr["ablation"]["baseline_n"]
+                ),
                 "per_edge_type_attention_mean": fr["per_edge_type_attention_mean"],
                 "per_edge_type_edge_counts": fr["per_edge_type_edge_counts"],
-                "ablation": fr["ablation"]["per_edge_type"],
+                "ablation": (
+                    None if fr["ablation"] is None
+                    else fr["ablation"]["per_edge_type"]
+                ),
             }
             for fr in fold_results
         ],
@@ -714,6 +752,27 @@ def build_parser() -> argparse.ArgumentParser:
         "--region", default=None,
         help="SEA-AD region to analyze (e.g. DFC/MTG/MEC). Required when "
              "--cohort=seaad; ignored for --cohort=rosmap.",
+    )
+    p.add_argument(
+        "--input-shuffle", choices=[INPUT_SHUFFLE_NONE, *SHUFFLE_KINDS],
+        default=INPUT_SHUFFLE_NONE,
+        help="Structural-floor arm. 'none' (default) is the observed arm and writes "
+             "to --out-dir unchanged. A shuffle kind recomputes the SAME attribution "
+             "on an input whose biological structure is destroyed but whose stated "
+             "marginal is preserved ('gene_axis' permutes the gene axis within each "
+             "(donor, cell type) row; 'marginal_matched' redraws every (cell type, "
+             "gene) feature at its own mean and variance), seeded with the FOLD "
+             "INDEX, and writes to the SIBLING directory <out-dir>_shuffle_<kind>, "
+             "never nested under --out-dir and never a filename suffix.",
+    )
+    p.add_argument(
+        "--skip-ablation", action="store_true",
+        help="Extract HGT edge attention without the per-edge-type R2 ablation. The "
+             "ablation composes the TabPFN base term, whose outer cache is keyed by "
+             "ROSMAP subject IDs, so it raises on a SEA-AD roster. This flag makes "
+             "that an EXPLICIT choice: without it the run fails loudly rather than "
+             "falling back to an encoder-only R2, which would report a different "
+             "quantity per cohort under one column name.",
     )
     p.add_argument(
         "--allow-overwrite", action="store_true",
