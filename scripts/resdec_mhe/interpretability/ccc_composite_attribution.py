@@ -123,8 +123,11 @@ from scripts.resdec_mhe.interpretability.captum_composite_attribution import (
     SeaadRegionBatches,
     apply_input_shuffle,
     rosmap_val_loader,
+    seaad_encoder_chunk_size,
     shuffle_arm_out_dir,
     shuffle_stamps,
+    split_donor_chunks,
+    stamp_encoder_chunk,
 )
 
 # SEA-AD cohort config (relative to the repo-root cwd, matching this script's
@@ -203,7 +206,16 @@ def _seaad_val_batches(
         cohort = SeaadCohort.from_config(_SEAAD_COHORT_CONFIG, region=region)
         batches = SeaadRegionBatches.build(
             region, cohort,
-            donor_chunks=[seaad_region_roster(cohort)],
+            # Split through the SHARED helper rather than passing one whole-roster
+            # chunk. The encoder's peak scales with the chunk size, not the roster,
+            # and the largest rosters exhaust a 48 GB card unchunked. Nothing here is
+            # differentiated and the branches run under no_grad, so no chunk's
+            # activations are retained. This reassociates the encoder's arithmetic
+            # (each chunk pads to its own roster), so the bar is a tolerance against a
+            # matched control, never bit-identity.
+            donor_chunks=split_donor_chunks(
+                seaad_region_roster(cohort), seaad_encoder_chunk_size(args),
+            ),
             batch_builder=build_seaad_region_batch,
             age_mean=age_mean, age_std=age_std,
         )
@@ -614,6 +626,8 @@ def main(args: argparse.Namespace) -> int:
         "provenance": {
             **shuffle_stamps(args.input_shuffle),
             "ablation_skipped": bool(args.skip_ablation),
+            **({"encoder_chunk_size": seaad_encoder_chunk_size(args)}
+               if args.cohort == "seaad" else {}),
             "pred_root": str(args.pred_root),
             "tabpfn_outer_dir": tabpfn_outer_dir,
             "liana_dir": str(args.liana_dir),
@@ -752,6 +766,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--region", default=None,
         help="SEA-AD region to analyze (e.g. DFC/MTG/MEC). Required when "
              "--cohort=seaad; ignored for --cohort=rosmap.",
+    )
+    p.add_argument(
+        "--seaad-encoder-chunk", type=int, default=None,
+        help="SEA-AD only. Split the region roster into donor chunks of this size "
+             "before the encoder, bounding peak VRAM by the chunk rather than by the "
+             "roster. Default None runs the whole roster in one chunk, which exhausts "
+             "a 48 GB card on the largest regions. Stamped into the summary as "
+             "encoder_chunk_size so an artifact records which chunking produced it.",
     )
     p.add_argument(
         "--input-shuffle", choices=[INPUT_SHUFFLE_NONE, *SHUFFLE_KINDS],

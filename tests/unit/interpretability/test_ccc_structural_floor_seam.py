@@ -167,3 +167,61 @@ def test_main_stamps_the_arm_into_the_emitted_provenance():
         "main() no longer unpacks shuffle_stamps into the emitted payload, so a "
         "floor artifact would carry no record of which arm produced it"
     )
+
+
+def test_the_seaad_roster_is_split_through_the_shared_chunk_helper():
+    """The encoder's peak scales with the CHUNK, not with the roster, so a producer
+    that passes one whole-roster chunk exhausts the card on the largest regions. That
+    is not a property of those regions: the lever exists in the shared module and its
+    siblings already use it.
+
+    Pinned structurally because exercising it needs a real region on a GPU. What this
+    catches is a revert to the hardcoded single chunk, which is how the producer got
+    here.
+    """
+    source = Path(ccc.__file__).read_text()
+    assert "donor_chunks=[seaad_region_roster(" not in source, (
+        "the SEA-AD roster is passed as ONE whole-roster chunk; split it through "
+        "split_donor_chunks so peak memory follows the chunk size"
+    )
+    tree = ast.parse(source)
+    calls = [
+        n for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+        and n.func.id == "split_donor_chunks"
+    ]
+    assert calls, "split_donor_chunks is never called"
+    assert any(
+        isinstance(a, ast.Call) and isinstance(a.func, ast.Name)
+        and a.func.id == "seaad_encoder_chunk_size"
+        for c in calls for a in c.args
+    ), (
+        "split_donor_chunks is not given seaad_encoder_chunk_size(args), so the CLI "
+        "flag cannot reach the split and the chunking is not configurable"
+    )
+
+
+def test_the_encoder_chunk_is_stamped_on_the_seaad_branch():
+    """Chunking REASSOCIATES the encoder's arithmetic, since each chunk pads to its own
+    roster. Two artifacts produced at different chunk sizes are therefore not expected
+    to agree bit for bit, and without the stamp a reader cannot tell which chunking
+    produced the numbers they are comparing."""
+    # A substring scan CANNOT test this: the argparse help text names
+    # ``encoder_chunk_size`` too, so deleting the stamp itself leaves the string in
+    # the file and the check green. Verified by mutation, which is how that was
+    # caught. The payload key is what matters, so the payload is what is read.
+    body = _main_body()
+    stamped = [
+        key.value for node in ast.walk(body) if isinstance(node, ast.Dict)
+        for key in node.keys
+        if isinstance(key, ast.Constant) and key.value == "encoder_chunk_size"
+    ]
+    assert stamped, (
+        "no emitted payload carries an 'encoder_chunk_size' key, so a REASSOCIATING "
+        "parameter is invisible in the output and two artifacts produced at different "
+        "chunk sizes cannot be told apart"
+    )
+    assert _parsed([]).seaad_encoder_chunk is None, (
+        "the default must be the un-chunked whole-roster path, so wiring the lever "
+        "changes no existing result until it is asked for"
+    )
