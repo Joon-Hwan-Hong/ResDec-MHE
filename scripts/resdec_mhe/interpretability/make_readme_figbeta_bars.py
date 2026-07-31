@@ -3,7 +3,7 @@
 
 Each panel = one interpretability method, showing the top-5 cell types as
 horizontal bars. Bar length = the method's actual value (mean abs attribution /
-W1 / MI / |Delta R^2| / count). Bar color = the deterministic per-CT color
+W1 / MI / -Delta R^2 / count). Bar color = the deterministic per-CT color
 shared with Fig 3 main; bars belonging to sparse CTs (zero_frac >= 0.20 in
 ``ct_coverage_full_cohort.json``) are hatched + faded so the reader can tell
 "low-coverage signals" apart from "well-covered signals" at a glance.
@@ -39,10 +39,9 @@ For each panel:
   CMI                   | conditional_mi_per_celltype_raw_max.json::per_cell_type
                         |   value = conditional_mi_given_pathology (sort descending)
   LOCO                  | loco_zero_out/loco_per_celltype.json::per_cell_type
-                        |   sort by delta_r2_vs_canonical ASCENDING
-                        |   bar value = abs(delta_r2_vs_canonical)
-  Consensus             | union of the 11 method top-5 sets, count occurrences;
-                        |   bar value = count (out of 11)
+                        |   value = -delta_r2_vs_canonical (sort descending)
+  Consensus             | count top-5 appearances across the rank-consensus
+                        |   methods, which are fewer than the panels drawn
 
 Coverage encoding (uses ``ct_coverage_full_cohort.json``):
 
@@ -91,10 +90,13 @@ from src.analysis.resilience_distributional import (  # noqa: E402
     load_wasserstein_summary,
 )
 from src.analysis.whole_model.method_registry import (
+    METHOD_ORDER,
+    RANK_CONSENSUS_METHODS,
     resolve_method_paths,
     score_attention,
     score_captum,
     score_cmi,
+    score_loco,
     score_wasserstein,
 )
 
@@ -111,34 +113,21 @@ from src.visualization.theme import (  # noqa: E402
 logger = logging.getLogger(__name__)
 
 
-# Panel order: 2 rows x 6 cols. Row 1 covers gradient/attribution + 3 attention
-# variants; Row 2 covers the other attention variant + GAF GF + W1, CMI, LOCO,
-# Consensus. The 11 "consensus-feeding" methods are the same set used by
-# Fig 3 main and EXP-016.
-METHOD_ORDER: list[str] = [
-    "IG",
-    "GradientSHAP",
-    "SmoothGrad",
-    "AttnLRP",
-    "GMAR",
-    "GAF AF",
-    "GAF AGF",
-    "GAF GF",
-    "Wasserstein",
-    "CMI",
-    "LOCO",
-    "Consensus",
-]
+# Panel order: 2 rows x 6 cols. Every method the registry displays gets a panel,
+# and the derived consensus takes the last one.
+PANEL_ORDER: tuple[str, ...] = (*METHOD_ORDER, "Consensus")
 
-# These 11 feed the consensus panel. "Consensus" itself is panel 12 and is
-# *derived* from the union of these 11 top-5 sets.
-CONSENSUS_METHODS: list[str] = [m for m in METHOD_ORDER if m != "Consensus"]
+# The consensus panel counts appearances across the methods whose per-cell-type
+# RANK is identifiable, which is a strict subset of the panels drawn. A method
+# can therefore have its own panel here and cast no vote, and that is deliberate:
+# a reader sees its ordering without an unidentifiable ordering entering a count.
+CONSENSUS_METHODS: tuple[str, ...] = RANK_CONSENSUS_METHODS
 
 # x-axis label per panel (varies by method).
 X_AXIS_LABELS: dict[str, str] = {
     "IG":           "mean |attribution| (top-K)",
-    "GradientSHAP": "total |attribution|",
-    "SmoothGrad":   "total |attribution|",
+    "GradientSHAP": "mean |attribution| (top-K)",
+    "SmoothGrad":   "mean |attribution| (top-K)",
     "AttnLRP":      "mean importance",
     "GMAR":         "mean importance",
     "GAF AF":       "mean importance",
@@ -146,8 +135,10 @@ X_AXIS_LABELS: dict[str, str] = {
     "GAF GF":       "mean importance",
     "Wasserstein":  "W$_1$ per gene (mean)",
     "CMI":          "MI(g; y | pathology)",
-    "LOCO":         r"$|\Delta R^2|$",
-    "Consensus":    "appearances (of 11)",
+    "LOCO":         r"$-\Delta R^2$",
+    # Computed from the voting set rather than written as a literal, so the
+    # denominator on the axis cannot disagree with the one used to count.
+    "Consensus":    f"appearances (of {len(CONSENSUS_METHODS)})",
 }
 
 
@@ -190,27 +181,15 @@ def _cmi_ct_values(summary: dict) -> list[tuple[str, float]]:
 
 
 def _loco_ct_values(summary: dict) -> list[tuple[str, float]]:
-    """Return [(ct, |delta_r2_vs_canonical|), ...] sorted by ASCENDING delta.
+    """Return [(ct, -delta_r2_vs_canonical), ...], largest first.
 
-    LOCO's "most load-bearing" CT has the *most negative* delta (zeroing it
-    causes the biggest drop in R^2). The bar value is the absolute value, so
-    longer bar == larger drop == more important. Sorting ASCENDING on the
-    signed delta puts the most-load-bearing CT first.
-
-    NOT ``score_loco``, and the difference is not cosmetic. The registry scores
-    ``-delta``, so a cell type whose removal RAISES R-squared scores negative and
-    ranks last; this function takes the magnitude, so the same cell type ranks
-    high. On the deployed summaries 12 of 31 deltas are positive on the composite
-    target and 18 of 31 on the residual, so the two disagree for those cell types.
-    Which one this panel should display moves published bar values and is a
-    pending decision, recorded rather than resolved here.
+    LOCO's most load-bearing cell type has the most NEGATIVE delta, so the
+    registry's sign flip makes a longer bar mean a larger drop in R-squared. A
+    cell type whose removal RAISES R-squared therefore draws a bar to the left of
+    zero, which is the honest rendering: taking the magnitude instead would draw
+    it to the right and make an adversarial cell type look load-bearing.
     """
-    items = summary["per_cell_type"]
-    items_sorted = sorted(items, key=lambda e: e["delta_r2_vs_canonical"])
-    return [
-        (e["cell_type"], abs(float(e["delta_r2_vs_canonical"])))
-        for e in items_sorted
-    ]
+    return _descending(score_loco(summary))
 
 
 # -----------------------------------------------------------------------------
@@ -222,8 +201,9 @@ def load_method_top5(args: argparse.Namespace) -> dict[str, list[tuple[str, floa
     Returns
     -------
     dict[str, list[tuple[str, float]]]
-        ``{method_label: [(ct1, v1), ..., (ct5, v5)]}`` for the 11 base
-        methods plus the ``"Consensus"`` panel (count out of 11).
+        ``{method_label: [(ct1, v1), ..., (ct5, v5)]}`` for every displayed
+        method plus the derived ``"Consensus"`` panel, whose value is a count
+        over the rank-consensus methods rather than over all panels.
     """
     top5: dict[str, list[tuple[str, float]]] = {}
 
@@ -256,8 +236,9 @@ def load_method_top5(args: argparse.Namespace) -> dict[str, list[tuple[str, floa
     loco = json.loads(Path(args.loco).read_text())
     top5["LOCO"] = _loco_ct_values(loco)[:5]
 
-    # Consensus: count CT appearances across the 11 base method top-5 sets;
-    # bar value is the count (so the consensus panel uses an integer x-axis).
+    # Consensus: count cell-type appearances across the rank-consensus methods'
+    # top-5 sets; the bar value is that count, so the panel has an integer axis.
+    # A displayed method outside that set contributes no vote.
     consensus_counter: Counter[str] = Counter()
     for m in CONSENSUS_METHODS:
         for ct, _ in top5[m]:
@@ -297,7 +278,6 @@ def load_coverage(coverage_path: Path) -> dict[str, dict]:
 def _format_value(value: float, method: str) -> str:
     """Produce a compact textual annotation for the bar tip."""
     if method == "Consensus":
-        # Bar value is a count out of 11.
         return f"{int(round(value))}/{len(CONSENSUS_METHODS)}"
     # Use 3 sig-figs scientific or fixed-point depending on magnitude.
     if value == 0.0:
@@ -441,10 +421,10 @@ def make_figure(
         gridspec_kw={"hspace": 0.55, "wspace": 0.85},
     )
 
-    # Flatten in row-major order so panel index == METHOD_ORDER index.
+    # Flatten in row-major order so panel index == PANEL_ORDER index.
     flat_axes = axes.ravel()
 
-    for i, method in enumerate(METHOD_ORDER):
+    for i, method in enumerate(PANEL_ORDER):
         ax = flat_axes[i]
         top5 = method_top5.get(method, [])
         _draw_method_panel(ax, method, top5, coverage)
@@ -469,7 +449,7 @@ def _print_report(
     print("=" * 80)
     print("README Fig appendix beta -- 12-panel unified bar grid")
     print("=" * 80)
-    for method in METHOD_ORDER:
+    for method in PANEL_ORDER:
         top5 = method_top5.get(method, [])
         x_label = X_AXIS_LABELS.get(method, "")
         print(f"\n{method}  [x = {x_label}]")

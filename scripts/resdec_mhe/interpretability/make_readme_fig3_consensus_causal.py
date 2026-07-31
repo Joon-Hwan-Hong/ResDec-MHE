@@ -76,6 +76,7 @@ if str(_WORKTREE_ROOT) not in sys.path:
 
 from src.analysis.resilience_distributional import load_wasserstein_summary
 from src.analysis.whole_model.method_registry import (
+    METHOD_ORDER,
     score_attention,
     score_captum,
     score_cmi,
@@ -91,21 +92,6 @@ from src.visualization.theme import (  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
-
-# Method label order (matches the design doc and section 31.9 column order).
-METHOD_ORDER: list[str] = [
-    "IG",
-    "GradientSHAP",
-    "SmoothGrad",
-    "AttnLRP",
-    "GMAR",
-    "GAF AF",
-    "GAF AGF",
-    "GAF GF",
-    "Wasserstein",
-    "CMI",
-    "LOCO",
-]
 
 
 # -----------------------------------------------------------------------------

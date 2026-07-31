@@ -46,6 +46,7 @@ if str(_WORKTREE_ROOT) not in sys.path:
 
 from src.analysis.resilience_distributional import load_wasserstein_summary
 from src.analysis.whole_model.method_registry import (
+    METHOD_ORDER,
     METHOD_PATHS,
     SEAAD_INTERP_BASE,
     RANK_CONSENSUS_METHODS,
@@ -63,21 +64,6 @@ from src.visualization.theme import apply_theme, fmt_axes, save_fig
 
 logger = logging.getLogger(__name__)
 
-
-# Method label order (matches §31.9 column order)
-METHOD_ORDER = [
-    "IG",
-    "GradientSHAP",
-    "SmoothGrad",
-    "AttnLRP",
-    "GMAR",
-    "GAF AF",
-    "GAF AGF",
-    "GAF GF",
-    "Wasserstein",
-    "CMI",
-    "LOCO",
-]
 
 
 
@@ -252,7 +238,10 @@ def compute_consensus(
     rank_cols = [j for j, m in enumerate(METHOD_ORDER) if m in RANK_CONSENSUS_METHODS]
     return {
         "row_cts": rows,
-        "methods": METHOD_ORDER,
+        # A list, matching the sibling key below and what a reader gets back after
+        # a round trip: the registry owns the order as an immutable tuple, and the
+        # emitted payload must have the shape it deserializes to.
+        "methods": list(METHOD_ORDER),
         "rank_consensus_methods": list(RANK_CONSENSUS_METHODS),
         "n_rank_methods": len(RANK_CONSENSUS_METHODS),
         "ranks": {

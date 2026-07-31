@@ -321,7 +321,7 @@ def test_loco_absent_provenance_key_is_not_treated_as_malformed(tmp_path):
     with pytest.raises(CorruptInputError, match="no provenance 'cohort' stamp"):
         mod.compute_consensus(paths, top_n_rows=3, cohort="seaad", region="DFC")
     result = mod.compute_consensus(paths, top_n_rows=3, cohort="rosmap", region=None)
-    assert result["methods"] == mod.METHOD_ORDER
+    assert result["methods"] == list(mod.METHOD_ORDER)
 
 
 def test_rosmap_loco_refuses_a_stamped_summary(tmp_path):
@@ -363,7 +363,7 @@ def test_seaad_consensus_runs_end_to_end_on_the_real_dfc_artifacts():
     }
     result = mod.compute_consensus(paths, top_n_rows=10, cohort="seaad", region="DFC")
 
-    assert result["methods"] == mod.METHOD_ORDER
+    assert result["methods"] == list(mod.METHOD_ORDER)
     assert len(result["row_cts"]) == 10
     assert any(result["ranks"][ct]["LOCO"] is not None for ct in result["row_cts"])
 
@@ -550,7 +550,7 @@ def test_compute_consensus_synthetic_wiring(tmp_path):
     result = mod.compute_consensus(paths, top_n_rows=3)
 
     assert result["row_cts"] == ["A", "B", "C"]
-    assert result["methods"] == mod.METHOD_ORDER
+    assert result["methods"] == list(mod.METHOD_ORDER)
     assert len(result["methods"]) == 11
     assert all(result["ranks"]["A"][m] == 1 for m in mod.METHOD_ORDER)
     assert all(result["ranks"]["B"][m] == 2 for m in mod.METHOD_ORDER)

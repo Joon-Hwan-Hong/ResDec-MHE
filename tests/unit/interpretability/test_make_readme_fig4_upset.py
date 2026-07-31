@@ -31,7 +31,7 @@ from tests.conftest import WORKTREE_ROOT as _WORKTREE_ROOT
 # Module under test
 from scripts.resdec_mhe.interpretability.make_readme_fig4_upset import (
     EXPECTED_BOTTOM_PANEL_METHODS,
-    EXPECTED_TOP_PANEL_METHODS,
+    METHOD_ORDER,
     load_captum_top_pairs,
     load_de_top_pairs,
     load_top5_cts_per_method,
@@ -120,10 +120,10 @@ def test_pairwise_jaccard_median_disjoint() -> None:
 
 def test_expected_method_lists_match_design() -> None:
     """Hard-code the 11- and 6-method enumerations from the design."""
-    assert len(EXPECTED_TOP_PANEL_METHODS) == 11
-    assert "IG" in EXPECTED_TOP_PANEL_METHODS
-    assert "AttnLRP" in EXPECTED_TOP_PANEL_METHODS
-    assert "LOCO" in EXPECTED_TOP_PANEL_METHODS
+    assert len(METHOD_ORDER) == 11
+    assert "IG" in METHOD_ORDER
+    assert "AttnLRP" in METHOD_ORDER
+    assert "LOCO" in METHOD_ORDER
     assert len(EXPECTED_BOTTOM_PANEL_METHODS) == 6
     assert "Captum IG" in EXPECTED_BOTTOM_PANEL_METHODS
     assert "DE DESeq2" in EXPECTED_BOTTOM_PANEL_METHODS
@@ -220,7 +220,7 @@ def test_load_top5_cts_per_method_canonical() -> None:
     """Exactly 11 methods; Splatter in 11/11 and Fibroblast in 10/11."""
     sets, methods = load_top5_cts_per_method(CONSENSUS_JSON)
     assert len(methods) == 11
-    assert set(methods) == set(EXPECTED_TOP_PANEL_METHODS)
+    assert set(methods) == set(METHOD_ORDER)
     universe = set().union(*sets.values())
     splatter_count = sum(1 for s in sets.values() if "Splatter" in s)
     fibro_count = sum(1 for s in sets.values() if "Fibroblast" in s)
@@ -230,7 +230,7 @@ def test_load_top5_cts_per_method_canonical() -> None:
     assert 0 <= fibro_count <= len(methods)
     # v8 re-validation: a top-5 set may have <5 distinct CTs after ties (v8 CMI has 3);
     # assert each method yields 1-5 top-K CTs.
-    for m in EXPECTED_TOP_PANEL_METHODS:
+    for m in METHOD_ORDER:
         n = len(sets[m])
         assert 1 <= n <= 5, (
             f"Method {m!r} should have 1-5 top-K CTs (got {n})"

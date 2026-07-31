@@ -55,11 +55,6 @@ _PANEL_SUM_SCORERS = {
 # two modules were listed for their panel-sum use and that silently exempted every
 # other scorer they defined.
 _LOCAL_SCORERS_WITH_A_REASON = {
-    # Takes |delta_r2_vs_canonical| where the registry takes -delta. Those disagree
-    # for the 12 of 31 cell types whose removal RAISES R-squared on the composite
-    # target (18 of 31 on the residual), so this is a different statistic and not a
-    # restatement. Which one the bar panel should display moves published values.
-    "scripts/resdec_mhe/interpretability/make_readme_figbeta_bars.py::_loco_ct_values",
     # These two DRAW a field rather than score it. The tornado plots the SIGNED
     # delta, whose sign is the thing the panel is about, and the slope chart plots
     # the raw conditional MI on its own axis. Routing either through a registry
@@ -266,6 +261,55 @@ def test_each_scorer_still_records_the_alternative_it_refuses(scorer, refused):
         f"{scorer} no longer records that it refuses {refused!r}; that sentence is "
         "the estimand decision and cannot be dropped as boilerplate"
     )
+
+
+def test_no_consensus_consumer_restates_the_method_display_order():
+    """The display order existed in three copies and one of them had drifted, so a
+    reader comparing two figures was comparing two different method sets. A copy is
+    detectable as a module-level list of string constants that equals the registry's
+    order, which catches a verbatim restatement under any variable name."""
+    offenders: list[str] = []
+    for rel in sorted(_CONSENSUS_CONSUMERS):
+        path = WORKTREE_ROOT / rel
+        for node in ast.parse(path.read_text()).body:
+            if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+                name, value = node.targets[0].id, node.value
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                name, value = node.target.id, node.value
+            else:
+                continue
+            try:
+                literal = ast.literal_eval(value)
+            except (ValueError, TypeError, SyntaxError):
+                continue
+            if isinstance(literal, (list, tuple)) and (
+                tuple(literal) == reg.METHOD_ORDER
+            ):
+                offenders.append(f"{rel}::{name}")
+    assert offenders == [], (
+        "the method display order is restated outside the registry in: "
+        f"{offenders}; import METHOD_ORDER instead"
+    )
+
+
+def test_the_consensus_panel_votes_on_the_rank_methods_not_on_every_panel():
+    """The bar figure draws one panel per displayed method and a derived consensus
+    panel. Those two sets are NOT the same, and equating them would let a method
+    whose per-cell-type ordering is unidentifiable cast a vote in a published count.
+    The denominator on the axis must be the voting set's size, not the panel count."""
+    import importlib
+
+    figbeta = importlib.import_module(
+        "scripts.resdec_mhe.interpretability.make_readme_figbeta_bars"
+    )
+    assert tuple(figbeta.CONSENSUS_METHODS) == reg.RANK_CONSENSUS_METHODS
+    assert len(figbeta.PANEL_ORDER) > len(figbeta.CONSENSUS_METHODS), (
+        "every drawn panel now votes, so the figure can no longer display a "
+        "method whose ordering is not identifiable without counting it"
+    )
+    assert figbeta.X_AXIS_LABELS["Consensus"].endswith(
+        f"(of {len(reg.RANK_CONSENSUS_METHODS)})"
+    ), "the consensus axis label disagrees with the set it counts over"
 
 
 def test_the_registry_is_the_only_place_the_seaad_loco_asymmetry_is_expressed():

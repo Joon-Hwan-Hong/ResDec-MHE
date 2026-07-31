@@ -107,7 +107,10 @@ if str(_WORKTREE_ROOT) not in sys.path:
     sys.path.insert(0, str(_WORKTREE_ROOT))
 
 from src.visualization.theme import apply_theme, save_fig  # noqa: E402
-from src.analysis.whole_model.method_registry import resolve_method_paths
+from src.analysis.whole_model.method_registry import (  # noqa: E402
+    METHOD_ORDER,
+    resolve_method_paths,
+)
 
 # The per-method summary locations come from the shared registry, so this module
 # cannot drift from the consensus it is read beside. Only the METHOD summaries are
@@ -125,13 +128,6 @@ logger = logging.getLogger(__name__)
 TOP_K_CT = 5  # top-5 CTs per method for top panel
 TOP_K_PAIRS = 50  # top-50 (CT, gene) pairs per method for bottom panel
 
-# Order matches the design's "11 methods" enumeration so the consensus heatmap
-# JSON ordering can be re-used directly.
-EXPECTED_TOP_PANEL_METHODS = (
-    "IG", "GradientSHAP", "SmoothGrad",
-    "AttnLRP", "GMAR", "GAF AF", "GAF AGF", "GAF GF",
-    "Wasserstein", "CMI", "LOCO",
-)
 
 # Order matches ``cross_method_gene_jaccard.json::labels_label_sorted``
 # (alphabetical, which is what UpSet uses for the dot-grid columns).
@@ -748,8 +744,8 @@ def main() -> int:
     # ------------------------------------------------------------------
     top_sets, top_methods = load_top5_cts_per_method(args.consensus_json)
     # Re-order to match design enumeration; defensively pad with any extras.
-    top_methods_ordered = [m for m in EXPECTED_TOP_PANEL_METHODS if m in top_sets]
-    extras_top = [m for m in top_methods if m not in EXPECTED_TOP_PANEL_METHODS]
+    top_methods_ordered = [m for m in METHOD_ORDER if m in top_sets]
+    extras_top = [m for m in top_methods if m not in METHOD_ORDER]
     top_methods_ordered.extend(extras_top)
 
     # ------------------------------------------------------------------

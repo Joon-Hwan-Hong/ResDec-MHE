@@ -121,6 +121,16 @@ RANK_CONSENSUS_METHODS: tuple[str, ...] = (
     "GAF AF", "GAF AGF", "GAF GF", "Wasserstein", "LOCO",
 )
 
+# Display order of every method the consensus figures show, conditional MI
+# included. This is deliberately WIDER than ``RANK_CONSENSUS_METHODS``: a reader
+# must be able to see the ordering a non-ranking method produces without that
+# ordering entering any count, and a figure whose column list equals its voting
+# list would let the denominator be inferred from the column count.
+METHOD_ORDER: tuple[str, ...] = (
+    "IG", "GradientSHAP", "SmoothGrad", "AttnLRP", "GMAR",
+    "GAF AF", "GAF AGF", "GAF GF", "Wasserstein", "CMI", "LOCO",
+)
+
 ROSMAP_INTERP_BASE = "outputs/canonical/interpretability"
 SEAAD_COHORT_ROOT = "outputs/replication/seaad"
 SEAAD_INTERP_BASE = f"{SEAAD_COHORT_ROOT}/interpretability"
