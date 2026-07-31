@@ -99,6 +99,7 @@ if str(_ROOT) not in sys.path:
 
 from src.analysis.whole_model.method_registry import (
     METHOD_PATHS,
+    RANK_CONSENSUS_METHODS,
     score_attention,
     score_captum,
     score_cmi,
@@ -148,18 +149,31 @@ _N_CELL_TYPES = 31
 _ATTENTION_READOUTS = ("attnlrp", "gmar", "gaf_af", "gaf_gf", "gaf_agf")
 
 # Row order and display labels for the eleven methods (top to bottom).
-_METHOD_ROWS: tuple[tuple[str, str], ...] = (
-    ("IG", "Integrated gradients"),
-    ("GradientSHAP", "GradientSHAP"),
-    ("SmoothGrad", "SmoothGrad"),
-    ("attn_attnlrp", "Attention: AttnLRP"),
-    ("attn_gmar", "Attention: GMAR"),
-    ("attn_gaf_af", "Attention: GAF-AF"),
-    ("attn_gaf_gf", "Attention: GAF-GF"),
-    ("attn_gaf_agf", "Attention: GAF-AGF"),
-    ("Wasserstein", "Distributional Wasserstein-1"),
-    ("CMI", "Conditional mutual information"),
-    ("LOCO", "Leave-one-cell-type-out"),
+# (local key, display label, registry label). The third entry ties each row to the
+# shared registry so the voting subset below is DERIVED rather than restated: this
+# panel's local keys do not match the registry's labels, and a second hand-written
+# list of "the methods that count" is exactly how two figures come to report the same
+# quantity over different method sets.
+_METHOD_ROWS: tuple[tuple[str, str, str], ...] = (
+    ("IG", "Integrated gradients", "IG"),
+    ("GradientSHAP", "GradientSHAP", "GradientSHAP"),
+    ("SmoothGrad", "SmoothGrad", "SmoothGrad"),
+    ("attn_attnlrp", "Attention: AttnLRP", "AttnLRP"),
+    ("attn_gmar", "Attention: GMAR", "GMAR"),
+    ("attn_gaf_af", "Attention: GAF-AF", "GAF AF"),
+    ("attn_gaf_gf", "Attention: GAF-GF", "GAF GF"),
+    ("attn_gaf_agf", "Attention: GAF-AGF", "GAF AGF"),
+    ("Wasserstein", "Distributional Wasserstein-1", "Wasserstein"),
+    ("CMI", "Conditional mutual information", "CMI"),
+    ("LOCO", "Leave-one-cell-type-out", "LOCO"),
+)
+
+# Every row is DRAWN; only these aggregate. A method whose per-cell-type ordering is
+# not identifiable still earns its row, so a reader can see what it produces, without
+# that ordering entering a count or a mean rank.
+_VOTING_KEYS: tuple[str, ...] = tuple(
+    key for key, _, registry_label in _METHOD_ROWS
+    if registry_label in RANK_CONSENSUS_METHODS
 )
 
 # ---------------------------------------------------------------------------
@@ -251,7 +265,7 @@ def load_method_scores(root: Path) -> dict[str, dict[str, float]]:
     scores["CMI"] = _cmi_scores(root / relpaths["cmi"])
     scores["LOCO"] = _loco_scores(root / relpaths["loco"])
 
-    method_keys = [key for key, _ in _METHOD_ROWS]
+    method_keys = [key for key, _, _ in _METHOD_ROWS]
     missing = [k for k in method_keys if k not in scores]
     if missing:
         raise KeyError(f"failed to load methods: {missing}")
@@ -280,7 +294,7 @@ def build_rank_table(
     All eleven methods must rank the same set of 31 cell types; a mismatch
     raises rather than silently intersecting.
     """
-    method_keys = [key for key, _ in _METHOD_ROWS]
+    method_keys = [key for key, _, _ in _METHOD_ROWS]
     cell_type_sets = [frozenset(scores[m]) for m in method_keys]
     reference = cell_type_sets[0]
     for method, cts in zip(method_keys, cell_type_sets):
@@ -305,10 +319,8 @@ def mean_rank_order(
 
     Ties are broken by cell-type name for determinism.
     """
-    method_keys = list(ranks)
-
     def mean_rank(ct: str) -> float:
-        return sum(ranks[m][ct] for m in method_keys) / len(method_keys)
+        return sum(ranks[m][ct] for m in _VOTING_KEYS) / len(_VOTING_KEYS)
 
     return sorted(cell_types, key=lambda c: (mean_rank(c), c))
 
@@ -317,7 +329,7 @@ def rank_matrix(
     cell_type_order: list[str], ranks: dict[str, dict[str, int]]
 ) -> np.ndarray:
     """Build the eleven-by-thirty-one rank matrix in row/column order."""
-    method_keys = [key for key, _ in _METHOD_ROWS]
+    method_keys = [key for key, _, _ in _METHOD_ROWS]
     mat = np.empty((len(method_keys), len(cell_type_order)), dtype=float)
     for i, method in enumerate(method_keys):
         for j, ct in enumerate(cell_type_order):
@@ -340,9 +352,10 @@ def global_splatter_summary(
     current ranks show, so the annotation reports the data-driven count of
     methods in which Splatter falls in the top five.
     """
-    method_keys = [key for key, _ in _METHOD_ROWS]
-    splatter_ranks = {m: ranks[m]["Splatter"] for m in method_keys}
-    n_top5 = sum(1 for r in splatter_ranks.values() if r <= 5)
+    splatter_ranks = {m: ranks[m]["Splatter"] for m in [k for k, _, _ in _METHOD_ROWS]}
+    # Counted over the VOTING methods only; the returned per-method ranks still cover
+    # every drawn row, because the panel shows them all.
+    n_top5 = sum(1 for m in _VOTING_KEYS if splatter_ranks[m] <= 5)
     return splatter_ranks, n_top5
 
 
@@ -356,11 +369,10 @@ def residual_consensus_summary(
     and Splatter's ordinal position. No anchor is asserted; the annotation
     states whatever the current ranks show.
     """
-    method_keys = list(ranks)
-    splatter_ranks = {m: ranks[m]["Splatter"] for m in method_keys}
+    splatter_ranks = {m: ranks[m]["Splatter"] for m in ranks}
 
     def mean_rank(ct: str) -> float:
-        return sum(ranks[m][ct] for m in method_keys) / len(method_keys)
+        return sum(ranks[m][ct] for m in _VOTING_KEYS) / len(_VOTING_KEYS)
 
     consensus_order = sorted(cell_types, key=lambda c: (mean_rank(c), c))
     leader = consensus_order[0]
@@ -422,7 +434,7 @@ def _draw_panel(
 
     ax.set_yticks(np.arange(n_methods))
     if show_method_labels:
-        labels = [label for _, label in _METHOD_ROWS]
+        labels = [label for _, label, _ in _METHOD_ROWS]
         ax.set_yticklabels(labels, fontsize=7)
     else:
         ax.set_yticklabels([])
@@ -537,7 +549,7 @@ def main() -> int:
     global_scores = load_method_scores(_GLOBAL_ROOT)
     global_cts, global_ranks = build_rank_table(global_scores)
     global_splatter, splatter_top5_count = global_splatter_summary(global_ranks)
-    n_methods_total = len(_METHOD_ROWS)
+    n_methods_total = len(_VOTING_KEYS)
     cell_type_order = mean_rank_order(global_cts, global_ranks)
 
     print(
@@ -547,7 +559,7 @@ def main() -> int:
     print(
         "  Splatter ranks: "
         + ", ".join(
-            f"{key}={global_splatter[key]}" for key, _ in _METHOD_ROWS
+            f"{key}={global_splatter[key]}" for key, _, _ in _METHOD_ROWS
         )
     )
 
@@ -575,7 +587,7 @@ def main() -> int:
     print(
         "  Splatter ranks: "
         + ", ".join(
-            f"{key}={residual_splatter[key]}" for key, _ in _METHOD_ROWS
+            f"{key}={residual_splatter[key]}" for key, _, _ in _METHOD_ROWS
         )
     )
 

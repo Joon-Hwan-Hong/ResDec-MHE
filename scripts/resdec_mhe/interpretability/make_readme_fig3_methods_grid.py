@@ -793,18 +793,37 @@ def _compute_top5_counts_full(
 ) -> dict[str, int]:
     """Return a {ct: top5_count} dict over all 31 CTs.
 
-    The consensus_heatmap_data.json explicitly stores ``ranks`` for only 10
-    CTs. For the remaining CTs we infer count = 0 (i.e., not in any
-    method's top-5), which matches the source orchestrator's filtering
-    (it persists only CTs that appeared in at least one method's top-5).
+    The consensus payload stores ``ranks`` for only the CTs that reached some
+    method's top-5; the rest are absent and count 0, matching the producer's own
+    filtering.
+
+    Only the methods the payload names in ``rank_consensus_methods`` VOTE. The
+    payload's ``ranks`` carry every DISPLAYED method, which is a wider set, so
+    counting all of them would report a frequency out of eleven beside a figure
+    whose neighbours report out of ten. The voting list is read from the payload
+    rather than re-derived, and its absence RAISES: an older artifact predates the
+    distinction, and silently counting every method would reproduce the defect this
+    exists to prevent.
     """
+    voting = consensus_payload.get("rank_consensus_methods")
+    if not voting:
+        raise KeyError(
+            "consensus payload carries no 'rank_consensus_methods'; it predates the "
+            "voting/displayed distinction. Regenerate it with "
+            "make_consensus_heatmap_figure.py rather than counting every method, "
+            "which would report a top-5 frequency over a different denominator than "
+            "the figures beside it."
+        )
+    voting = set(voting)
     counts: dict[str, int] = {}
     ranks = consensus_payload.get("ranks", {})
     all_cts = list(ct_coverage["per_ct"].keys())
     for ct in all_cts:
         method_ranks = ranks.get(ct, {})
-        c = sum(1 for r in method_ranks.values() if isinstance(r, (int, float)) and r <= 5)
-        counts[ct] = c
+        counts[ct] = sum(
+            1 for m, r in method_ranks.items()
+            if m in voting and isinstance(r, (int, float)) and r <= 5
+        )
     return counts
 
 
@@ -834,9 +853,13 @@ def _draw_consensus_heatmap(
     marker_areas = 30.0 + sizes * 200.0
 
     cmap = PALETTES["sequential"]
-    n_methods = len(consensus_payload.get("methods", []))
-    if n_methods == 0:
-        n_methods = 11
+    # The denominator is the number of VOTING methods, not of displayed columns.
+    n_methods = consensus_payload.get("n_rank_methods")
+    if not n_methods:
+        raise KeyError(
+            "consensus payload carries no 'n_rank_methods'; regenerate it rather "
+            "than assuming a denominator"
+        )
     norm_counts = count_vals / max(n_methods, 1.0)
     colors = [cmap(min(0.95, 0.05 + nc)) for nc in norm_counts]
 

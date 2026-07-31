@@ -69,8 +69,8 @@ Inputs (read-only):
   outputs/canonical/cogn_residual/gpath_only/interpretability/captum_ig/composite_attribution_summary.json
   outputs/canonical/interpretability/counterfactuals_relative/counterfactuals_fold0.json
   outputs/canonical/interpretability/counterfactuals_absolute/counterfactuals_fold0.json
-  outputs/canonical/interpretability/ccc/ccc_ablation_table.csv
-  outputs/canonical/interpretability/ccc/ccc_celltype_pair_importance.csv
+  outputs/canonical/interpretability/whole_model/ccc/rosmap/ccc_ablation_table.csv
+  outputs/canonical/interpretability/whole_model/ccc/rosmap/ccc_celltype_pair_importance.csv
   data/precomputed/gene_names.npy
 
 Output:
@@ -147,8 +147,14 @@ _CMI_VECTOR = _INTERP / "conditional_mi_per_celltype_raw_vector.json"
 _LOCO = _ROOT / _METHOD_PATHS["loco"]
 _CF_RELATIVE = _INTERP / "counterfactuals_relative" / "counterfactuals_fold0.json"
 _CF_ABSOLUTE = _INTERP / "counterfactuals_absolute" / "counterfactuals_fold0.json"
-_CCC_ABLATION = _INTERP / "ccc" / "ccc_ablation_table.csv"
-_CCC_PAIRS = _INTERP / "ccc" / "ccc_celltype_pair_importance.csv"
+# The REFRESHED cell-cell-communication run, not the deployed one. The deployed
+# artifacts were computed against a superseded model: they stamp a ``pred_root`` whose
+# tree no longer exists and carry a mean baseline R-squared of 0.44356 against the
+# deployed model's 0.45502. This is the same staleness, and the same remedy, that the
+# distributional and conditional-MI summaries already carry in the registry.
+_CCC_REFRESH = _INTERP / "whole_model" / "ccc" / "rosmap"
+_CCC_ABLATION = _CCC_REFRESH / "ccc_ablation_table.csv"
+_CCC_PAIRS = _CCC_REFRESH / "ccc_celltype_pair_importance.csv"
 _GENE_NAMES = _ROOT / "data" / "precomputed" / "gene_names.npy"
 
 # Provenance path strings recorded into each sheet (relative to repo root).
@@ -170,8 +176,9 @@ _REL_CF_RELATIVE = (
 _REL_CF_ABSOLUTE = (
     "outputs/canonical/interpretability/counterfactuals_absolute/counterfactuals_fold0.json"
 )
-_REL_CCC_ABLATION = "outputs/canonical/interpretability/ccc/ccc_ablation_table.csv"
-_REL_CCC_PAIRS = "outputs/canonical/interpretability/ccc/ccc_celltype_pair_importance.csv"
+_REL_CCC_REFRESH = "outputs/canonical/interpretability/whole_model/ccc/rosmap"
+_REL_CCC_ABLATION = f"{_REL_CCC_REFRESH}/ccc_ablation_table.csv"
+_REL_CCC_PAIRS = f"{_REL_CCC_REFRESH}/ccc_celltype_pair_importance.csv"
 _REL_GENE_NAMES = "data/precomputed/gene_names.npy"
 
 # Number of cell types and genes in the PFC feature space (Siletti taxonomy + HVG).
