@@ -196,7 +196,7 @@ Source: [`outputs/canonical/sae/feature_xref_consensus.json`](outputs/canonical/
 <details>
 <summary>Appendix β — unified bar-chart view of all 11 methods (for readers who want a clean ranked view)</summary>
 
-A 12-panel grid (one per method, plus consensus) showing top-5 CTs as horizontal bars with method-specific units. Sparse CTs (zero_frac ≥ 0.20) are hatched. Same data as Fig 3 main, different visual encoding:
+A 12-panel grid (one per method, plus consensus) showing top-5 CTs as horizontal bars with method-specific units. Sparse CTs (zero_frac ≥ 0.20) are hatched. Same data as Fig 3 main, different visual encoding. The consensus panel counts appearances across the 10 rank-consensus methods; conditional MI has its own panel but casts no vote, because its per-cell-type ordering is not identifiable at this cohort size:
 
 ![Unified bar-chart grid (β)](figures/figbeta_bars.png)
 

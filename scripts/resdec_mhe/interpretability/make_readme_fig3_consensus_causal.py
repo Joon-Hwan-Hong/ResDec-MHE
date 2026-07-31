@@ -58,6 +58,7 @@ import json
 import logging
 import os
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 # Set PYTHONHASHSEED defensively so color-selection paths in matplotlib
@@ -77,6 +78,7 @@ if str(_WORKTREE_ROOT) not in sys.path:
 from src.analysis.resilience_distributional import load_wasserstein_summary
 from src.analysis.whole_model.method_registry import (
     METHOD_ORDER,
+    RANK_CONSENSUS_METHODS,
     score_attention,
     score_captum,
     score_cmi,
@@ -91,7 +93,6 @@ from src.visualization.theme import (  # noqa: E402
 )
 
 logger = logging.getLogger(__name__)
-
 
 
 # -----------------------------------------------------------------------------
@@ -156,7 +157,7 @@ def _ct_universe(rankings: dict[str, dict[str, int]]) -> list[str]:
 def _build_top5_grid(
     rankings: dict[str, dict[str, int]],
     cts: list[str],
-    methods: list[str],
+    methods: Sequence[str],
     *,
     top_k: int = 5,
 ) -> np.ndarray:
@@ -177,7 +178,7 @@ def _build_top5_grid(
 def _sort_cts_by_top5_count(
     rankings: dict[str, dict[str, int]],
     cts: list[str],
-    methods: list[str],
+    methods: Sequence[str],
     *,
     top_k: int = 5,
 ) -> tuple[list[str], dict[str, int]]:
@@ -282,7 +283,7 @@ def _draw_left_heatmap(
     ax: plt.Axes,
     grid: np.ndarray,
     rows: list[str],
-    methods: list[str],
+    methods: Sequence[str],
     counts: dict[str, int],
 ) -> None:
     """Render the binary "is this CT in top-5 for this method?" heatmap.
@@ -307,10 +308,14 @@ def _draw_left_heatmap(
     ax.set_xticks(np.arange(n_cols))
     ax.set_xticklabels(methods, rotation=45, ha="right", fontsize=7)
     ax.set_yticks(np.arange(n_rows))
-    # Annotate each CT label with its top-5 count (e.g. "Splatter (11/11)")
-    # so the agreement structure is readable from the y-axis alone.
-    n_methods = len(methods)
-    yticklabels = [f"{ct}  ({counts[ct]}/{n_methods})" for ct in rows]
+    # Annotate each CT label with its top-5 count so the agreement structure is
+    # readable from the y-axis alone. The denominator is the number of VOTING
+    # methods, which is smaller than the number of displayed columns: dividing by
+    # the column count would print a fraction whose numerator and denominator
+    # were computed over different method sets.
+    yticklabels = [
+        f"{ct}  ({counts[ct]}/{len(RANK_CONSENSUS_METHODS)})" for ct in rows
+    ]
     ax.set_yticklabels(yticklabels, fontsize=6)
 
     # White gridlines between cells (set as minor ticks at half-integer
@@ -454,7 +459,14 @@ def make_figure(
     apply_theme("paper")
 
     cts = _ct_universe(rankings)
-    sorted_cts, counts = _sort_cts_by_top5_count(rankings, cts, METHOD_ORDER)
+    # The grid DISPLAYS every method so a reader can see each one's ordering, but
+    # only the rank-consensus methods VOTE on which cell types are shown and on
+    # the counts beside them. A method whose per-cell-type ordering is not
+    # identifiable would otherwise pull a cell type into the figure on the
+    # strength of noise.
+    sorted_cts, counts = _sort_cts_by_top5_count(
+        rankings, cts, list(RANK_CONSENSUS_METHODS),
+    )
     grid = _build_top5_grid(rankings, sorted_cts, METHOD_ORDER)
 
     # 14 x 6 figure -> at 100 dpi screen pre-render this is ~1400 x 600,
@@ -484,7 +496,7 @@ def _print_report(
     summary_from_json: dict[str, float],
 ) -> None:
     """Echo verification numbers to stdout."""
-    n_methods = len(METHOD_ORDER)
+    n_methods = len(RANK_CONSENSUS_METHODS)
     n_cts = len(sorted_cts)
     print("=" * 72)
     print("README Figure 3 -- methods convergence + causal contradiction")

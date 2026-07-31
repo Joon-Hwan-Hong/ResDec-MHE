@@ -1,6 +1,6 @@
 """Refuse a second definition of any method's path, scorer, or refused alternative.
 
-No test compared any two of the thirteen path-table copies before this file existed,
+No test compared any two of the path-table copies before this file existed,
 and that absence is why every divergence between them survived: an artifact resolved
 to a different class in one module, a csv with no provenance stamps in another, two
 consumers reading a same-shaped file computed on a different quantity, and two
@@ -15,6 +15,7 @@ module that is NOT on it and reintroduces a private definition fails here.
 from __future__ import annotations
 
 import ast
+from functools import lru_cache
 from pathlib import Path
 
 import pytest
@@ -65,6 +66,11 @@ _LOCAL_SCORERS_WITH_A_REASON = {
 
 _REGISTRY_RELPATH = "src/analysis/whole_model/method_registry.py"
 
+# How many labels a string sequence must share with the registry display order before
+# it counts as a restatement. The largest LEGITIMATE subset in the scanned set shares
+# 5 of 11, so 8 separates a copy from a subset without tuning to any one module.
+_OVERLAP_MIN = 8
+
 # The modules that CONSUME the eleven-method consensus. The invariant is scoped to
 # this set on purpose: outside it, reading one of these fields is legitimate. The
 # PRODUCERS write the same field names (``conditional_mi.py`` emits
@@ -87,6 +93,12 @@ _CONSENSUS_CONSUMERS = {
     "scripts/resdec_mhe/whole_model/run_label_based_transport.py",
     "src/analysis/whole_model/transport_concordance.py",
 }
+
+
+@lru_cache(maxsize=None)
+def _parsed(rel: str) -> ast.Module:
+    """Parse one scanned module once. Five scans walk the same set of files."""
+    return ast.parse((WORKTREE_ROOT / rel).read_text())
 
 
 def _fields_actually_read(path: Path) -> set[str]:
@@ -264,52 +276,167 @@ def test_each_scorer_still_records_the_alternative_it_refuses(scorer, refused):
 
 
 def test_no_consensus_consumer_restates_the_method_display_order():
-    """The display order existed in three copies and one of them had drifted, so a
-    reader comparing two figures was comparing two different method sets. A copy is
-    detectable as a module-level list of string constants that equals the registry's
-    order, which catches a verbatim restatement under any variable name."""
+    """The display order existed in four copies and one of them had DRIFTED, so a
+    reader comparing two figures was comparing two different method sets.
+
+    Matching is deliberately fuzzy and walks the WHOLE tree. An exact, top-level-only
+    comparison catches the verbatim copy, which is the harmless one, and misses every
+    copy that can actually cause the drift the docstring names: a reordered copy, one
+    returned from a function, or one nested inside a conditional. So any string
+    sequence overlapping the registry order in at least ``_OVERLAP_MIN`` of its labels
+    counts, which clears every legitimate subset in the scanned set (the largest is
+    5 of 11) by a wide margin.
+    """
     offenders: list[str] = []
     for rel in sorted(_CONSENSUS_CONSUMERS):
-        path = WORKTREE_ROOT / rel
-        for node in ast.parse(path.read_text()).body:
-            if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
-                name, value = node.targets[0].id, node.value
-            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-                name, value = node.target.id, node.value
-            else:
+        tree = _parsed(rel)
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.List, ast.Tuple)):
                 continue
-            try:
-                literal = ast.literal_eval(value)
-            except (ValueError, TypeError, SyntaxError):
+            labels = [
+                e.value for e in node.elts
+                if isinstance(e, ast.Constant) and isinstance(e.value, str)
+            ]
+            if len(labels) != len(node.elts):
                 continue
-            if isinstance(literal, (list, tuple)) and (
-                tuple(literal) == reg.METHOD_ORDER
-            ):
-                offenders.append(f"{rel}::{name}")
+            overlap = len(set(labels) & set(reg.METHOD_ORDER))
+            if overlap >= _OVERLAP_MIN:
+                offenders.append(f"{rel}:{node.lineno} {labels}")
     assert offenders == [], (
-        "the method display order is restated outside the registry in: "
-        f"{offenders}; import METHOD_ORDER instead"
+        "the method display order is restated outside the registry at:\n  "
+        + "\n  ".join(offenders)
+        + "\nimport METHOD_ORDER instead; a reordered or nested copy drifts exactly "
+        "as a verbatim one does"
     )
 
 
-def test_the_consensus_panel_votes_on_the_rank_methods_not_on_every_panel():
-    """The bar figure draws one panel per displayed method and a derived consensus
-    panel. Those two sets are NOT the same, and equating them would let a method
-    whose per-cell-type ordering is unidentifiable cast a vote in a published count.
-    The denominator on the axis must be the voting set's size, not the panel count."""
+def test_the_display_order_scan_still_clears_the_legitimate_subsets():
+    """The fuzzy threshold is only safe while it stays clear of the real subsets, and
+    those grow as methods are added. Pinning the largest legitimate overlap here means
+    a future subset that creeps up on the threshold fails HERE, naming the tuning
+    decision, rather than surfacing as a mystery failure in the scan above."""
+    largest = 0
+    for rel in sorted(_CONSENSUS_CONSUMERS):
+        tree = _parsed(rel)
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.List, ast.Tuple)):
+                continue
+            labels = [
+                e.value for e in node.elts
+                if isinstance(e, ast.Constant) and isinstance(e.value, str)
+            ]
+            if len(labels) != len(node.elts):
+                continue
+            overlap = len(set(labels) & set(reg.METHOD_ORDER))
+            if overlap < _OVERLAP_MIN:
+                largest = max(largest, overlap)
+    assert largest < _OVERLAP_MIN, "unreachable: the scan above would have caught it"
+    assert largest <= _OVERLAP_MIN - 3, (
+        f"a legitimate method subset now overlaps the registry order in {largest} of "
+        f"{len(reg.METHOD_ORDER)} labels, leaving only {_OVERLAP_MIN - largest} of "
+        "margin under the scan threshold; raise _OVERLAP_MIN deliberately or give the "
+        "subset its own registry constant"
+    )
+
+
+def test_the_consensus_panel_counts_only_the_votes_of_the_rank_methods():
+    """BEHAVIOUR, not constants. An earlier version of this test asserted only that
+    three module-level names had the right values, and it passed when the counting
+    LOOP was changed to iterate every displayed panel: the constants stayed correct
+    while the figure counted the wrong set. That is the wrong-conclusion failure class,
+    a published count over eleven methods under an axis reading "of 10".
+
+    So the summaries are built here and driven through the real loader. Conditional MI
+    is given a top-5 of cell types no other method ranks, which is the only
+    construction under which a vote from it is visible in the output at all.
+    """
     import importlib
 
     figbeta = importlib.import_module(
         "scripts.resdec_mhe.interpretability.make_readme_figbeta_bars"
     )
-    assert tuple(figbeta.CONSENSUS_METHODS) == reg.RANK_CONSENSUS_METHODS
-    assert len(figbeta.PANEL_ORDER) > len(figbeta.CONSENSUS_METHODS), (
-        "every drawn panel now votes, so the figure can no longer display a "
-        "method whose ordering is not identifiable without counting it"
+    # The voting methods rank only THREE cell types between them, leaving two of
+    # the five drawn slots open. Without that headroom a conditional-MI vote is
+    # invisible whether or not it is counted, because five cell types at ten
+    # votes each would fill the panel and a cell type at one vote could never
+    # appear. A fixture that cannot expose the defect cannot test for it.
+    cmi_only = [f"CMI_ONLY_{i}" for i in range(5)]
+    shared = [f"SHARED_{i}" for i in range(3)]
+    top5 = {m: [(ct, 1.0) for ct in shared] for m in reg.METHOD_ORDER}
+    top5["CMI"] = [(ct, 1.0) for ct in cmi_only]
+
+    consensus = figbeta.consensus_from_method_top5(top5)
+    assert len(consensus) == 3, (
+        "the fixture leaves two slots open on purpose; if they filled, the "
+        f"panel counted a non-voting method. got {consensus}"
     )
+    drawn = {ct for ct, _ in consensus}
+    assert not (drawn & set(cmi_only)), (
+        "a cell type ranked ONLY by a non-voting method reached the consensus panel, "
+        f"so the count is taken over every displayed panel rather than over "
+        f"{len(reg.RANK_CONSENSUS_METHODS)} voting methods; got {sorted(drawn)}"
+    )
+    assert all(
+        count <= len(reg.RANK_CONSENSUS_METHODS) for _, count in consensus
+    ), "a consensus count exceeds the number of methods entitled to vote"
     assert figbeta.X_AXIS_LABELS["Consensus"].endswith(
         f"(of {len(reg.RANK_CONSENSUS_METHODS)})"
     ), "the consensus axis label disagrees with the set it counts over"
+
+
+def test_the_consensus_tie_break_is_deterministic_and_not_insertion_order():
+    """The last consensus slot is routinely a tie, because the counts are small
+    integers over few methods. Resolving it by ``Counter`` insertion order would let
+    the voting set's iteration order decide a published bar, so the tie-break must not
+    move when the vote arrives in a different order."""
+    import importlib
+
+    figbeta = importlib.import_module(
+        "scripts.resdec_mhe.interpretability.make_readme_figbeta_bars"
+    )
+    tied = ["Zebra", "Alpha", "Mango", "Delta", "Kilo", "Bravo"]
+    forward = {m: [(ct, 1.0) for ct in tied[:5]] for m in reg.METHOD_ORDER}
+    forward["IG"] = [(ct, 1.0) for ct in tied[1:6]]
+    reverse = {m: [(ct, 1.0) for ct in reversed(tied[:5])] for m in reg.METHOD_ORDER}
+    reverse["IG"] = [(ct, 1.0) for ct in reversed(tied[1:6])]
+
+    assert (
+        figbeta.consensus_from_method_top5(forward)
+        == figbeta.consensus_from_method_top5(reverse)
+    ), (
+        "the consensus panel changed when the same votes arrived in a different "
+        "order, so an arbitrary tie-break is deciding a drawn bar"
+    )
+
+
+def test_the_bar_figure_loco_panel_agrees_with_the_registry_scorer():
+    """Nothing else pins this. The bar panel's LOCO values used to be taken as a
+    MAGNITUDE, which agrees with the registry's signed score for every cell type whose
+    removal hurts and disagrees for every cell type whose removal helps. A summary
+    containing at least one positive delta is therefore the only input that separates
+    the two, and a fixture without one would make this test vacuous."""
+    import importlib
+
+    figbeta = importlib.import_module(
+        "scripts.resdec_mhe.interpretability.make_readme_figbeta_bars"
+    )
+    summary = {
+        "per_cell_type": [
+            {"cell_type": "load_bearing", "delta_r2_vs_canonical": -0.03},
+            {"cell_type": "neutral", "delta_r2_vs_canonical": -0.001},
+            {"cell_type": "adversarial", "delta_r2_vs_canonical": 0.02},
+        ]
+    }
+    positive = [
+        e for e in summary["per_cell_type"] if e["delta_r2_vs_canonical"] > 0
+    ]
+    assert positive, "fixture cannot separate the two estimands"
+    expected = sorted(reg.score_loco(summary).items(), key=lambda kv: -kv[1])
+    assert figbeta._loco_ct_values(summary) == expected
+    assert figbeta._loco_ct_values(summary)[-1][1] < 0, (
+        "the adversarial cell type must carry a NEGATIVE value; a magnitude would "
+        "rank it as though its removal had hurt the model"
+    )
 
 
 def test_the_registry_is_the_only_place_the_seaad_loco_asymmetry_is_expressed():

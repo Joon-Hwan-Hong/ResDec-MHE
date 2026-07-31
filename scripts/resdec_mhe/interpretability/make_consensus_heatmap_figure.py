@@ -29,7 +29,7 @@ import json
 import logging
 import sys
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
@@ -50,7 +50,6 @@ from src.analysis.whole_model.method_registry import (
     METHOD_PATHS,
     SEAAD_INTERP_BASE,
     RANK_CONSENSUS_METHODS,
-    resolve_method_paths,
     check_loco_identity,
     resolve_method_paths,
     score_attention,
@@ -63,8 +62,6 @@ from src.analysis.whole_model.inputs import CorruptInputError
 from src.visualization.theme import apply_theme, fmt_axes, save_fig
 
 logger = logging.getLogger(__name__)
-
-
 
 
 # Default figure/data output dir (ROSMAP canonical). A module constant so main()
@@ -275,7 +272,7 @@ def _grid_from_matrix_summary(matrix_summary: dict) -> np.ndarray:
 def _plot_heatmap(
     rank_grid: np.ndarray,
     rows: list[str],
-    methods: list[str],
+    methods: Sequence[str],
     out_path: Path,
 ) -> None:
     """Render the consensus heatmap. Cells with rank>5 are plotted white."""

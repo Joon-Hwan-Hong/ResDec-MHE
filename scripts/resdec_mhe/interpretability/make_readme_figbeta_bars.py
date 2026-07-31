@@ -81,6 +81,7 @@ import matplotlib
 matplotlib.use("Agg")  # must precede pyplot import
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.ticker import MaxNLocator
 
 _WORKTREE_ROOT = Path(__file__).resolve().parents[3]
 if str(_WORKTREE_ROOT) not in sys.path:
@@ -236,18 +237,34 @@ def load_method_top5(args: argparse.Namespace) -> dict[str, list[tuple[str, floa
     loco = json.loads(Path(args.loco).read_text())
     top5["LOCO"] = _loco_ct_values(loco)[:5]
 
-    # Consensus: count cell-type appearances across the rank-consensus methods'
-    # top-5 sets; the bar value is that count, so the panel has an integer axis.
-    # A displayed method outside that set contributes no vote.
-    consensus_counter: Counter[str] = Counter()
-    for m in CONSENSUS_METHODS:
-        for ct, _ in top5[m]:
-            consensus_counter[ct] += 1
-    consensus_top5 = consensus_counter.most_common(5)
-    # Cast counts to float for type uniformity with other methods.
-    top5["Consensus"] = [(ct, float(c)) for ct, c in consensus_top5]
+    top5["Consensus"] = consensus_from_method_top5(top5)
 
     return top5
+
+
+def consensus_from_method_top5(
+    top5: dict[str, list[tuple[str, float]]], *, n: int = 5,
+) -> list[tuple[str, float]]:
+    """Top-``n`` cell types by top-5 appearances across the VOTING methods.
+
+    A method outside ``CONSENSUS_METHODS`` may be present in ``top5`` and still
+    cast no vote: the figure displays more methods than it counts, so that a
+    reader can see an ordering whose per-cell-type ranking is not identifiable
+    without that ordering entering a published count.
+
+    Ties are broken ALPHABETICALLY. ``Counter.most_common`` would resolve them by
+    which method happened to be counted first, which lets the voting set's
+    iteration order decide a drawn bar. Counts here are small integers over few
+    methods, so a tie for the last slot is routine rather than exceptional.
+
+    Counts are returned as floats for type uniformity with the other panels.
+    """
+    counter: Counter[str] = Counter()
+    for method in CONSENSUS_METHODS:
+        for cell_type, _ in top5[method]:
+            counter[cell_type] += 1
+    ranked = sorted(counter.items(), key=lambda kv: (-kv[1], kv[0]))
+    return [(ct, float(count)) for ct, count in ranked[:n]]
 
 
 def load_coverage(coverage_path: Path) -> dict[str, dict]:
@@ -345,17 +362,23 @@ def _draw_method_panel(
         fontsize=6,
     )
 
-    # x-axis: from 0 to slightly past the max value so tip annotations fit.
+    # x-axis: spans zero to slightly past the max so tip annotations fit. The
+    # lower bound follows the data rather than being pinned at zero, because a
+    # signed score (LOCO's -delta) can be negative, and a limit of zero would
+    # clip such a bar and its annotation out of view entirely instead of showing
+    # that removing the cell type IMPROVED the model.
     vmax = max(values) if values else 1.0
+    vmin = min(values) if values else 0.0
     if vmax <= 0:
         vmax = 1.0
-    pad = 0.18 * vmax  # leaves room for the tip annotation text
-    ax.set_xlim(0, vmax + pad)
+    span = vmax - min(0.0, vmin)
+    pad = 0.18 * span  # leaves room for the tip annotation text
+    ax.set_xlim(min(0.0, vmin) - (0.02 * span if vmin < 0 else 0.0), vmax + pad)
 
     # Now place tip annotations using the finalized xlim.
     for y, ct, v in zip(y_positions, cts, values):
         # Place text just past bar tip; a 1.5 % shift relative to xlim.
-        x_text = v + 0.015 * (vmax + pad)
+        x_text = v + 0.015 * (span + pad)
         ax.text(
             x_text, y,
             _format_value(v, method),
@@ -363,6 +386,10 @@ def _draw_method_panel(
             zorder=4,
         )
 
+    if method == "Consensus":
+        # The bar value is a count of methods, so fractional ticks would name
+        # quantities the axis cannot take.
+        ax.xaxis.set_major_locator(MaxNLocator(integer=True))
     ax.set_xlabel(X_AXIS_LABELS.get(method, ""), fontsize=7)
     ax.set_title(method, fontsize=9, fontweight="bold")
 
@@ -376,8 +403,6 @@ def _short_ct(ct: str, max_len: int = 28) -> str:
     """Truncate long CT names so y-tick labels stay legible in 12 small panels."""
     if len(ct) <= max_len:
         return ct
-    # Common multi-word truncations: keep first word + last word's initial
-    # so e.g. "Committed oligodendrocyte precursor" -> "Committed olig. precursor".
     return ct[: max_len - 1] + "..."
 
 
@@ -415,6 +440,15 @@ def make_figure(
     apply_theme("paper")
 
     n_rows, n_cols = 2, 6
+    # The panel list now derives from a registry constant, so the grid can no
+    # longer be assumed to fit it: a shorter list would leave a blank framed axis
+    # and a longer one would raise mid-draw, after some panels had been rendered.
+    if len(PANEL_ORDER) != n_rows * n_cols:
+        raise ValueError(
+            f"the {n_rows}x{n_cols} grid holds {n_rows * n_cols} panels but "
+            f"PANEL_ORDER carries {len(PANEL_ORDER)} ({list(PANEL_ORDER)}); "
+            "resize the grid to match the registry rather than dropping panels"
+        )
     fig, axes = plt.subplots(
         n_rows, n_cols,
         figsize=(14, 10),
@@ -460,10 +494,7 @@ def _print_report(
                 else "sparse"
             )
             zf = info["zero_frac"] if info is not None else float("nan")
-            if method == "Consensus":
-                v_text = f"{int(round(v))}/{len(CONSENSUS_METHODS)}"
-            else:
-                v_text = f"{v:.6e}" if abs(v) < 1e-2 else f"{v:.6f}"
+            v_text = _format_value(v, method)
             print(
                 f"  {rank}. {ct:42s} value={v_text:>16s}  "
                 f"zero_frac={zf:.3f} ({covered})"
@@ -514,7 +545,9 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    logger.info("[figbeta] loading 11 method top-5 + consensus")
+    logger.info(
+        "[figbeta] loading %d method top-5 + consensus", len(METHOD_ORDER),
+    )
     method_top5 = load_method_top5(args)
     logger.info(
         "[figbeta] loaded %d panels (%s)",

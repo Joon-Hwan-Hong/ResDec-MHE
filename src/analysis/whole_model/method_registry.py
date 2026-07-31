@@ -104,10 +104,6 @@ METHOD_PATHS: dict[str, MethodPaths] = {
     ),
 }
 
-# ROSMAP = the deployed canonical interpretability dir, the root all seven of its
-# methods live under. SEA-AD = the replication COHORT ROOT, one level above its
-# interpretability tree, because LOCO's SEA-AD artifacts are a sibling of that tree
-# rather than inside it.
 # Display labels of the methods whose per-cell-type RANK enters the consensus.
 # Conditional MI is scored and reported but does NOT rank: its per-cell-type
 # ordering is not identifiable at the cohort N (estimation error exceeds the
@@ -124,13 +120,16 @@ RANK_CONSENSUS_METHODS: tuple[str, ...] = (
 # Display order of every method the consensus figures show, conditional MI
 # included. This is deliberately WIDER than ``RANK_CONSENSUS_METHODS``: a reader
 # must be able to see the ordering a non-ranking method produces without that
-# ordering entering any count, and a figure whose column list equals its voting
-# list would let the denominator be inferred from the column count.
+# ordering entering any count.
 METHOD_ORDER: tuple[str, ...] = (
     "IG", "GradientSHAP", "SmoothGrad", "AttnLRP", "GMAR",
     "GAF AF", "GAF AGF", "GAF GF", "Wasserstein", "CMI", "LOCO",
 )
 
+# ROSMAP = the deployed canonical interpretability dir, the root all seven of its
+# methods live under. SEA-AD = the replication COHORT ROOT, one level above its
+# interpretability tree, because LOCO's SEA-AD artifacts are a sibling of that tree
+# rather than inside it.
 ROSMAP_INTERP_BASE = "outputs/canonical/interpretability"
 SEAAD_COHORT_ROOT = "outputs/replication/seaad"
 SEAAD_INTERP_BASE = f"{SEAAD_COHORT_ROOT}/interpretability"

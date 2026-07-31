@@ -4,11 +4,11 @@
 Renders ``figures/fig4_upset.png`` with two stacked UpSet panels with method-
 family color encoding:
 
-  Top panel: UpSet on the top-5 cell-types ranked by each of 11 attribution /
+  Top panel: UpSet on the top-5 cell-types ranked by each displayed attribution /
              attention / distributional / information-theoretic / perturbation
              methods (IG, GradientSHAP, SmoothGrad, AttnLRP, GMAR, GAF AF,
              GAF AGF, GAF GF, Wasserstein, CMI, LOCO). Two CTs (Splatter,
-             Fibroblast) appear in 11/11 and 10/11 sets respectively; agreement
+             Fibroblast) appear in the most sets; agreement
              decays below those. Set bars (left totals) and intersection bars
              (top) are colored by method family (gradient-attribution = blue,
              attention-based = orange, distributional = green, information-
@@ -60,7 +60,8 @@ the upsetplot internal layout while letting us stack and label both panels.
 Verification (printed to stdout)
 --------------------------------
   - Top panel: n_methods (=11), n_cts_in_universe (= union of top-5),
-    count of CTs in 11/11, count of CTs in 10/11.
+    counts of CTs reaching full and near-full agreement across the VOTING
+    methods, which are fewer than the displayed columns.
   - Bottom panel: n_methods (=6), n_pairs_in_universe (= union),
     count of pairs in 6/6, median pairwise Jaccard between methods.
     Reports the gene-set median Jaccard from
@@ -109,6 +110,7 @@ if str(_WORKTREE_ROOT) not in sys.path:
 from src.visualization.theme import apply_theme, save_fig  # noqa: E402
 from src.analysis.whole_model.method_registry import (  # noqa: E402
     METHOD_ORDER,
+    RANK_CONSENSUS_METHODS,
     resolve_method_paths,
 )
 
@@ -161,7 +163,7 @@ FAMILY_COLOR = {
     "Differential expression": "#e377c2",  # tab10 pink
 }
 
-# Top-panel: 11 methods -> family.
+# Top-panel: displayed method -> family.
 FAMILY_BY_METHOD_TOP = {
     "IG":            "Gradient-attribution",
     "GradientSHAP":  "Gradient-attribution",
@@ -790,8 +792,8 @@ def main() -> int:
     panel_figsize = (float(args.figsize[0]), float(args.figsize[1]) / 2.0)
 
     # Top panel: sort by ``-degree`` so the universal intersection (all 11
-    # methods) comes first; this puts Splatter (in 11/11) leftmost and
-    # Fibroblast (in 10/11) just to its right, telling the convergence
+    # methods) comes first; this puts the most widely agreed cell types
+    # leftmost, telling the convergence
     # story directly.
     img_top = _render_upset_to_image(
         top_sets,
@@ -839,8 +841,22 @@ def main() -> int:
     top_member_count: dict[str, int] = {}
     for ct in top_universe:
         top_member_count[ct] = sum(1 for s in top_sets.values() if ct in s)
-    n_in_11_of_11 = sum(1 for c in top_member_count.values() if c == 11)
-    n_in_10_of_11 = sum(1 for c in top_member_count.values() if c == 10)
+    # Membership is counted over the VOTING methods only. A method whose
+    # per-cell-type ordering is not identifiable still gets a column in the
+    # panel, so a reader can see its ordering, but a cell type must not reach
+    # full agreement on the strength of that column.
+    n_voting = len(RANK_CONSENSUS_METHODS)
+    top_vote_count = {
+        ct: sum(
+            1 for m, s in top_sets.items()
+            if m in RANK_CONSENSUS_METHODS and ct in s
+        )
+        for ct in top_universe
+    }
+    n_in_all_voting = sum(1 for c in top_vote_count.values() if c == n_voting)
+    n_in_all_but_one = sum(
+        1 for c in top_vote_count.values() if c == n_voting - 1
+    )
     top_pairwise_jacc = pairwise_jaccard_median(top_sets)
 
     bot_universe = set().union(*pair_sets.values())
@@ -862,8 +878,11 @@ def main() -> int:
     print("Top panel - top-5 CTs per method:")
     print(f"  n_methods                         : {len(top_methods_ordered)}")
     print(f"  n_cts_in_universe (union of top-5): {len(top_universe)}")
-    print(f"  n CTs appearing in 11/11 methods  : {n_in_11_of_11}")
-    print(f"  n CTs appearing in 10/11 methods  : {n_in_10_of_11}")
+    print(f"  n voting methods (rank consensus)  : {n_voting}")
+    print(f"  n CTs in {n_voting}/{n_voting} voting methods"
+          f"{'':<10s}: {n_in_all_voting}")
+    print(f"  n CTs in {n_voting - 1}/{n_voting} voting methods"
+          f"{'':<10s}: {n_in_all_but_one}")
     print(f"  median pairwise Jaccard (CT sets) : {top_pairwise_jacc:.4f}")
     print()
     print("Bottom panel - top-50 (CT, gene) pairs per method:")
@@ -898,7 +917,7 @@ def main() -> int:
 
     # Family color encoding -- print which methods got which colors.
     print()
-    print("Family color encoding (TOP PANEL, 11 methods):")
+    print(f"Family color encoding (TOP PANEL, {len(top_methods_ordered)} methods):")
     fam_to_methods_top = _group_methods_by_family(
         FAMILY_BY_METHOD_TOP, methods=top_methods_ordered,
     )
