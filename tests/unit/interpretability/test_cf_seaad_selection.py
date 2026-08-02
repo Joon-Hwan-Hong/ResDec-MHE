@@ -27,6 +27,8 @@ real file written into ``tmp_path``.
 from __future__ import annotations
 
 import argparse
+import ast
+import os
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -117,8 +119,15 @@ def _write_residual_csv(path: Path, residuals: dict[str, float] = _RESIDUALS) ->
 
 
 def _args(tmp_out: Path, **overrides) -> argparse.Namespace:
-    """A Namespace with every field main() reads; defaults drive the seaad path."""
-    base = dict(
+    """A Namespace with every field main() reads; defaults drive the seaad path.
+
+    Seeded from the REAL parser rather than listed by hand. A hand-listed fixture goes
+    stale the moment the producer gains a flag, turning every test in the file into an
+    AttributeError; that has now happened twice in this producer (once here when
+    --input-shuffle landed), so the fixture is derived instead of restated.
+    """
+    base = vars(mod.build_parser().parse_args([]))
+    base.update(
         config="configs/resdec_mhe/canonical.yaml",
         fold=0,
         canonical_dir="outputs/canonical/p5_canonical_seed42",
@@ -152,6 +161,37 @@ def _args(tmp_out: Path, **overrides) -> argparse.Namespace:
     )
     base.update(overrides)
     return argparse.Namespace(**base)
+
+
+@pytest.fixture(autouse=True)
+def _no_cf_env(monkeypatch):
+    """Every parser default here reads a ``CF_*`` environment variable, so an operator
+    shell exporting one silently changes what these tests exercise (``CF_INPUT_SHUFFLE``
+    would run a FLOOR arm through the observed-arm assertions)."""
+    for name in [k for k in os.environ if k.startswith("CF_")]:
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_the_fixture_supplies_every_attribute_main_actually_reads(tmp_path):
+    """THE DEFECT THIS NAMES, and it has now bitten this producer twice: ``main`` reads
+    an ``args`` attribute the fixture does not supply, which surfaces as an
+    AttributeError in every test in the file rather than as one clear failure.
+
+    Reads the DEMAND side. Asserting the fixture is a superset of the PARSER would be
+    vacuous now that ``_args`` is built from the parser and only updated.
+    """
+    tree = ast.parse(Path(mod.__file__).read_text())
+    main_fn = next(
+        n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main"
+    )
+    read = {
+        node.attr for node in ast.walk(main_fn)
+        if isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name) and node.value.id == "args"
+    }
+    assert read, "main() reads no args attributes; the scan targets the wrong node"
+    missing = read - set(vars(_args(tmp_path)))
+    assert not missing, f"main() reads args.{sorted(missing)} which the fixture lacks"
 
 
 def _install_fakes(monkeypatch) -> dict:
