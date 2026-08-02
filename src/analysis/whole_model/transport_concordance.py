@@ -100,6 +100,7 @@ __all__ = [
     "concordance",
     "concordance_detail",
     "concordance_with_null",
+    "counterfactual_movement",
     "counterfactual_per_ct_scores",
     "gradient_per_ct_scores",
     "input_driven",
@@ -489,6 +490,84 @@ def counterfactual_per_ct_scores(summary: Mapping) -> dict[str, float]:
             totals[ct].append(float(value))
     return {
         ct: float(sum(vals) / len(vals)) for ct, vals in totals.items() if vals
+    }
+
+
+def counterfactual_movement(summary: Mapping) -> dict:
+    """The counterfactual arm's CONTINUOUS readout, normalized by its own context.
+
+    Reports, over the run's donors, how far the RESIDUAL moved and how far the INPUT had
+    to move to do it, with no pass/fail. The search's ``success`` flag is deliberately
+    absent from every number here.
+
+    WHY THERE IS NO TARGET-REACHED RATE. The counterfactual optimizes the residual head
+    alone (the frozen base is never added), so an absolute target is a target on the
+    residual scale, and that scale is not a fixed quantity. Measured: the residual span
+    varies 5.5x across folds of ONE model, 3.0x between two training runs of ONE config
+    whose composite accuracies differ by 0.0018, and a single donor's residual moves by
+    up to 0.209 depending only on which other donors share its inference batch. A rate
+    computed against a fixed absolute target therefore reports the scale, not the model.
+
+    THE THREE NORMALIZATIONS ARE ALL REPORTED, never one. ``raw`` is the movement in
+    residual units. ``per_span`` and ``per_sd`` divide by the spread of ``y_init`` over
+    THIS run's donors, i.e. the context the search actually ran in. Span is a two-point
+    statistic and sd uses every donor; on the two checkpoints that motivated this they
+    agreed in direction and disagreed in ratio (2.99x against 2.39x), so quoting either
+    alone over- or under-states the compression depending on the pick.
+
+    NORMALIZE WITHIN CONTEXT, ALWAYS. Two arms over the SAME donors (observed against its
+    structural floor) share a batch context, so the batch dependence cancels and raw
+    units are comparable between them. Two REGIONS do not share donors, so only the
+    normalized figures are comparable across them.
+
+    A degenerate context (one donor, or every ``y_init`` identical) has zero spread, and
+    the normalized figures are NaN there rather than an infinity or a silent zero: the
+    question "what fraction of the reachable range did it move" has no answer when the
+    reachable range is zero.
+    """
+    results = _require(summary, "results")
+    y_init = np.array(
+        [float(r["y_init"]) for r in results if r.get("y_init") is not None],
+        dtype=np.float64,
+    )
+    if y_init.size == 0:
+        raise ValueError("summary carries no y_init values; the context has no scale")
+    span = float(np.ptp(y_init))
+    sd = float(y_init.std(ddof=1)) if y_init.size > 1 else 0.0
+
+    moved = np.array(
+        [abs(float(r["y_cf"]) - float(r["y_init"])) for r in results],
+        dtype=np.float64,
+    )
+    l2 = np.array([float(r["l2_distance"]) for r in results], dtype=np.float64)
+
+    def _norm(values: np.ndarray, scale: float) -> dict:
+        if not np.isfinite(scale) or scale <= 0:
+            return {"median": float("nan"), "mean": float("nan"), "max": float("nan")}
+        v = values / scale
+        return {
+            "median": float(np.median(v)),
+            "mean": float(np.mean(v)),
+            "max": float(np.max(v)),
+        }
+
+    return {
+        "n_donors": int(len(results)),
+        "context": {"y_init_span": span, "y_init_sd": sd},
+        "residual_movement": {
+            "raw": {
+                "median": float(np.median(moved)),
+                "mean": float(np.mean(moved)),
+                "max": float(np.max(moved)),
+            },
+            "per_span": _norm(moved, span),
+            "per_sd": _norm(moved, sd),
+        },
+        "input_movement_l2": {
+            "median": float(np.median(l2)),
+            "mean": float(np.mean(l2)),
+            "max": float(np.max(l2)),
+        },
     }
 
 

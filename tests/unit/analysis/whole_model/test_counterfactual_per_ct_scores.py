@@ -11,13 +11,17 @@ aggregate and this reads that.
 from __future__ import annotations
 
 import ast
+import math
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 from scripts.resdec_mhe.interpretability import run_counterfactuals as cf
-from src.analysis.whole_model.transport_concordance import counterfactual_per_ct_scores
+from src.analysis.whole_model.transport_concordance import (
+    counterfactual_movement,
+    counterfactual_per_ct_scores,
+)
 
 _CTS = ["A", "B", "C"]
 
@@ -149,3 +153,60 @@ def test_the_summary_names_the_cell_types_so_alignment_is_by_NAME():
         for k in d.keys if isinstance(k, ast.Constant)
     }
     assert "cell_types" in keys
+
+
+# --------------------------------------------------------------------------- #
+# the continuous movement readout (D176)
+# --------------------------------------------------------------------------- #
+def _mv(*rows) -> dict:
+    return {"results": [
+        {"y_init": a, "y_cf": b, "l2_distance": c} for a, b, c in rows
+    ]}
+
+
+def test_movement_reports_raw_AND_both_normalizations_never_one():
+    """THE DEFECT THIS NAMES: reporting a single yardstick. Span is a two-point
+    statistic and sd uses every donor; on the two checkpoints that motivated this they
+    agreed in direction and disagreed in ratio (2.99x against 2.39x), so either alone
+    over- or under-states the compression."""
+    got = counterfactual_movement(_mv((0.0, 0.5, 1.0), (1.0, 1.5, 2.0), (2.0, 2.5, 3.0)))
+    assert got["n_donors"] == 3
+    assert got["context"]["y_init_span"] == pytest.approx(2.0)
+    assert got["context"]["y_init_sd"] == pytest.approx(1.0)
+    assert got["residual_movement"]["raw"]["median"] == pytest.approx(0.5)
+    assert got["residual_movement"]["per_span"]["median"] == pytest.approx(0.25)
+    assert got["residual_movement"]["per_sd"]["median"] == pytest.approx(0.5)
+    assert got["input_movement_l2"]["median"] == pytest.approx(2.0)
+
+
+def test_movement_is_the_ABSOLUTE_shift_so_the_two_regimes_do_not_cancel():
+    """Resilient donors are pushed DOWN and vulnerable ones UP. A signed mean over both
+    would report near zero however far either moved."""
+    got = counterfactual_movement(_mv((0.0, -0.4, 1.0), (0.0, 0.4, 1.0)))
+    assert got["residual_movement"]["raw"]["mean"] == pytest.approx(0.4)
+
+
+def test_the_success_flag_changes_nothing_in_the_movement_readout():
+    a = counterfactual_movement(_mv((0.0, 0.5, 1.0), (1.0, 1.2, 2.0)))
+    payload = _mv((0.0, 0.5, 1.0), (1.0, 1.2, 2.0))
+    for r in payload["results"]:
+        r["success"] = False
+    assert counterfactual_movement(payload) == a
+
+
+def test_a_DEGENERATE_context_gives_NaN_not_an_infinity_or_a_silent_zero():
+    """THE DEFECT THIS NAMES: dividing by a zero spread. An infinity would propagate
+    into a reported median and a zero would read as 'it did not move', when the honest
+    answer is that 'what fraction of the reachable range' has no value when the reachable
+    range is zero."""
+    got = counterfactual_movement(_mv((1.0, 1.5, 2.0), (1.0, 1.9, 3.0)))
+    assert got["context"]["y_init_span"] == 0.0
+    assert math.isnan(got["residual_movement"]["per_span"]["median"])
+    assert math.isnan(got["residual_movement"]["per_sd"]["median"])
+    # the RAW readout is still perfectly well defined and must survive.
+    assert got["residual_movement"]["raw"]["median"] == pytest.approx(0.7)
+
+
+def test_an_empty_run_RAISES_rather_than_reporting_a_scale_of_zero():
+    with pytest.raises(ValueError, match="no y_init"):
+        counterfactual_movement({"results": []})
