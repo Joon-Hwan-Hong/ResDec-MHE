@@ -105,7 +105,7 @@ from src.analysis.whole_model.structural_floor import (  # noqa: E402
     shuffle_chunk_batches_multi_slot,
 )
 from src.data.cohorts.seaad import SeaadCohort  # noqa: E402
-from src.data.constants import PFC_REGION_IDX  # noqa: E402
+from src.data.constants import CELL_TYPE_ORDER, PFC_REGION_IDX  # noqa: E402
 from src.data.feature_loaders import compute_age_stats_from_training  # noqa: E402
 from src.data.splits import load_splits  # noqa: E402
 from src.models.heads import DeterministicPredictionHead  # noqa: E402
@@ -1371,6 +1371,10 @@ def main(args):
         "region": region,
         "fold": args.fold,
         "ckpt": str(ckpt_path),
+        "n_cell_types": (pfc_shape[-2] if pfc_shape else None),
+        # Names for the per-subject ``per_ct_abs_delta`` vectors, so a consumer
+        # aligns by NAME rather than trusting a positional convention.
+        "cell_types": (list(CELL_TYPE_ORDER[: pfc_shape[-2]]) if pfc_shape else None),
         "n_features_per_subject": n_features,
         "pfc_shape": list(pfc_shape) if pfc_shape else None,
         "n_subjects_processed": len(results_list),
@@ -1428,6 +1432,33 @@ def _build_target_y(y_init: float, regime: str, args) -> float:
     return y_init - args.target_delta if regime == "resilient" else y_init + args.target_delta
 
 
+def _per_ct_abs_delta(cf, n_ct: int, n_gene: int) -> list[float]:
+    """Total absolute perturbation within each cell type's gene block, length ``n_ct``.
+
+    The optimized vector is the flattened ``(n_ct, n_gene)`` region slice, so cell type
+    c owns positions ``[c * n_gene, (c + 1) * n_gene)``.
+
+    This is DENSE by design. ``top_k_features`` retains 50 of 148335 positions (0.034%)
+    and is a diagnostic of the largest single features, not a per-cell-type vector: on
+    the deployed ROSMAP fold-0 artifacts those 50 touch only 20 of the 31 cell types and
+    11 cell types appear for no subject at all. A per-CT score derived from it would give
+    a third of the vector a structural zero that reports the truncation rather than the
+    biology. 31 floats per subject costs nothing and is what
+    ``transport_concordance.counterfactual_per_ct_scores`` reads.
+
+    Emitted for EVERY subject, converged or not: the perturbation is defined either way,
+    and gating it on ``success`` would make the vector's donor support depend on a target
+    magnitude that is itself model-scale dependent.
+    """
+    delta = np.abs(cf.x_cf - cf.x_init)
+    if delta.size != n_ct * n_gene:
+        raise ValueError(
+            f"perturbation has {delta.size} entries against a {n_ct}x{n_gene} region "
+            "slice; the per-cell-type blocking would be misaligned"
+        )
+    return [float(v) for v in delta.reshape(n_ct, n_gene).sum(axis=1)]
+
+
 def _make_top_k(cf, top_k: int) -> list[dict]:
     delta = np.abs(cf.x_cf - cf.x_init)
     top_k_idx = np.argsort(delta)[::-1][:top_k]
@@ -1456,6 +1487,8 @@ def _run_per_subject(
         f, grad_f, f_and_grad, _n_features, _pfc_shape = _build_pfc_only_closures(
             model, template_batch, device, region_slot=region_slot,
         )
+        # (1, n_ct, n_gene) here; the batched runner's is (n_ct, n_gene).
+        n_ct, n_gene = _pfc_shape[-2], _pfc_shape[-1]
         x_init = (
             template_batch["region_pseudobulk"][:, region_slot, :, :]
             .detach().cpu().numpy().reshape(-1).astype(np.float64)
@@ -1489,6 +1522,7 @@ def _run_per_subject(
             "gap": cf.gap,
             "elapsed_s": round(time.time() - t_s, 1),
             "top_k_features": _make_top_k(cf, args.top_k),
+            "per_ct_abs_delta": _per_ct_abs_delta(cf, n_ct, n_gene),
         }
         if args.record_trajectory:
             # list of (lam, residual_at_end_of_inner_loop) per λ doubling
@@ -1612,6 +1646,9 @@ def _run_batched(
         elapsed_min = round((time.time() - t0) / 60, 2)
         logger.info("batched CF search complete: %.1f min", elapsed_min)
 
+    # Both batched closures return a PER-SUBJECT (n_ct, n_gene), unlike the
+    # per-subject closure's leading-1 shape, so the last two axes are read in both.
+    n_ct, n_gene = pfc_shape[-2], pfc_shape[-1]
     results: list[dict] = []
     for i, cf in enumerate(cf_results):
         sid = sids_ordered[i]
@@ -1631,6 +1668,7 @@ def _run_batched(
             "gap": cf.gap,
             "elapsed_s": None,  # batched: per-subject wall time not separable
             "top_k_features": _make_top_k(cf, args.top_k),
+            "per_ct_abs_delta": _per_ct_abs_delta(cf, n_ct, n_gene),
         }
         if args.record_trajectory:
             # list of (lam, residual_at_end_of_inner_loop) per λ doubling

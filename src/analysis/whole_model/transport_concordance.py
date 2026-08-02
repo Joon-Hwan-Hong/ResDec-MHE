@@ -75,6 +75,7 @@ Unit vectors
 """
 from __future__ import annotations
 
+import math
 from typing import Mapping, Sequence
 
 import numpy as np
@@ -99,6 +100,7 @@ __all__ = [
     "concordance",
     "concordance_detail",
     "concordance_with_null",
+    "counterfactual_per_ct_scores",
     "gradient_per_ct_scores",
     "input_driven",
     "loco_per_ct_scores",
@@ -438,6 +440,56 @@ def loco_per_ct_scores(summary: Mapping) -> dict[str, float]:
     cohorts on quantities only one of them reports.
     """
     return method_registry.score_loco(summary)
+
+
+def counterfactual_per_ct_scores(summary: Mapping) -> dict[str, float]:
+    """Per-CT unit map from a counterfactual summary json, keyed by CELL-TYPE NAME.
+
+    Score = the mean over the run's subjects of that cell type's total absolute
+    perturbation, ``sum_g |x_cf - x_init|`` within the cell type's gene block. Larger
+    means the search had to move that cell type further to shift the prediction, which
+    puts this method on the same more-is-more-important orientation as every other
+    scorer read beside it.
+
+    READS ``per_ct_abs_delta``, NOT ``top_k_features``. The top-K list is a diagnostic
+    of the largest single features, and it is far too sparse to carry a 31-way vector:
+    on the deployed ROSMAP fold-0 artifacts the retained 50 of 148335 features (0.034%)
+    touch only 20 of 31 cell types, and 11 cell types appear for NO subject. Scoring
+    from it would hand a third of the vector a structural zero that reflects the
+    truncation rather than the biology, and a Spearman over that measures the truncation.
+    The producer therefore emits a dense per-CT aggregate and this reads that.
+
+    A subject whose entry is missing or non-finite is EXCLUDED from the mean for every
+    cell type rather than counted as zero, so a failed search does not silently drag the
+    whole vector toward the origin. A cell type absent from every subject is absent from
+    the returned map rather than scored 0, matching the ``fill=None`` alignment contract
+    used by the gradient and attention scorers, so a cohort-to-cohort asymmetry raises.
+
+    THE SEARCH'S ``success`` FLAG IS NOT READ. The perturbation exists for every subject
+    whether or not the target tolerance was met, and the deltas are what this estimand
+    is about; filtering on success would make the vector's donor support depend on a
+    target magnitude that is itself model-scale-dependent.
+    """
+    cell_types = _require(summary, "cell_types")
+    results = _require(summary, "results")
+    totals: dict[str, list[float]] = {ct: [] for ct in cell_types}
+    for entry in results:
+        per_ct = entry.get("per_ct_abs_delta")
+        if per_ct is None:
+            continue
+        if len(per_ct) != len(cell_types):
+            raise ValueError(
+                f"subject {entry.get('subject_id')!r} carries {len(per_ct)} per-CT "
+                f"deltas against {len(cell_types)} cell types; the vector cannot be "
+                "aligned by name"
+            )
+        if not all(math.isfinite(float(v)) for v in per_ct):
+            continue
+        for ct, value in zip(cell_types, per_ct):
+            totals[ct].append(float(value))
+    return {
+        ct: float(sum(vals) / len(vals)) for ct, vals in totals.items() if vals
+    }
 
 
 def per_gene_scores(per_gene_json: Mapping, target: str) -> dict[str, float]:
