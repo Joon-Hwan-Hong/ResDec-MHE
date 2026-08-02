@@ -65,6 +65,7 @@ concatenating them counts every donor 5 times.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import os
@@ -820,6 +821,27 @@ def apply_cf_input_shuffle(
     return list(zip(sids, shuffled))
 
 
+def config_provenance(config_path: str | Path, cfg) -> dict:
+    """The config identity a later reader needs: the PATH, and the CONTENT it resolved to.
+
+    The path alone does not pin anything. A run recording only
+    ``configs/resdec_mhe/canonical.yaml`` leaves a reader unable to tell whether that
+    file has since changed, and this project has already had to answer that question by
+    diffing git across two training runs to establish that the difference was a comment.
+    The digest settles it without a repository lookup and without embedding the whole
+    resolved tree in every summary.
+
+    Digest is over the RESOLVED config (defaults merged, CLI overrides applied), not the
+    file on disk, because that is what the run actually used. ``sort_keys`` makes it
+    invariant to key order so a reformat does not read as a change.
+    """
+    resolved = OmegaConf.to_yaml(cfg, sort_keys=True)
+    return {
+        "config_path": str(config_path),
+        "config_sha256": hashlib.sha256(resolved.encode()).hexdigest(),
+    }
+
+
 def _resolve_out_dir(args: argparse.Namespace) -> Path:
     """The cohort's output dir, region-scoped on seaad (mirrors ``run_occlusion``)."""
     if args.out_dir is not None:
@@ -1406,6 +1428,7 @@ def main(args):
             [] if args.input_shuffle == INPUT_SHUFFLE_NONE else list(CF_SHUFFLED_INPUTS)
         ),
         "elapsed_min": elapsed_min,
+        **config_provenance(args.config, cfg),
         "git_commit": git_sha(_WORKTREE_ROOT),
         "results": results_list,
     }
