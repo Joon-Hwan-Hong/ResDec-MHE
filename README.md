@@ -145,9 +145,9 @@ Each panel is a method's native visualization, not a unified bar chart:
 - **Ridge plot** (Wasserstein-1): top-5 (CT, gene) pairs by W₁ distance, each as a horizontal pair of overlaid resilient (n=129) vs vulnerable (n=129) pseudobulk distributions. Top-1 (CT, gene) is **Fibroblast × ST5** (W₁=0.322), not Splatter; Splatter × CTNNA2 is rank 2 (0.310).
 - **Slope chart** (CMI): per-CT, unconditional MI → conditional MI given pathology (paired). Top-1 by conditional MI = MGE interneuron (0.230); Splatter is rank 5 (0.225). Negative deltas (pathology-conditioning increases MI) suggest pathology-orthogonal information.
 - **Tornado / diverging bars** (LOCO ΔR² zero-out): both load-bearing (negative ΔR²) and adversarial (positive ΔR²) directions visible. Top load-bearing: Splatter (-0.0214); top adversarial: Cerebellar inhibitory (+0.0043).
-- **Size-encoded consensus heatmap** (panel 12): each of the 31 CTs as a dot; color = top-5 frequency across the 11 methods, size = (1 − zero_frac) coverage status (sparse-coverage CTs visibly smaller).
+- **Size-encoded consensus heatmap** (panel 12): each of the 31 CTs as a dot; color = top-5 frequency across the 10 ranking methods (all 11 are drawn, but conditional MI casts no vote — its per-cell-type ordering is not identifiable at this cohort size), size = (1 − zero_frac) coverage status (sparse-coverage CTs visibly smaller).
 
-Splatter is a [Siletti et al. 2023](https://www.science.org/doi/10.1126/science.add7046) reference cell type identified in our cohort by SST+CHODL+NPY+NOS1 markers. The two CTs reaching top-5 in nearly every method are Splatter (11/11) and Fibroblast (10/11; missing AttnLRP); below those, agreement decays. Upper rhombic lip appears top-5 in 7/11 methods but is sparsely covered (zero_frac=0.79) and is flagged as a likely gradient-from-zero artifact in our internal coverage-stratified analyses.
+Splatter is a [Siletti et al. 2023](https://www.science.org/doi/10.1126/science.add7046) reference cell type identified in our cohort by SST+CHODL+NPY+NOS1 markers. The two CTs reaching top-5 most often are Splatter (8/10) and Fibroblast (8/10), and they co-occur in 7 of the 10; **no cell type is top-5 in all ten methods**. Below those, agreement decays quickly: Miscellaneous 7/10, LAMP5-LHX6 and Chandelier 5/10, then a five-way tie at 3/10 (Astrocyte, Committed oligodendrocyte precursor, Deep-layer corticothalamic and 6b, Microglia, Vascular). **The ranking should therefore not be read past the fourth position.** Only 10 of the 31 CTs receive any top-5 vote at all. Sparse-coverage CTs (high zero_frac) are drawn smaller because a gradient taken at a near-empty slot is a known artifact source, so size should be read alongside colour rather than after it.
 
 <details>
 <summary>Alternative consensus visualizations</summary>
@@ -162,9 +162,9 @@ Splatter is a [Siletti et al. 2023](https://www.science.org/doi/10.1126/science.
 
 </details>
 
-![Figure 4 — UpSet plots: top-5 cell types across 11 methods (top) and top-50 (cell type, gene) pairs across 6 gene-rankable methods (bottom)](figures/fig4_upset.png)
+![Figure 4 — UpSet plots: top-5 cell types across the 10 ranking methods (top) and top-50 (cell type, gene) pairs across 6 gene-rankable methods (bottom)](figures/fig4_upset.png)
 
-Top: set-overlap of method top-5 cell-type rankings, 11 methods. Right-most bar (height 2) is the 11/11 intersection: Splatter and Fibroblast.
+Top: set-overlap of method top-5 cell-type rankings across the 10 ranking methods. No cell type is top-5 in all ten; Splatter and Fibroblast lead at 8 of 10 each and co-occur in 7 of them.
 
 Bottom: set-overlap of top-50 (CT, gene) pair rankings, restricted to 6 gene-rankable methods (Captum IG, GradientSHAP, SmoothGrad, DE Wilcoxon, DE DESeq2, Wasserstein-1). Within-attribution-family overlaps reach 48/50; cross-family agreement drops to 0–8. 0 pairs in 6/6; 31 of 2332 union genes (collapsing the CT axis) appear in 6/6. Median pairwise Jaccard on (CT, gene) pairs = 0.0; on genes only = 0.16.
 
