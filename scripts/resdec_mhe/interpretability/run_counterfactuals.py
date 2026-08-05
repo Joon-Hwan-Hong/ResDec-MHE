@@ -1490,6 +1490,26 @@ def main(args):
     logger.info(
         "wrote %s (%.1f min total)", out_path, summary["elapsed_min"],
     )
+
+    # Sidecar: the PRE-REDUCTION perturbations, one row per subject.
+    #
+    # Every per-cell-type score here is a lossy reduction of this array, and the json
+    # keeps only the 50 largest single features of 148335 with no cell-type label, so no
+    # per-cell-type quantity can be rebuilt from what is written above. Adding one
+    # bounded reduction therefore cost a full re-run of a search whose result was already
+    # known, and any future reduction would cost another. At float32 this is about 12 MB
+    # per fold against roughly 4.5 GPU-hours, so it is written unconditionally.
+    deltas = results.get("__deltas__") or []
+    if deltas:
+        npz_path = out_dir / f"counterfactual_perturbations_fold{args.fold}.npz"
+        np.savez_compressed(
+            npz_path,
+            delta=np.stack(deltas),
+            subject_ids=np.asarray([r["subject_id"] for r in results_list], dtype=object),
+            n_cell_types=np.asarray(summary["n_cell_types"]),
+            per_ct_top_k=np.asarray(args.per_ct_top_k),
+        )
+        logger.info("wrote %s (%d subjects x %d features)", npz_path, *np.stack(deltas).shape)
     return 0
 
 
@@ -1595,6 +1615,10 @@ def _run_per_subject(
 ) -> dict:
     """Legacy single-subject loop. Used for cross-validation only."""
     results: list[dict] = []
+    # Pre-reduction perturbations, kept so a future per-cell-type reduction never
+    # needs another multi-hour search. The json retains only the 50 largest single
+    # features of 148335, which cannot rebuild any per-cell-type quantity.
+    deltas: list[np.ndarray] = []
     t0 = time.time()
     for idx, (sid, template_batch) in enumerate(subject_batches):
         if "region_pseudobulk" not in template_batch or template_batch["region_pseudobulk"] is None:
@@ -1651,6 +1675,7 @@ def _run_per_subject(
                 [float(lam), float(res)] for (lam, res) in cf.trajectory
             ]
         results.append(result_dict)
+        deltas.append(np.asarray(cf.x_cf - cf.x_init, dtype=np.float32))
         logger.info(
             "[%d/%d] %s (%s): y=%+.3f -> %+.3f (target %+.3f), "
             "steps=%d, L2=%.3g, lam=%.3g, gap=%.3g, success=%s, t=%.1fs",
@@ -1659,7 +1684,11 @@ def _run_per_subject(
             cf.l2_distance, cf.lambda_best, cf.gap, cf.success,
             results[-1]["elapsed_s"],
         )
-    return {"results": results, "__elapsed_min__": round((time.time() - t0) / 60, 2)}
+    return {
+        "results": results,
+        "__elapsed_min__": round((time.time() - t0) / 60, 2),
+        "__deltas__": deltas,
+    }
 
 
 def _run_batched(
@@ -1671,7 +1700,7 @@ def _run_batched(
     batched closure that processes all B subjects in a single forward+backward.
     """
     if not subject_batches:
-        return {"results": [], "__elapsed_min__": 0.0}
+        return {"results": [], "__elapsed_min__": 0.0, "__deltas__": []}
 
     # Merge per-subject batches into one batched dict.
     per_subject_dicts = [b for _, b in subject_batches]
@@ -1779,6 +1808,10 @@ def _run_batched(
     # per-subject closure's leading-1 shape, so the last two axes are read in both.
     n_ct, n_gene = pfc_shape[-2], pfc_shape[-1]
     results: list[dict] = []
+    # Pre-reduction perturbations, kept so a future per-cell-type reduction never
+    # needs another multi-hour search. The json retains only the 50 largest single
+    # features of 148335, which cannot rebuild any per-cell-type quantity.
+    deltas: list[np.ndarray] = []
     for i, cf in enumerate(cf_results):
         sid = sids_ordered[i]
         regime = regime_map[sid]
@@ -1808,6 +1841,7 @@ def _run_batched(
                 [float(lam), float(res)] for (lam, res) in cf.trajectory
             ]
         results.append(result_dict)
+        deltas.append(np.asarray(cf.x_cf - cf.x_init, dtype=np.float32))
         logger.info(
             "[%d/%d] %s (%s): y=%+.3f -> %+.3f (target %+.3f), "
             "steps=%d, L2=%.3g, lam=%.3g, gap=%.3g, success=%s",
@@ -1815,7 +1849,11 @@ def _run_batched(
             cf.y_init, cf.y_cf, cf.target_y, cf.n_steps_used,
             cf.l2_distance, cf.lambda_best, cf.gap, cf.success,
         )
-    return {"results": results, "__elapsed_min__": elapsed_min}
+    return {
+        "results": results,
+        "__elapsed_min__": elapsed_min,
+        "__deltas__": deltas,
+    }
 
 
 if __name__ == "__main__":
