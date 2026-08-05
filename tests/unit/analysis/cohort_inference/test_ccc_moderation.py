@@ -905,3 +905,45 @@ def test_FREEDMAN_LANE_does_NOT_fix_the_curvature_leak():
         f"(FL {np.mean(pf):.4f} against X-perm {np.mean(px):.4f}); if that has changed, "
         "re-derive D202 before relying on it"
     )
+
+
+def _kd_args(k_detected=30, k_detected_frac=None):
+    import types
+    return types.SimpleNamespace(
+        k_detected=k_detected, k_detected_frac=k_detected_frac
+    )
+
+
+def test_k_detected_defaults_to_the_ABSOLUTE_count_so_no_deployed_run_changes():
+    """Selecting on a fraction changes WHICH channels are tested and therefore the
+    result, so it is a scoping decision. The default must leave every deployed run
+    byte-identical."""
+    from scripts.resdec_mhe.resilience_ops.run_ccc_moderation import _resolve_k_detected
+    assert _resolve_k_detected(_kd_args(), cohort_n=516) == 30
+    assert _resolve_k_detected(_kd_args(), cohort_n=40) == 30
+
+
+def test_the_fraction_resolves_against_COHORT_SIZE_not_a_constant():
+    """THE DEFECT THIS NAMES: an absolute 30 is 5.8% ubiquity on ROSMAP's 516 donors and
+    75% on a 40-donor SEA-AD region, so the same flag is permissive on one cohort and
+    severe on the other. The fraction must actually depend on n."""
+    from scripts.resdec_mhe.resilience_ops.run_ccc_moderation import _resolve_k_detected
+    args = _kd_args(k_detected_frac=0.30)
+    assert _resolve_k_detected(args, cohort_n=516) == 155      # ceil(0.30 * 516)
+    assert _resolve_k_detected(args, cohort_n=40) == 12        # ceil(0.30 * 40)
+    assert _resolve_k_detected(args, cohort_n=516) != _resolve_k_detected(args, 40)
+
+
+def test_the_fraction_OVERRIDES_the_absolute_when_both_are_given():
+    from scripts.resdec_mhe.resilience_ops.run_ccc_moderation import _resolve_k_detected
+    assert _resolve_k_detected(_kd_args(30, 0.5), cohort_n=100) == 50
+
+
+@pytest.mark.parametrize("bad", [0.0, -0.1, 1.5, 30.0])
+def test_a_fraction_outside_zero_to_one_is_REFUSED(bad):
+    """Passing a COUNT to the fraction flag (30.0) is the likely operator slip, and it
+    would silently resolve to a threshold larger than any cohort, testing zero channels
+    and reading as a clean null."""
+    from scripts.resdec_mhe.resilience_ops.run_ccc_moderation import _resolve_k_detected
+    with pytest.raises(ValueError, match="FRACTION of the"):
+        _resolve_k_detected(_kd_args(k_detected_frac=bad), cohort_n=100)

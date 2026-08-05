@@ -66,7 +66,8 @@ for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXP
 import argparse  # noqa: E402
 import hashlib  # noqa: E402
 import json  # noqa: E402
-import logging  # noqa: E402
+import logging
+import math  # noqa: E402
 import subprocess  # noqa: E402
 import sys  # noqa: E402
 import time  # noqa: E402
@@ -613,6 +614,24 @@ def _resolve_cohort_paths(args: argparse.Namespace) -> None:
             setattr(args, name, value)
 
 
+def _resolve_k_detected(args, cohort_n: int) -> int:
+    """The effective detection gate: the fraction when given, else the absolute count.
+
+    Kept as one function so the value that GATES the run and the value STAMPED in the
+    manifest cannot diverge; computing it twice at two call sites is how a manifest ends
+    up describing a run that did not happen.
+    """
+    if getattr(args, "k_detected_frac", None) is None:
+        return int(args.k_detected)
+    frac = float(args.k_detected_frac)
+    if not 0.0 < frac <= 1.0:
+        raise ValueError(
+            f"--k-detected-frac must lie in (0, 1]; got {frac}. It is a FRACTION of the "
+            "cohort, not a count; pass --k-detected for an absolute threshold."
+        )
+    return int(math.ceil(frac * int(cohort_n)))
+
+
 def build_parser() -> argparse.ArgumentParser:
     """The CLI.
 
@@ -644,7 +663,22 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Output directory for the table, rollup, manifest, cache. "
                         "Defaults to the cohort's (and region's) own directory.")
     p.add_argument("--k-detected", type=int, default=30,
-                   help="Minimum n_detected for a channel to be tested.")
+                   help="Minimum n_detected for a channel to be tested (ABSOLUTE count).")
+    p.add_argument(
+        "--k-detected-frac", type=float, default=None,
+        help=(
+            "Minimum n_detected as a FRACTION of the cohort, resolved to "
+            "ceil(frac * cohort_n) at run time. Overrides --k-detected when given. "
+            "EXISTS BECAUSE THE ABSOLUTE COUNT MEANS OPPOSITE THINGS ACROSS COHORTS: 30 "
+            "of ROSMAP's 516 donors is 5.8% ubiquity, while 30 of a 40-donor SEA-AD "
+            "region is 75%, so the same flag is a permissive gate on one cohort and a "
+            "severe one on the other, and the severe side is where the tested set gets "
+            "most concentrated onto the shared donor factor. Default None keeps the "
+            "absolute count, so no deployed run changes: selecting on a fraction changes "
+            "WHICH channels are tested and therefore the result, which is a scoping "
+            "decision rather than a bug fix."
+        ),
+    )
     p.add_argument("--n-min", type=int, default=50,
                    help="Minimum n_used (regression n) for a channel to be tested.")
     p.add_argument("--n-perm", type=int, default=1000,
@@ -745,7 +779,7 @@ def main(argv: list[str] | None = None) -> int:
         cogn,
         gpath,
         confounds,
-        k_detected=args.k_detected,
+        k_detected=_resolve_k_detected(args, len(subject_ids)),
         n_min=args.n_min,
         n_perm=args.n_perm,
         n_jobs=args.n_jobs,
@@ -785,7 +819,9 @@ def main(argv: list[str] | None = None) -> int:
     manifest = {
         "parameters": {
             "S6": list(S6),
-            "k_detected": args.k_detected,
+            "k_detected": _resolve_k_detected(args, len(subject_ids)),
+            "k_detected_arg": args.k_detected,
+            "k_detected_frac": args.k_detected_frac,
             "n_min": args.n_min,
             "n_perm": args.n_perm,
             "null_G_rule": _NULL_G_RULE,
