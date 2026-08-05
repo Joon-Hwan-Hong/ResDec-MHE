@@ -319,6 +319,7 @@ def find_counterfactual_mode_a_adaptive_batch(
     lambda_max: float = 1e3,
     lambda_mult: float = 2.0,
     l2_budget: float | None = None,
+    nonnegative: bool = False,
     record_trajectory: bool = False,
 ) -> list[CounterfactualResult]:
     """Batched Wachter Mode-A counterfactual search.
@@ -342,13 +343,21 @@ def find_counterfactual_mode_a_adaptive_batch(
         ``[B, n_features]`` starting inputs.
     target_y
         ``[B]`` target outputs.
-    lr, max_steps, tol, lambda_start, lambda_max, lambda_mult, l2_budget
-        Same semantics as ``find_counterfactual_mode_a_adaptive``.
+    lr, max_steps, tol, lambda_start, lambda_max, lambda_mult, l2_budget, nonnegative
+        Same semantics as ``find_counterfactual_mode_a_adaptive``. The projection
+        applies to ACTIVE rows only, matching the budget projection, so a row frozen
+        at convergence is never edited afterwards.
     record_trajectory
         If True, each per-subject result's ``trajectory`` is populated with
         ``(λ, residual_at_end)`` tuples per λ doubling.
     """
     X_init = np.asarray(x_init, dtype=np.float64).copy()
+    if nonnegative and X_init.min() < 0.0:
+        raise ValueError(
+            "nonnegative=True requires a non-negative x_init; got a minimum of "
+            f"{X_init.min():.6g}. Clamping the starting point would move the "
+            "reference every perturbation is measured against."
+        )
     if X_init.ndim != 2:
         raise ValueError(
             f"x_init must be 2D [B, n_features]; got shape {X_init.shape}"
@@ -455,6 +464,16 @@ def find_counterfactual_mode_a_adaptive_batch(
             mask = active[:, None]
             x = np.where(mask, x - lr * grad_L, x)
 
+            if nonnegative:
+                # Ordered before the budget projection, which preserves the result by
+                # rescaling the delta back toward a non-negative X_init.
+                #
+                # The active mask here is defensive symmetry with that projection, not
+                # a load-bearing guard: a frozen row was clamped while it was active
+                # and is restored from ``final_x`` at each lambda, so it cannot be
+                # negative. Mutation-probed, and dropping the mask changes nothing.
+                x = np.where(mask, np.clip(x, 0.0, None), x)
+
             if l2_budget is not None:
                 delta = x - X_init
                 d_norms = np.linalg.norm(delta, axis=1)  # [B]
@@ -554,6 +573,7 @@ def find_counterfactual_mode_a_adaptive_batch_torch(
     lambda_max: float = 1e3,
     lambda_mult: float = 2.0,
     l2_budget: float | None = None,
+    nonnegative: bool = False,
     record_trajectory: bool = False,
 ) -> list[CounterfactualResult]:
     """On-device (torch) Mode-A batched CF search — same math, GPU-resident fp32.
@@ -593,12 +613,19 @@ def find_counterfactual_mode_a_adaptive_batch_torch(
         ``[B]`` target outputs (array-like or torch tensor).
     device
         torch device the optimizer state lives on (e.g. ``cuda:0``).
-    lr, max_steps, tol, lambda_start, lambda_max, lambda_mult, l2_budget, record_trajectory
+    lr, max_steps, tol, lambda_start, lambda_max, lambda_mult, l2_budget,
+    nonnegative, record_trajectory
         Same semantics as :func:`find_counterfactual_mode_a_adaptive_batch`.
     """
     import torch  # lazy: keep module import torch-free for the numpy paths.
 
     X_init = torch.as_tensor(x_init, dtype=torch.float32, device=device)
+    if nonnegative and float(X_init.min()) < 0.0:
+        raise ValueError(
+            "nonnegative=True requires a non-negative x_init; got a minimum of "
+            f"{float(X_init.min()):.6g}. Clamping the starting point would move "
+            "the reference every perturbation is measured against."
+        )
     if X_init.ndim != 2:
         raise ValueError(
             f"x_init must be 2D [B, n_features]; got shape {tuple(X_init.shape)}"
@@ -714,6 +741,11 @@ def find_counterfactual_mode_a_adaptive_batch_torch(
             grad_L = grad_L * scale.unsqueeze(1)
             # Apply update only to active subjects.
             x = torch.where(conv_col, x, x - lr * grad_L)
+
+            if nonnegative:
+                # Mirrors the numpy path, including that the converged-row guard is
+                # defensive symmetry rather than load-bearing.
+                x = torch.where(conv_col, x, x.clamp(min=0.0))
 
             if l2_budget is not None:
                 delta = x - X_init

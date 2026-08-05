@@ -666,3 +666,69 @@ def test_a_negative_x_init_is_ACCEPTED_when_the_projection_is_off():
         np.array([0.5, -0.01]), target_y=1.0, max_steps=10, lambda_max=4.0,
     )
     assert isinstance(result, CounterfactualResult)
+
+
+def _recording_f_and_grad_batch(w: np.ndarray):
+    """Batched (f_and_grad, seen); ``seen`` accumulates every [B, n] iterate."""
+    seen: list[np.ndarray] = []
+
+    def f_and_grad_batch(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        x = np.asarray(x, dtype=np.float64)
+        seen.append(x.copy())
+        return x @ w, np.tile(w, (x.shape[0], 1))
+
+    return f_and_grad_batch, seen
+
+
+def test_BATCH_nonnegative_projection_keeps_every_iterate_on_the_manifold():
+    """The deployed ROSMAP arms ran the BATCH path (no --on-gpu), so the projection
+    has to exist there, not only in the per-subject reference."""
+    w = np.array([-4.0, -4.0, -4.0])
+    x_init = np.array([[0.0, 0.05, 0.0], [0.0, 0.10, 0.0]])
+    f_and_grad_batch, seen = _recording_f_and_grad_batch(w)
+    results = find_counterfactual_mode_a_adaptive_batch(
+        f_and_grad_batch, x_init, np.array([5.0, 5.0]),
+        lr=0.05, max_steps=60, lambda_start=1.0, lambda_max=64.0,
+        nonnegative=True,
+    )
+    assert len(seen) > 1
+    worst = min(float(x.min()) for x in seen)
+    assert worst >= 0.0, f"a batch iterate went negative (min {worst})"
+    assert all(r.x_cf.min() >= 0.0 for r in results)
+
+
+def test_BATCH_unconstrained_default_does_go_negative_here():
+    """Control, so the batch projection test cannot pass vacuously."""
+    w = np.array([-4.0, -4.0, -4.0])
+    x_init = np.array([[0.0, 0.05, 0.0], [0.0, 0.10, 0.0]])
+    f_and_grad_batch, seen = _recording_f_and_grad_batch(w)
+    find_counterfactual_mode_a_adaptive_batch(
+        f_and_grad_batch, x_init, np.array([5.0, 5.0]),
+        lr=0.05, max_steps=60, lambda_start=1.0, lambda_max=64.0,
+    )
+    assert min(float(x.min()) for x in seen) < 0.0
+
+
+def test_BATCH_nonnegative_is_off_by_default():
+    rng = np.random.default_rng(5)
+    w = rng.normal(size=4)
+    x_init = np.abs(rng.normal(size=(3, 4)))
+    f_and_grad_batch, _ = _recording_f_and_grad_batch(w)
+    kwargs = dict(lr=0.05, max_steps=50, lambda_start=1e-2, lambda_max=16.0)
+    target = x_init @ w + 2.0
+    a = find_counterfactual_mode_a_adaptive_batch(
+        f_and_grad_batch, x_init, target, **kwargs)
+    b = find_counterfactual_mode_a_adaptive_batch(
+        f_and_grad_batch, x_init, target, nonnegative=False, **kwargs)
+    for ra, rb in zip(a, b):
+        np.testing.assert_array_equal(ra.x_cf, rb.x_cf)
+
+
+def test_BATCH_refuses_a_negative_x_init_when_projecting():
+    w = np.array([1.0, 1.0])
+    f_and_grad_batch, _ = _recording_f_and_grad_batch(w)
+    with pytest.raises(ValueError, match="non-negative"):
+        find_counterfactual_mode_a_adaptive_batch(
+            f_and_grad_batch, np.array([[0.5, -0.01]]), np.array([1.0]),
+            nonnegative=True,
+        )

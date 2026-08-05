@@ -1011,6 +1011,10 @@ def _run_identity(args: argparse.Namespace, region: str | None) -> dict:
         # observed summary are structurally identical, so nothing else would stop one
         # being read as the other if it landed in the wrong directory.
         "input_shuffle": args.input_shuffle,
+        # Same reason: a projected summary and an unconstrained one are structurally
+        # identical, and the projected arm exists to be COMPARED against the deployed
+        # unconstrained one, so the two must never share a directory.
+        "nonnegative": bool(args.nonnegative),
     }
 
 
@@ -1191,6 +1195,16 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Use legacy per-subject loop instead of batched API. Used by "
             "cross-validation tests; the batched path is canonical."
+        ),
+    )
+    p.add_argument(
+        "--nonnegative", action="store_true",
+        help=(
+            "Confine the search to the non-negative orthant, which is the region "
+            "log1p pseudobulk can occupy. OFF by default: the deployed arms ran "
+            "the literal unconstrained Mode-A form, and this is a DIAGNOSTIC arm "
+            "against it, not a replacement. It is part of the run identity, so a "
+            "projected run cannot write into an unconstrained run's directory."
         ),
     )
     p.add_argument(
@@ -1386,8 +1400,12 @@ def main(args):
     elapsed_min = results["__elapsed_min__"]
 
     summary = {
-        "method": "Wachter et al. 2017 Mode-A literal, adaptive λ doubling",
+        "method": (
+            "Wachter et al. 2017 Mode-A literal, adaptive λ doubling"
+            + (", projected onto the non-negative orthant" if args.nonnegative else "")
+        ),
         "loss": "L(x, λ) = ‖x - x_init‖² + λ · (f(x) - y_target)²",
+        "nonnegative": bool(args.nonnegative),
         "target_mode": args.target_mode,
         "cohort": args.cohort,
         "region": region,
@@ -1525,6 +1543,7 @@ def _run_per_subject(
             lr=args.lr, max_steps=args.max_steps, tol=args.tol,
             lambda_start=args.lambda_start, lambda_max=args.lambda_max,
             lambda_mult=args.lambda_mult,
+            nonnegative=args.nonnegative,
             f_and_grad=f_and_grad,
             record_trajectory=args.record_trajectory,
         )
@@ -1622,6 +1641,7 @@ def _run_batched(
             lr=args.lr, max_steps=args.max_steps, tol=args.tol,
             lambda_start=args.lambda_start, lambda_max=args.lambda_max,
             lambda_mult=args.lambda_mult,
+            nonnegative=args.nonnegative,
             record_trajectory=args.record_trajectory,
         )
         elapsed_min = round((time.time() - t0) / 60, 2)
@@ -1664,6 +1684,7 @@ def _run_batched(
             lr=args.lr, max_steps=args.max_steps, tol=args.tol,
             lambda_start=args.lambda_start, lambda_max=args.lambda_max,
             lambda_mult=args.lambda_mult,
+            nonnegative=args.nonnegative,
             record_trajectory=args.record_trajectory,
         )
         elapsed_min = round((time.time() - t0) / 60, 2)

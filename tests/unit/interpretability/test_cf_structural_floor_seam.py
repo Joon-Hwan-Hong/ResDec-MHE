@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import json
 import os
 from pathlib import Path
 
@@ -437,3 +438,84 @@ def test_the_seam_does_NOT_use_the_shared_single_slot_helper():
         "shuffle; it consumes region_pseudobulk and needs the multi-slot seam"
     )
     assert "shuffle_chunk_batches_multi_slot" in imported | called
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# The non-negativity projection arm (#416). The projected search is a DIAGNOSTIC
+# against the deployed unconstrained arm, so the two must never share a directory
+# and the flag must never be a silent no-op on the path the deployed run used.
+# ─────────────────────────────────────────────────────────────────────────────
+
+def test_the_projection_is_part_of_the_runs_identity():
+    """THE DEFECT THIS NAMES: a projected run overwriting the deployed unconstrained
+    ROSMAP arm. The two summaries are structurally identical and the filename carries
+    only the fold, so nothing else in the path would stop it."""
+    args = _parsed([])
+    assert cf._run_identity(args, None)["nonnegative"] is False
+    args.nonnegative = True
+    assert cf._run_identity(args, None)["nonnegative"] is True
+
+
+def test_a_projected_run_is_REFUSED_by_the_gate_in_an_unconstrained_directory(tmp_path):
+    """Drives the real gate, not the identity dict: the dict being right is worth
+    nothing if the gate never reads that key."""
+    (tmp_path / "counterfactuals_fold0.json").write_text(
+        json.dumps({"nonnegative": False, "cohort": "rosmap"})
+    )
+    args = _parsed([])
+    args.nonnegative = True
+    with pytest.raises(ValueError, match="nonnegative"):
+        cf._assert_out_dir_matches_run(tmp_path, cf._run_identity(args, None))
+
+
+def test_an_unconstrained_rerun_into_its_OWN_directory_is_still_allowed(tmp_path):
+    """The gate must separate the arms without blocking a legitimate re-run, or the
+    deployed arm becomes unreproducible."""
+    (tmp_path / "counterfactuals_fold0.json").write_text(
+        json.dumps({"nonnegative": False, "cohort": "rosmap"})
+    )
+    args = _parsed([])
+    cf._assert_out_dir_matches_run(tmp_path, cf._run_identity(args, None))
+
+
+def test_the_flag_reaches_EVERY_search_call_site_not_only_the_default_one():
+    """THE DEFECT THIS NAMES: wiring the flag into one of the three search entry
+    points. The deployed ROSMAP arms took the numpy BATCH path (no --on-gpu), so a
+    flag wired only into the per-subject reference would run a 4.5 h arm that is
+    silently identical to the one it is supposed to contrast with."""
+    tree = ast.parse(Path(cf.__file__).read_text())
+    calls = [
+        n for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+        and n.func.id.startswith("find_counterfactual_mode_a_adaptive")
+    ]
+    assert len(calls) == 3, f"expected 3 search call sites, found {len(calls)}"
+    for call in calls:
+        kw = {k.arg: k.value for k in call.keywords}
+        assert "nonnegative" in kw, (
+            f"{call.func.id} at line {call.lineno} does not receive 'nonnegative'; "
+            "the flag would be a silent no-op on that path"
+        )
+        # The keyword NAME is not the property. Checking only that would pass a
+        # hardcoded ``nonnegative=False``, which is precisely the silent no-op this
+        # test exists to prevent.
+        value = kw["nonnegative"]
+        assert (
+            isinstance(value, ast.Attribute) and value.attr == "nonnegative"
+            and isinstance(value.value, ast.Name) and value.value.id == "args"
+        ), (
+            f"{call.func.id} at line {call.lineno} passes nonnegative="
+            f"{ast.dump(value)}, not args.nonnegative"
+        )
+
+
+def test_the_projection_is_stamped_into_the_emitted_summary():
+    """A reader must be able to tell which search produced an artifact without
+    reconstructing the command line."""
+    body = _main_body()
+    stamped = [
+        key.value for node in ast.walk(body) if isinstance(node, ast.Dict)
+        for key in node.keys
+        if isinstance(key, ast.Constant) and key.value == "nonnegative"
+    ]
+    assert stamped, "no emitted summary carries 'nonnegative'"
