@@ -866,8 +866,27 @@ class PrecomputedDataset(Dataset):
             )
 
         if cell_type_order is not None:
+            # An explicit order is a deliberate caller choice and is honoured as given.
             self.cell_type_order = cell_type_order
         else:
+            # No explicit choice, so the DETECTED order becomes the axis every downstream
+            # consumer reads. Those consumers label the axis positionally with
+            # CELL_TYPE_ORDER (run_occlusion.py and run_loco_zero_out.py both take
+            # `CELL_TYPE_ORDER[:n_cell_types]`), so a precompute written in a different
+            # supercluster order would load cleanly here and be MISLABELLED there, with
+            # every per-cell-type result silently attributed to the wrong cell type.
+            # The SEA-AD path already asserts exactly this (batch_provider.py, "a
+            # mislabeled axis would silently mis-route both pseudobulk and edges"); the
+            # reference cohort was the unguarded one until 2026-08-05.
+            if detected_order is not None and list(detected_order) != list(CELL_TYPE_ORDER):
+                raise RuntimeError(
+                    "precomputed cell_type_order does not match CELL_TYPE_ORDER (the 31 "
+                    "Siletti superclusters in checkpoint order): detected "
+                    f"{list(detected_order)[:3]}... against {list(CELL_TYPE_ORDER)[:3]}... "
+                    "Downstream per-cell-type readouts label this axis positionally from "
+                    "CELL_TYPE_ORDER, so loading it would mis-attribute every result. "
+                    "Pass cell_type_order= explicitly if this order is intended."
+                )
             self.cell_type_order = detected_order or CELL_TYPE_ORDER
 
         # Validate no NaN in target or pathology columns
