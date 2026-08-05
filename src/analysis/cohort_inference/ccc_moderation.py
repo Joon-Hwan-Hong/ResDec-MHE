@@ -11,6 +11,12 @@ Per channel, fits OLS with HC3 robust standard errors on a 10-column design:
 The target coefficient ``beta_int`` is ``b3``, the ``gpath*Xz`` interaction at
 design-column index 3.
 
+The composition (source/target subclass fractions) and size confounds, both as main
+effects and as their own ``gpath`` interactions, absorb moderation that is driven by
+cell-type abundance or library depth rather than by the directed channel itself.
+``X`` (the channel score) and the three confounds are z-scored inside the fit;
+``gpath`` stays raw so ``beta_int`` is on the channel-score scale per unit ``gpath``.
+
 An optional ``gpath_squared`` flag (default OFF) APPENDS a ``gpath**2`` confound
 column at the end, making the design 11 columns. It exists because the deployed
 permutation null is non-uniform: curvature in the cognition-pathology relationship
@@ -19,12 +25,7 @@ and it is why the SEA-AD CCC replication is uninterpretable (EXP-092). It is
 APPENDED so that ``_BETA_INT_COL`` keeps addressing ``gpath*Xz`` in every consumer,
 and it defaults OFF because the registered ROSMAP result (EXP-070) was computed
 under the linear specification. The two arms are meant to be reported beside each
-other, not swapped. The composition (source/target subclass fractions) and
-size confounds, both as main effects and as their own ``gpath`` interactions,
-absorb moderation that is driven by cell-type abundance or library depth rather
-than by the directed channel itself. ``X`` (the channel score) and the three
-confounds are z-scored inside the fit; ``gpath`` stays raw so ``beta_int`` is on
-the channel-score scale per unit ``gpath``.
+other, not swapped.
 
 Mirrors the NaN-guard and ``conf_int`` style of
 :func:`src.analysis.cohort_inference.interaction_term_de._fit_one_pair` and
@@ -793,6 +794,7 @@ def _fit_one_channel(
     n_perm: int,
     seed: int,
     min_n: int = 50,
+    gpath_squared: bool = False,
 ) -> dict:
     """Fit one tested channel and its permutation null (picklable loky worker).
 
@@ -804,7 +806,7 @@ def _fit_one_channel(
     """
     row = fit_ccc_channel(
         cogn=cogn, gpath=gpath, X=x, comp_s=comp_s, comp_t=comp_t, size=size,
-        min_n=min_n,
+        min_n=min_n, gpath_squared=gpath_squared,
     )
     # A PER-CHANNEL seed, derived from the run seed and the channel key. Passing the run
     # seed straight through gave every channel the identical 1000 permutations: the
@@ -833,6 +835,7 @@ def _fit_one_channel(
         n_perm=n_perm,
         seed=channel_seed,
         min_n=min_n,
+        gpath_squared=gpath_squared,
     )
     source, target, ligand, receptor = channel
     return {
@@ -887,6 +890,7 @@ def fit_all_channels(
     n_perm: int = 1000,
     n_jobs: int = -1,
     seed: int = 42,
+    gpath_squared: bool = False,
 ) -> pd.DataFrame:
     """Fit the moderation model for every directed channel, with FDR control.
 
@@ -994,6 +998,7 @@ def fit_all_channels(
             n_perm,
             seed,
             n_min,
+            gpath_squared,
         )
         for channel in tested
     )

@@ -670,8 +670,10 @@ def build_parser() -> argparse.ArgumentParser:
             "Minimum n_detected as a FRACTION of the cohort, resolved to "
             "ceil(frac * cohort_n) at run time. Overrides --k-detected when given. "
             "EXISTS BECAUSE THE ABSOLUTE COUNT MEANS OPPOSITE THINGS ACROSS COHORTS: 30 "
-            "of ROSMAP's 516 donors is 5.8% ubiquity, while 30 of a 40-donor SEA-AD "
-            "region is 75%, so the same flag is a permissive gate on one cohort and a "
+            # argparse expands %-specifiers in help text, so a literal percent must be
+            # doubled: "5.8% u" was read as a %u format and crashed --help outright.
+            "of ROSMAP's 516 donors is 5.8%% ubiquity, while 30 of a 40-donor SEA-AD "
+            "region is 75%%, so the same flag is a permissive gate on one cohort and a "
             "severe one on the other, and the severe side is where the tested set gets "
             "most concentrated onto the shared donor factor. Default None keeps the "
             "absolute count, so no deployed run changes: selecting on a fraction changes "
@@ -691,6 +693,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--substrate-pairs", type=str, default="all",
                    help="'all' or a comma list of 'source>target' directed pairs "
                         "to restrict the tested channels to (for a fast run).")
+    p.add_argument(
+        "--gpath-squared", action="store_true",
+        help=(
+            "Append a gpath**2 confound column (11-column design). The deployed "
+            "permutation null is non-uniform because curvature in the "
+            "cognition-pathology relationship stays in the residual of a design linear "
+            "in gpath, which is why the SEA-AD CCC replication is uninterpretable "
+            "(EXP-092). OFF by default: the registered ROSMAP result (EXP-070) is the "
+            "linear specification, so this is a COMPANION arm to report beside it, not "
+            "a replacement. Give it its own --out-dir."
+        ),
+    )
     p.add_argument("--n-jobs", type=int, default=-1,
                    help="joblib worker count for the per-channel pool. Default -1.")
     p.add_argument("--no-cache", action="store_true",
@@ -784,6 +798,7 @@ def main(argv: list[str] | None = None) -> int:
         n_perm=args.n_perm,
         n_jobs=args.n_jobs,
         seed=args.seed,
+        gpath_squared=args.gpath_squared,
     )
 
     tested_mask = ~result["status"].isin(_UNTESTED_STATUSES)
