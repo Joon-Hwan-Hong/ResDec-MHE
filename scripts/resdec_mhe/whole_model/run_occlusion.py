@@ -460,12 +460,49 @@ def _aggregate_seaad(per_fold: list[dict]) -> dict:
     out = {"subject_ids": list(ref_ids)}
     for t in _TARGETS:
         out[t] = ensemble_mean_over_folds([f[t] for f in per_fold])
+        # ALSO keep the per-fold stack. The ensembled array alone cannot answer "what
+        # would `mean_subj |Delta|` have been", because the absolute value has to be
+        # taken BEFORE the fold mean and that information is gone once folds are averaged.
+        # Persisting it makes the alternative estimator a re-read rather than a re-run,
+        # which is exactly what was NOT possible for the deployed artifacts.
+        out[f"{t}__per_fold"] = np.stack([np.asarray(f[t]) for f in per_fold], axis=0)
     return out
 
 
 # --------------------------------------------------------------------------- #
 # Output
 # --------------------------------------------------------------------------- #
+def _scoring_string(cohort: str) -> str:
+    """The scoring description, BRANCHED because the two cohorts compute different things.
+
+    A single literal previously claimed "mean over subjects of |Delta|" and was carried
+    verbatim by the deployed ROSMAP artifact AND all ten SEA-AD regions, while SEA-AD
+    actually computes `mean_subj |mean_fold Delta|`. Both quantities are correct for
+    their own cohort; labelling one as the other is what was wrong.
+    """
+    common = (
+        "prediction-change occlusion: Delta = pred(CT-c-zeroed) - pred(unoccluded), "
+        "scored against the UNOCCLUDED prediction (NOT the label). Per-CT importance "
+    )
+    if cohort == "seaad":
+        return common + (
+            "= mean over subjects of |mean over the 5 folds of Delta|. The fold mean "
+            "comes FIRST because the deployed prediction for a SEA-AD donor IS the "
+            "5-fold ensemble (EXP-074), so this is the change in the prediction the "
+            "model actually makes. By Jensen it is <= the absolute-value-first "
+            "quantity, and the gap scales with cross-fold SIGN DISAGREEMENT, so it is "
+            "NOT a uniform shrink and it can move the per-CT ranking. DO NOT compare "
+            "these magnitudes against ROSMAP's; compare RANKS, per EXP-074's "
+            "rank-forward finding. The per-fold stacks are persisted in the npz so the "
+            "absolute-value-first quantity can be computed without a re-run."
+        )
+    return common + (
+        "= mean over subjects of |Delta|. The 5 folds PARTITION the cohort, so each "
+        "subject carries exactly one out-of-fold Delta and there is no fold ensemble to "
+        "take. This is not a choice; it is what the fold structure permits."
+    )
+
+
 def _write_outputs(
     out_dir: Path, agg: dict, args: argparse.Namespace, n_folds: int, elapsed_min: float,
     scale_align_provenance: dict | None = None,
@@ -479,6 +516,14 @@ def _write_outputs(
     }
     if "fold" in agg:  # per-subject fold provenance only exists for the ROSMAP partition
         npz_payload["fold"] = agg["fold"]
+    # SEA-AD only: the [n_folds, n_subjects, n_cell_types] stacks behind the ensemble.
+    # Without these the deployed artifacts cannot answer what `mean_subj |Delta|` would
+    # have been, because the absolute value must precede the fold mean and averaging
+    # destroys it. Sizing that question previously required a full re-run.
+    for t in _TARGETS:
+        key = f"{t}__per_fold"
+        if key in agg:
+            npz_payload[f"{t}_delta_per_fold"] = np.asarray(agg[key]).astype(np.float32)
     np.savez(out_dir / "occlusion_deltas.npz", **npz_payload)
 
     n_cell_types = int(agg["base"].shape[1])
@@ -505,11 +550,7 @@ def _write_outputs(
         "cell_types": ct_names,
         "per_ct_importance": per_ct_importance,
         "cell_types_ranked_by_importance": per_ct_ranked,
-        "scoring": (
-            "prediction-change occlusion: Delta = pred(CT-c-zeroed) - pred(unoccluded), "
-            "scored against the UNOCCLUDED prediction (NOT the label). Per-CT importance "
-            "= mean over subjects of |Delta|."
-        ),
+        "scoring": _scoring_string(args.cohort),
         "caveat": _PSEUDOBULK_ONLY_CAVEAT,
         # WHICH residual protocol produced these numbers. The two are not comparable and
         # the artifacts are otherwise identical in shape and filename.

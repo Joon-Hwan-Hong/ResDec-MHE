@@ -431,3 +431,31 @@ def test_main_dispatches_to_the_PER_SUBJECT_helper_when_the_flag_is_set():
     }
     assert "residual_ct_deltas_per_subject" in called
     assert "residual_ct_deltas" in called, "the deployed path must still exist"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# The two cohorts compute DIFFERENT quantities (D207). ROSMAP's folds PARTITION the
+# cohort so each subject has one out-of-fold delta; SEA-AD ensembles 5 folds per donor.
+# Both are correct for their own cohort; ONE unbranched label for both was the defect.
+# ─────────────────────────────────────────────────────────────────────────────
+
+def test_the_scoring_string_BRANCHES_on_cohort():
+    """THE DEFECT THIS NAMES: a single literal claiming 'mean over subjects of |Delta|'
+    was carried verbatim by the deployed ROSMAP artifact AND all ten SEA-AD regions,
+    while SEA-AD actually computes mean_subj |mean_fold Delta|. By Jensen that is
+    strictly smaller, and the gap scales with cross-fold sign disagreement, so it is not
+    a uniform shrink and it can move the per-cell-type ranking."""
+    rosmap = mod._scoring_string("rosmap")
+    seaad = mod._scoring_string("seaad")
+    assert rosmap != seaad
+    assert "mean over the 5 folds" in seaad
+    assert "mean over the 5 folds" not in rosmap
+    assert "PARTITION" in rosmap
+
+
+def test_the_SEAAD_scoring_string_warns_against_comparing_MAGNITUDES():
+    """The cross-cohort claim reads ranks, not magnitudes, and the artifact must say so
+    where a reader will see it rather than only in a handoff file."""
+    seaad = mod._scoring_string("seaad")
+    assert "compare RANKS" in seaad
+    assert "DO NOT compare these magnitudes" in seaad
