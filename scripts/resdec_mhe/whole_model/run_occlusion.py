@@ -100,6 +100,7 @@ from src.analysis.whole_model.occlusion import (
 )
 from src.data.cohorts.seaad import SeaadCohort
 from src.data.constants import CELL_TYPE_ORDER
+from src.models.resdec_head.npt_stage import CANONICAL_NPT_INFERENCE_BATCH_SIZE
 from src.data.feature_loaders import (
     compute_age_stats_from_training,
     load_flat_features,
@@ -472,6 +473,35 @@ def _aggregate_seaad(per_fold: list[dict]) -> dict:
 # --------------------------------------------------------------------------- #
 # Output
 # --------------------------------------------------------------------------- #
+def _npt_head_context(args: argparse.Namespace, agg: dict) -> dict:
+    """How many donors shared each residual-head forward, and under which rule.
+
+    The head is an NPT attending across the batch axis, so this is not bookkeeping: it
+    is part of the estimand. ROSMAP scores per canonical val batch
+    (``CANONICAL_NPT_INFERENCE_BATCH_SIZE``); SEA-AD scores the whole region roster in a
+    single head forward, which is 34 to 84 donors on the deployed regions.
+    """
+    if args.cohort == "seaad":
+        return {
+            "mode": "full_roster_single_forward",
+            "n_donors_in_context": int(len(agg["subject_ids"])),
+            "canonical_batch_size": int(CANONICAL_NPT_INFERENCE_BATCH_SIZE),
+            "note": (
+                "The head saw the ENTIRE region roster at once, not the canonical "
+                f"{CANONICAL_NPT_INFERENCE_BATCH_SIZE}-donor context the ROSMAP numbers "
+                "were produced under. `assert_canonical_batching=True` is still passed "
+                "on this path, but it validates the DISCARDED ROSMAP dataloader, not the "
+                "context the SEA-AD arm actually uses."
+            ),
+        }
+    return {
+        "mode": "canonical_val_batches",
+        "n_donors_in_context": int(CANONICAL_NPT_INFERENCE_BATCH_SIZE),
+        "canonical_batch_size": int(CANONICAL_NPT_INFERENCE_BATCH_SIZE),
+        "note": "Scored per canonical val batch, the regime the deployed R2 was measured under.",
+    }
+
+
 def _scoring_string(cohort: str) -> str:
     """The scoring description, BRANCHED because the two cohorts compute different things.
 
@@ -570,6 +600,15 @@ def _write_outputs(
         "provenance": {
             "git_commit": git_sha(_WORKTREE_ROOT),
             "bracket": args.bracket,
+            # THE NPT ROW-ATTENTION CONTEXT SIZE, which differs by cohort and was
+            # previously unrecorded in either artifact. The residual head attends ACROSS
+            # the batch axis, so the number of donors sharing a forward is part of what
+            # produced every residual and composite number here. ROSMAP runs per
+            # canonical 24-donor val batch; SEA-AD runs the head ONCE over the whole
+            # region roster (34 to 84 donors), which the codebase's own guard calls a
+            # regime change. Residual and composite magnitudes are therefore not
+            # comparable across cohorts on this axis either.
+            "npt_head_context": _npt_head_context(args, agg),
             # Auditable scale-align parameters (donor / fold-train counts behind the two
             # per-gene stat sets, the ROSMAP source dir, the std floor); None on raw.
             "scale_align": scale_align_provenance,

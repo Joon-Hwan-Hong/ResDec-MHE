@@ -459,3 +459,36 @@ def test_the_SEAAD_scoring_string_warns_against_comparing_MAGNITUDES():
     seaad = mod._scoring_string("seaad")
     assert "compare RANKS" in seaad
     assert "DO NOT compare these magnitudes" in seaad
+
+
+def test_the_NPT_head_context_size_is_RECORDED_and_differs_by_cohort():
+    """THE DEFECT THIS NAMES: neither artifact recorded how many donors shared each
+    residual-head forward. The head attends ACROSS the batch axis, so that number is
+    part of what produced every residual and composite value. ROSMAP ran per canonical
+    24-donor batch; SEA-AD ran the head ONCE over a 34-to-84 donor roster, which the
+    codebase's own guard calls a regime change. A reader comparing the two had no way
+    to see it."""
+    agg = {"subject_ids": [f"S{i}" for i in range(77)]}
+
+    args = mod.build_parser().parse_args([])
+    args.cohort = "rosmap"
+    ros = mod._npt_head_context(args, agg)
+    assert ros["mode"] == "canonical_val_batches"
+    assert ros["n_donors_in_context"] == 24
+
+    args.cohort = "seaad"
+    sea = mod._npt_head_context(args, agg)
+    assert sea["mode"] == "full_roster_single_forward"
+    assert sea["n_donors_in_context"] == 77, "must report the ACTUAL roster, not a constant"
+    assert sea["n_donors_in_context"] != ros["n_donors_in_context"]
+    assert "DISCARDED ROSMAP dataloader" in sea["note"]
+
+
+def test_the_seaad_context_tracks_the_ROSTER_not_a_hardcoded_number():
+    """A constant here would look right on the region that happens to match it and be
+    wrong on the other nine."""
+    args = mod.build_parser().parse_args([])
+    args.cohort = "seaad"
+    for n in (34, 77, 84):
+        got = mod._npt_head_context(args, {"subject_ids": [f"S{i}" for i in range(n)]})
+        assert got["n_donors_in_context"] == n
