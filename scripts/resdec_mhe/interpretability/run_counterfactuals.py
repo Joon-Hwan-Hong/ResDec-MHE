@@ -1193,6 +1193,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--lambda-mult", type=float, default=2.0,
                    help="λ multiplier per adaptive step (Wachter: 2.0).")
     p.add_argument("--top-k", type=int, default=50)
+    p.add_argument(
+        "--per-ct-top-k", type=int, default=100,
+        help=(
+            "Genes per cell type averaged into the BOUNDED per-CT score "
+            "`per_ct_topk_mean`, emitted beside the unbounded `per_ct_abs_delta`. The "
+            "same count for every cell type, so block magnitude cannot enter through "
+            "the term count; the sum it accompanies correlates -0.8396 with ROSMAP mean "
+            "expression and -0.8194 with SEA-AD cell count. Clamped to the block width."
+        ),
+    )
     p.add_argument("--target-delta", type=float, default=0.5)
     p.add_argument(
         "--target-mode", choices=["relative", "absolute"], default="relative",
@@ -1449,6 +1459,12 @@ def main(args):
         "lambda_mult": args.lambda_mult,
         "target_delta": args.target_delta,
         "top_k_per_subject": args.top_k,
+        # The k behind `per_ct_topk_mean`. NOT part of the run identity: it changes no
+        # search and leaves `per_ct_abs_delta` untouched, so two runs differing only in
+        # this value are the same experiment. It is recorded because the bounded score's
+        # VALUE depends on it, and a consumer reading that field otherwise cannot tell
+        # which k produced the number it is comparing.
+        "per_ct_top_k": args.per_ct_top_k,
         "seed": args.seed,
         **shuffle_stamps(args.input_shuffle),
         # A list of records, not an int-keyed dict: json.dumps stringifies int keys, so a
@@ -1519,6 +1535,47 @@ def _per_ct_abs_delta(cf, n_ct: int, n_gene: int) -> list[float]:
     return [float(v) for v in delta.reshape(n_ct, n_gene).sum(axis=1)]
 
 
+def _per_ct_topk_mean(cf, n_ct: int, n_gene: int, k: int) -> list[float]:
+    """Mean of the ``k`` largest ``|x_cf - x_init|`` within each cell type's gene block.
+
+    A BOUNDED companion to :func:`_per_ct_abs_delta`, emitted beside it rather than
+    replacing it. The unbounded sum runs over every gene in the block, so it inherits the
+    magnitude of what it sums: measured Spearman -0.8396 against ROSMAP mean expression
+    and -0.8194 against SEA-AD cell count, which makes a cross-cohort "the pattern
+    transports" result true by construction. Averaging a FIXED count per cell type gives
+    every cell type the same number of terms, so block magnitude cannot enter through the
+    term count.
+
+    ``k`` is the same for every cell type by design. Taking a per-cell-type ``k`` (a
+    quantile, say) would reintroduce exactly the dependence this removes.
+
+    Both fields are emitted because the choice of reduction is a live question and a
+    convention that is invisible to its consumers is how the sum went unexamined. The
+    sum stays the field ``transport_concordance.counterfactual_per_ct_scores`` reads, so
+    adding this changes no existing number.
+
+    Raises
+    ------
+    ValueError
+        If the perturbation does not match ``n_ct * n_gene``, or if ``k`` is not in
+        ``[1, n_gene]``.
+    """
+    if not 1 <= k <= n_gene:
+        raise ValueError(
+            f"k must be in [1, {n_gene}] to index a cell type's gene block; got {k}"
+        )
+    delta = np.abs(cf.x_cf - cf.x_init)
+    if delta.size != n_ct * n_gene:
+        raise ValueError(
+            f"perturbation has {delta.size} entries against a {n_ct}x{n_gene} region "
+            "slice; the per-cell-type blocking would be misaligned"
+        )
+    block = delta.reshape(n_ct, n_gene)
+    # -k pivot puts the k largest in the tail of each row; their order does not matter.
+    topk = np.partition(block, n_gene - k, axis=1)[:, n_gene - k:]
+    return [float(v) for v in topk.mean(axis=1)]
+
+
 def _make_top_k(cf, top_k: int) -> list[dict]:
     delta = np.abs(cf.x_cf - cf.x_init)
     top_k_idx = np.argsort(delta)[::-1][:top_k]
@@ -1584,6 +1641,9 @@ def _run_per_subject(
             "elapsed_s": round(time.time() - t_s, 1),
             "top_k_features": _make_top_k(cf, args.top_k),
             "per_ct_abs_delta": _per_ct_abs_delta(cf, n_ct, n_gene),
+            "per_ct_topk_mean": _per_ct_topk_mean(
+                cf, n_ct, n_gene, min(args.per_ct_top_k, n_gene)
+            ),
         }
         if args.record_trajectory:
             # list of (lam, residual_at_end_of_inner_loop) per λ doubling
@@ -1738,6 +1798,9 @@ def _run_batched(
             "elapsed_s": None,  # batched: per-subject wall time not separable
             "top_k_features": _make_top_k(cf, args.top_k),
             "per_ct_abs_delta": _per_ct_abs_delta(cf, n_ct, n_gene),
+            "per_ct_topk_mean": _per_ct_topk_mean(
+                cf, n_ct, n_gene, min(args.per_ct_top_k, n_gene)
+            ),
         }
         if args.record_trajectory:
             # list of (lam, residual_at_end_of_inner_loop) per λ doubling
