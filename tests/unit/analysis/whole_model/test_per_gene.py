@@ -22,6 +22,7 @@ from src.analysis.whole_model.per_gene import (
     base_per_gene_deltas,
     deletion_auc,
     per_gene_importance_from_deltas,
+    per_gene_importance_over_reaching_subjects,
     per_gene_occlusion_deltas,
     per_gene_occlusion_deltas_chunked,
     per_gene_permutation_deltas,
@@ -628,3 +629,65 @@ def test_select_primitive_tie_rule_prefers_occlusion():
     assert auc == pytest.approx(0.47)
     # occlusion strictly lower -> occlusion
     assert select_primitive(0.40, 0.55) == ("occlusion", 0.40)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# The undiluted per-gene importance (D194). The deployed reduction divides by EVERY
+# subject, so a gene reachable in one fold of five is deflated ~5x by the denominator
+# alone, and the base ranking becomes partly a ranking of feature-selection stability.
+# ─────────────────────────────────────────────────────────────────────────────
+
+def test_the_undiluted_importance_divides_by_the_REACHING_subjects_only():
+    """THE DEFECT THIS NAMES: dividing by N when a gene is structurally zero outside its
+    own folds. Both genes below move a reaching subject by exactly 1.0, so any correct
+    undiluted reduction must score them EQUALLY, while the deployed one must not.
+
+    UNEQUAL fold sizes are essential: with equal ones, ``N / n_folds`` coincides with the
+    per-fold subject count and a reduction that divides by the WRONG one of those two is
+    invisible. Sizes here are 1, 2 and 5.
+    """
+    fold = np.array([0, 1, 1, 2, 2, 2, 2, 2])
+    deltas = np.zeros((8, 2), dtype=np.float64)
+    deltas[0, 0] = 1.0                        # gene 0: reached by fold 0 only (1 subject)
+    deltas[:, 1] = 1.0                        # gene 1: reached by all three folds
+
+    diluted = per_gene_importance_from_deltas(deltas)
+    undiluted = per_gene_importance_over_reaching_subjects(deltas, fold)
+
+    assert diluted[0] == pytest.approx(1.0 / 8.0)
+    assert diluted[1] == pytest.approx(1.0)
+    assert undiluted[0] == pytest.approx(1.0)
+    assert undiluted[1] == pytest.approx(1.0)
+    # N / n_folds = 8/3 = 2.667, against gene 0's true reaching count of 1. A reduction
+    # that used the former would score gene 0 at 0.375, not 1.0.
+    assert undiluted[0] != pytest.approx(1.0 / (8.0 / 3.0))
+
+
+def test_a_gene_reached_by_NO_fold_is_zero_not_nan():
+    """A never-reached gene must stay elementwise comparable with the diluted vector.
+    NaN would silently propagate into any argsort or correlation downstream."""
+    deltas = np.zeros((4, 3), dtype=np.float64)
+    fold = np.array([0, 0, 1, 1])
+    deltas[:, 1] = 2.0
+    out = per_gene_importance_over_reaching_subjects(deltas, fold)
+    assert out[0] == 0.0 and out[2] == 0.0
+    assert np.isfinite(out).all()
+    assert out[1] == pytest.approx(2.0)
+
+
+def test_the_two_reductions_AGREE_when_every_gene_is_reached_everywhere():
+    """The undiluted form must not be a different estimator in the unrestricted case,
+    or the residual and composite targets would silently change."""
+    rng = np.random.default_rng(3)
+    deltas = rng.normal(size=(12, 5))
+    fold = np.repeat([0, 1, 2], 4)
+    np.testing.assert_allclose(
+        per_gene_importance_from_deltas(deltas),
+        per_gene_importance_over_reaching_subjects(deltas, fold),
+    )
+
+
+def test_a_fold_length_mismatch_is_REFUSED():
+    """Silently broadcasting a wrong-length fold vector would mis-assign every subject."""
+    with pytest.raises(ValueError, match="fold has"):
+        per_gene_importance_over_reaching_subjects(np.zeros((4, 2)), np.array([0, 1]))

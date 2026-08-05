@@ -105,9 +105,37 @@ _BASE_SUPPORT_CAVEAT = (
     "and which is NOT changed here. The excluded genes are not a random subset (they are the "
     "genes the selection dropped), so the enrichment null over-states how many genes the "
     "base top-K could have been drawn from and the base-target enrichment p-values are "
-    "ANTI-CONSERVATIVE relative to the residual and composite targets, whose per-gene "
-    "importance has full-panel support. Compare targets on rank/overlap, not on p-value "
-    "magnitude. The AD-GWAS hypergeometric shares the same universe and the same caveat."
+    "ANTI-CONSERVATIVE relative to the residual target, whose per-gene importance has "
+    "full-panel support. Compare targets on rank/overlap, not on p-value magnitude. "
+    "The AD-GWAS hypergeometric shares the same universe and the same caveat. "
+    "COMPOSITE IS NOT AN INDEPENDENT COMPARATOR: it correlates with base at Spearman "
+    "0.9714 and shares 197 of its top 200 genes, so comparing base against composite "
+    "compares base against a near-copy of itself. Only the residual target is "
+    "independent (46 of its top 200 are base-zero genes; top-200 overlap with base "
+    "12/200). "
+    "AND THE ANTI-CONSERVATIVE ARM IS THE ONE THAT SHOWS ENRICHMENT, so this caveat is "
+    "load-bearing rather than a formality: it must be discharged before any base-target "
+    "enrichment is reported, not noted beside it. "
+    "SEPARATELY, THE RANKING ITSELF IS DILUTED. Base per-gene importance averages "
+    "|delta| over ALL subjects while a gene reachable in only one fold is nonzero for "
+    "roughly 1/n_folds of them, so importance rises with feature-selection STABILITY: "
+    "Spearman(importance, folds reaching the gene) = +0.8238 on ROSMAP (n=4785), with "
+    "mean importance climbing 13.4x from 1-fold to 5-fold genes. Recomputing over only "
+    "the reaching folds changes the ROSMAP top-200 by 70 genes. The convention is "
+    "defensible (out-of-fold, an unreachable gene does not move that donor's "
+    "prediction) but it makes the ranking partly a ranking of XGBoost selection "
+    "stability, which is a property of the PIPELINE and therefore recurs in every "
+    "cohort the pipeline is run on. Cross-cohort recurrence of a term is NOT evidence "
+    "against this artifact, because the artifact predicts it."
+)
+
+
+# Power bound for the AD-GWAS hypergeometric, stamped so a null is not read as a negative.
+_AD_GWAS_POWER_NOTE = (
+    "AD-GWAS POWER: with 38 curated GWAS genes present in the 4785-gene universe and a "
+    "top-K sample of 200, the expected overlap under the null is 200*38/4785 = 1.59, and "
+    "n_overlap >= 5 is required to reach p < 0.05. An observed overlap of 1 or 2 is the "
+    "NULL EXPECTATION and must be reported as UNDERPOWERED, never as evidence of absence."
 )
 
 
@@ -295,6 +323,7 @@ def main(args: argparse.Namespace) -> int:
         "per_target": per_target,
         "scoring": _SCORING,
         "caveat": _BASE_SUPPORT_CAVEAT,
+        "ad_gwas_power_note": _AD_GWAS_POWER_NOTE,
         "provenance": {
             "git_commit": git_sha(_WORKTREE_ROOT),
             "source_per_gene_json": str(per_gene_json),

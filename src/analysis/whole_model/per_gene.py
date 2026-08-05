@@ -529,11 +529,63 @@ def per_gene_importance_from_deltas(deltas: np.ndarray) -> np.ndarray:
     The absolute value is taken BEFORE the mean, so a signed delta that cancels across
     subjects still contributes its magnitude (the same convention as
     ``occlusion.per_ct_importance_from_deltas``).
+
+    THE DENOMINATOR IS EVERY SUBJECT, WHICH DILUTES THE BASE TARGET. On the base target
+    a gene is reachable only in the folds whose top-2000 selection contains it, so its
+    delta is identically zero for every subject in the other folds, and dividing by N
+    rather than by the reachable count deflates it in proportion to how often the
+    selection dropped it. Measured on ROSMAP (n=4785 genes, 5 folds):
+    Spearman(importance, number of folds reaching the gene) = **+0.8238**, with mean
+    importance rising 0.000816 -> 0.002009 -> 0.003587 -> 0.005928 -> 0.010927 for genes
+    reached by 1 to 5 folds, a 13.4x range from the denominator alone.
+
+    The convention is deliberate and defensible: out-of-fold, an unreachable gene
+    genuinely does not move that donor's prediction, so its zero is a real zero. The
+    consequence to carry is that the base ranking is PARTLY a ranking of XGBoost
+    feature-selection stability, which is a property of the pipeline rather than of a
+    cohort and therefore recurs wherever the pipeline is run. Consumers that read this
+    as a per-gene effect size should use
+    :func:`per_gene_importance_over_reaching_subjects` alongside it and report both.
     """
     arr = np.asarray(deltas)
     if arr.ndim != 2:
         raise ValueError(f"deltas must be 2-D [N, n_genes]; got shape {arr.shape}")
     return np.abs(arr).mean(axis=0)
+
+
+def per_gene_importance_over_reaching_subjects(
+    deltas: np.ndarray, fold: np.ndarray
+) -> np.ndarray:
+    """Per-gene importance averaged over only the subjects whose fold REACHES the gene.
+
+    The undiluted counterpart of :func:`per_gene_importance_from_deltas`. A gene is
+    treated as reached in a fold when its delta is nonzero for at least one subject of
+    that fold, which is the same test the reachability audit uses and needs no access to
+    the top-k index files. A gene reached by no fold returns 0.0 rather than NaN, so the
+    two vectors remain elementwise comparable.
+
+    Neither vector is the correct one in general. They answer different questions: the
+    diluted one asks how much this gene moves predictions ACROSS THE COHORT, the
+    undiluted one asks how much it moves them WHERE IT IS IN THE MODEL. Emit both so the
+    choice is visible to whoever ranks on it.
+    """
+    arr = np.abs(np.asarray(deltas))
+    if arr.ndim != 2:
+        raise ValueError(f"deltas must be 2-D [N, n_genes]; got shape {arr.shape}")
+    folds = np.asarray(fold).reshape(-1)
+    if folds.shape[0] != arr.shape[0]:
+        raise ValueError(
+            f"fold has {folds.shape[0]} entries for {arr.shape[0]} subjects"
+        )
+    total = np.zeros(arr.shape[1], dtype=np.float64)
+    count = np.zeros(arr.shape[1], dtype=np.float64)
+    for f in np.unique(folds):
+        rows = folds == f
+        block = arr[rows]
+        reached = block.sum(axis=0) > 0
+        total[reached] += block[:, reached].sum(axis=0)
+        count[reached] += float(rows.sum())
+    return np.divide(total, count, out=np.zeros_like(total), where=count > 0)
 
 
 def deletion_fractions(step: float = DELETION_STEP) -> np.ndarray:
@@ -620,6 +672,7 @@ __all__ = [
     "deletion_auc",
     "deletion_fractions",
     "per_gene_importance_from_deltas",
+    "per_gene_importance_over_reaching_subjects",
     "per_gene_occlusion_deltas",
     "per_gene_occlusion_deltas_chunked",
     "per_gene_permutation_deltas",
