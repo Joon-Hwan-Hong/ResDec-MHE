@@ -60,6 +60,7 @@ Usage (ROSMAP real run; controller runs the heavy GPU job in tmux):
 from __future__ import annotations
 
 import argparse
+from functools import lru_cache
 import json
 import logging
 import sys
@@ -107,7 +108,7 @@ from src.data.feature_loaders import (
     load_targets,
 )
 from src.data.splits import load_splits
-from src.utils.provenance import git_sha, pick_max_r2_ckpt
+from src.utils.provenance import git_sha, git_sha_and_dirty, pick_max_r2_ckpt
 
 from scripts.resdec_mhe.interpretability._fold_loader import (
     load_fold_model_and_val_batches,
@@ -473,6 +474,16 @@ def _aggregate_seaad(per_fold: list[dict]) -> dict:
 # --------------------------------------------------------------------------- #
 # Output
 # --------------------------------------------------------------------------- #
+@lru_cache(maxsize=1)
+def _git_provenance(root: str | Path) -> tuple[str, bool]:
+    """Cached so the sha and the dirty flag come from ONE inspection of the tree.
+
+    Calling the underlying helper twice could straddle an edit and stamp a sha from
+    before it with a flag from after, which is a worse record than either alone.
+    """
+    return git_sha_and_dirty(root)
+
+
 def _npt_head_context(args: argparse.Namespace, agg: dict) -> dict:
     """How many donors shared each residual-head forward, and under which rule.
 
@@ -598,7 +609,13 @@ def _write_outputs(
             "against a base number without stating this."
         ),
         "provenance": {
-            "git_commit": git_sha(_WORKTREE_ROOT),
+            # The sha AND whether the tree it describes was clean. This artifact's
+            # predecessor stamped a commit at which its own producer file did not exist,
+            # because the run came from an uncommitted tree and the sha alone cannot say
+            # so. `git_dirty: true` means the commit describes the run only
+            # approximately and the artifact is NOT reconstructible from this stamp.
+            "git_commit": _git_provenance(_WORKTREE_ROOT)[0],
+            "git_dirty": _git_provenance(_WORKTREE_ROOT)[1],
             "bracket": args.bracket,
             # THE NPT ROW-ATTENTION CONTEXT SIZE, which differs by cohort and was
             # previously unrecorded in either artifact. The residual head attends ACROSS

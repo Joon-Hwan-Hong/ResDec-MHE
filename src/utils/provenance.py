@@ -31,6 +31,36 @@ def git_sha(cwd: Path | str | None = None) -> str:
         return "unknown"
 
 
+def git_sha_and_dirty(cwd: Path | str | None = None) -> tuple[str, bool]:
+    """``(HEAD sha, working tree is dirty)``.
+
+    WHY THE DIRTY FLAG EXISTS. A deployed occlusion artifact stamps
+    `a2044babe84b66f94032c8016c8e280072d4d520`, a commit at which its own producer file
+    did not yet exist (verified with `git cat-file -e`). The run was executed from an
+    UNCOMMITTED working tree and :func:`git_sha` faithfully recorded the then-HEAD, which
+    does not contain the code that produced the artifact. The stamp therefore looks
+    authoritative and cannot reproduce the run.
+
+    A sha alone cannot express that. `dirty=True` says the recorded commit describes the
+    tree only APPROXIMATELY and the artifact is not reconstructible from it.
+
+    Returns ``("unknown", True)`` when git is unavailable: unknown provenance is not
+    clean provenance, and defaulting the flag to False there would be the same
+    reassuring-but-wrong stamp in a different disguise.
+    """
+    sha = git_sha(cwd)
+    if sha == "unknown":
+        return sha, True
+    try:
+        out = subprocess.check_output(
+            ["git", "status", "--porcelain", "--untracked-files=no"],
+            cwd=str(cwd) if cwd is not None else None,
+        ).decode()
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return sha, True
+    return sha, bool(out.strip())
+
+
 _BEST_CKPT_RE = re.compile(r"^best-(\d+)-(-?\d+\.\d+)\.ckpt$")
 
 
