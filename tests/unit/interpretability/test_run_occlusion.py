@@ -492,3 +492,100 @@ def test_the_seaad_context_tracks_the_ROSTER_not_a_hardcoded_number():
     for n in (34, 77, 84):
         got = mod._npt_head_context(args, {"subject_ids": [f"S{i}" for i in range(n)]})
         assert got["n_donors_in_context"] == n
+
+
+# --------------------------------------------------------------------------- #
+# The base self-check is POOLED PER FOLD, because Spearman is quantized by n
+# --------------------------------------------------------------------------- #
+def _two_adjacent_transpositions(y):
+    """Swap two disjoint adjacent pairs: the exact disturbance a GPU rerun produces."""
+    out = list(y)
+    out[0], out[1] = out[1], out[0]
+    out[2], out[3] = out[3], out[2]
+    return np.asarray(out, dtype=np.float64)
+
+
+def test_two_adjacent_transpositions_FAIL_at_batch_n_but_PASS_at_fold_n(tmp_path):
+    """The exact failure that killed a clean 5-fold run, and why pooling fixes it.
+
+    Spearman is quantized by n. At a batch's n=24, n(n^2-1)=13800, so two adjacent
+    transpositions land on 0.998261 and trip a >=0.999 threshold. At a fold's n=103 the
+    same TWO transpositions are far inside it. The threshold is unchanged; only the
+    sample it is computed over differs, which is the whole point.
+    """
+    rng = np.random.default_rng(0)
+
+    small = [f"s{i}" for i in range(24)]
+    y_small = np.sort(rng.normal(size=24))
+    _write_oof_npz(tmp_path / "tabpfn_outer_fold0.npz", small, y_small)
+    with pytest.raises(ValueError, match="[Ss]pearman"):
+        mod._check_base_faithfulness(
+            0, small, _two_adjacent_transpositions(y_small), tmp_path
+        )
+
+    big = [f"b{i}" for i in range(103)]
+    y_big = np.sort(rng.normal(size=103))
+    _write_oof_npz(tmp_path / "tabpfn_outer_fold1.npz", big, y_big)
+    mod._check_base_faithfulness(
+        1, big, _two_adjacent_transpositions(y_big), tmp_path
+    )  # no raise
+
+
+def test_pooled_check_still_RAISES_on_real_drift_at_fold_n(tmp_path):
+    """Pooling must not blunt the guard: real drift moves many ranks, not two.
+
+    Without this, 'make the guard quieter' and 'make the guard useless' are the same
+    edit, and every other test here would still pass.
+    """
+    rng = np.random.default_rng(1)
+    sids = [f"b{i}" for i in range(103)]
+    y = np.sort(rng.normal(size=103))
+    _write_oof_npz(tmp_path / "tabpfn_outer_fold3.npz", sids, y)
+
+    drifted = y.copy()
+    rng.shuffle(drifted)  # a genuinely different recipe
+    with pytest.raises(ValueError, match="[Ss]pearman"):
+        mod._check_base_faithfulness(3, sids, drifted, tmp_path)
+
+    # And a subtler but still systematic drift: a monotone-breaking local reversal
+    # across a tenth of the fold, far beyond GPU noise.
+    partial = y.copy()
+    partial[:12] = partial[:12][::-1]
+    with pytest.raises(ValueError, match="[Ss]pearman"):
+        mod._check_base_faithfulness(3, sids, partial, tmp_path)
+
+
+def test_driver_calls_the_base_check_ONCE_PER_FOLD_not_per_batch(monkeypatch, tmp_path):
+    """Wiring, not arithmetic: the pooled call must see every batch's subjects.
+
+    A unit test on the helper cannot see HOW the driver calls it, and the seam was what
+    was actually wrong. This drives the real per-fold loop over three batches per fold
+    and asserts one call per fold carrying all of them.
+    """
+    calls: list[tuple[int, list[str], int]] = []
+
+    def _spy(fold, sids, unocc, base_oof_dir):
+        calls.append((fold, list(sids), int(np.asarray(unocc).reshape(-1).size)))
+
+    _install_common_fakes(monkeypatch, base_calls=[], res_calls=[], ctx_calls=[])
+
+    def _load_three_batches(cfg, ckpt, splits, fold, device, **kwargs):
+        return (
+            object(),
+            None,
+            [_batch([f"f{fold}_b{b}_s{i}" for i in range(8)]) for b in range(3)],
+        )
+
+    monkeypatch.setattr(mod, "load_fold_model_and_val_batches", _load_three_batches)
+    monkeypatch.setattr(mod, "_check_base_faithfulness", _spy)
+
+    rc = mod.main(_args(tmp_path, cohort="rosmap", check_base=True))
+    assert rc == 0
+
+    # n_folds=2 in the fixture, so exactly one pooled call per fold.
+    assert len(calls) == 2, f"expected ONE pooled call per fold, got {len(calls)}"
+    assert [c[0] for c in calls] == [0, 1]
+    for fold, sids, n_vals in calls:
+        assert len(sids) == 24, f"fold {fold}: pooled call must carry 3x8, got {len(sids)}"
+        assert n_vals == 24, f"fold {fold}: value array must match the subject list"
+        assert len(set(sids)) == 24, f"fold {fold}: subjects duplicated across batches"

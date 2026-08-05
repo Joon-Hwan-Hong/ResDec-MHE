@@ -9,7 +9,17 @@ Per channel, fits OLS with HC3 robust standard errors on a 10-column design:
            + b7*(gpath*comp_s) + b8*(gpath*comp_t) + b9*(gpath*size) + eps
 
 The target coefficient ``beta_int`` is ``b3``, the ``gpath*Xz`` interaction at
-design-column index 3. The composition (source/target subclass fractions) and
+design-column index 3.
+
+An optional ``gpath_squared`` flag (default OFF) APPENDS a ``gpath**2`` confound
+column at the end, making the design 11 columns. It exists because the deployed
+permutation null is non-uniform: curvature in the cognition-pathology relationship
+that a design linear in ``gpath`` leaves in the residual is what breaks the shuffle,
+and it is why the SEA-AD CCC replication is uninterpretable (EXP-092). It is
+APPENDED so that ``_BETA_INT_COL`` keeps addressing ``gpath*Xz`` in every consumer,
+and it defaults OFF because the registered ROSMAP result (EXP-070) was computed
+under the linear specification. The two arms are meant to be reported beside each
+other, not swapped. The composition (source/target subclass fractions) and
 size confounds, both as main effects and as their own ``gpath`` interactions,
 absorb moderation that is driven by cell-type abundance or library depth rather
 than by the directed channel itself. ``X`` (the channel score) and the three
@@ -331,6 +341,7 @@ def _build_ccc_design(
     comp_t: NDArray,
     size: NDArray,
     min_n: int,
+    gpath_squared: bool = False,
 ) -> tuple[NDArray, NDArray, NDArray] | None:
     """The moderation design matrix, built ONCE and shared by every consumer.
 
@@ -343,6 +354,25 @@ def _build_ccc_design(
     two would agree on every synthetic fixture that happened to use the non-self-pair
     branch. ``beta_int`` is column ``_BETA_INT_COL`` in BOTH branches, which is the
     invariant the reduced model's column deletion depends on.
+
+    ``gpath_squared`` APPENDS a ``gpath**2`` confound column at the END of whichever
+    branch is taken. It is appended rather than inserted precisely so ``_BETA_INT_COL``
+    keeps pointing at ``gpath*Xz``: every consumer indexes the reported coefficient, the
+    reduced model and the permutation null by that constant, so inserting a column would
+    silently re-point all three at a different term.
+
+    **Why it exists, and why it defaults to False.** The deployed permutation null is
+    non-uniform, which is what makes the SEA-AD CCC replication uninterpretable
+    (EXP-092): the cognition-pathology relationship carries curvature that a design
+    linear in ``gpath`` leaves in the residual, so shuffling does not produce the
+    intended null. A quadratic term absorbs it. **The default is False because turning
+    it on changes what the reported moderation coefficient is adjusted for, and the
+    linear specification is what the registered ROSMAP result (EXP-070) was computed
+    under.** The two are meant to be run and reported BESIDE each other, not swapped.
+
+    Only the main effect is added. A ``gpath**2 * Xz`` term would make the MODERATION
+    itself curvature-dependent, which is a different scientific claim and is not what a
+    non-uniform null calls for.
     """
     cogn = np.asarray(cogn, float)
     gpath = np.asarray(gpath, float)
@@ -383,6 +413,9 @@ def _build_ccc_design(
         D = np.column_stack(
             [np.ones(c.size), g, x, g * x, cs, ct, sz, g * cs, g * ct, g * sz]
         )
+    if gpath_squared:
+        # Appended, never inserted: see the note on _BETA_INT_COL above.
+        D = np.column_stack([D, g**2])
     if is_ill_conditioned(D, cond_threshold=CCC_COND_THRESHOLD):
         return None
     return c, D, valid
@@ -397,6 +430,7 @@ def fit_ccc_channel(
     comp_t: NDArray,
     size: NDArray,
     min_n: int = 50,
+    gpath_squared: bool = False,
 ) -> dict:
     """Fit the 10-column confound-adjusted OLS-HC3 moderation model for one channel.
 
@@ -455,7 +489,7 @@ def fit_ccc_channel(
     """
     built = _build_ccc_design(
         cogn=cogn, gpath=gpath, X=X, comp_s=comp_s, comp_t=comp_t, size=size,
-        min_n=min_n,
+        min_n=min_n, gpath_squared=gpath_squared,
     )
     if built is None:
         return _nan_row()
@@ -505,6 +539,7 @@ def freedman_lane_null_channel(
     n_perm: int = 1000,
     seed: int = 42,
     min_n: int = 50,
+    gpath_squared: bool = False,
 ) -> tuple[float, int]:
     """Freedman-Lane permutation null for the moderation coefficient (D200, #427).
 
@@ -554,7 +589,7 @@ def freedman_lane_null_channel(
     """
     design = _build_ccc_design(
         cogn=cogn, gpath=gpath, X=X, comp_s=comp_s, comp_t=comp_t, size=size,
-        min_n=min_n,
+        min_n=min_n, gpath_squared=gpath_squared,
     )
     if design is None:
         return float("nan"), 0
@@ -562,7 +597,7 @@ def freedman_lane_null_channel(
 
     beta_obs = fit_ccc_channel(
         cogn=cogn, gpath=gpath, X=X, comp_s=comp_s, comp_t=comp_t, size=size,
-        min_n=min_n,
+        min_n=min_n, gpath_squared=gpath_squared,
     )["beta_int"]
     if not np.isfinite(beta_obs):
         return float("nan"), 0
@@ -609,6 +644,7 @@ def permutation_null_channel(
     n_perm: int = 1000,
     seed: int = 42,
     min_n: int = 50,
+    gpath_squared: bool = False,
 ) -> tuple[float, int]:
     """Composition-stratified within-strata X-permutation null for one channel's ``beta_int``.
 
@@ -707,7 +743,7 @@ def permutation_null_channel(
 
     beta_obs = fit_ccc_channel(
         cogn=cogn, gpath=gpath, X=X, comp_s=comp_s, comp_t=comp_t, size=size,
-        min_n=min_n,
+        min_n=min_n, gpath_squared=gpath_squared,
     )["beta_int"]
     if not np.isfinite(beta_obs):
         return float("nan"), 0
@@ -718,7 +754,7 @@ def permutation_null_channel(
         x_perm = _permute_within_strata(X, strata, rng)
         perm[i] = fit_ccc_channel(
             cogn=cogn, gpath=gpath, X=x_perm, comp_s=comp_s, comp_t=comp_t, size=size,
-            min_n=min_n,
+            min_n=min_n, gpath_squared=gpath_squared,
         )["beta_int"]
 
     finite = perm[np.isfinite(perm)]

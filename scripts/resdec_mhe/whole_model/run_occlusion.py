@@ -173,6 +173,13 @@ def _check_base_faithfulness(
     recipe drifted from ``compute_outer``); the ``np.allclose(atol=1e-2, rtol=0)`` value
     check is a SOFT warning only. Skips (warn) when the cache is absent or fewer than 3
     subjects overlap (Spearman ill-defined).
+
+    **Call this ONCE PER FOLD over the pooled batches, never per batch.** Spearman is
+    quantized by n: at a batch's n=24, ``n(n^2-1)=13800`` so one adjacent transposition
+    costs 6/13800 and the statistic can only take 0.999130, 0.998261, and so on. A 0.999
+    threshold then separates ONE transposition from TWO, which is GPU nondeterminism, not
+    drift. At a fold's n~103 the same threshold spans ~182 adjacent transpositions while
+    still catching the many-rank disturbance that real recipe drift produces.
     """
     npz_path = outer_output_filename(Path(base_oof_dir), fold, _FEATURE_SET)
     if not npz_path.is_file():
@@ -383,6 +390,17 @@ def process_fold(
     base_all: list[np.ndarray] = []
     res_all: list[np.ndarray] = []
     comp_all: list[np.ndarray] = []
+    # Accumulated for ONE fold-level base self-check after the batch loop. Checking each
+    # batch separately compared about 24 subjects at a time, and at n=24 Spearman is
+    # coarsely quantized: n(n^2-1)=13800, so one adjacent transposition costs 6/13800 and
+    # lands on 0.999130 while two land on 0.998261. The >=0.999 threshold therefore sat
+    # BETWEEN one and two transpositions and was measuring `scatter_add_` nondeterminism
+    # rather than recipe drift, which is exactly how it failed fold 4 of an otherwise
+    # clean run. Pooling the fold gives n~103, where the same threshold tolerates ~182
+    # adjacent transpositions, so it is both quieter against GPU noise AND far more
+    # sensitive to real drift, which moves many ranks at once rather than two.
+    unocc_sids: list[str] = []
+    unocc_vals: list[np.ndarray] = []
     for batch in val_batches:
         sids = [str(s) for s in batch["subject_ids"]]
         batch_d = move_batch_to_device(batch, device)
@@ -405,7 +423,8 @@ def process_fold(
                 query_pb, X_ctx_topk, y_ctx, top_k_indices,
                 seed=args.seed, device=str(device), return_unoccluded=True,
             )
-            _check_base_faithfulness(fold, sids, unocc_base, args.base_oof_dir)
+            unocc_sids.extend(sids)
+            unocc_vals.append(np.asarray(unocc_base, dtype=np.float64).reshape(-1))
         else:
             base = base_ct_deltas(
                 query_pb, X_ctx_topk, y_ctx, top_k_indices,
@@ -419,6 +438,11 @@ def process_fold(
         base_all.append(base_al)
         res_all.append(res_al)
         comp_all.append(composite)
+
+    if want_unocc and unocc_vals:
+        _check_base_faithfulness(
+            fold, unocc_sids, np.concatenate(unocc_vals), args.base_oof_dir
+        )
 
     del model
     return {
