@@ -659,6 +659,11 @@ _RESULT_COLUMNS = [
     "q_bh_per_pair",
     "n_used",
     "n_detected",
+    # The permutation p-value's own DENOMINATOR. Without it `p_perm` cannot be audited
+    # from the artifact: establishing that no draws were dropped required recomputing
+    # the whole null, and the `perm_unreliable` status only tells you it fell below the
+    # reliability floor, not what it actually was.
+    "n_finite_perm",
     "effect_sign",
     "status",
 ]

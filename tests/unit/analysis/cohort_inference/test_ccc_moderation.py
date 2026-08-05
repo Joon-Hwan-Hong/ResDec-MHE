@@ -371,9 +371,17 @@ def test_fit_all_channels_inclusion_fdr_and_schema():
         "source", "target", "ligand_complex", "receptor_complex",
         "direction_class", "beta_int", "se_int", "ci_lo_95", "ci_hi_95",
         "t_stat", "p_hc3", "p_perm", "q_storey", "q_bh_per_pair",
-        "n_used", "n_detected", "effect_sign", "status",
+        "n_used", "n_detected", "n_finite_perm", "effect_sign", "status",
     ]
     assert list(out.columns) == schema
+
+    # PRESENCE is not the property. `n_finite_perm` exists so the permutation p-value's
+    # denominator is auditable from the artifact, and a column of NaN would satisfy the
+    # name check above while leaving it exactly as unauditable as its absence did.
+    tested = out[out["status"] == "ok"]
+    assert len(tested) > 0, "fixture must produce at least one tested channel"
+    assert tested["n_finite_perm"].notna().all()
+    assert (tested["n_finite_perm"] > 0).all()
 
     # All four channels present; untested ones not dropped.
     assert len(out) == 4

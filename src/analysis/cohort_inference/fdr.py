@@ -62,6 +62,21 @@ def storey_q_value(p: NDArray, lambda_: float = 0.5) -> NDArray:
     when pi_0 is small (this is a feature of Storey 2002, not a bug).
 
     NaN inputs propagate as NaN in the output.
+
+    WHAT THE 1/n CLAMP DOES NOT PROTECT AGAINST, measured 2026-08-05 on a deployed
+    artifact. The clamp prevents pi_0 == 0 exactly; it does not prevent pi_0 COLLAPSING.
+    On the SEA-AD MTG CCC-moderation arm the p-value vector was left-skewed (median
+    0.1019, 31.4% below 0.05, where a calibrated null gives 0.5 and 5%) because roughly
+    7500 channels were about ONE degree of freedom. pi_0 came out at 0.1747 and
+    q_storey < 0.10 selected 6893 of 7497 channels, while plain BH on the IDENTICAL
+    vector selected ZERO. That count reached a written manifest.
+
+    A low pi_0 is not itself a defect: Storey is legitimately more powerful than BH and
+    pi_0 SHOULD be small when most nulls are genuinely false. The failure mode is a
+    skewed p vector produced by a STRUCTURAL cause (correlated tests, an anti-conservative
+    null) rather than by real signal. Callers therefore get ``storey_q_value_with_pi0``
+    so pi_0 can be recorded beside the q-values and audited, and should compare against
+    :func:`bh_fdr` whenever pi_0 falls low. See EXP-092 / EXP-099.
     """
     p_arr = np.asarray(p, dtype=np.float64)
     n_total = p_arr.size
@@ -78,6 +93,30 @@ def storey_q_value(p: NDArray, lambda_: float = 0.5) -> NDArray:
     q_finite = _bh_style_adjust(p_finite, scale=pi_0)
     out[finite_mask] = q_finite
     return out
+
+
+def storey_q_value_with_pi0(
+    p: NDArray, lambda_: float = 0.5
+) -> tuple[NDArray, float]:
+    """:func:`storey_q_value`, returning the estimated ``pi_0`` alongside the q-values.
+
+    pi_0 is the entire difference between Storey and BH, so a result reported from
+    Storey q-values is not interpretable without it. Recording it lets a reader see at a
+    glance whether a "significant" count rests on a low pi_0, which is the check that
+    would have caught the CCC collapse (pi_0 = 0.1747, Storey 6893, BH zero) at the
+    moment the artifact was written rather than months later.
+
+    Returns ``(q, pi_0)``. ``pi_0`` is NaN when no finite p-values are present.
+    """
+    p_arr = np.asarray(p, dtype=np.float64)
+    finite = np.isfinite(p_arr)
+    n = int(finite.sum())
+    if n == 0:
+        return storey_q_value(p_arr, lambda_=lambda_), float("nan")
+    p_finite = p_arr[finite]
+    pi_0_raw = float((p_finite > lambda_).sum()) / (n * (1.0 - lambda_))
+    pi_0 = float(np.clip(pi_0_raw, 1.0 / n, 1.0))
+    return storey_q_value(p_arr, lambda_=lambda_), pi_0
 
 
 def bh_fdr(p: NDArray) -> NDArray:
