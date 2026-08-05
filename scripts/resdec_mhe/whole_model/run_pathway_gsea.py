@@ -62,6 +62,7 @@ from src.analysis.whole_model.pathway import (
     pathway_enrichment,
     top_k_gene_list,
 )
+from src.analysis.whole_model.brackets import BRACKETS, RAW, bracket_out_dir
 from src.utils.provenance import git_sha
 
 from scripts.resdec_mhe.interpretability.gsea_from_captum import _safe_list_name
@@ -163,19 +164,29 @@ def _load_per_gene_importance(path: Path) -> dict:
 
 
 def _resolve_per_gene_json(args: argparse.Namespace) -> Path:
+    """The per-gene layer this pathway run reads, RESPECTING the bracket.
+
+    Without a bracket seam here the default always pointed at the RAW per-gene output, so
+    a scale-align pathway run required the operator to hand-pass both `--per-gene-json`
+    and `--out-dir`, and getting either wrong silently produced a scale-align enrichment
+    computed from raw importances, or clobbered the raw arm at the same filename. The
+    sibling producer (`run_per_gene_faithfulness.py`) has had this seam all along.
+    """
     if getattr(args, "per_gene_json", None) is not None:
         return Path(args.per_gene_json)
-    if args.cohort == "seaad":
-        return _SEAAD_PER_GENE_ROOT / args.region / "per_gene_importance.json"
-    return _ROSMAP_PER_GENE / "per_gene_importance.json"
+    base = (
+        _SEAAD_PER_GENE_ROOT / args.region if args.cohort == "seaad" else _ROSMAP_PER_GENE
+    )
+    return bracket_out_dir(base, getattr(args, "bracket", RAW)) / "per_gene_importance.json"
 
 
 def _resolve_out_dir(args: argparse.Namespace) -> Path:
     if getattr(args, "out_dir", None) is not None:
         return Path(args.out_dir)
-    if args.cohort == "seaad":
-        return _SEAAD_OUT_ROOT / args.region
-    return _ROSMAP_OUT
+    base = _SEAAD_OUT_ROOT / args.region if args.cohort == "seaad" else _ROSMAP_OUT
+    # raw keeps the pre-bracket path; a bracket arm gets its own subdirectory, so the two
+    # cannot share a filename.
+    return bracket_out_dir(base, getattr(args, "bracket", RAW))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -223,6 +234,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--skip-enrichr", action="store_true",
         help="Skip the Enrichr network calls; run the AD-GWAS overlap only (offline).",
+    )
+    p.add_argument(
+        "--bracket", choices=list(BRACKETS), default=RAW,
+        help=(
+            "Which per-gene arm to read and where to write. Mirrors the seam on "
+            "run_per_gene_faithfulness.py. `raw` (default) keeps the pre-bracket paths; "
+            "`scale-align` reads the scale-aligned per-gene layer and writes to its own "
+            "subdirectory, so the two arms can neither be confused nor overwrite each "
+            "other at a shared filename."
+        ),
     )
     return p
 
@@ -329,6 +350,7 @@ def main(args: argparse.Namespace) -> int:
             "source_per_gene_json": str(per_gene_json),
             "gene_names_npy": str(args.gene_names_npy),
             "universe_size": universe_size,
+            "bracket": getattr(args, "bracket", RAW),
             "min_overlap": int(args.min_overlap),
             "top_terms_per_db": int(args.top_terms_per_db),
             "enrichr_skipped": bool(args.skip_enrichr),

@@ -373,3 +373,48 @@ def test_missing_target_in_per_gene_json_raises(tmp_path):
     )
     with pytest.raises(ValueError, match="residual"):
         mod.main(_args(tmp_path, per_gene_json=path, skip_enrichr=True))
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# The bracket seam (D206 item 9). Without it the default always pointed at the RAW
+# per-gene layer, so a scale-align run needed both --per-gene-json and --out-dir passed
+# by hand; getting either wrong silently produced a scale-align enrichment computed from
+# RAW importances, or clobbered the raw arm at the same filename.
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _bracket_args(cohort="rosmap", bracket="raw", region="MTG"):
+    a = mod.build_parser().parse_args([])
+    a.cohort, a.bracket, a.region = cohort, bracket, region
+    a.out_dir = None
+    a.per_gene_json = None
+    return a
+
+
+def test_the_bracket_routes_BOTH_the_input_and_the_output():
+    """Routing only the output would read RAW importances into a directory labelled
+    scale-align, which is worse than not having the seam: the mislabel is invisible."""
+    for cohort in ("rosmap", "seaad"):
+        raw_in = mod._resolve_per_gene_json(_bracket_args(cohort, "raw"))
+        raw_out = mod._resolve_out_dir(_bracket_args(cohort, "raw"))
+        sa_in = mod._resolve_per_gene_json(_bracket_args(cohort, "scale-align"))
+        sa_out = mod._resolve_out_dir(_bracket_args(cohort, "scale-align"))
+
+        assert "scale_align" not in str(raw_in) and "scale_align" not in str(raw_out)
+        assert "scale_align" in str(sa_in), f"{cohort}: input not routed by bracket"
+        assert "scale_align" in str(sa_out), f"{cohort}: output not routed by bracket"
+        assert sa_out != raw_out, "the two arms would share a filename"
+
+
+def test_an_explicit_override_still_wins_over_the_bracket():
+    """The deployed scale-align outputs were produced by hand-passing both paths, so the
+    override must keep working or those runs become unreproducible."""
+    a = _bracket_args("seaad", "scale-align")
+    a.per_gene_json = "/tmp/custom/per_gene_importance.json"
+    a.out_dir = "/tmp/custom_out"
+    assert str(mod._resolve_per_gene_json(a)) == "/tmp/custom/per_gene_importance.json"
+    assert str(mod._resolve_out_dir(a)) == "/tmp/custom_out"
+
+
+def test_the_bracket_defaults_to_RAW_so_deployed_paths_are_unchanged():
+    a = mod.build_parser().parse_args([])
+    assert a.bracket == "raw"
