@@ -575,3 +575,42 @@ def test_seaad_masks_nan_cognition_donors(monkeypatch, tmp_path):
     resid0 = (_SEAAD_BASE_UNOCC + _SEAAD_F1_UNOCC + _SEAAD_RESIDUAL_DELTA[:, 0])[finite]
     exp_resid0 = r2_score(true_y, resid0) - r2_score(true_y, canonical)
     assert by_ct[0]["delta_r2_vs_canonical"] == pytest.approx(exp_resid0)
+
+
+def test_a_subject_missing_from_the_base_cache_is_NAMED_not_silently_NaNed():
+    """THE DEFECT THIS NAMES: `tabpfn_outer_map.get(sid, np.nan)` substituted NaN for a
+    subject absent from the out-of-fold base cache. It did not reach a reported number,
+    because sklearn's r2_score raises on a NaN prediction, so the run hard-stopped
+    anyway. It stopped in a DIFFERENT module with a message that never said WHICH subject
+    was missing. Diagnosability, not correctness, and cheap to fix.
+
+    Driven through the real `_zero_out_and_predict` with a deliberately incomplete map.
+    """
+    import numpy as np
+    import torch
+
+    from scripts.resdec_mhe.interpretability.run_loco_zero_out import (
+        _zero_out_and_predict,
+    )
+
+    batch = {
+        "subject_ids": ["S_present", "S_MISSING"],
+        "cognition": torch.tensor([0.5, -0.5]),
+        "pseudobulk": torch.ones(2, 3, 4),
+    }
+
+    # The residual forward legitimately runs BEFORE the per-subject loop, so it is
+    # stubbed rather than asserted against; the guard sits inside that loop.
+    import scripts.resdec_mhe.interpretability.run_loco_zero_out as loco_mod
+
+    original = loco_mod.deployed_residual_forward_cached
+    loco_mod.deployed_residual_forward_cached = (
+        lambda *a, **k: np.array([0.01, 0.02], dtype=np.float64)
+    )
+    try:
+        prepared = [(batch, torch.zeros(2, 2), {})]
+        incomplete = {"S_present": 0.1}  # S_MISSING deliberately absent
+        with pytest.raises(KeyError, match="S_MISSING"):
+            _zero_out_and_predict(object(), prepared, None, incomplete)
+    finally:
+        loco_mod.deployed_residual_forward_cached = original

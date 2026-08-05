@@ -197,7 +197,20 @@ def _zero_out_and_predict(
             residual = deployed_residual_forward_cached(model, occ_batch, cell_emb, meta_full)
             for i, sid in enumerate(batch_d["subject_ids"]):
                 sid_str = str(sid)
-                ytab = tabpfn_outer_map.get(sid_str, np.nan)
+                # NAME the missing subject rather than substituting NaN. The NaN did
+                # not silently reach a number: sklearn's r2_score raises on a NaN
+                # prediction, so the run hard-stopped anyway. It stopped in a DIFFERENT
+                # module with a message that did not say which subject was absent from
+                # the base cache, which is a diagnosability defect rather than a
+                # correctness one. The sibling in run_structural_floor.py indexes
+                # directly and raises KeyError for the same reason.
+                if sid_str not in tabpfn_outer_map:
+                    raise KeyError(
+                        f"subject {sid_str!r} is absent from the TabPFN out-of-fold "
+                        "base cache, so its composite cannot be formed. Check that the "
+                        "cache covers this fold's roster."
+                    )
+                ytab = tabpfn_outer_map[sid_str]
                 composite = float(residual[i]) + float(ytab)
                 sids_all.append(sid_str)
                 comp_all.append(composite)
