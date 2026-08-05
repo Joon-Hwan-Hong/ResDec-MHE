@@ -1018,6 +1018,19 @@ def _run_identity(args: argparse.Namespace, region: str | None) -> dict:
     }
 
 
+# A key ABSENT from an older summary normally carries no opinion, because the field did
+# not exist when that run was written. For a FLAG, absence carries the opposite of the
+# flag: no run before the flag existed could have set it. Listing a key here is therefore
+# a claim that the pre-flag code path is provably equivalent to this value, and it must be
+# justified per key rather than applied to the dict as a whole.
+_IDENTITY_ABSENT_DEFAULTS: dict[str, object] = {
+    # Every deployed counterfactual summary predates `--nonnegative`, so absence proves
+    # the unconstrained search. Without this the gate would let a projected run overwrite
+    # the very unconstrained arm the projected arm exists to be compared against.
+    "nonnegative": False,
+}
+
+
 def _assert_out_dir_matches_run(out_dir: Path, identity: dict) -> None:
     """Refuse to write into a directory holding a DIFFERENT run's output.
 
@@ -1045,9 +1058,15 @@ def _assert_out_dir_matches_run(out_dir: Path, identity: dict) -> None:
         if not isinstance(payload, dict):
             continue
         for key, value in identity.items():
-            if key in payload and payload[key] != value:
+            if key in payload:
+                found = payload[key]
+            elif key in _IDENTITY_ABSENT_DEFAULTS:
+                found = _IDENTITY_ABSENT_DEFAULTS[key]
+            else:
+                continue
+            if found != value:
                 raise ValueError(
-                    f"{out_dir} already holds output with {key}={payload[key]!r} and "
+                    f"{out_dir} already holds output with {key}={found!r} and "
                     f"this run has {value!r} ({path.name}); the filename carries only "
                     "the fold, so writing here would overwrite it. Give this run its "
                     "own --out-dir."

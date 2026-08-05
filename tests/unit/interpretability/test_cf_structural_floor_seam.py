@@ -519,3 +519,43 @@ def test_the_projection_is_stamped_into_the_emitted_summary():
         if isinstance(key, ast.Constant) and key.value == "nonnegative"
     ]
     assert stamped, "no emitted summary carries 'nonnegative'"
+
+
+def test_a_projected_run_is_REFUSED_by_a_summary_that_PREDATES_the_flag(tmp_path):
+    """THE DEFECT THIS NAMES, and it was live: every deployed counterfactual summary was
+    written before ``nonnegative`` existed, so none carries the key. The gate's
+    absent-key rule ("no opinion") therefore skipped it and a ``--nonnegative`` run
+    could overwrite the deployed UNCONSTRAINED arm, which is the exact tree the
+    projected arm exists to be compared against.
+
+    The prior test for this used a fixture carrying ``{"nonnegative": false}``, a shape
+    no artifact on disk has, so it passed throughout. Absence is the real shape.
+    """
+    (tmp_path / "counterfactuals_fold0.json").write_text(
+        json.dumps({"cohort": "rosmap", "target_mode": "relative"})
+    )
+    args = _parsed([])
+    args.nonnegative = True
+    with pytest.raises(ValueError, match="nonnegative"):
+        cf._assert_out_dir_matches_run(tmp_path, cf._run_identity(args, None))
+
+
+def test_an_UNCONSTRAINED_rerun_into_a_pre_flag_directory_is_still_allowed(tmp_path):
+    """The absent-key default must not block reproducing the deployed arm itself."""
+    (tmp_path / "counterfactuals_fold0.json").write_text(
+        json.dumps({"cohort": "rosmap", "target_mode": "relative"})
+    )
+    args = _parsed([])
+    cf._assert_out_dir_matches_run(tmp_path, cf._run_identity(args, None))
+
+
+def test_absence_still_means_NO_OPINION_for_keys_without_a_declared_default(tmp_path):
+    """The fix is per-key and deliberate, not a blanket change to the gate. A key that
+    genuinely postdates an artifact with no knowable prior value must stay skippable,
+    or every pre-existing output becomes unwritable the moment a field is added."""
+    (tmp_path / "counterfactuals_fold0.json").write_text(
+        json.dumps({"cohort": "rosmap"})
+    )
+    args = _parsed([])
+    args.input_shuffle = "gene_axis"
+    cf._assert_out_dir_matches_run(tmp_path, cf._run_identity(args, None))
