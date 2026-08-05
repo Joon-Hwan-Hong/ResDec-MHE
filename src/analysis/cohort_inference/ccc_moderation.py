@@ -27,6 +27,8 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 import joblib
+import hashlib
+
 import numpy as np
 import pandas as pd
 import statsmodels.api as sm
@@ -477,9 +479,22 @@ def permutation_null_channel(
     ``[comp_s, comp_t, size]`` confound matrix and, ``n_perm`` times, permutes the
     channel score ``X`` among subjects WITHIN each stratum, refitting the full
     10-column model (see :func:`fit_ccc_channel`) and recording the permuted
-    ``beta_int``. The within-stratum shuffle preserves ``X``'s dependence on
-    composition while breaking its link to cognition, so it is a
-    composition-matched null for the moderation coefficient.
+    ``beta_int``. The within-stratum shuffle PARTIALLY retains ``X``'s dependence on
+    composition while breaking its link to cognition, so it is a composition-matched
+    null only in the approximate sense: measured on SEA-AD it retains 57 to 65% of
+    ``|r(X, size)|`` (MTG 0.478 to 0.312 at G=4, V1C 0.380 to 0.215 at G=2), not all of
+    it. An earlier version of this paragraph said "preserves", which overstates a
+    property that is roughly 60% true and which the tests do not measure.
+
+    IT DOES NOT PRESERVE ``r(X, gpath)`` AT ALL, and that is the live defect (EXP-092,
+    D200). The shuffle decorrelates ``X`` from EVERY fixed variable, gpath included
+    (observed mean ``|r(X, gpath)|`` 0.356 falling to 0.146). Because the design is
+    linear in ``gpath`` with no ``gpath^2``, unmodelled curvature in the
+    pathology-to-cognition relation projects onto ``gpath*Xz`` in the OBSERVED fit but
+    cannot in the permuted one, so this null is ANTI-CONSERVATIVE for exactly the
+    channels whose ``X`` tracks pathology. Four of the seven testable SEA-AD regions show
+    the resulting p-skew. The fix decided in D200 is a Freedman-Lane null (task #427),
+    which preserves the nuisance covariance structure without changing the estimand.
 
     The permuted draws keep ``cogn``, ``gpath``, ``comp_s``, ``comp_t``, ``size``
     fixed; only ``X``'s assignment to subjects changes (and only within strata).
@@ -618,6 +633,23 @@ def _fit_one_channel(
         cogn=cogn, gpath=gpath, X=x, comp_s=comp_s, comp_t=comp_t, size=size,
         min_n=min_n,
     )
+    # A PER-CHANNEL seed, derived from the run seed and the channel key. Passing the run
+    # seed straight through gave every channel the identical 1000 permutations: the
+    # strata depend only on (comp_s, comp_t, size) restricted to the valid rows, and
+    # `assemble_channel_matrix` makes the NaN pattern identical across every channel of a
+    # (source, target) pair, so the draws coincided exactly rather than approximately.
+    # That does not bias any single p-value, but it removes the last residual
+    # independence in the p VECTOR, which is what pi0 estimation needs (EXP-092: pi0
+    # collapsed to 0.1747 on a vector of ~7500 channels that were about one degree of
+    # freedom). Deterministic in the channel key, so a re-run reproduces exactly.
+    # blake2b, NOT the builtin hash(): Python randomizes string hashing per process
+    # unless PYTHONHASHSEED is pinned, so hash() here would give a DIFFERENT null on
+    # every run and silently destroy reproducibility. Verified: two interpreters give
+    # different hash(("a","b")).
+    channel_digest = hashlib.blake2b(
+        "\x00".join(str(part) for part in channel).encode("utf-8"), digest_size=8
+    ).digest()
+    channel_seed = (int(seed) ^ int.from_bytes(channel_digest, "big")) & 0x7FFFFFFF
     p_perm, n_finite_perm = permutation_null_channel(
         cogn=cogn,
         gpath=gpath,
@@ -626,7 +658,7 @@ def _fit_one_channel(
         comp_t=comp_t,
         size=size,
         n_perm=n_perm,
-        seed=seed,
+        seed=channel_seed,
         min_n=min_n,
     )
     source, target, ligand, receptor = channel

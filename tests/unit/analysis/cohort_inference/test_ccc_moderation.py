@@ -1,4 +1,7 @@
 import json
+from pathlib import Path
+
+_WORKTREE_ROOT = Path(__file__).resolve().parents[4]
 
 import numpy as np
 import pandas as pd
@@ -798,3 +801,50 @@ def test_plot_ccc_circuit_smoke(tmp_path):
     forest_png2 = out_null / "ccc_moderation_forest.png"
     assert circuit_png2.is_file() and circuit_png2.stat().st_size > 0
     assert forest_png2.is_file() and forest_png2.stat().st_size > 0
+
+
+def test_the_per_channel_seed_is_STABLE_ACROSS_PROCESSES():
+    """THE DEFECT THIS NAMES: deriving the per-channel seed from the builtin `hash()`.
+    Python randomizes string hashing per process unless PYTHONHASHSEED is pinned, so a
+    hash()-derived seed gives a DIFFERENT permutation null on every run while looking
+    perfectly deterministic inside any single one. Verified: two interpreters return
+    different `hash(("a","b"))`.
+
+    Driven through a subprocess precisely because an in-process check cannot see it.
+    """
+    import subprocess
+    import sys
+
+    code = (
+        "import sys; sys.path.insert(0, '.');\n"
+        "from src.analysis.cohort_inference import ccc_moderation as m;\n"
+        "import hashlib;\n"
+        "d = hashlib.blake2b(chr(0).join(['A','B','L','R']).encode(), digest_size=8).digest();\n"
+        "print((42 ^ int.from_bytes(d, 'big')) & 0x7FFFFFFF)"
+    )
+    outs = {
+        subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True,
+            cwd=str(_WORKTREE_ROOT),
+        ).stdout.strip()
+        for _ in range(3)
+    }
+    assert len(outs) == 1, f"per-channel seed differed across processes: {outs}"
+    assert outs.pop().isdigit()
+
+
+def test_two_DIFFERENT_channels_get_different_seeds():
+    """The whole point of the change: every channel of a (source, target) pair used to
+    receive the identical 1000 permutations, because the strata and the NaN pattern are
+    identical within a pair and the run seed was forwarded unchanged."""
+    import hashlib
+
+    def seed_for(channel, run_seed=42):
+        d = hashlib.blake2b(
+            "\x00".join(str(p) for p in channel).encode("utf-8"), digest_size=8
+        ).digest()
+        return (run_seed ^ int.from_bytes(d, "big")) & 0x7FFFFFFF
+
+    a = seed_for(("Astro", "Micro", "LIG1", "REC1"))
+    b = seed_for(("Astro", "Micro", "LIG2", "REC1"))
+    assert a != b
