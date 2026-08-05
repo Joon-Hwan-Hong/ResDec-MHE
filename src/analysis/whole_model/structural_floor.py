@@ -18,7 +18,7 @@ methods (here: the per-CT prediction-change occlusion of base / composite / resi
   (b) :func:`shuffle_marginal_matched` -- replace the input with an independent random
       draw matched to each (CT, gene) feature's MEAN and VARIANCE. All joint structure
       is destroyed (across genes, across cell types, and across donors), so the floor is
-      full input-independence.
+      full input-independence for the ENCODER path (the base target's TabPFN CONTEXT stays real and unshuffled on every pass, so for the base this is QUERY-independence, not full input-independence).
 
 Both are seeded with the FOLD INDEX (P-floor) and neither permutes the DONOR axis:
 donor-permutation is ruled out because relabelling donors is a no-op on a
@@ -38,7 +38,7 @@ than one reading):
   each feature ACROSS DONORS -- also preserves per-feature moments, but it is a
   donor-axis permutation, which P-floor rules out; it is therefore NOT used. Note the
   draw is Gaussian, so the floor input leaves the non-negative log1p(CP10k) manifold;
-  that is intended (full input-independence) and is the off-manifold hazard this floor
+  that is intended (full input-independence for the ENCODER path (the base target's TabPFN CONTEXT stays real and unshuffled on every pass, so for the base this is QUERY-independence, not full input-independence)) and is the off-manifold hazard this floor
   carries as a caveat.
 
 Label-based methods (CMI, Wasserstein, LOCO) get the P12 LABEL-permutation null instead

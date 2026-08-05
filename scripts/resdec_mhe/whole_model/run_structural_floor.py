@@ -587,6 +587,24 @@ def build_summary(
         floor_ct_indep = {kind: _per_ct(agg) for kind, agg in floors_indep.items()}
         region_sensitivity = {
             "region_shuffle_scheme": "independent",
+            # THE BASE ROW IS IDENTITY BY CONSTRUCTION AND MUST NOT BE READ AS AGREEMENT.
+            # Both schemes are seeded with `seed=fold` and consume the SAME first draw
+            # from that stream for `pseudobulk`: under "shared" the draw happens in the
+            # first branch and is reused, under "independent" the first branch
+            # short-circuits and the draw happens in the second. The base target's
+            # TabPFN query is the pseudobulk ALONE, so its floor is bit-identical across
+            # the two schemes. Measured on the deployed artifact: base
+            # max|primary - independent| is EXACTLY 0.0 for both shuffle kinds, against
+            # 1.0e-03 to 3.0e-03 for residual and composite, which DO read the region
+            # tensor and so genuinely differ. Any sentence of the form "the two region
+            # shuffle schemes agree" is, for the base target, a restatement of the seed.
+            "base_row_is_identity_by_construction": True,
+            "base_row_note": (
+                "The base target's floor is bit-identical between the shared and "
+                "independent region-shuffle schemes because both consume the same first "
+                "draw for `pseudobulk` and the base query is the pseudobulk alone. Only "
+                "the residual and composite rows carry information here."
+            ),
             "structural_floor": {
                 kind: {"per_ct_importance": floor_ct_indep[kind]} for kind in SHUFFLE_KINDS
             },

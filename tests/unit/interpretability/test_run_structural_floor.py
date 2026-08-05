@@ -565,3 +565,36 @@ def test_untrained_model_loads_no_state_dict_and_leaves_the_global_rng_alone(mon
     assert not torch.equal(a.w.detach(), trained)
     # M2: the process-wide torch RNG stream is untouched (fork_rng)
     torch.testing.assert_close(torch.randn(3), before)
+
+
+def test_the_OBSERVED_pass_receives_UNSHUFFLED_input(monkeypatch):
+    """THE DEFECT THIS NAMES: passing `shuffled` where `batches` belongs at the observed
+    call site. Every existing assertion in this file inspects `seen[1]` and `seen[3]`,
+    the floor arms; `seen[0]` is never touched. So that one-word slip would leave all six
+    calls present, both existing assertions green, and the whole file passing, while
+    collapsing `input_driven` toward zero for every target and every cell type.
+
+    That is the wrong-conclusion class, not the absence class: a floor equal to the
+    observed arm reads as a complete dissolution, which is a publishable-looking result.
+    """
+    batches = _c1_fixture()
+    _out, seen, _checks = _run_process_fold(monkeypatch, batches)
+
+    assert len(seen) == 6
+    observed = seen[0]
+    assert len(observed) == len(batches), "the observed pass must see the same batching"
+    for got, want in zip(observed, batches):
+        np.testing.assert_array_equal(
+            np.asarray(got), want["pseudobulk"].numpy(),
+            err_msg="the OBSERVED pass received shuffled input",
+        )
+
+    # And it must differ from every floor arm, or the assertion above could pass on a
+    # fixture whose shuffle happens to be a no-op.
+    for idx in (1, 3):
+        floor_cat = np.concatenate([np.asarray(a) for a in seen[idx]], axis=0)
+        obs_cat = np.concatenate([np.asarray(a) for a in observed], axis=0)
+        assert not np.array_equal(obs_cat, floor_cat), (
+            f"floor arm seen[{idx}] is identical to the observed arm; the fixture cannot "
+            "express the defect this test names"
+        )
