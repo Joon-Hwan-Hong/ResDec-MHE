@@ -589,6 +589,7 @@ def find_counterfactual_mode_a_adaptive_batch_torch(
     l2_budget: float | None = None,
     nonnegative: bool = False,
     record_trajectory: bool = False,
+    progress_cb: Callable[[dict[str, float]], None] | None = None,
 ) -> list[CounterfactualResult]:
     """On-device (torch) Mode-A batched CF search — same math, GPU-resident fp32.
 
@@ -630,6 +631,15 @@ def find_counterfactual_mode_a_adaptive_batch_torch(
     lr, max_steps, tol, lambda_start, lambda_max, lambda_mult, l2_budget,
     nonnegative, record_trajectory
         Same semantics as :func:`find_counterfactual_mode_a_adaptive_batch`.
+    progress_cb
+        Optional observability hook, invoked once per λ round (never per step)
+        with ``{lam, n_converged, n_total, mean_abs_residual, max_abs_residual}``.
+        A full sweep is a single multi-hour call that otherwise emits nothing
+        between its start and its end, which makes a working run and a hung one
+        indistinguishable without inspecting the process. The λ round is the
+        coarsest boundary that still advances on real progress, and the values it
+        reports are already resident on the host at that point, so the hook adds
+        no device sync. ``None`` leaves the search bit-for-bit unchanged.
     """
     import torch  # lazy: keep module import torch-free for the numpy paths.
 
@@ -704,6 +714,12 @@ def find_counterfactual_mode_a_adaptive_batch_torch(
     for i in range(B):
         if converged_mask[i]:
             final_n_steps[i] = 0
+
+    # Host copy of the targets, taken once, solely so the optional progress hook
+    # costs no transfer inside the ladder. Skipped entirely when no hook is set.
+    target_host = (
+        target.detach().cpu().numpy().reshape(-1) if progress_cb is not None else None
+    )
 
     lam = lambda_start
     while True:
@@ -806,6 +822,21 @@ def find_counterfactual_mode_a_adaptive_batch_torch(
                 best_lambda[i] = lam
         for i in np.where(active)[0]:
             lam_attempted[i] = lam
+
+        if progress_cb is not None:
+            # y_host and converged_mask are already on the host here, and the
+            # targets were transferred once before the ladder, so reporting adds
+            # no per-round device sync.
+            resid = np.abs(y_host - target_host)
+            progress_cb(
+                {
+                    "lam": float(lam),
+                    "n_converged": int(converged_mask.sum()),
+                    "n_total": int(B),
+                    "mean_abs_residual": float(resid.mean()),
+                    "max_abs_residual": float(resid.max()),
+                }
+            )
 
         if converged_mask.all():
             break

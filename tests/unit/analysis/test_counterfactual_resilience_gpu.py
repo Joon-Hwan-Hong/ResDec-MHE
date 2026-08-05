@@ -140,3 +140,94 @@ def test_torch_batch_input_validation():
             closure, X_init, target, device=device,
             lr=0.05, max_steps=10, tol=1e-3,
         )
+
+
+def _mixed_batch_case(device):
+    """One reachable subject and one with a gradient too weak to converge.
+
+    Returns ``(closure, X_init, target, kwargs)``. The ragged outcome is what
+    makes the progress hook testable: ``n_converged`` must actually move from 0
+    to 1 and then stay, and the batch never fully converges, so a hook that
+    reports only the still-active subjects is distinguishable from one that
+    reports the whole batch.
+    """
+    W = torch.tensor([[1.0], [1e-4]], dtype=torch.float32)
+    X_init = torch.zeros(2, 1, dtype=torch.float32)
+    target = np.array([0.5, 0.5], dtype=np.float64)
+    kwargs = dict(
+        lr=0.05, max_steps=500, tol=1e-3,
+        lambda_start=1e-3, lambda_max=1e3, lambda_mult=2.0,
+    )
+    return _linear_torch_batch_model(W.to(device)), X_init, target, kwargs
+
+
+def test_progress_cb_is_inert_on_the_search_result():
+    """Passing a progress hook changes no computed value.
+
+    The hook is pure observability: it reorders no arithmetic, moves nothing
+    between devices and consumes no RNG, so the correct instrument is exact
+    equality on the VALUES rather than a tolerance. Both runs are on CPU with a
+    deterministic linear closure, which makes that equality meaningful.
+    """
+    device = torch.device("cpu")
+    closure, X_init, target, kwargs = _mixed_batch_case(device)
+
+    without = find_counterfactual_mode_a_adaptive_batch_torch(
+        closure, X_init, target, device=device, **kwargs,
+    )
+    with_hook = find_counterfactual_mode_a_adaptive_batch_torch(
+        closure, X_init, target, device=device,
+        progress_cb=lambda s: None, **kwargs,
+    )
+
+    assert len(without) == len(with_hook)
+    for a, b in zip(without, with_hook):
+        assert a.success == b.success
+        assert a.y_cf == b.y_cf
+        assert a.n_steps_used == b.n_steps_used
+        assert a.l2_distance == b.l2_distance
+        assert a.lambda_best == b.lambda_best
+        assert a.lambda_max_attempted == b.lambda_max_attempted
+        np.testing.assert_array_equal(a.x_cf, b.x_cf)
+
+
+def test_progress_cb_reports_true_state_each_lambda_round():
+    """The hook fires per λ round and reports the batch's real state.
+
+    Written against the ways a hook like this is plausibly wired WRONG rather
+    than omitted: fired once at the end, reporting a constant count, or
+    computing the residual over the active subset instead of the batch.
+    """
+    device = torch.device("cpu")
+    closure, X_init, target, kwargs = _mixed_batch_case(device)
+
+    seen: list[dict[str, float]] = []
+    results = find_counterfactual_mode_a_adaptive_batch_torch(
+        closure, X_init, target, device=device,
+        progress_cb=seen.append, **kwargs,
+    )
+
+    # Fired per round, not once at the end.
+    assert len(seen) > 1
+    # λ follows the doubling ladder the search actually walks.
+    for prev, nxt in zip(seen, seen[1:]):
+        assert nxt["lam"] == pytest.approx(min(prev["lam"] * 2.0, 1e3))
+
+    # n_converged is a cumulative mask: non-decreasing, and it MOVES.
+    counts = [s["n_converged"] for s in seen]
+    assert counts == sorted(counts)
+    assert counts[0] < counts[-1], "a constant count would pass every other check"
+
+    # The final count is the number of successes the search returned.
+    assert counts[-1] == sum(r.success for r in results)
+    assert all(s["n_total"] == len(results) for s in seen)
+
+    # The unreachable subject keeps the BATCH max above tol in every round, so a
+    # hook reporting only the CONVERGED subjects would drop the max to <= tol.
+    assert all(s["max_abs_residual"] > kwargs["tol"] for s in seen)
+
+    # Once one of the two subjects has frozen at the target, a whole-batch mean
+    # must sit strictly below the max. A hook reporting only the still-ACTIVE
+    # subset would report mean == max here, since one subject remains.
+    assert seen[-1]["n_converged"] == 1
+    assert seen[-1]["mean_abs_residual"] < seen[-1]["max_abs_residual"]
