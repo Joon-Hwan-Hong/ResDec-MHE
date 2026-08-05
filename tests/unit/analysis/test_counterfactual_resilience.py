@@ -552,3 +552,117 @@ def test_mode_a_single_step_distance_term_sign_when_displaced():
     assert np.linalg.norm(expected_step - x_init) < np.linalg.norm(x_start - x_init)
     # The clipped gradient here is unit-norm (raw norm exceeds 1).
     assert np.linalg.norm(_unit_clip(grad_L)) == pytest.approx(1.0, abs=1e-12)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Non-negativity projection (opt-in; the deployed Mode-A form is unconstrained)
+#
+# The encoder is trained on log1p pseudobulk, which is non-negative by
+# construction, and the unconstrained search drives 55.3% of its largest
+# perturbations below zero on real ROSMAP data. These pin the projected variant.
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _recording_f_and_grad(w: np.ndarray):
+    """(f_and_grad, seen) where ``seen`` accumulates EVERY iterate evaluated.
+
+    The trajectory is the point. A projection applied only to the returned
+    ``x_cf`` would leave a clean output while the search still spent its whole
+    budget off the manifold, and only an iterate-level record can tell the two
+    apart.
+    """
+    seen: list[np.ndarray] = []
+
+    def f_and_grad(x: np.ndarray) -> tuple[float, np.ndarray]:
+        seen.append(np.asarray(x, dtype=np.float64).copy())
+        return float(np.dot(w, x)), w.astype(np.float64)
+
+    return f_and_grad, seen
+
+
+def test_nonnegative_projection_keeps_EVERY_ITERATE_on_the_manifold():
+    """THE DEFECT THIS NAMES: clamping only the returned x_cf.
+
+    That would pass any check on the result while the optimizer still walked
+    through negative space, so the perturbation it reports would be the one it
+    found off-manifold, merely truncated afterwards.
+    """
+    w = np.array([-4.0, -4.0, -4.0])          # pushes every coordinate DOWN
+    x_init = np.array([0.0, 0.05, 0.0])       # starts at/near the boundary
+    f_and_grad, seen = _recording_f_and_grad(w)
+    result = find_counterfactual_mode_a_adaptive(
+        lambda x: float(np.dot(w, x)), lambda x: w, x_init, target_y=5.0,
+        lr=0.05, max_steps=60, lambda_start=1.0, lambda_max=64.0,
+        f_and_grad=f_and_grad, nonnegative=True,
+    )
+    assert len(seen) > 1, "no iterates recorded; the probe did not run"
+    worst = min(float(x.min()) for x in seen)
+    assert worst >= 0.0, f"an iterate went negative (min {worst})"
+    assert result.x_cf.min() >= 0.0
+
+
+def test_the_UNCONSTRAINED_default_does_go_negative_here():
+    """Control. Without this the projection test could pass on a problem that
+    never had a negative iterate to begin with, which would make it vacuous."""
+    w = np.array([-4.0, -4.0, -4.0])
+    x_init = np.array([0.0, 0.05, 0.0])
+    f_and_grad, seen = _recording_f_and_grad(w)
+    find_counterfactual_mode_a_adaptive(
+        lambda x: float(np.dot(w, x)), lambda x: w, x_init, target_y=5.0,
+        lr=0.05, max_steps=60, lambda_start=1.0, lambda_max=64.0,
+        f_and_grad=f_and_grad,
+    )
+    assert min(float(x.min()) for x in seen) < 0.0
+
+
+def test_nonnegative_is_OFF_by_default_so_the_deployed_form_is_unchanged():
+    """The deployed ROSMAP arms ran the unconstrained Mode-A form. Flipping the
+    default would silently redefine every artifact already on disk."""
+    rng = np.random.default_rng(11)
+    w = rng.normal(size=6)
+    f, grad_f = _linear_model(w)
+    x_init = np.abs(rng.normal(size=6))
+    kwargs = dict(lr=0.05, max_steps=80, lambda_start=1e-2, lambda_max=32.0)
+    default = find_counterfactual_mode_a_adaptive(
+        f, grad_f, x_init, f(x_init) + 2.0, **kwargs)
+    explicit_off = find_counterfactual_mode_a_adaptive(
+        f, grad_f, x_init, f(x_init) + 2.0, nonnegative=False, **kwargs)
+    np.testing.assert_array_equal(default.x_cf, explicit_off.x_cf)
+
+
+def test_projection_does_not_smuggle_in_an_l2_budget_violation():
+    """The budget projection runs after the clamp, and rescales the delta toward
+    x_init. Clamping cannot enlarge the delta, so both constraints must hold at
+    once rather than one undoing the other."""
+    w = np.array([-3.0, 2.0, -3.0])
+    x_init = np.array([0.10, 0.20, 0.0])
+    budget = 0.25
+    result = find_counterfactual_mode_a_adaptive(
+        lambda x: float(np.dot(w, x)), lambda x: w, x_init, target_y=9.0,
+        lr=0.05, max_steps=60, lambda_start=1.0, lambda_max=64.0,
+        l2_budget=budget, nonnegative=True,
+    )
+    assert result.x_cf.min() >= 0.0
+    assert np.linalg.norm(result.x_cf - x_init) <= budget + 1e-9
+
+
+def test_projection_REFUSES_a_negative_x_init_rather_than_silently_moving_it():
+    """A negative starting point means the caller is not on the log1p manifold
+    this projection assumes. Clamping it would edit the reference the whole
+    perturbation is measured against."""
+    w = np.array([1.0, 1.0])
+    with pytest.raises(ValueError, match="non-negative"):
+        find_counterfactual_mode_a_adaptive(
+            lambda x: float(np.dot(w, x)), lambda x: w,
+            np.array([0.5, -0.01]), target_y=1.0, nonnegative=True,
+        )
+
+
+def test_a_negative_x_init_is_ACCEPTED_when_the_projection_is_off():
+    """The refusal is a precondition of the projection, not a new restriction on
+    the deployed unconstrained form."""
+    w = np.array([1.0, 1.0])
+    result = find_counterfactual_mode_a_adaptive(
+        lambda x: float(np.dot(w, x)), lambda x: w,
+        np.array([0.5, -0.01]), target_y=1.0, max_steps=10, lambda_max=4.0,
+    )
+    assert isinstance(result, CounterfactualResult)

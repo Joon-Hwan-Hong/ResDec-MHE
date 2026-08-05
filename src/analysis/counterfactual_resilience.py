@@ -120,6 +120,7 @@ def find_counterfactual_mode_a_adaptive(
     lambda_max: float = 1e3,
     lambda_mult: float = 2.0,
     l2_budget: float | None = None,
+    nonnegative: bool = False,
     f_and_grad: Callable[[np.ndarray], tuple[float, np.ndarray]] | None = None,
     record_trajectory: bool = False,
 ) -> CounterfactualResult:
@@ -161,6 +162,13 @@ def find_counterfactual_mode_a_adaptive(
         λ doubling factor (default 2.0 per Wachter).
     l2_budget
         Optional L2 norm cap on the perturbation; projected back if exceeded.
+    nonnegative
+        If True, project every iterate onto the non-negative orthant, making
+        the search a projected gradient descent over the region log1p inputs
+        can actually occupy. OFF by default: the literal Mode-A form is
+        unconstrained, and the deployed artifacts were produced without it.
+        Requires ``x_init >= 0``, since clamping a negative starting point
+        would edit the reference the perturbation is measured against.
     f_and_grad
         Optional combined forward+grad callable; reduces 2 evaluations to 1
         per step. ``f_and_grad(x_init)`` is cached and reused across all λ
@@ -177,6 +185,12 @@ def find_counterfactual_mode_a_adaptive(
         attempt was found; ``lambda_max_attempted`` is the final λ tried.
     """
     x_init_arr = np.asarray(x_init, dtype=np.float64).copy()
+    if nonnegative and x_init_arr.min() < 0.0:
+        raise ValueError(
+            "nonnegative=True requires a non-negative x_init; got a minimum of "
+            f"{x_init_arr.min():.6g}. Clamping the starting point would move the "
+            "reference every perturbation is measured against."
+        )
     # P1.4: cache (y_init, g_init) from a single evaluation at x_init. Every
     # λ doubling resets x ← x_init, so the (y, g) at that point is invariant.
     if f_and_grad is not None:
@@ -221,6 +235,13 @@ def find_counterfactual_mode_a_adaptive(
             if g_norm > 1.0:
                 grad_L = grad_L / g_norm
             x = x - lr * grad_L
+            if nonnegative:
+                # Projected gradient descent: clamp the ITERATE, not the result,
+                # so the search never spends its budget where log1p inputs
+                # cannot go. Ordered before the budget projection, which then
+                # preserves it: with x_init >= 0 and x >= 0, every point on the
+                # segment back toward x_init is non-negative too.
+                np.clip(x, 0.0, None, out=x)
             if l2_budget is not None:
                 delta = x - x_init_arr
                 d_norm = float(np.linalg.norm(delta))
