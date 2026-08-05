@@ -43,19 +43,29 @@ def _import_orchestrator():
     return mod
 
 def _make_args(record_trajectory: bool):
-    """Minimal argparse.Namespace with all fields used by _run_batched/_run_per_subject."""
-    return types.SimpleNamespace(
-        record_trajectory=record_trajectory,
-        target_mode="relative",
-        target_delta=0.5,
-        lr=0.05,
-        max_steps=50,
-        tol=1e-3,
-        lambda_start=1e-3,
-        lambda_max=10.0,
-        lambda_mult=2.0,
-        top_k=3,
-    )
+    """Args built from the REAL parser, then overridden.
+
+    A hand-built ``SimpleNamespace`` listing "all fields used by
+    _run_batched/_run_per_subject" goes stale silently: the driver gains an argument, the
+    namespace does not, and the test dies with AttributeError on a change that is
+    perfectly correct. That happened three times in one session on this codebase, and
+    twice it masked which change was at fault. Parsing the real defaults means a new
+    argument arrives here already populated, and only the values this test actually
+    cares about are overridden below.
+    """
+    mod = _import_orchestrator()
+    args = mod.build_parser().parse_args([])
+    args.record_trajectory = record_trajectory
+    args.target_mode = "relative"
+    args.target_delta = 0.5
+    args.lr = 0.05
+    args.max_steps = 50
+    args.tol = 1e-3
+    args.lambda_start = 1e-3
+    args.lambda_max = 10.0
+    args.lambda_mult = 2.0
+    args.top_k = 3
+    return args
 
 def test_argparse_exposes_record_trajectory_flag():
     """``--record-trajectory`` is parsable and defaults to False."""
@@ -97,6 +107,10 @@ def test_run_batched_includes_trajectory_when_flag_set(monkeypatch):
         lambda_max,
         lambda_mult,
         record_trajectory=False,
+        # Declared EXPLICITLY rather than swallowed by **kwargs: a double that accepts
+        # anything cannot catch the driver passing a wrong or misspelled argument, which
+        # is the main thing a signature-matched double is for.
+        nonnegative=False,
         l2_budget=None,
     ):
         B = x_init.shape[0]
@@ -199,7 +213,7 @@ def test_run_per_subject_includes_trajectory_when_flag_set(monkeypatch):
     def fake_single(
         f, grad_f, x_init, target_y,
         *, lr, max_steps, tol, lambda_start, lambda_max, lambda_mult,
-        l2_budget=None, f_and_grad=None, record_trajectory=False,
+        l2_budget=None, nonnegative=False, f_and_grad=None, record_trajectory=False,
     ):
         traj = [(1e-3, 0.5), (2e-3, 0.4)] if record_trajectory else []
         return CounterfactualResult(
