@@ -830,3 +830,55 @@ def test_loco_delta_r2_per_ct_precomputed_canonical_term_is_identical():
         canonical_mean_r2=float(np.mean([_masked_r2(y[f], canon[f]) for f in range(2)])),
     )
     np.testing.assert_allclose(plain, hoisted)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# The single-slot seam's own D169-class preconditions (fixed 2026-08-05). The
+# multi-slot sibling was repaired at D169; this one carried the same shape until
+# an adversarial review found it still latent.
+# ─────────────────────────────────────────────────────────────────────────────
+
+def test_single_slot_seam_shuffles_the_region_path_when_the_roster_is_NUMPY():
+    """THE DEFECT THIS NAMES: `torch.is_tensor(rpb)` reading a numpy roster as ABSENCE
+    and returning the region tensor untouched. That is verbatim how D169 left a deployed
+    floor with a fully real region path for months, in the multi-slot sibling."""
+    n, C, G, R = 3, 2, 4, 3
+    rng = np.random.default_rng(0)
+    pb = rng.normal(size=(n, C, G))
+    rpb = np.zeros((n, R, C, G))
+    mask = np.zeros((n, R), dtype=bool)
+    mask[:, 1] = True
+    rpb[:, 1] = rng.normal(size=(n, C, G))
+    batch = {"pseudobulk": pb, "region_pseudobulk": rpb, "region_mask": mask}
+
+    pb_new = rng.normal(size=(n, C, G))
+    out = sf._apply_pseudobulk(batch, pb_new)
+
+    assert not np.allclose(np.asarray(out["region_pseudobulk"])[:, 1], rpb[:, 1]), (
+        "the active region slot was left unshuffled on a NUMPY roster"
+    )
+    np.testing.assert_allclose(np.asarray(out["region_pseudobulk"])[:, 1], pb_new)
+
+
+def test_single_slot_seam_REFUSES_a_region_tensor_with_no_mask():
+    """THE DEFECT THIS NAMES: the old unconditional `rpb_mod[:, PFC_REGION_IDX] = pb_new`
+    fallback. Writing into slot 0 when the donor's active slot is elsewhere puts the
+    shuffled values in a slot the model does not read, leaving real biology in the slot
+    it does, inside a directory named for a floor."""
+    n, C, G, R = 2, 2, 3, 3
+    batch = {
+        "pseudobulk": np.zeros((n, C, G)),
+        "region_pseudobulk": np.zeros((n, R, C, G)),
+    }
+    with pytest.raises(ValueError, match="region_mask"):
+        sf._apply_pseudobulk(batch, np.ones((n, C, G)))
+
+
+def test_single_slot_seam_leaves_a_batch_with_NO_region_path_untouched():
+    """Absence is the licence, and it must still work: a cohort with no region tensor
+    must pass through rather than raise."""
+    n, C, G = 2, 2, 3
+    batch = {"pseudobulk": np.zeros((n, C, G))}
+    out = sf._apply_pseudobulk(batch, np.ones((n, C, G)))
+    assert "region_pseudobulk" not in out
+    np.testing.assert_allclose(out["pseudobulk"], np.ones((n, C, G)))

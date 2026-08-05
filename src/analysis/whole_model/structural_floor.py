@@ -267,15 +267,29 @@ def _apply_pseudobulk(batch: dict, pb_new) -> dict:
     out = dict(batch)
     out["pseudobulk"] = pb_new
     rpb = batch.get("region_pseudobulk")
-    if torch.is_tensor(rpb):
-        mask = batch.get("region_mask")
-        rpb_mod = rpb.clone()
-        if torch.is_tensor(mask):
-            active_slot = mask.long().argmax(dim=1)
-            rpb_mod[torch.arange(rpb.shape[0]), active_slot] = pb_new
-        else:
-            rpb_mod[:, PFC_REGION_IDX] = pb_new
-        out["region_pseudobulk"] = rpb_mod
+    # ABSENCE, not container type, licenses leaving the region tensor alone. A
+    # `torch.is_tensor` test here silently becomes a feature flag the moment any caller
+    # hands this a numpy roster, which is exactly how D169 left a DEPLOYED floor with a
+    # fully unshuffled region path for months. The sibling multi-slot helper was fixed;
+    # this one carried the same shape until 2026-08-05.
+    if rpb is None:
+        return out
+    mask = batch.get("region_mask")
+    if mask is None:
+        # Writing into PFC_REGION_IDX regardless would put the shuffled values in a slot
+        # that may not be the donor's active one, so a floor built this way would carry
+        # real unshuffled biology in the slot the model reads. Refuse instead of guessing.
+        raise ValueError(
+            "batch carries 'region_pseudobulk' but no 'region_mask', so the active slot "
+            "is unknown; writing into PFC_REGION_IDX would place the shuffled values in "
+            "a slot that may not be active. Supply 'region_mask'."
+        )
+    rpb_t = rpb if torch.is_tensor(rpb) else torch.as_tensor(np.asarray(rpb))
+    mask_t = mask if torch.is_tensor(mask) else torch.as_tensor(np.asarray(mask))
+    rpb_mod = rpb_t.clone()
+    active_slot = mask_t.long().argmax(dim=1)
+    rpb_mod[torch.arange(rpb_t.shape[0]), active_slot] = _like(pb_new, rpb_mod)
+    out["region_pseudobulk"] = rpb_mod
     return out
 
 
