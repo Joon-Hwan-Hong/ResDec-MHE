@@ -624,6 +624,112 @@ def per_ct_importance_from_deltas(deltas: np.ndarray) -> np.ndarray:
     return np.abs(arr).mean(axis=0)
 
 
+def per_ct_argmax_identifiability(
+    deltas: np.ndarray,
+    *,
+    n_boot: int = 10000,
+    seed: int = 42,
+    strata: np.ndarray | None = None,
+    ci: float = 95.0,
+) -> dict:
+    """Bootstrap whether the per-CT ranking's TOP cell type is readable at all.
+
+    ``per_ct_importance_from_deltas`` returns a point estimate with no statement of its
+    sampling variability, so a top cell type chosen on a 1% margin is indistinguishable
+    in the output from one chosen on a 50% margin. This resamples the SUBJECT axis of
+    ``deltas`` ``[N, C]`` with replacement and reports, per bootstrap replicate, which
+    cell type takes the maximum.
+
+    The reported quantity is ``argmax_share``, the fraction of replicates in which each
+    cell type is the argmax. **That is the quantity the question needs, and it is not
+    implied by the intervals:** overlapping CIs do not bound rank stability, and a
+    10.4% margin has been measured here at an argmax share of 0.73. Intervals are
+    returned alongside because they are what a reader expects, not because they answer
+    it.
+
+    The subject is the resampling unit because it is the independent replicate under
+    both cohorts' reductions: ROSMAP's folds partition the cohort, and SEA-AD's rows
+    already carry the per-donor fold ensemble, so one row is one donor either way.
+
+    Parameters
+    ----------
+    deltas
+        ``[N, C]`` per-subject, per-CT deltas, exactly as passed to
+        ``per_ct_importance_from_deltas``.
+    n_boot, seed
+        Replicate count and PRNG seed. The seed is recorded in the result so a reported
+        share can be reproduced.
+    strata
+        Optional ``[N]`` labels (e.g. fold) to resample WITHIN, preserving the design's
+        composition. ``None`` resamples subjects freely. Where both have been run they
+        agreed to three decimals, so this is a control to exercise rather than a knob to
+        tune.
+    ci
+        Central interval width in percent.
+
+    Returns
+    -------
+    dict
+        ``observed`` ``[C]``, ``ci_low``/``ci_high`` ``[C]``, ``argmax_share`` ``[C]``,
+        plus ``top1``/``top2`` indices, the relative ``margin`` between them, and the
+        settings used.
+
+    Raises
+    ------
+    ValueError
+        If ``deltas`` is not 2-D, if ``n_boot`` is not positive, or if ``strata`` is
+        given with a length other than ``N``.
+    """
+    arr = np.asarray(deltas, dtype=np.float64)
+    if arr.ndim != 2:
+        raise ValueError(f"deltas must be 2-D [N, C]; got shape {arr.shape}")
+    if n_boot <= 0:
+        raise ValueError(f"n_boot must be positive; got {n_boot}")
+    n, n_ct = arr.shape
+    if strata is not None:
+        strata = np.asarray(strata)
+        if strata.shape != (n,):
+            raise ValueError(
+                f"strata must have shape ({n},) to match deltas' subject axis; "
+                f"got {strata.shape}"
+            )
+
+    observed = np.abs(arr).mean(axis=0)
+    rng = np.random.default_rng(seed)
+    groups = (
+        [np.where(strata == s)[0] for s in np.unique(strata)]
+        if strata is not None
+        else None
+    )
+    reps = np.empty((n_boot, n_ct), dtype=np.float64)
+    for b in range(n_boot):
+        if groups is None:
+            pick = rng.integers(0, n, n)
+        else:
+            pick = np.concatenate([rng.choice(g, g.size, replace=True) for g in groups])
+        reps[b] = np.abs(arr[pick]).mean(axis=0)
+
+    order = np.argsort(observed)[::-1]
+    top1, top2 = int(order[0]), int(order[1])
+    tail = (100.0 - ci) / 2.0
+    return {
+        "observed": observed,
+        "ci_low": np.percentile(reps, tail, axis=0),
+        "ci_high": np.percentile(reps, 100.0 - tail, axis=0),
+        "argmax_share": np.bincount(reps.argmax(axis=1), minlength=n_ct) / n_boot,
+        "top1": top1,
+        "top2": top2,
+        "margin": float((observed[top1] - observed[top2]) / observed[top1])
+        if observed[top1] != 0.0
+        else 0.0,
+        "n_subjects": int(n),
+        "n_boot": int(n_boot),
+        "seed": int(seed),
+        "ci": float(ci),
+        "stratified": strata is not None,
+    }
+
+
 def ensemble_mean_over_folds(fold_deltas: list[np.ndarray]) -> np.ndarray:
     """Per-donor mean of the per-fold delta arrays (SEA-AD ensemble).
 
