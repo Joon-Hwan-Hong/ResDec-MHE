@@ -631,6 +631,20 @@ def _run_rosmap_bake_off(per_fold: list[dict], args: argparse.Namespace) -> dict
         "auto_selected_deletion_auc": float(chosen_auc),
         "primitive_arg": args.primitive,
         "selected_primitive": used,
+        # The CURVES, not only the integrals. Two arms can integrate to nearby AUCs while
+        # separating cleanly somewhere along the deletion path, or while neither moves at
+        # all, and the scalar cannot tell those apart. That distinction decides whether a
+        # 0.0121 gap inside a 0.02 tolerance is a genuine tie or an instrument with no
+        # dynamic range, and recomputing it costs a full multi-GPU-hour re-run.
+        "deletion_fractions": [
+            [float(x) for x in f["occ_fractions"]] for f in per_fold
+        ],
+        "occlusion_r2_curve_per_fold": [
+            [float(x) for x in f["occ_r2_curve"]] for f in per_fold
+        ],
+        "permutation_r2_curve_per_fold": [
+            [float(x) for x in f["perm_r2_curve"]] for f in per_fold
+        ],
         "scoring": _DELETION_AUC_SCORING,
     }
 
