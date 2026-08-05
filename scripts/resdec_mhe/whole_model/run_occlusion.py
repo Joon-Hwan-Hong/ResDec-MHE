@@ -96,6 +96,7 @@ from src.analysis.whole_model.occlusion import (
     per_ct_importance_from_deltas,
     residual_ct_deltas,
     residual_ct_deltas_chunked,
+    residual_ct_deltas_per_subject,
 )
 from src.data.cohorts.seaad import SeaadCohort
 from src.data.constants import CELL_TYPE_ORDER
@@ -384,7 +385,13 @@ def process_fold(
         sids = [str(s) for s in batch["subject_ids"]]
         batch_d = move_batch_to_device(batch, device)
 
-        residual = residual_ct_deltas(model, batch_d)  # [n, 31], deployed encoder forward
+        if getattr(args, "residual_per_subject", False):
+            # EXP-098 / #423 control: occlude ONE subject at a time so the residual arm's
+            # reference population stays intact, matching the base arm's query-only
+            # protocol. About n times the forwards.
+            residual = residual_ct_deltas_per_subject(model, batch_d)
+        else:
+            residual = residual_ct_deltas(model, batch_d)  # [n, 31], deployed encoder forward
 
         # Base query = the batch pseudobulk (byte-faithful to the deployed base flatten,
         # src/data/tabpfn_input.flatten_pseudobulk = pt["pseudobulk"].float(); native
@@ -504,6 +511,21 @@ def _write_outputs(
             "= mean over subjects of |Delta|."
         ),
         "caveat": _PSEUDOBULK_ONLY_CAVEAT,
+        # WHICH residual protocol produced these numbers. The two are not comparable and
+        # the artifacts are otherwise identical in shape and filename.
+        "residual_occlusion_protocol": (
+            "per_subject" if getattr(args, "residual_per_subject", False) else "batch_wide"
+        ),
+        "residual_protocol_note": (
+            "batch_wide (the deployed default) zeroes the cell type for EVERY row of the "
+            "batch, while the BASE arm zeroes only the query with the TabPFN context "
+            "unchanged. The residual head is an NPT attending across the batch axis, "
+            "which is by construction least sensitive to a shift applied uniformly to its "
+            "whole set, so a batch_wide residual arm is attenuated relative to the base "
+            "arm by protocol alone (EXP-098). per_subject occludes one subject at a time "
+            "and is the matched control. Do NOT compare a batch_wide residual number "
+            "against a base number without stating this."
+        ),
         "provenance": {
             "git_commit": git_sha(_WORKTREE_ROOT),
             "bracket": args.bracket,
@@ -563,6 +585,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--device", default="cuda:0")
     p.add_argument(
+        "--residual-per-subject", action="store_true",
+        help=(
+            "CONTROL ARM (EXP-098, #423). Occlude ONE subject at a time in the residual "
+            "arm instead of the whole batch, so its reference population stays intact "
+            "exactly as the base arm's TabPFN context does. The deployed default zeroes "
+            "the cell type for EVERY row, and the residual head is an NPT attending "
+            "across the batch axis, which is by construction least sensitive to a shift "
+            "applied uniformly to its whole set. That asymmetry is a sufficient "
+            "explanation for the reported base-vs-residual gap, so this arm decides "
+            "whether the gap is real. Costs about n times the residual forwards, and it "
+            "is part of the run identity so it cannot overwrite a deployed arm."
+        ),
+    )
+    p.add_argument(
         "--check-base", action=argparse.BooleanOptionalAction, default=True,
         help="ROSMAP-only runtime self-check that the recomputed unoccluded base "
              "reproduces the deployed OOF base (Spearman >= 0.999) BEFORE the heavy run; "
@@ -614,6 +650,13 @@ def _resolve_out_dir(args: argparse.Namespace) -> Path:
         base = _SEAAD_OUT_ROOT / args.region
     else:
         base = _ROSMAP_DEFAULT_OUT
+    # The per-subject control is a DIFFERENT estimand under the same filenames, so it
+    # gets its own directory rather than a stamp. A stamp alone would not help: every
+    # deployed occlusion artifact predates the flag and so carries no opinion about it,
+    # which is exactly how the counterfactual gate was found unable to protect its own
+    # deployed arm (D190).
+    if getattr(args, "residual_per_subject", False):
+        base = base.with_name(base.name + "_residual_per_subject")
     # raw keeps the pre-bracket path; a bracket arm gets its own subdirectory.
     return bracket_out_dir(base, args.bracket)
 

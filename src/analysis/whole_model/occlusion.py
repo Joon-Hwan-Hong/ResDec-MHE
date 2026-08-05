@@ -274,6 +274,79 @@ def cache_cell_branch(
     return cell_embs, meta_full
 
 
+def occlude_ct_for_one_subject(batch: dict, ct: int, row: int) -> dict:
+    """Zero cell type ``ct`` for a SINGLE batch row, leaving co-batched subjects intact.
+
+    WHY THIS EXISTS (EXP-098). :func:`occlude_ct_in_batch` zeroes ``ct`` for EVERY row.
+    The residual head is an NPT whose attention runs across the batch axis, so a shift
+    applied uniformly to the whole set is the shift that head is LEAST sensitive to:
+    the relative comparisons among subjects survive it. The base arm meanwhile occludes
+    only the QUERY, with the TabPFN context left intact (``base_ct_deltas``, "with the
+    context UNCHANGED"). Comparing the two arms therefore compares two different
+    perturbations, and the difference runs in the direction of the reported gap.
+
+    This is the matched protocol: one subject perturbed against an intact reference
+    population, the same shape the base arm uses. It costs ``n`` forwards per cell type
+    instead of one, which is why it is a control rather than the default.
+
+    Same D14 scope as the batch-wide helper: only ``pseudobulk`` and, when present,
+    ``region_pseudobulk`` are touched; ``cell_data`` / ``cell_offsets`` / ``ccc_edge_*``
+    / ``cell_type_mask`` pass through by reference. The input ``batch`` is not mutated.
+    """
+    occ = dict(batch)
+    pb = batch["pseudobulk"]
+    if not 0 <= row < pb.shape[0]:
+        raise IndexError(f"row {row} out of range for a batch of {pb.shape[0]} subjects")
+    pb_mod = pb.clone()
+    pb_mod[row, ct, :] = 0.0
+    occ["pseudobulk"] = pb_mod
+    rpb = batch.get("region_pseudobulk")
+    if torch.is_tensor(rpb):
+        rpb_mod = rpb.clone()
+        rpb_mod[row, :, ct, :] = 0.0
+        occ["region_pseudobulk"] = rpb_mod
+    return occ
+
+
+def residual_ct_deltas_per_subject(model, batch: dict) -> np.ndarray:
+    """Residual occlusion deltas under the PER-SUBJECT protocol (EXP-098 control, #423).
+
+    For each (subject i, cell type c): zero c for row i ONLY, forward the whole batch,
+    and read row i's change. The co-batched subjects keep their real pseudobulk, so the
+    NPT head's reference population is intact exactly as the base arm's TabPFN context
+    is. ``Delta[i, c] = f_hat_1(occ_i)[i] - f_hat_1(unocc)[i]``.
+
+    COST is ``n_subjects * n_cell_types`` forwards against
+    :func:`residual_ct_deltas`'s ``n_cell_types``, so about 24x on a canonical ROSMAP
+    val batch. The cell branch is still cached once, since a pseudobulk-only occlusion
+    does not touch ``cell_data`` / ``cell_offsets``.
+
+    PRE-REGISTERED READING (#423): if the importances rise substantially against
+    :func:`residual_ct_deltas`, the base-versus-residual gap was largely protocol. If
+    they stay within noise, the gap survives and is strengthened by having this control.
+    """
+    n_cell_types = int(batch["pseudobulk"].shape[1])
+    cell_embs, meta_full = cache_cell_branch(model, [batch])
+    cell_emb = cell_embs[0]
+
+    unocc = np.asarray(
+        deployed_residual_forward_cached(model, batch, cell_emb, meta_full),
+        dtype=np.float64,
+    )
+    n = unocc.shape[0]
+    deltas = np.empty((n, n_cell_types), dtype=np.float64)
+    for c in range(n_cell_types):
+        for i in range(n):
+            occ_pred = np.asarray(
+                deployed_residual_forward_cached(
+                    model, occlude_ct_for_one_subject(batch, c, i), cell_emb, meta_full
+                ),
+                dtype=np.float64,
+            )
+            deltas[i, c] = occ_pred[i] - unocc[i]
+    return deltas
+
+
 def residual_ct_deltas(model, batch: dict) -> np.ndarray:
     """Per-(subject, CT) residual occlusion deltas for one fold's batch (cell branch cached).
 
@@ -587,9 +660,11 @@ __all__ = [
     "deployed_residual_forward_chunked",
     "deployed_residual_forward_chunked_cached",
     "ensemble_mean_over_folds",
+    "occlude_ct_for_one_subject",
     "occlude_ct_in_batch",
     "per_ct_importance_from_deltas",
     "residual_ct_deltas",
+    "residual_ct_deltas_per_subject",
     "residual_ct_deltas_chunked",
     "zero_ct_pseudobulk",
 ]

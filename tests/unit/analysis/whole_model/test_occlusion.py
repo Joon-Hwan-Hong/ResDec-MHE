@@ -31,6 +31,7 @@ from src.analysis.whole_model.occlusion import (
     composite_ct_deltas,
     deployed_residual_forward_chunked,
     ensemble_mean_over_folds,
+    occlude_ct_for_one_subject,
     occlude_ct_in_batch,
     per_ct_importance_from_deltas,
     residual_ct_deltas,
@@ -555,3 +556,52 @@ def test_ensemble_mean_over_folds_is_per_donor_mean():
 def test_ensemble_mean_over_folds_requires_matching_shapes():
     with pytest.raises(ValueError):
         ensemble_mean_over_folds([np.zeros((2, 3)), np.zeros((3, 3))])
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Per-subject residual occlusion (EXP-098 / #423). The deployed residual arm zeroes a
+# cell type for EVERY row while the base arm zeroes only the QUERY, and the residual
+# head attends across the batch axis, so the two arms measure different perturbations.
+# ─────────────────────────────────────────────────────────────────────────────
+
+def test_per_subject_occlusion_touches_ONE_row_and_leaves_the_others_REAL():
+    """THE DEFECT THIS NAMES: reusing the batch-wide helper here. If every row were
+    zeroed, the NPT head's reference population would move with the query and the
+    control would measure the same thing the deployed arm already does."""
+    n, C, G, R = 4, 3, 5, 2
+    pb = torch.arange(n * C * G, dtype=torch.float32).reshape(n, C, G) + 1.0
+    rpb = torch.arange(n * R * C * G, dtype=torch.float32).reshape(n, R, C, G) + 1.0
+    batch = {"pseudobulk": pb, "region_pseudobulk": rpb, "cell_data": torch.ones(2, G)}
+
+    out = occlude_ct_for_one_subject(batch, ct=1, row=2)
+
+    assert torch.all(out["pseudobulk"][2, 1, :] == 0)
+    assert torch.all(out["region_pseudobulk"][2, :, 1, :] == 0)
+    for other in (0, 1, 3):
+        torch.testing.assert_close(out["pseudobulk"][other], pb[other])
+        torch.testing.assert_close(out["region_pseudobulk"][other], rpb[other])
+    # the perturbed row keeps its OTHER cell types
+    for c in (0, 2):
+        torch.testing.assert_close(out["pseudobulk"][2, c, :], pb[2, c, :])
+    # D14 scope: everything else passes through by reference, input not mutated
+    assert out["cell_data"] is batch["cell_data"]
+    torch.testing.assert_close(batch["pseudobulk"], pb)
+
+
+def test_per_subject_occlusion_REFUSES_an_out_of_range_row():
+    """A silent wrap (row -1, or numpy-style negative indexing) would occlude the LAST
+    subject while the caller believes it occluded row n, mis-assigning every delta."""
+    batch = {"pseudobulk": torch.ones(3, 2, 2)}
+    for bad in (3, -1, 99):
+        with pytest.raises(IndexError, match="out of range"):
+            occlude_ct_for_one_subject(batch, ct=0, row=bad)
+
+
+def test_per_subject_occlusion_handles_a_batch_with_NO_region_path():
+    """SEA-AD region batches and single-region cohorts have no region tensor; the helper
+    must not require one."""
+    batch = {"pseudobulk": torch.ones(2, 2, 3)}
+    out = occlude_ct_for_one_subject(batch, ct=0, row=1)
+    assert "region_pseudobulk" not in out
+    assert torch.all(out["pseudobulk"][1, 0, :] == 0)
+    assert torch.all(out["pseudobulk"][0, 0, :] == 1)

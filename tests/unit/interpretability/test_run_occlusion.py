@@ -19,12 +19,15 @@ pin the seam + the aggregation contract:
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 
 import numpy as np
 import pandas as pd
 import pytest
 import torch
+
+from pathlib import Path
 
 from tests.conftest import WORKTREE_ROOT as _WORKTREE_ROOT
 
@@ -392,3 +395,39 @@ def test_rosmap_check_base_off_skips_self_check(monkeypatch, tmp_path):
     )
     rc = mod.main(_args(tmp_path, cohort="rosmap", check_base=False))
     assert rc == 0
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# The per-subject residual control's driver wiring (EXP-098 / #423).
+# ─────────────────────────────────────────────────────────────────────────────
+
+def test_the_control_writes_to_its_OWN_directory():
+    """THE DEFECT THIS NAMES: the control is a different estimand under identical
+    filenames, so sharing a directory would overwrite the deployed arm it exists to be
+    compared against. A stamp alone cannot help, because every deployed occlusion
+    artifact predates the flag and carries no opinion about it (D190)."""
+    args = mod.build_parser().parse_args([])
+    deployed = mod._resolve_out_dir(args)
+    args.residual_per_subject = True
+    control = mod._resolve_out_dir(args)
+    assert control != deployed
+    assert "residual_per_subject" in str(control)
+
+
+def test_the_flag_is_OFF_by_default_so_the_deployed_estimand_is_unchanged():
+    args = mod.build_parser().parse_args([])
+    assert args.residual_per_subject is False
+
+
+def test_main_dispatches_to_the_PER_SUBJECT_helper_when_the_flag_is_set():
+    """An AST check on the call sites: the flag must select
+    `residual_ct_deltas_per_subject`, not merely be read somewhere. Per the project's
+    AST rule this sees presence and argument identity only, which is why the behaviour
+    of the helper itself is pinned separately in test_occlusion.py."""
+    tree = ast.parse(Path(mod.__file__).read_text())
+    called = {
+        n.func.id for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+    }
+    assert "residual_ct_deltas_per_subject" in called
+    assert "residual_ct_deltas" in called, "the deployed path must still exist"
