@@ -732,3 +732,37 @@ def test_BATCH_refuses_a_negative_x_init_when_projecting():
             f_and_grad_batch, np.array([[0.5, -0.01]]), np.array([1.0]),
             nonnegative=True,
         )
+
+
+def test_a_NEGATIVE_l2_budget_is_REFUSED_at_every_entry_point():
+    """THE DEFECT THIS NAMES: the budget projection computes
+    ``x_init + delta * (l2_budget / d_norm)``. That scale is assumed to lie in [0, 1],
+    which the branch condition gives for the upper end but nothing gives for the lower.
+    A negative budget REFLECTS the perturbation through x_init rather than shrinking it,
+    and silently defeats the non-negativity projection (measured worst iterate -0.0354).
+    Unreachable from the driver today, which is exactly when a latent guard is cheap.
+    """
+    w = np.array([1.0, 1.0])
+    f, grad_f = _linear_model(w)
+    x_init = np.array([0.5, 0.5])
+
+    with pytest.raises(ValueError, match="non-negative"):
+        find_counterfactual_mode_a_adaptive(
+            f, grad_f, x_init, 1.0, l2_budget=-0.05, max_steps=5, lambda_max=2.0)
+
+    fg, _ = _recording_f_and_grad_batch(w)
+    with pytest.raises(ValueError, match="non-negative"):
+        find_counterfactual_mode_a_adaptive_batch(
+            fg, x_init[None, :], np.array([1.0]),
+            l2_budget=-0.05, max_steps=5, lambda_max=2.0)
+
+
+def test_a_ZERO_l2_budget_is_ACCEPTED():
+    """Zero is a legitimate budget (pin the input entirely), so the guard must be
+    strictly negative rather than falsy: `if not l2_budget` would reject it."""
+    w = np.array([1.0, 1.0])
+    f, grad_f = _linear_model(w)
+    result = find_counterfactual_mode_a_adaptive(
+        f, grad_f, np.array([0.5, 0.5]), 1.0,
+        l2_budget=0.0, max_steps=5, lambda_max=2.0)
+    np.testing.assert_allclose(result.x_cf, np.array([0.5, 0.5]), atol=1e-12)

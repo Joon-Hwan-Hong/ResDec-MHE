@@ -185,6 +185,13 @@ def find_counterfactual_mode_a_adaptive(
         attempt was found; ``lambda_max_attempted`` is the final λ tried.
     """
     x_init_arr = np.asarray(x_init, dtype=np.float64).copy()
+    if l2_budget is not None and l2_budget < 0.0:
+        raise ValueError(
+            f"l2_budget must be non-negative; got {l2_budget}. A negative budget makes "
+            "the projection scale negative, which REFLECTS the perturbation through "
+            "x_init instead of shrinking it and silently breaks the non-negativity "
+            "projection (measured: worst iterate -0.0354 at l2_budget=-0.05)."
+        )
     if nonnegative and x_init_arr.min() < 0.0:
         raise ValueError(
             "nonnegative=True requires a non-negative x_init; got a minimum of "
@@ -352,6 +359,13 @@ def find_counterfactual_mode_a_adaptive_batch(
         ``(λ, residual_at_end)`` tuples per λ doubling.
     """
     X_init = np.asarray(x_init, dtype=np.float64).copy()
+    if l2_budget is not None and l2_budget < 0.0:
+        raise ValueError(
+            f"l2_budget must be non-negative; got {l2_budget}. A negative budget makes "
+            "the projection scale negative, which REFLECTS the perturbation through "
+            "x_init instead of shrinking it and silently breaks the non-negativity "
+            "projection (measured: worst iterate -0.0354 at l2_budget=-0.05)."
+        )
     if nonnegative and X_init.min() < 0.0:
         raise ValueError(
             "nonnegative=True requires a non-negative x_init; got a minimum of "
@@ -620,6 +634,13 @@ def find_counterfactual_mode_a_adaptive_batch_torch(
     import torch  # lazy: keep module import torch-free for the numpy paths.
 
     X_init = torch.as_tensor(x_init, dtype=torch.float32, device=device)
+    if l2_budget is not None and l2_budget < 0.0:
+        raise ValueError(
+            f"l2_budget must be non-negative; got {l2_budget}. A negative budget makes "
+            "the projection scale negative, which REFLECTS the perturbation through "
+            "x_init instead of shrinking it and silently breaks the non-negativity "
+            "projection (measured: worst iterate -0.0354 at l2_budget=-0.05)."
+        )
     if nonnegative and float(X_init.min()) < 0.0:
         raise ValueError(
             "nonnegative=True requires a non-negative x_init; got a minimum of "
