@@ -185,8 +185,15 @@ _DELETION_AUC_SCORING = (
     "the RESIDUAL target's prediction (the deployed encoder forward f_hat_1) R2 vs the true "
     "cognition label; deletion-AUC = np.trapz(R2, fractions). LOWER = more faithful. The "
     "residual f_hat_1 is scored directly (not composed with the base): the selection is a "
-    "relative comparison of the occlusion vs permutation rankings, both scored identically, "
-    "so it is invariant to a fixed additive base."
+    "relative comparison of the occlusion vs permutation rankings, both scored identically. "
+    "IT IS NOT INVARIANT TO A FIXED ADDITIVE BASE, and an earlier version of this string "
+    "claimed it was. With base b, arm predictions p_A/p_B and label y, writing r = y - b: "
+    "sum((y-p_A)^2) - sum((y-p_B)^2) = [sum((r-p_A)^2) - sum((r-p_B)^2)] + 2*sum(b*(p_B-p_A)). "
+    "The cross term is not zero in general, so neither the AUC value nor the SIGN of the "
+    "arm difference carries over between the residual-scored and composite-scored regimes. "
+    "That matters here because the two regimes are far apart (R2(base, y) is 0.32 to 0.53 "
+    "against R2(f_hat_1, y) of -0.20 to -0.52) and the observed arm gap is 0.0121 against a "
+    "0.02 tolerance, so the tie-break is decided inside the margin this omission concerns."
 )
 
 # ROSMAP base self-check thresholds (rank + loose value; NOT bitwise -- TabPFN GPU
@@ -425,10 +432,14 @@ def rosmap_bake_off_fold(
             ]
         )
 
-    occ_auc, _fr, _r2 = deletion_auc(
+    # The CURVES are kept, not discarded. The arm gap here is 0.0121 against a 0.02
+    # tie tolerance, so the scalar AUCs alone cannot show whether the two arms separate
+    # anywhere along the deletion path or merely integrate to nearby numbers, and
+    # recomputing them costs a full multi-GPU-hour re-run.
+    occ_auc, occ_fractions, occ_r2 = deletion_auc(
         predict_fn, per_gene_importance_from_deltas(res_occ), true_y, step=args.deletion_step
     )
-    perm_auc, _fr, _r2 = deletion_auc(
+    perm_auc, _perm_fractions, perm_r2 = deletion_auc(
         predict_fn, per_gene_importance_from_deltas(res_perm), true_y, step=args.deletion_step
     )
     logger.info(
@@ -440,6 +451,9 @@ def rosmap_bake_off_fold(
     return {
         "subject_ids": sids,
         "base_occ": base_occ,
+        "occ_fractions": np.asarray(occ_fractions, dtype=np.float64),
+        "occ_r2_curve": np.asarray(occ_r2, dtype=np.float64),
+        "perm_r2_curve": np.asarray(perm_r2, dtype=np.float64),
         "base_perm": base_perm,
         "res_occ": res_occ,
         "res_perm": res_perm,
@@ -660,6 +674,13 @@ def _write_outputs(
         "residual_delta": agg["residual"].astype(np.float32),
         "composite_delta": agg["composite"].astype(np.float32),
     }
+    # BOTH primitives' deltas, not only the selected one. The selection is a TIE-BREAK
+    # inside a 0.02 tolerance (measured gap 0.0121), so "what would the result be under
+    # the other primitive" is a live question, and without these arrays answering it
+    # costs a full re-run of this producer rather than a re-read.
+    for key in ("base_occ", "res_occ", "base_perm", "res_perm"):
+        if key in agg:
+            npz_payload[f"{key}_delta"] = agg[key].astype(np.float32)
     if "fold" in agg:  # per-subject fold provenance only exists for the ROSMAP partition
         npz_payload["fold"] = agg["fold"]
     np.savez(out_dir / "per_gene_deltas.npz", **npz_payload)
