@@ -322,6 +322,72 @@ def assemble_channel_matrix(
     return Xwide, n_detected, n_used
 
 
+def _build_ccc_design(
+    *,
+    cogn: NDArray,
+    gpath: NDArray,
+    X: NDArray,
+    comp_s: NDArray,
+    comp_t: NDArray,
+    size: NDArray,
+    min_n: int,
+) -> tuple[NDArray, NDArray, NDArray] | None:
+    """The moderation design matrix, built ONCE and shared by every consumer.
+
+    Returns ``(cogn_valid, D, valid_mask)`` or ``None`` when the channel has fewer than
+    ``min_n`` valid rows or the design is ill-conditioned.
+
+    Extracted so :func:`fit_ccc_channel` and :func:`freedman_lane_null_channel` cannot
+    drift: a Freedman-Lane null that dropped a column from a SEPARATELY constructed
+    design would silently test a different coefficient than the one reported, and the
+    two would agree on every synthetic fixture that happened to use the non-self-pair
+    branch. ``beta_int`` is column ``_BETA_INT_COL`` in BOTH branches, which is the
+    invariant the reduced model's column deletion depends on.
+    """
+    cogn = np.asarray(cogn, float)
+    gpath = np.asarray(gpath, float)
+    X = np.asarray(X, float)
+    comp_s = np.asarray(comp_s, float)
+    comp_t = np.asarray(comp_t, float)
+    size = np.asarray(size, float)
+    valid = (
+        np.isfinite(cogn)
+        & np.isfinite(gpath)
+        & np.isfinite(X)
+        & np.isfinite(comp_s)
+        & np.isfinite(comp_t)
+        & np.isfinite(size)
+    )
+    # The SAME minimum the channel-selection gate applies, threaded in rather than
+    # restated. These were two independent constants: the caller advertised an
+    # ``n_min`` while this function enforced its own 50, so lowering the caller's
+    # value passed channels through selection only for every fit to return nan.
+    if int(valid.sum()) < min_n:
+        return None
+    c = cogn[valid]
+    g = gpath[valid]
+    # Z-score over the contributing (valid) subjects only (design Section 2):
+    # z-scoring before masking would let a pair-absent subject's NaN propagate
+    # through the mean/std and void the whole channel.
+    x = _zscore(X[valid])
+    cs = _zscore(comp_s[valid])
+    ct = _zscore(comp_t[valid])
+    sz = _zscore(size[valid])
+    if np.array_equal(cs, ct):
+        # Self-pair / identical source and target composition: comp_s == comp_t
+        # makes the dual composition adjustment rank-deficient, so use one
+        # composition term (the correct specification for an autocrine channel).
+        # beta_int stays at design column 3 (the gpath*Xz interaction).
+        D = np.column_stack([np.ones(c.size), g, x, g * x, cs, sz, g * cs, g * sz])
+    else:
+        D = np.column_stack(
+            [np.ones(c.size), g, x, g * x, cs, ct, sz, g * cs, g * ct, g * sz]
+        )
+    if is_ill_conditioned(D, cond_threshold=CCC_COND_THRESHOLD):
+        return None
+    return c, D, valid
+
+
 def fit_ccc_channel(
     *,
     cogn: NDArray,
@@ -387,47 +453,13 @@ def fit_ccc_channel(
         than 50 valid rows, the design is ill-conditioned, or the fit returns a
         non-finite p/t.
     """
-    cogn = np.asarray(cogn, float)
-    gpath = np.asarray(gpath, float)
-    X = np.asarray(X, float)
-    comp_s = np.asarray(comp_s, float)
-    comp_t = np.asarray(comp_t, float)
-    size = np.asarray(size, float)
-    valid = (
-        np.isfinite(cogn)
-        & np.isfinite(gpath)
-        & np.isfinite(X)
-        & np.isfinite(comp_s)
-        & np.isfinite(comp_t)
-        & np.isfinite(size)
+    built = _build_ccc_design(
+        cogn=cogn, gpath=gpath, X=X, comp_s=comp_s, comp_t=comp_t, size=size,
+        min_n=min_n,
     )
-    # The SAME minimum the channel-selection gate applies, threaded in rather than
-    # restated. These were two independent constants: the caller advertised an
-    # ``n_min`` while this function enforced its own 50, so lowering the caller's
-    # value passed channels through selection only for every fit to return nan.
-    if int(valid.sum()) < min_n:
+    if built is None:
         return _nan_row()
-    c = cogn[valid]
-    g = gpath[valid]
-    # Z-score over the contributing (valid) subjects only (design Section 2):
-    # z-scoring before masking would let a pair-absent subject's NaN propagate
-    # through the mean/std and void the whole channel.
-    x = _zscore(X[valid])
-    cs = _zscore(comp_s[valid])
-    ct = _zscore(comp_t[valid])
-    sz = _zscore(size[valid])
-    if np.array_equal(cs, ct):
-        # Self-pair / identical source and target composition: comp_s == comp_t
-        # makes the dual composition adjustment rank-deficient, so use one
-        # composition term (the correct specification for an autocrine channel).
-        # beta_int stays at design column 3 (the gpath*Xz interaction).
-        D = np.column_stack([np.ones(c.size), g, x, g * x, cs, sz, g * cs, g * sz])
-    else:
-        D = np.column_stack(
-            [np.ones(c.size), g, x, g * x, cs, ct, sz, g * cs, g * ct, g * sz]
-        )
-    if is_ill_conditioned(D, cond_threshold=CCC_COND_THRESHOLD):
-        return _nan_row()
+    c, D, _valid = built
     try:
         res = sm.OLS(c, D).fit(cov_type="HC3")
         b = float(res.params[_BETA_INT_COL])
@@ -459,6 +491,111 @@ def _permute_within_strata(
         pos = np.flatnonzero(strata == lab)
         x_perm[pos] = x_perm[rng.permutation(pos)]
     return x_perm
+
+
+def freedman_lane_null_channel(
+    *,
+    cogn: NDArray,
+    gpath: NDArray,
+    X: NDArray,
+    comp_s: NDArray,
+    comp_t: NDArray,
+    size: NDArray,
+    strata: NDArray | None = None,
+    n_perm: int = 1000,
+    seed: int = 42,
+    min_n: int = 50,
+) -> tuple[float, int]:
+    """Freedman-Lane permutation null for the moderation coefficient (D200, #427).
+
+    WHY THIS EXISTS. :func:`permutation_null_channel` permutes ``X`` itself, which
+    decorrelates ``X`` from EVERY fixed variable including ``gpath`` (measured: mean
+    ``|r(X, gpath)|`` 0.356 falling to 0.146). The design is linear in ``gpath`` with no
+    ``gpath^2``, so any curvature in the pathology-to-cognition relation projects onto
+    ``gpath*Xz`` in the OBSERVED fit and CANNOT in the permuted one. The null is
+    therefore anti-conservative for exactly the channels whose ``X`` tracks pathology,
+    which is what four of the seven testable SEA-AD regions showed (EXP-092).
+
+    THE PROCEDURE, per draw:
+      1. Fit the REDUCED model, the full design with the ``gpath*Xz`` column REMOVED and
+         every other column (``gpath``, ``Xz``, both composition terms, ``size`` and all
+         the ``gpath*nuisance`` interactions) RETAINED.
+      2. Permute the reduced model's RESIDUALS within the composition strata.
+      3. Add them back to the reduced model's FITTED values to form a null outcome.
+      4. Refit the FULL design to that null outcome and read ``beta_int``.
+
+    Because only the outcome is rebuilt, every predictor keeps its observed values and
+    its observed correlations with every other predictor. ``r(X, gpath)`` is preserved
+    exactly, which is the property the X-permutation destroys.
+
+    THE ESTIMAND IS UNCHANGED. ``beta_int`` is the same coefficient of the same design as
+    :func:`fit_ccc_channel` reports, so a p-value from here is directly comparable with
+    every deployed effect size.
+
+    **IT DOES NOT FIX THE CURVATURE LEAK, AND IT IS WORSE THAN THE X-PERMUTATION AT IT.**
+    Measured (D202) with the true interaction at zero, ``r(X, gpath) = 0.35``, curvature
+    present, n=120 over 25 channels: mean p **0.0291** with **92%** below 0.05, against
+    the X-permutation's 0.0734 / 72% and a nominal 5%. The reason is that this permutes
+    the reduced model's residuals within COMPOSITION strata, while the curvature lives in
+    the residual's dependence on ``gpath``. Composition strata are not gpath strata, so
+    the shuffle destroys exactly the structure that produces the leak in the observed
+    fit, and the null cannot absorb what the observed coefficient does.
+
+    Modelling the curvature is what works (mean p 0.4022 in the same experiment), and
+    that is an estimand change requiring approval, tracked in #427.
+
+    **USE THIS** where the NUISANCE COVARIANCE is the problem, i.e. where an
+    X-permutation would break a correlation among predictors that the observed fit
+    relies on. **DO NOT USE IT** as a remedy for functional-form misspecification, which
+    is what the deployed CCC defect is.
+
+    Returns ``(p_perm, n_finite_perm)`` with the same Phipson-Smyth form the X-permutation
+    uses: ``(1 + #{|beta_perm| >= |beta_obs|}) / (n_finite_perm + 1)``.
+    """
+    design = _build_ccc_design(
+        cogn=cogn, gpath=gpath, X=X, comp_s=comp_s, comp_t=comp_t, size=size,
+        min_n=min_n,
+    )
+    if design is None:
+        return float("nan"), 0
+    c_valid, D_full, valid = design
+
+    beta_obs = fit_ccc_channel(
+        cogn=cogn, gpath=gpath, X=X, comp_s=comp_s, comp_t=comp_t, size=size,
+        min_n=min_n,
+    )["beta_int"]
+    if not np.isfinite(beta_obs):
+        return float("nan"), 0
+
+    # The reduced design: drop ONLY the tested interaction column.
+    D_red = np.delete(D_full, _BETA_INT_COL, axis=1)
+    try:
+        red = sm.OLS(c_valid, D_red).fit()
+    except Exception:
+        return float("nan"), 0
+    fitted = np.asarray(red.fittedvalues, dtype=float)
+    resid = np.asarray(red.resid, dtype=float)
+
+    if strata is None:
+        strata_valid = np.zeros(c_valid.size, dtype=int)
+    else:
+        strata_valid = np.asarray(strata)[valid]
+
+    rng = np.random.default_rng(seed)
+    perm = np.empty(n_perm, dtype=float)
+    for i in range(n_perm):
+        y_null = fitted + _permute_within_strata(resid, strata_valid, rng)
+        try:
+            perm[i] = sm.OLS(y_null, D_full).fit().params[_BETA_INT_COL]
+        except Exception:
+            perm[i] = np.nan
+
+    finite = perm[np.isfinite(perm)]
+    n_finite_perm = int(finite.size)
+    if n_finite_perm == 0:
+        return float("nan"), 0
+    p_perm = (1 + int(np.sum(np.abs(finite) >= abs(beta_obs)))) / (n_finite_perm + 1)
+    return float(p_perm), n_finite_perm
 
 
 def permutation_null_channel(

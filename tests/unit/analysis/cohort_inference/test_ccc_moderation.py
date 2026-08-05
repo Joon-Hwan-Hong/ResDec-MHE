@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 import torch
 from src.analysis.cohort_inference.ccc_moderation import (
+    freedman_lane_null_channel,
     _permute_within_strata,
     assemble_channel_matrix,
     build_confounds,
@@ -848,3 +849,59 @@ def test_two_DIFFERENT_channels_get_different_seeds():
     a = seed_for(("Astro", "Micro", "LIG1", "REC1"))
     b = seed_for(("Astro", "Micro", "LIG2", "REC1"))
     assert a != b
+
+
+def test_the_deployed_null_IS_anticonservative_under_curvature_plus_correlated_X():
+    """THE DEFECT THIS NAMES, and the reason the existing calibration test cannot see it.
+
+    `test_null_uniform_under_no_effect` draws X INDEPENDENT of gpath and a LINEAR
+    gpath-to-cognition relation, which is precisely the regime where the X-permutation is
+    correct. The deployed data is not in that regime: measured |r(X, gpath)| is about
+    0.35 and the design carries no gpath^2. This pins the failure so a future "fix"
+    cannot be adopted without demonstrating it here.
+
+    True interaction is EXACTLY ZERO, so every rejection is a false positive.
+    """
+    ps = []
+    for ds in range(12):
+        rng = np.random.default_rng(2000 + ds)
+        n = 120
+        g = rng.standard_normal(n)
+        X = 0.35 * g + np.sqrt(1 - 0.35 ** 2) * rng.standard_normal(n)
+        cs, ct, sz = (rng.standard_normal(n) for _ in range(3))
+        cogn = 1.0 - 0.5 * g + 0.6 * g ** 2 + 0.3 * rng.standard_normal(n)
+        p_perm, n_fin = permutation_null_channel(
+            cogn=cogn, gpath=g, X=X, comp_s=cs, comp_t=ct, size=sz,
+            n_perm=120, seed=7, min_n=50,
+        )
+        assert n_fin > 100
+        ps.append(p_perm)
+    mean_p = float(np.mean(ps))
+    frac_sig = float(np.mean(np.array(ps) < 0.05))
+    # A calibrated null would give mean ~0.5 and frac ~0.05. This asserts the DEFECT is
+    # present, so the test fails the day someone fixes it, which is when the calibrated
+    # expectations below should replace these.
+    assert mean_p < 0.25, f"expected an anti-conservative null, got mean p {mean_p}"
+    assert frac_sig > 0.30, f"expected many false positives, got {frac_sig}"
+
+
+def test_FREEDMAN_LANE_does_NOT_fix_the_curvature_leak():
+    """D202. Pins the measured fact that this null is WORSE here, so it cannot be
+    quietly adopted as the remedy on the strength of its docstring."""
+    px, pf = [], []
+    for ds in range(10):
+        rng = np.random.default_rng(3000 + ds)
+        n = 120
+        g = rng.standard_normal(n)
+        X = 0.35 * g + np.sqrt(1 - 0.35 ** 2) * rng.standard_normal(n)
+        cs, ct, sz = (rng.standard_normal(n) for _ in range(3))
+        cogn = 1.0 - 0.5 * g + 0.6 * g ** 2 + 0.3 * rng.standard_normal(n)
+        kw = dict(cogn=cogn, gpath=g, X=X, comp_s=cs, comp_t=ct, size=sz,
+                  n_perm=120, seed=7, min_n=50)
+        px.append(permutation_null_channel(**kw)[0])
+        pf.append(freedman_lane_null_channel(**kw)[0])
+    assert float(np.mean(pf)) < float(np.mean(px)), (
+        "Freedman-Lane was measured WORSE than the X-permutation in this regime "
+        f"(FL {np.mean(pf):.4f} against X-perm {np.mean(px):.4f}); if that has changed, "
+        "re-derive D202 before relying on it"
+    )
