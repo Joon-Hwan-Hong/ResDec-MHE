@@ -207,7 +207,9 @@ def base_ct_deltas(
     silently. Benchmarks in ``.scratchpad/tabpfn_batch/`` (synthetic and real), full
     tradeoff in task #443 and D354 to D356. ``base_per_gene_deltas`` has the same shape at
     52x the call count and is where the hours actually are (213 to 316 min per SEA-AD
-    region against occlusion's 20); its bins have NOT been swept and need not match.
+    region against occlusion's 20). Its bins WERE swept and fall in the same places
+    (0.000 / 0.003 / 0.003 / 0.082 / 0.082 percent at chunk 2 / 4 / 8 / 16 / 32),
+    because the bin is set by TOTAL query rows and both paths share the 104-row block.
     """
     predict = _default_base_predict if base_predict is None else base_predict
     query_pseudobulk = np.asarray(query_pseudobulk)
