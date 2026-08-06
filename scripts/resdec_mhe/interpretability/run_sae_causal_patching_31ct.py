@@ -46,7 +46,10 @@ Outputs
   * ``<out-dir>/sae_causal_patching_31ct.json`` — schema:
     ``per_ct[].{ct_index, ct_name, feature_idx, feature_source, ct_dominance,
     feature_cohort_stats, per_fold[], saturate_delta_r2_mean, saturate_delta_r2_std}``,
-    plus ``random_feature_aggregate``, ``summary_statistics``, ``provenance``.
+    plus ``random_feature_aggregate``, ``summary_statistics``, ``provenance``, and
+    ``encoder_baseline_vs_forward_max_abs_diff`` / ``forward_agreement_tol`` (per fold,
+    how far the cached-replay baseline sits from a direct ``model.forward`` on the same
+    batch; the mode claims to recover the canonical R2 and this records whether it does).
 
 Usage
 -----
@@ -105,6 +108,12 @@ from scripts.resdec_mhe.interpretability.run_sae_causal_patching import (  # noq
 SPLATTER_FEATURE_IDX_LEGACY: int = 572
 
 logger = logging.getLogger(__name__)
+
+# Max |composite difference| tolerated between the cached-replay path and a
+# direct model.forward on the same batch. Identical inputs, weights and device,
+# so any gap is a reconstruction difference rather than GPU nondeterminism; the
+# bar is float noise, not a statistical tolerance.
+_FORWARD_AGREEMENT_TOL = 1e-4
 
 
 # Lower bound for non-dead activation; matches DEAD_FRACTION_THRESHOLD in
@@ -457,6 +466,8 @@ def main(argv: list[str] | None = None) -> int:
     fold_ckpt_paths: list[str] = []
 
     t_start = time.time()
+    # fold -> max |composite diff| between the cached replay and model.forward
+    forward_agreement: dict[int, float] = {}
     for fold in range(args.n_folds):
         fold_cfg = OmegaConf.create(OmegaConf.to_container(cfg_full, resolve=True))
         OmegaConf.set_struct(fold_cfg, False)
@@ -471,9 +482,14 @@ def main(argv: list[str] | None = None) -> int:
         if not meta_path.is_absolute():
             meta_path = _WORKTREE_ROOT / meta_path
         metadata_df = pd.read_csv(meta_path)
+        # The residual head is an NPT attending across the batch axis, so its
+        # predictions depend on batch composition. This harness is correct today
+        # only because --config defaults to the canonical file, whose batch_size
+        # is 24; any override would silently move every R2 below. Assert it.
         model, dm, val_batches = load_fold_model_and_val_batches(
             fold_cfg, ckpt_path, args.splits_path, int(fold), device,
             metadata=metadata_df,
+            assert_canonical_batching=True,
         )
         tabpfn_map = _load_tabpfn_outer_map(Path(args.tabpfn_dir), int(fold))
 
@@ -496,6 +512,42 @@ def main(argv: list[str] | None = None) -> int:
             "fold %d: encoder_baseline R²=%+.4f n=%d",
             fold, enc_baseline_r2, len(enc_baseline_out["truth"]),
         )
+
+        # The cache above replays 43 patch modes off ONE encode, which means
+        # everything downstream of `fused` is reconstructed rather than obtained
+        # from `model.forward`. That reconstruction is what "encoder_baseline
+        # recovers canonical R²" asserts, and nothing measured it: the mode's
+        # only test supplies its own numbers. Measure it here, on real weights
+        # and real batches, and RECORD it rather than raise, so a divergence is
+        # visible in the artifact instead of taking the driver offline.
+        with torch.no_grad():
+            probe = cached_batches[0]
+            forward_pred = model.forward(probe["batch_d"])["prediction"].detach()
+            probe_sids = [str(s) for s in probe["subject_ids"]]
+            # Production composite for these subjects: forward residual + TabPFN,
+            # matching resdec_lightning_module.py:502. Aligned BY SUBJECT ID, never
+            # positionally, so a reordering shows up as a mismatch rather than
+            # silently comparing different donors.
+            fwd_composite = np.asarray(
+                [float(forward_pred[i]) + tabpfn_map[s]
+                 for i, s in enumerate(probe_sids)], dtype=np.float64,
+            )
+            by_sid = {str(s): c for s, c in zip(
+                enc_baseline_out["subject_ids"], enc_baseline_out["composite"])}
+            cached_composite = np.asarray([by_sid[s] for s in probe_sids],
+                                          dtype=np.float64)
+            n_probe = len(probe_sids)
+            fwd_gap = float(np.abs(fwd_composite - cached_composite).max())
+        forward_agreement[int(fold)] = fwd_gap
+        if fwd_gap > _FORWARD_AGREEMENT_TOL:
+            logger.warning(
+                "fold %d: cached encoder_baseline disagrees with model.forward by "
+                "max|diff|=%.3e over %d subjects (tol %.0e). Identical inputs and "
+                "weights, so this is a reconstruction difference, not GPU noise; "
+                "the docstring claim that this mode recovers the canonical R² does "
+                "not hold and every R² below is a within-harness quantity.",
+                fold, fwd_gap, n_probe, _FORWARD_AGREEMENT_TOL,
+            )
 
         # 1b) SAE baseline (round-trip, no patch) — isolates patch effect.
         sae_baseline_out = _gather_val_outputs(
@@ -670,6 +722,12 @@ def main(argv: list[str] | None = None) -> int:
             )),
         },
         "n_folds": int(args.n_folds),
+        # Self-description: what these R2 values were computed on, and how far the
+        # cached-replay path sits from a direct forward. Without this an artifact
+        # reports five R2 values whose provenance cannot be checked from the file.
+        "encoder_baseline_vs_forward_max_abs_diff": {
+            str(f): float(v) for f, v in sorted(forward_agreement.items())},
+        "forward_agreement_tol": float(_FORWARD_AGREEMENT_TOL),
         "n_cell_types": int(N_CELL_TYPES),
         "n_random_controls": int(args.n_random),
         "random_seed": int(args.random_seed),

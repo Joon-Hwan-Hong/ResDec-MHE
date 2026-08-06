@@ -103,8 +103,12 @@ def consensus_top_n(n: int = 3) -> tuple[str, ...]:
     return tuple(ct for ct, _ in ordered[:n])
 
 
-# Rows the consensus retains. Frequencies are counted over those rows, matching what
-# the consensus figure reports, so this module and the figure cannot disagree.
+# Rows the consensus figure DISPLAYS. Frequencies are counted over the FULL roster,
+# not over these rows: a cell type can receive top-five votes and still not be drawn,
+# so counting on the retained rows conditions on selection and undercounts. The two
+# cannot disagree about any cell type either way, because a cell type's top-five count
+# is a function of its own rank vector alone; restricting the roster only drops keys.
+# Over ROSMAP that is the difference between 45 placements and the true 50.
 _CONSENSUS_ROWS = 10
 
 # Lower bound for non-dead activation; matches DEAD_FRACTION_THRESHOLD.

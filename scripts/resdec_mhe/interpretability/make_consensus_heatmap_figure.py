@@ -69,6 +69,19 @@ logger = logging.getLogger(__name__)
 # canonical dir (never clobber the cached ROSMAP consensus_heatmap_data.json).
 _DEFAULT_OUT_DIR = "outputs/canonical/interpretability/figures/consensus_heatmap"
 
+# Stamped into every emitted summary. ``row_cts`` is a DISPLAY subset, so any
+# membership count taken over it conditions on selection: a cell type can receive
+# votes and still not be a row. ``ranks`` and ``top5_counts`` therefore span the
+# full roster, and the counts that describe the subset are named as such.
+_SELECTION_NOTE = (
+    "row_cts is a DISPLAY subset chosen for the figure; ranks and top5_counts "
+    "span the FULL roster. Count membership over full_roster_cts, never over "
+    "row_cts, because counting on the retained rows conditions on selection. "
+    "n_cts_with_any_vote is the number of cell types receiving at least one "
+    "top-5 vote and is the correct denominator for 'how many cell types are "
+    "ranked at all'; hidden_voting_cts names the ones the figure omits."
+)
+
 
 def resolve_method_json_paths(
     cohort: str,
@@ -146,12 +159,25 @@ def _load_all_rankings(
     return out
 
 
-def _select_rows(rankings: dict[str, dict[str, int]], top_n: int) -> list[str]:
-    """Select rows = top-N CTs by total top-5 frequency across the RANK methods.
+def _rank_all_cts(
+    rankings: dict[str, dict[str, int]],
+) -> tuple[list[str], dict[str, int]]:
+    """Order the FULL cell-type roster by top-5 frequency across the RANK methods.
+
+    Returns ``(ordered_roster, freq)``. ``freq`` counts, per cell type, how many
+    rank-consensus methods placed it in their own top 5; a cell type absent from
+    ``freq`` received no vote at all.
 
     Methods outside ``RANK_CONSENSUS_METHODS`` are still displayed in the grid but
     do not vote for which rows appear, so a method whose ordering is not
     identifiable cannot pull a cell type into the figure.
+
+    The ordering key is ``(-freq, rank_sum)`` applied to EVERY cell type rather
+    than to the voters alone. Non-voters carry ``freq = 0`` and therefore sort
+    strictly after every voter, so the head of this list is the voter list in
+    voter order, and its first ``top_n`` entries are exactly the rows the figure
+    displays. That is what lets the artifact carry the full roster without moving
+    a single plotted row.
     """
     freq: dict[str, int] = {}
     for method, ranks in rankings.items():
@@ -160,6 +186,7 @@ def _select_rows(rankings: dict[str, dict[str, int]], top_n: int) -> list[str]:
         for ct, rank in ranks.items():
             if rank <= 5:
                 freq[ct] = freq.get(ct, 0) + 1
+    roster = {ct for ranks in rankings.values() for ct in ranks}
     # Tie-break on best (lowest) overall rank sum so Splatter beats CTs with
     # similar frequency. The "absent CT" rank fallback is one past the worst
     # possible rank (= max_rank + 1), where max_rank is the largest rank that
@@ -172,12 +199,21 @@ def _select_rows(rankings: dict[str, dict[str, int]], top_n: int) -> list[str]:
     )
     absent_rank_fallback = max_rank_per_method + 1
     rank_sum: dict[str, int] = {}
-    for ct in freq:
+    for ct in roster:
         rank_sum[ct] = sum(
             ranks.get(ct, absent_rank_fallback) for ranks in rankings.values()
         )
-    rows = sorted(freq.keys(), key=lambda c: (-freq[c], rank_sum[c]))
-    return rows[:top_n]
+    ordered = sorted(roster, key=lambda c: (-freq.get(c, 0), rank_sum[c]))
+    return ordered, freq
+
+
+def _select_rows(rankings: dict[str, dict[str, int]], top_n: int) -> list[str]:
+    """Select rows = top-N CTs by total top-5 frequency across the RANK methods.
+
+    A truncation of :func:`_rank_all_cts`, which owns the ordering.
+    """
+    ordered, _ = _rank_all_cts(rankings)
+    return ordered[:top_n]
 
 
 def _build_rank_grid(
@@ -210,8 +246,13 @@ def compute_consensus(
     gradientshap, smoothgrad, attention, wasserstein, cmi, loco) to that method's
     per-method summary JSON path (same field names on any cohort/region; see
     ``resolve_method_json_paths``). The P6 score extraction (the registry scorers)
-    and ranking (``_rank_dict``/``_select_rows``/``_build_rank_grid``) are reused
-    verbatim, so this is byte-identical to the deployed inline path.
+    and the rank grid (``_rank_dict``/``_build_rank_grid``) are reused verbatim.
+    Row selection is NOT: it goes through ``_rank_all_cts``, which orders the full
+    roster and truncates, where the original selected over the voters alone. That
+    is a widening rather than a re-ordering, and the equality is MEASURED rather
+    than inferred from code reuse: recomputing every deployed artifact reproduces
+    its ``row_cts`` and every ``ranks``/``top5_counts`` value exactly, in ROSMAP
+    and in all ten SEA-AD regions.
 
     ``cohort``/``region`` are the identity the loaded LOCO summary is checked against
     (see ``_load_all_rankings``), and they change no score and no ranking.
@@ -223,18 +264,49 @@ def compute_consensus(
     only decline to establish a ROSMAP one. The reverse default would refuse every
     legitimate ROSMAP call.
 
-    Returns the ``matrix_summary`` dict written to ``consensus_heatmap_data.json``:
-    ``{row_cts, methods, ranks, top5_counts}``. Key/row/method order is preserved
-    exactly (rows in select order, inner ranks in ``METHOD_ORDER``).
+    Returns the ``matrix_summary`` dict written to ``consensus_heatmap_data.json``.
+    ``row_cts`` is the DISPLAY subset the figure draws, in select order;
+    ``full_roster_cts`` is every cell type any method ranked, in the same order
+    extended past the truncation, so ``full_roster_cts[:top_n_rows] == row_cts``.
+    ``ranks`` and ``top5_counts`` are keyed on the FULL roster: a cell type's
+    top-5 count is a function of its own rank vector alone, so widening the
+    roster adds keys and changes no value that a narrower emission carried.
+    Inner rank keys follow ``METHOD_ORDER``.
     """
     rankings = _load_all_rankings(method_json_paths, cohort, region)
-    rows = _select_rows(rankings, top_n_rows)
-    grid = _build_rank_grid(rankings, rows, METHOD_ORDER)
+    roster, freq = _rank_all_cts(rankings)
+    rows = roster[:top_n_rows]
+    # The grid spans the FULL roster. The figure is drawn from ``row_cts`` alone
+    # (see ``_grid_from_matrix_summary``), so widening the emitted grid adds
+    # counts and rank entries without moving a plotted row.
+    grid = _build_rank_grid(rankings, roster, METHOD_ORDER)
     # Columns whose rank votes: the grid still DISPLAYS every method, so a reader
     # sees the non-ranking method's ordering, but it does not enter any count.
     rank_cols = [j for j, m in enumerate(METHOD_ORDER) if m in RANK_CONSENSUS_METHODS]
+    voting = [ct for ct in roster if freq.get(ct, 0) > 0]
+    placements_total = sum(freq.values())
+    placements_shown = sum(freq.get(ct, 0) for ct in rows)
     return {
         "row_cts": rows,
+        # --- roster accounting -------------------------------------------------
+        # ``row_cts`` is a DISPLAY subset. Counting membership over it conditions
+        # on selection. Everything below describes what the subset leaves out so
+        # the hazard travels with the artifact that has it.
+        "n_display_rows": len(rows),
+        "full_roster_cts": roster,
+        "n_full_roster": len(roster),
+        "voting_cts": voting,
+        "n_cts_with_any_vote": len(voting),
+        "hidden_voting_cts": {ct: freq[ct] for ct in voting[len(rows):]},
+        # Two different quantities, both needed, because they differ whenever a
+        # hidden cell type holds more than one vote: ITG hides 5 CELL TYPES
+        # carrying 6 VOTES. Reporting one as the other is why a truncation count
+        # is easy to misstate.
+        "n_hidden_voting_cts": max(0, len(voting) - len(rows)),
+        "n_placements_total": placements_total,
+        "n_placements_shown": placements_shown,
+        "n_hidden_placements": placements_total - placements_shown,
+        "selection_note": _SELECTION_NOTE,
         # A list, matching the sibling key below and what a reader gets back after
         # a round trip: the registry owns the order as an immutable tuple, and the
         # emitted payload must have the shape it deserializes to.
@@ -244,11 +316,13 @@ def compute_consensus(
         "ranks": {
             ct: {m: int(grid[i, j]) if not np.isnan(grid[i, j]) else None
                  for j, m in enumerate(METHOD_ORDER)}
-            for i, ct in enumerate(rows)
+            for i, ct in enumerate(roster)
         },
+        # Full roster. A cell type's own count depends only on its own rank
+        # vector, so widening the roster ADDS keys and changes no existing value.
         "top5_counts": {
             ct: int(np.sum((grid[i, rank_cols] >= 1) & (grid[i, rank_cols] <= 5)))
-            for i, ct in enumerate(rows)
+            for i, ct in enumerate(roster)
         },
     }
 

@@ -40,12 +40,47 @@ _STAMP_KEYS = (
 
 
 def _args(**kw) -> argparse.Namespace:
+    """Build args from the REAL parser, then override.
+
+    A hand-built ``Namespace`` carries only the keys typed into it, so any
+    argument added to the producer later is silently absent and the first
+    attribute access raises. That is exactly how ``--input-shuffle`` broke this
+    file without anyone editing it. Starting from ``build_parser`` means a new
+    flag arrives here already populated with its own default.
+    """
+    args = mod.build_parser().parse_args([kw.pop("subcommand", "wasserstein")])
     base = dict(
         cohort="rosmap", region=None, residual_csv=None, precomputed_dir=None,
         gene_names_npy=None, out_dir=None,
     )
     base.update(kw)
-    return argparse.Namespace(**base)
+    for k, v in base.items():
+        setattr(args, k, v)
+    return args
+
+
+def test_args_fixture_carries_every_parser_destination():
+    """The fixture must expose every argument the REAL parser defines.
+
+    This file broke without being edited when ``--input-shuffle`` was added to the
+    producer, because the fixture hand-built a Namespace holding only the keys
+    someone had typed into it, and the first attribute access on the new flag
+    raised. That is the fifth instance of this shape in the project.
+
+    Pinning fixture dests as a SUPERSET of parser dests means the next added flag
+    fails here, on a one-line assertion naming the missing key, instead of inside
+    whatever production code first happens to read it.
+    """
+    parser_dests = {
+        a.dest for a in mod.build_parser()._actions
+        if a.dest not in ("help",)
+    }
+    fixture_dests = set(vars(_args()))
+    missing = parser_dests - fixture_dests
+    assert not missing, (
+        f"_args() is missing parser destinations {sorted(missing)}; build the "
+        f"fixture from build_parser() rather than by hand"
+    )
 
 
 def _write_substrate(tmp_path, region, n_donors, n_ct, n_genes, seed=0):

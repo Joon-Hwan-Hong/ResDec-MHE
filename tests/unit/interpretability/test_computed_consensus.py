@@ -558,3 +558,97 @@ def test_compute_consensus_synthetic_wiring(tmp_path):
     assert result["n_rank_methods"] == 10
     assert result["top5_counts"] == {"A": 10, "B": 10, "C": 10}
     assert "CMI" in result["methods"] and "CMI" not in result["rank_consensus_methods"]
+
+
+# ---------------------------------------------------------------------------
+# Roster accounting: ``row_cts`` is a DISPLAY subset, and counting membership
+# over it conditions on selection. These pin the full-roster emission against
+# the real deployed inputs, because a synthetic 3-cell-type fixture cannot
+# exhibit a truncation at all.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "cohort,region,artifact",
+    [
+        ("rosmap", None, "outputs/canonical/interpretability/figures/consensus_heatmap"),
+        ("seaad", "DFC", "outputs/replication/seaad/interpretability/DFC/figures/consensus_heatmap"),
+        ("seaad", "HIP", "outputs/replication/seaad/interpretability/HIP/figures/consensus_heatmap"),
+    ],
+)
+def test_widening_does_not_move_a_deployed_display_row(cohort, region, artifact):
+    """The widening must not move a plotted row, anchored on the DEPLOYED artifact.
+
+    The comparison has to be against a file on disk rather than against the same
+    call's own output: ``row_cts`` is derived as ``full_roster_cts[:top_n]``, so
+    asserting one against the other inside a single result is a tautology that
+    no ordering defect can fail. The deployed artifact is the independent record
+    of which rows the figure actually draws.
+
+    HIP is included because it truncates hardest (eight hidden cell types), so a
+    roster ordering that mixed voters with non-voters would surface there first.
+    """
+    deployed = json.loads(
+        (WORKTREE_ROOT / artifact / "consensus_heatmap_data.json").read_text()
+    )
+    result = mod.compute_consensus(
+        mod.resolve_method_json_paths(cohort, region), 10, cohort=cohort, region=region
+    )
+    assert result["row_cts"] == deployed["row_cts"]
+    assert result["full_roster_cts"][: len(deployed["row_cts"])] == deployed["row_cts"]
+    assert result["n_display_rows"] == len(deployed["row_cts"]) == 10
+    assert result["n_full_roster"] == len(result["full_roster_cts"]) == 31
+    # Widening ADDS keys and changes no value the deployed artifact carried.
+    for ct, v in deployed["top5_counts"].items():
+        assert result["top5_counts"][ct] == v
+    for ct, per_m in deployed["ranks"].items():
+        assert result["ranks"][ct] == per_m
+
+
+def test_counts_span_the_full_roster_and_include_a_hidden_voter():
+    """``top5_counts`` must cover cell types the figure does not display.
+
+    Thalamic excitatory receives exactly one vote, from Wasserstein, and is NOT
+    a displayed row. A count keyed on the display subset omits it, which is what
+    made 'only N cell types receive any vote' understate the roster.
+    """
+    result = mod.compute_consensus(mod.resolve_method_json_paths("rosmap"), 10)
+    assert len(result["top5_counts"]) == 31
+    assert len(result["ranks"]) == 31
+    assert "Thalamic excitatory" not in result["row_cts"]
+    assert result["top5_counts"]["Thalamic excitatory"] == 1
+    assert result["hidden_voting_cts"]["Thalamic excitatory"] == 1
+    assert result["n_cts_with_any_vote"] == 14
+    # Every voter, displayed or not, carries a positive count; every non-voter zero.
+    for ct, n in result["top5_counts"].items():
+        assert (n > 0) == (ct in result["voting_cts"])
+
+
+def test_hidden_placements_counts_votes_not_cell_types():
+    """Hidden CELL TYPES and hidden VOTES are different numbers.
+
+    ITG hides five cell types carrying six votes, because one of them holds two.
+    Reporting either quantity as the other misstates the truncation, so both are
+    emitted and this pins them apart on the one region where they differ.
+    """
+    itg = mod.compute_consensus(
+        mod.resolve_method_json_paths("seaad", "ITG"), 10, cohort="seaad", region="ITG"
+    )
+    assert itg["n_hidden_voting_cts"] == 5
+    assert itg["n_hidden_placements"] == 6
+    assert itg["n_hidden_voting_cts"] != itg["n_hidden_placements"]
+    assert itg["n_placements_shown"] + itg["n_hidden_placements"] == itg["n_placements_total"]
+    assert itg["n_hidden_placements"] == sum(itg["hidden_voting_cts"].values())
+
+
+def test_selection_note_travels_with_the_artifact():
+    """The hazard must ride on the artifact that HAS it.
+
+    The warning previously lived only on the sibling artifact that already
+    counted correctly, so the one with the truncation shipped unannotated.
+    """
+    result = mod.compute_consensus(mod.resolve_method_json_paths("rosmap"), 10)
+    note = result["selection_note"]
+    assert "DISPLAY subset" in note
+    assert "conditions on selection" in note
+    assert "full_roster_cts" in note and "row_cts" in note

@@ -35,7 +35,9 @@ per-CT composite = the canonical composite + that target's occlusion Delta) and 
 own masked-R2 + fixed-base helpers, so the null is computed on LOCO's own estimand.
 
 Outputs (fresh dir; never clobbers a deployed output):
-  * ``<out-dir>/structural_floor.json``       -- floors, observed, input-driven, random-
+  * ``<out-dir>/structural_floor.json``       -- floors, observed, input-driven, floored
+  LOCO (``floor_loco_per_ct``, the LOCO method's own structural floor per shuffle kind,
+  without which the deployed rank consensus cannot be floored as a whole), random-
     model control, label-perm null summary, provenance.
   * ``<out-dir>/structural_floor_nulls.npz``  -- the full ``[n_perm, C]`` null draws.
 
@@ -578,6 +580,43 @@ def _loco_nulls(per_fold: list[dict], n_perm: int, seed: int, cohort: str) -> di
     }
 
 
+def _floor_loco_per_ct(per_fold: list[dict]) -> dict:
+    """Per-cell-type LOCO score for each shuffle kind, the FLOOR of the LOCO method.
+
+    LOCO was one of only two rank-consensus methods with no structural floor, so the
+    deployed 10-method consensus had never been floored as a whole. The floored arms
+    are produced per fold by ``_loco_predictions(..., fixed_base_override=...)``; this
+    reduces them to the same statistic the observed arm reports.
+
+    The statistic is ``-loco_delta_r2_per_ct``, matching the observed LOCO score exactly
+    (which reaches the summary through ``label_permutation_null``'s ``score_obs``), so
+    the floor and the arm it bounds are the same quantity computed on shuffled input.
+
+    Each kind uses ITS OWN canonical arrays, never the observed arm's: a floor must
+    differ from its arm in the shuffle variable ALONE, and borrowing the observed
+    canonical would make it differ in the baseline too.
+    """
+    if not per_fold or "floor_loco" not in per_fold[0]:
+        return {}
+    out: dict[str, dict] = {}
+    for kind in per_fold[0]["floor_loco"]:
+        y = [np.asarray(f["floor_loco"][kind]["true_y"], dtype=np.float64) for f in per_fold]
+        block: dict[str, list] = {}
+        for t in LOCO_TARGETS:
+            canon = [f["floor_loco"][kind]["canonical"][t] for f in per_fold]
+            loco = [f["floor_loco"][kind]["loco"][t] for f in per_fold]
+            canon_mean = float(
+                np.mean([_masked_r2(yy, cc) for yy, cc in zip(y, canon)])
+            )
+            block[t] = (
+                -loco_delta_r2_per_ct(
+                    y, canon, loco, _masked_r2, canonical_mean_r2=canon_mean
+                )
+            ).tolist()
+        out[kind] = block
+    return out
+
+
 def _assert_finite(payload, path: str = "summary") -> None:
     """Raise on any non-finite number anywhere in the JSON payload (STOP condition 5)."""
     if isinstance(payload, dict):
@@ -667,6 +706,10 @@ def build_summary(
         "region": args.region if args.cohort == "seaad" else None,
         "targets": list(TARGETS),
         "loco_targets": list(LOCO_TARGETS),
+        # The LOCO method's own structural floor, per shuffle kind. Without this the
+        # deployed rank consensus cannot be floored as a whole, because LOCO votes in
+        # it. Absent (empty) on any run whose per-fold records carry no floored arm.
+        "floor_loco_per_ct": _floor_loco_per_ct(per_fold),
         "shuffles": list(SHUFFLE_KINDS),
         "n_subjects": int(len(observed["subject_ids"])),
         "n_folds": int(args.n_folds),

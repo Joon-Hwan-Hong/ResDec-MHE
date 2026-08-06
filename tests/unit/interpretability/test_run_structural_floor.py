@@ -749,3 +749,103 @@ def test_loco_without_the_override_still_reads_the_deployed_cache(monkeypatch):
     got = mod._loco_predictions(obs, args, 0, "rosmap")
     assert called == ["cache"], "the observed arm must still read the deployed cache"
     np.testing.assert_allclose(got["canonical"]["residual"], np.full(n, 5.0))
+
+
+# --------------------------------------------------------------------------- #
+# LOCO's own structural floor must REACH the artifact, not just be computed
+# --------------------------------------------------------------------------- #
+def _fake_fold_with_floor_loco(fold: int) -> dict:
+    """A per-fold record that also carries the floored LOCO arms.
+
+    ``process_fold`` builds ``floor_loco[kind]`` via
+    ``_loco_predictions(..., fixed_base_override=...)``, whose return shape is
+    ``{true_y, canonical, loco}`` exactly like the observed arm.
+    """
+    out = _fake_fold(fold, shared_roster=False)
+    rng = np.random.default_rng(1000 + fold)
+    y = np.asarray(out["loco"]["true_y"], dtype=float)
+    floor_loco = {}
+    for kind in mod.SHUFFLE_KINDS:
+        canonical = {t: y + rng.normal(size=_N) * 0.7 for t in mod.LOCO_TARGETS}
+        loco = {
+            t: np.stack(
+                [canonical[t] + rng.normal(size=_N) * (c + 1) for c in range(_C)],
+                axis=1,
+            )
+            for t in mod.LOCO_TARGETS
+        }
+        floor_loco[kind] = {"true_y": y, "canonical": canonical, "loco": loco}
+    out["floor_loco"] = floor_loco
+    return out
+
+
+def test_floor_loco_reaches_the_summary_not_just_the_per_fold_record():
+    """The floored LOCO must be PERSISTED, which is a different claim from computing it.
+
+    ``floor_loco`` was built per fold and placed in the per-fold dict, and the unit
+    tests covering it asserted that ``_loco_predictions`` honours the base override.
+    None of that establishes that the value survives aggregation into the artifact,
+    and it did not: the aggregation never read the key, so a multi-hour floor run
+    would have produced every other block and silently dropped this one.
+
+    LOCO is one of the ten rank-consensus methods, so without this the deployed
+    consensus cannot be floored as a whole, which is the entire point of the run.
+    """
+    per_fold = [_fake_fold_with_floor_loco(f) for f in (0, 1)]
+    args = argparse.Namespace(**vars(_args(_WORKTREE_ROOT / "unused")))
+    summary, _nulls = mod.build_summary(per_fold, args, elapsed_min=0.1)
+
+    assert "floor_loco_per_ct" in summary, (
+        "the floored LOCO never reached the artifact; the aggregation dropped it"
+    )
+    block = summary["floor_loco_per_ct"]
+    assert set(block) == set(mod.SHUFFLE_KINDS)
+    for kind in mod.SHUFFLE_KINDS:
+        assert set(block[kind]) == set(mod.LOCO_TARGETS)
+        for t in mod.LOCO_TARGETS:
+            vec = block[kind][t]
+            assert len(vec) == _C, f"{kind}/{t} has {len(vec)} cell types, expected {_C}"
+            assert all(np.isfinite(v) for v in vec)
+
+
+def test_floor_loco_block_is_absent_rather_than_wrong_when_the_arms_are_missing():
+    """A run whose per-fold records carry no floored arm must emit an EMPTY block.
+
+    Fabricating a floor from the observed arm would be worse than omitting it: it
+    would read as a floor that happens to equal its own arm, which is exactly the
+    'the two schemes agree' restatement-of-the-seed failure.
+    """
+    per_fold = [_fake_fold(f, shared_roster=False) for f in (0, 1)]
+    assert "floor_loco" not in per_fold[0]
+    args = argparse.Namespace(**vars(_args(_WORKTREE_ROOT / "unused")))
+    summary, _nulls = mod.build_summary(per_fold, args, elapsed_min=0.1)
+    assert summary["floor_loco_per_ct"] == {}
+
+
+def test_floor_loco_uses_its_own_canonical_not_the_observed_one():
+    """A floor must differ from its arm in the SHUFFLE variable alone.
+
+    If the reduction borrowed the observed arm's canonical predictions, the floored
+    score would differ from the observed score only through the occluded term, which
+    is a different (and flattering) estimand. Give the floor a deliberately different
+    canonical and require the emitted score to move.
+    """
+    per_fold = [_fake_fold_with_floor_loco(f) for f in (0, 1)]
+    args = argparse.Namespace(**vars(_args(_WORKTREE_ROOT / "unused")))
+    baseline, _ = mod.build_summary(per_fold, args, elapsed_min=0.1)
+
+    shifted = [_fake_fold_with_floor_loco(f) for f in (0, 1)]
+    for rec in shifted:
+        for kind in mod.SHUFFLE_KINDS:
+            for t in mod.LOCO_TARGETS:
+                rec["floor_loco"][kind]["canonical"][t] = (
+                    np.asarray(rec["floor_loco"][kind]["canonical"][t]) + 5.0
+                )
+    moved, _ = mod.build_summary(shifted, args, elapsed_min=0.1)
+
+    a = baseline["floor_loco_per_ct"][mod.SHUFFLE_KINDS[0]][mod.LOCO_TARGETS[0]]
+    b = moved["floor_loco_per_ct"][mod.SHUFFLE_KINDS[0]][mod.LOCO_TARGETS[0]]
+    assert not np.allclose(a, b), (
+        "changing the FLOOR's own canonical left the floored score unchanged, so the "
+        "reduction is not reading it"
+    )
