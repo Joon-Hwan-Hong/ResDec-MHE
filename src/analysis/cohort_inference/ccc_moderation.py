@@ -588,6 +588,9 @@ def freedman_lane_null_channel(
     Returns ``(p_perm, n_finite_perm)`` with the same Phipson-Smyth form the X-permutation
     uses: ``(1 + #{|beta_perm| >= |beta_obs|}) / (n_finite_perm + 1)``.
     """
+    # NOTE: this Freedman-Lane variant does not take `return_draws`; the deployed
+    # X-permutation null does. Freedman-Lane was measured WORSE and rejected (D202), so
+    # there is no live question its draws would answer.
     design = _build_ccc_design(
         cogn=cogn, gpath=gpath, X=X, comp_s=comp_s, comp_t=comp_t, size=size,
         min_n=min_n, gpath_squared=gpath_squared,
@@ -646,7 +649,8 @@ def permutation_null_channel(
     seed: int = 42,
     min_n: int = 50,
     gpath_squared: bool = False,
-) -> tuple[float, int]:
+    return_draws: bool = False,
+) -> tuple[float, int] | tuple[float, int, NDArray]:
     """Composition-stratified within-strata X-permutation null for one channel's ``beta_int``.
 
     Builds composition strata from PC1 of the standardized
@@ -706,6 +710,21 @@ def permutation_null_channel(
     n_finite_perm
         Count of permutations that yielded a finite ``beta_int``. A caller flags
         the channel's ``p_perm`` unreliable when this is below 100.
+    draws
+        Present ONLY when ``return_draws=True``: the raw ``[n_perm]`` permuted
+        ``beta_int`` vector, non-finite entries included so the caller can see how many
+        were dropped and why.
+
+        **Why this option exists.** ``p_perm`` is a lossy reduction of these draws, and
+        the open question about this null is not answerable from the reduction. Two
+        design changes have now been tested against the p-VECTOR and both left its shape
+        intact (Freedman-Lane, D202; a `gpath**2` curvature term, EXP-105), because the
+        p-vector's LEFT SHIFT (mean 0.4374 against 0.5) cannot distinguish widespread
+        weak true signal from permuted coefficients that run systematically small. That
+        distinction lives in each channel's own draw SPREAD relative to its observed
+        ``beta``, and nothing downstream retains it. Off by default: 1000 float64 per
+        channel over 10542 channels is about 84 MB, worth keeping for a diagnostic
+        SAMPLE rather than for every production run.
     """
     cogn = np.asarray(cogn, float)
     gpath = np.asarray(gpath, float)
@@ -733,7 +752,11 @@ def permutation_null_channel(
     # Adaptive stratum count: at least ~20 subjects per stratum, capped at 10.
     G = min(10, n_used // 20)
     if G < 2:
-        return float("nan"), 0
+        return (
+            (float("nan"), 0, np.empty(0, dtype=float))
+            if return_draws
+            else (float("nan"), 0)
+        )
 
     # Stratify by PC1 of the standardized confound matrix.
     M = np.column_stack([_zscore(comp_s), _zscore(comp_t), _zscore(size)])
@@ -747,7 +770,11 @@ def permutation_null_channel(
         min_n=min_n, gpath_squared=gpath_squared,
     )["beta_int"]
     if not np.isfinite(beta_obs):
-        return float("nan"), 0
+        return (
+            (float("nan"), 0, np.empty(0, dtype=float))
+            if return_draws
+            else (float("nan"), 0)
+        )
 
     rng = np.random.default_rng(seed)
     perm = np.empty(n_perm, dtype=float)
@@ -761,8 +788,10 @@ def permutation_null_channel(
     finite = perm[np.isfinite(perm)]
     n_finite_perm = int(finite.size)
     if n_finite_perm == 0:
-        return float("nan"), 0
+        return (float("nan"), 0, perm) if return_draws else (float("nan"), 0)
     p_perm = (1 + int(np.sum(np.abs(finite) >= abs(beta_obs)))) / (n_finite_perm + 1)
+    if return_draws:
+        return float(p_perm), n_finite_perm, perm
     return float(p_perm), n_finite_perm
 
 

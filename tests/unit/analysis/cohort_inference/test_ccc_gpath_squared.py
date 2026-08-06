@@ -112,3 +112,60 @@ def test_a_true_interaction_is_still_detected_with_the_quadratic_confound():
     assert np.isfinite(got["beta_int"])
     assert got["p_hc3"] < 0.01
     assert got["beta_int"] > 0
+
+
+# --------------------------------------------------------------------------- #
+# return_draws: p_perm is a lossy reduction, and the open question needs the draws
+# --------------------------------------------------------------------------- #
+def test_return_draws_is_off_by_default_and_changes_nothing_when_on():
+    """The draws must be a pure addition: same p, same n, from the same seed."""
+    from src.analysis.cohort_inference.ccc_moderation import permutation_null_channel
+
+    ch = _channel(n=180, seed=9, curvature=0.4, interaction=0.6)
+    two = permutation_null_channel(**ch, n_perm=120, seed=5, min_n=50)
+    three = permutation_null_channel(**ch, n_perm=120, seed=5, min_n=50, return_draws=True)
+
+    assert len(two) == 2 and len(three) == 3
+    assert three[0] == two[0], "p_perm must not depend on whether draws are returned"
+    assert three[1] == two[1]
+
+
+def test_the_draws_RECONSTRUCT_the_reported_p_value():
+    """The returned vector must be the one p_perm was computed from, not a re-draw.
+
+    A plausible wrong implementation returns a freshly generated vector, which matches
+    in shape and distribution and would pass any check that only looked at those.
+    """
+    from src.analysis.cohort_inference.ccc_moderation import (
+        fit_ccc_channel,
+        permutation_null_channel,
+    )
+
+    ch = _channel(n=200, seed=11, curvature=0.3, interaction=0.8)
+    p, n_finite, draws = permutation_null_channel(
+        **ch, n_perm=150, seed=3, min_n=50, return_draws=True
+    )
+    beta_obs = fit_ccc_channel(**ch, min_n=50)["beta_int"]
+
+    assert draws.shape == (150,)
+    finite = draws[np.isfinite(draws)]
+    assert finite.size == n_finite
+    rebuilt = (1 + int(np.sum(np.abs(finite) >= abs(beta_obs)))) / (n_finite + 1)
+    assert rebuilt == pytest.approx(p), "the draws must be the ones p_perm was built from"
+
+
+def test_draws_are_returned_even_when_the_null_could_not_be_formed():
+    """A degenerate channel must still hand back its (all non-finite) draws.
+
+    Returning early WITHOUT them is the natural way to write this, and it would hide
+    exactly the channels a diagnostic most wants to see.
+    """
+    from src.analysis.cohort_inference.ccc_moderation import permutation_null_channel
+
+    n = 60
+    ch = dict(
+        cogn=np.zeros(n), gpath=np.zeros(n), X=np.zeros(n),
+        comp_s=np.zeros(n), comp_t=np.zeros(n), size=np.zeros(n),
+    )
+    got = permutation_null_channel(**ch, n_perm=25, seed=1, min_n=50, return_draws=True)
+    assert len(got) == 3, "the degenerate path must still return three values"
