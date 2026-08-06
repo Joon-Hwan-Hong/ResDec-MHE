@@ -58,6 +58,8 @@ identity.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
+
 import numpy as np
 import torch
 
@@ -761,6 +763,176 @@ def per_ct_argmax_identifiability(
         "seed": int(seed),
         "ci": float(ci),
         "stratified": strata is not None,
+    }
+
+
+def consensus_top_k_stability(
+    per_method_scores: Mapping[str, np.ndarray],
+    *,
+    k: int = 5,
+    fixed_votes: Mapping[int, int] | None = None,
+    n_boot: int = 10000,
+    seed: int = 42,
+    report_set_sizes: Sequence[int] = (1, 3, 5),
+) -> dict:
+    """Bootstrap the cross-method top-K CONSENSUS, not the methods that feed it.
+
+    ``per_ct_argmax_identifiability`` answers whether ONE method's leading cell type is
+    readable. The reported consensus is a different quantity: each method casts votes for
+    its own top K and the tally is ranked. The two dissociate in both directions on real
+    data, where a method whose argmax is a coin flip can still cast a perfectly stable set
+    of five, and a method with a decisive argmax can churn its fifth place. Reading one
+    off the other scores the wrong statistic.
+
+    Subjects are resampled JOINTLY across methods on a shared index. The methods are
+    computed on one cohort, so resampling each independently would break the between-method
+    dependence and report a consensus steadier than the data support.
+
+    **Ties are counted, never broken.** A cell type that merely SHARES the maximum has not
+    led, so ``p_strict_lead`` and ``p_at_least_tied`` are returned separately along with
+    ``p_any_tie_at_top``. Ranking by a plain sort and reading position zero would report an
+    arbitrary tie-break as a leader, which on a tied target is the whole answer inverted.
+
+    Parameters
+    ----------
+    per_method_scores
+        ``{method: [N, C]}`` per-subject, per-cell-type scores, already reduced to the
+        quantity the consensus scores. All arrays must share the subject axis ``N`` and
+        the cell-type axis ``C``. Non-finite columns are treated as unscored by that
+        method, matching a roster asymmetry rather than being filled.
+    k
+        Votes cast per method.
+    fixed_votes
+        Optional ``{cell_type_index: votes}`` for methods that are NOT per-subject
+        decomposable (a between-group distributional distance, a cohort-level information
+        estimate, a refit). Their votes enter every replicate unchanged, so they shift the
+        tally but contribute no variance, which makes the reported stability an UPPER
+        bound on the full consensus.
+    n_boot, seed
+        Replicate count and PRNG seed, recorded in the result.
+    report_set_sizes
+        Set sizes at which to report reproduction of the observed leading set. A set of
+        size ``s`` counts as reproduced only when it is the UNAMBIGUOUS top ``s``, so the
+        statistic never depends on how a boundary tie happens to be broken.
+
+    Returns
+    -------
+    dict
+        ``observed_counts`` ``[C]``, ``observed_leaders``, ``p_strict_lead``,
+        ``p_at_least_tied``, ``p_any_tie_at_top``, ``set_exact``,
+        ``observed_set_ambiguous`` and the settings used.
+
+    Raises
+    ------
+    ValueError
+        If ``per_method_scores`` is empty, if the arrays disagree on either axis, if any
+        array is not 2-D, if ``k`` exceeds the cell-type count, or if ``fixed_votes``
+        names an index outside the roster.
+    """
+    if not per_method_scores:
+        raise ValueError("per_method_scores is empty; a consensus needs at least one method")
+
+    arrays = {m: np.asarray(a, dtype=np.float64) for m, a in per_method_scores.items()}
+    for name, arr in arrays.items():
+        if arr.ndim != 2:
+            raise ValueError(f"{name}: expected a 2-D [N, C] array, got shape {arr.shape}")
+    shapes = {arr.shape for arr in arrays.values()}
+    if len(shapes) != 1:
+        raise ValueError(
+            "all methods must share the subject and cell-type axes; got "
+            f"{ {m: a.shape for m, a in arrays.items()} }"
+        )
+    n_subjects, n_ct = shapes.pop()
+    if not 0 < k <= n_ct:
+        raise ValueError(f"k must be in 1..{n_ct}, got {k}")
+    if n_boot <= 0:
+        raise ValueError(f"n_boot must be positive, got {n_boot}")
+    # A leading set is defined by separation from its COMPLEMENT, so a size equal to the
+    # roster has nothing to separate against and is not a claim about ranking at all.
+    bad_sizes = [int(s) for s in report_set_sizes if not 0 < int(s) < n_ct]
+    if bad_sizes:
+        raise ValueError(
+            f"report_set_sizes must each be in 1..{n_ct - 1} to leave a non-empty "
+            f"complement; got {bad_sizes} for a roster of {n_ct}"
+        )
+
+    fixed = np.zeros(n_ct, dtype=np.int64)
+    if fixed_votes:
+        for idx, votes in fixed_votes.items():
+            if not 0 <= int(idx) < n_ct:
+                raise ValueError(
+                    f"fixed_votes names cell-type index {idx}, outside 0..{n_ct - 1}"
+                )
+            fixed[int(idx)] += int(votes)
+
+    def _tally(means: Mapping[str, np.ndarray]) -> np.ndarray:
+        counts = fixed.copy()
+        for arr in means.values():
+            # -inf, not nan: argpartition would otherwise order NaN arbitrarily and a
+            # cell type no method scored could win a seat.
+            scores = np.where(np.isfinite(arr), arr, -np.inf)
+            counts[np.argpartition(-scores, k - 1)[:k]] += 1
+        return counts
+
+    observed = _tally({m: arr.mean(axis=0) for m, arr in arrays.items()})
+    obs_order = np.argsort(-observed, kind="stable")
+    obs_max = observed.max()
+    observed_leaders = np.flatnonzero(observed == obs_max)
+
+    # A leading SET of size s is only defined when its smallest member strictly outranks
+    # everything outside it. Consensus counts are small integers over few methods, so a
+    # tie at the s-th/(s+1)-th boundary is common, and any sort-based reading of "the top
+    # s" silently resolves it by index or insertion order. Two implementations that
+    # differ only in that arbitrary rule disagreed here by 0.306 against 0.500, which is
+    # how the ambiguity was found. Membership is therefore tested by the strict-separation
+    # condition, which no tie-break can influence.
+    def _is_unambiguous_top(counts: np.ndarray, members: np.ndarray) -> bool:
+        mask = np.zeros(counts.size, dtype=bool)
+        mask[members] = True
+        return bool(counts[mask].min() > counts[~mask].max())
+
+    rng = np.random.default_rng(seed)
+    strict = np.zeros(n_ct, dtype=np.int64)
+    at_least = np.zeros(n_ct, dtype=np.int64)
+    n_tied = 0
+    hits = dict.fromkeys(report_set_sizes, 0)
+    obs_members = {s: obs_order[:s] for s in report_set_sizes}
+    obs_ambiguous = {
+        int(s): not _is_unambiguous_top(observed, obs_members[s]) for s in report_set_sizes
+    }
+
+    for _ in range(n_boot):
+        pick = rng.integers(0, n_subjects, n_subjects)
+        counts = _tally({m: arr[pick].mean(axis=0) for m, arr in arrays.items()})
+        leaders = np.flatnonzero(counts == counts.max())
+        at_least[leaders] += 1
+        if leaders.size == 1:
+            strict[leaders[0]] += 1
+        else:
+            n_tied += 1
+        for size in report_set_sizes:
+            if _is_unambiguous_top(counts, obs_members[size]):
+                hits[size] += 1
+
+    return {
+        "observed_counts": observed,
+        "observed_leaders": observed_leaders,
+        "observed_is_tied": bool(observed_leaders.size > 1),
+        "p_strict_lead": strict / n_boot,
+        "p_at_least_tied": at_least / n_boot,
+        "p_any_tie_at_top": n_tied / n_boot,
+        # Fraction of replicates in which the OBSERVED leading set of that size is the
+        # unambiguous top set: every member strictly above every non-member.
+        "set_exact": {int(s): hits[s] / n_boot for s in report_set_sizes},
+        # True where the observed set of that size is itself decided by a boundary tie,
+        # in which case its stability is bounded by that ambiguity and not by sampling.
+        "observed_set_ambiguous": obs_ambiguous,
+        "k": int(k),
+        "n_methods_resampled": len(arrays),
+        "n_fixed_votes": int(fixed.sum()),
+        "n_subjects": int(n_subjects),
+        "n_boot": int(n_boot),
+        "seed": int(seed),
     }
 
 
