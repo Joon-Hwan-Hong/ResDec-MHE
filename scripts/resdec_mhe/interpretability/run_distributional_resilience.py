@@ -59,6 +59,10 @@ if str(_WORKTREE_ROOT) not in sys.path:
     sys.path.insert(0, str(_WORKTREE_ROOT))
 
 from src.analysis.pseudobulk_io import load_pseudobulk_matrix
+from src.analysis.whole_model.structural_floor import (
+    shuffle_gene_axis_within_donor_ct,
+    shuffle_marginal_matched,
+)
 from src.analysis.resilience_distributional import (
     stability_selection,
     wasserstein_per_celltype,
@@ -186,9 +190,10 @@ def _resolve_cohort_paths(args: argparse.Namespace) -> None:
 def _stamp(result: dict, args: argparse.Namespace, estimand: str) -> None:
     """Write the flat cohort / region / arm stamps into ``result``.
 
-    ``input_shuffle`` is stamped ``"none"`` unconditionally: these methods have no
-    structural-floor arm, and a summary carrying no arm stamp cannot have its arm
-    established by a consumer at all.
+    ``input_shuffle`` carries the arm this run was computed under. It used to be stamped
+    ``"none"`` unconditionally because these methods had no structural-floor arm; they do
+    now (``--input-shuffle``), and a summary that lied about its arm would be worse than
+    one that had none, since a consumer would read a floor as an observed result.
     """
     stamp_provenance(
         result,
@@ -196,10 +201,36 @@ def _stamp(result: dict, args: argparse.Namespace, estimand: str) -> None:
         region=args.region,
         smoke=False,
         estimand=estimand,
-        input_shuffle=INPUT_SHUFFLE_NONE,
+        input_shuffle=args.input_shuffle,
     )
     if args.cohort == "seaad":
         result["provenance"]["label_scale"] = _SEAAD_LABEL_SCALE_NOTE
+
+
+def _apply_input_shuffle(pb, args: argparse.Namespace):
+    """Return ``pb`` under the requested structural-floor arm.
+
+    These two analyses had NO structural-floor arm, which is why they are the only 2 of
+    the 10 rank-consensus methods whose per-cell-type ranking has never been floored
+    (EXP-108). Every other family's ranking turned out to be reproduced by structureless
+    input, so leaving these unfloored left the deployed consensus unfloorable AS A WHOLE.
+
+    The shuffle is applied to the pseudobulk and the resilient/vulnerable LABELS are left
+    alone, which is the same semantics every other floor arm uses: it asks whether the
+    per-cell-type ordering survives destroying the input's joint structure, not whether
+    it survives destroying the outcome.
+
+    The seed is the analysis seed rather than a fold index, because these analyses are
+    not fold-partitioned.
+    """
+    if args.input_shuffle == INPUT_SHUFFLE_NONE:
+        return pb
+    rng = np.random.default_rng(args.seed)
+    if args.input_shuffle == "gene_axis":
+        return shuffle_gene_axis_within_donor_ct(pb, rng)
+    if args.input_shuffle == "marginal_matched":
+        return shuffle_marginal_matched(pb, rng)
+    raise ValueError(f"unknown --input-shuffle {args.input_shuffle!r}")
 
 
 def _run_wasserstein(args: argparse.Namespace) -> dict:
@@ -210,8 +241,9 @@ def _run_wasserstein(args: argparse.Namespace) -> dict:
         "wasserstein split: %d resilient + %d vulnerable", n_res, n_vul,
     )
     pb = load_pseudobulk_matrix(Path(args.precomputed_dir), ids)
+    pb = _apply_input_shuffle(pb, args)
     _, n_ct, n_gene = pb.shape
-    logger.info("pseudobulk loaded: %s", pb.shape)
+    logger.info("pseudobulk loaded: %s (arm=%s)", pb.shape, args.input_shuffle)
     gene_names = list(np.load(args.gene_names_npy, allow_pickle=True))
     if len(gene_names) != n_gene:
         logger.warning(
@@ -249,8 +281,9 @@ def _run_stability(args: argparse.Namespace) -> dict:
         "stability split: %d resilient + %d vulnerable", n_res, n_vul,
     )
     pb = load_pseudobulk_matrix(Path(args.precomputed_dir), ids)
+    pb = _apply_input_shuffle(pb, args)
     _, n_ct, n_gene = pb.shape
-    logger.info("pseudobulk loaded: %s", pb.shape)
+    logger.info("pseudobulk loaded: %s (arm=%s)", pb.shape, args.input_shuffle)
     gene_names = list(np.load(args.gene_names_npy, allow_pickle=True))
     if len(gene_names) != n_gene:
         logger.warning(
@@ -344,6 +377,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--subsample-frac", type=float, default=0.5)
     p.add_argument("--rb-threshold", type=float, default=0.2)
     p.add_argument("--pi-threshold", type=float, default=0.8)
+    p.add_argument(
+        "--input-shuffle", choices=[INPUT_SHUFFLE_NONE, "gene_axis", "marginal_matched"],
+        default=INPUT_SHUFFLE_NONE,
+        help=(
+            "Structural-floor arm. Shuffles the PSEUDOBULK and leaves the "
+            "resilient/vulnerable labels alone, the same semantics every other floor arm "
+            "uses. These two analyses had no floor arm, which made Wasserstein and LOCO "
+            "the only 2 of the 10 rank-consensus methods whose per-cell-type ranking had "
+            "never been floored, so the deployed consensus could not be floored as a "
+            "whole (EXP-108). Default 'none' is the deployed arm. Give a floor run its "
+            "own --out-dir."
+        ),
+    )
     p.add_argument("--seed", type=int, default=42)
     return p
 
