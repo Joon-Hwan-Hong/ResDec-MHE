@@ -219,6 +219,10 @@ def _occ_args(tmp_path, **overrides) -> argparse.Namespace:
         check_base=False,
         bracket="raw",
     )
+    # The driver reads this at every base call site and stamps it into the artifact
+    # provenance, so a fake args namespace must carry it. 1 is the deployed default:
+    # one predict per occluded query, reproducing every recorded number exactly.
+    base.setdefault("predict_chunk_size", 1)
     base.update(overrides)
     return argparse.Namespace(**base)
 
@@ -341,6 +345,10 @@ def _pg_args(tmp_path, **overrides) -> argparse.Namespace:
         seaad_encoder_chunk=2,
         bracket="raw",
     )
+    # The driver reads this at every base call site and stamps it into the artifact
+    # provenance, so a fake args namespace must carry it. 1 is the deployed default:
+    # one predict per occluded query, reproducing every recorded number exactly.
+    base.setdefault("predict_chunk_size", 1)
     base.update(overrides)
     return argparse.Namespace(**base)
 
@@ -425,6 +433,10 @@ def _loco_args(tmp_path, **overrides) -> argparse.Namespace:
         seaad_encoder_chunk=2,
         bracket="raw",
     )
+    # The driver reads this at every base call site and stamps it into the artifact
+    # provenance, so a fake args namespace must carry it. 1 is the deployed default:
+    # one predict per occluded query, reproducing every recorded number exactly.
+    base.setdefault("predict_chunk_size", 1)
     base.update(overrides)
     return argparse.Namespace(**base)
 

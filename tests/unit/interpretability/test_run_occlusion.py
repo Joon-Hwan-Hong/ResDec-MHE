@@ -92,6 +92,10 @@ def _args(tmp_path, **overrides) -> argparse.Namespace:
         # it ON explicitly in the dedicated F1 tests.
         check_base=False,
     )
+    # The driver reads this at every base call site and stamps it into the artifact
+    # provenance, so a fake args namespace must carry it. 1 is the deployed default:
+    # one predict per occluded query, reproducing every recorded number exactly.
+    base.setdefault("predict_chunk_size", 1)
     base.update(overrides)
     return argparse.Namespace(**base)
 
