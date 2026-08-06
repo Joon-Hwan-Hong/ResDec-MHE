@@ -176,6 +176,38 @@ def base_ct_deltas(
     numpy.ndarray or tuple
         ``[n_query, 31]`` deltas (float64); or ``(deltas, unoccluded[n_query])`` when
         ``return_unoccluded=True``.
+
+    Notes
+    -----
+    THE 32 SEPARATE ``predict`` CALLS BELOW ARE DELIBERATE. All 32 share an identical
+    fitted context, so batching the occluded queries into ONE call is an obvious
+    optimisation and it is a real one: measured at **4.93x** on REAL ROSMAP fold-0 data
+    (44.2 s looped against 9.0 s batched, 412 x 2000 context, 104 query).
+
+    It is not applied because it CHANGES THE NUMBERS. Batch composition changes the
+    normalisation TabPFN applies across the query set. On real data the predictions move
+    0.11% of mean, the DELTAS (the estimand here) move **0.74%**, and the per-cell-type
+    ranking is **NOT exactly preserved**: Spearman +0.999590, argmax unchanged. So rank
+    consumers are nearly but not perfectly safe, and magnitude claims (the
+    base-vs-Splatter 22x, the 1.963x protocol attenuation, LOCO delta-R2) would shift.
+
+    THE TRADEOFF IS TUNABLE BY CHUNK SIZE, and full batching is the wrong end of it.
+    Sweeping chunk size on real data: chunk 8 gives **3.02x** with the ranking preserved
+    EXACTLY (Spearman +1.000000) and only **0.033%** delta drift, while chunk 31 buys a
+    further 1.5x at 1.011% drift and rho +0.999590. The drift moves in STEPS (4 and 8
+    identical, 16 and 31 identical), which is TabPFN binning the query set, so the
+    question is which bin and the last safe one is 8.
+
+    Measure on REAL pseudobulk if you revisit this. A Gaussian-array benchmark gave
+    4.56x, 2.36% and an exact Spearman at full batching, so it overstated the magnitude
+    shift threefold AND wrongly implied full batching preserved ranks. Real pseudobulk is
+    about 62% exact zeros and log1p-shaped.
+
+    Still a change to recorded magnitudes, so it needs sign-off rather than being applied
+    silently. Benchmarks in ``.scratchpad/tabpfn_batch/`` (synthetic and real), full
+    tradeoff in task #443 and D354 to D356. ``base_per_gene_deltas`` has the same shape at
+    52x the call count and is where the hours actually are (213 to 316 min per SEA-AD
+    region against occlusion's 20); its bins have NOT been swept and need not match.
     """
     predict = _default_base_predict if base_predict is None else base_predict
     query_pseudobulk = np.asarray(query_pseudobulk)
