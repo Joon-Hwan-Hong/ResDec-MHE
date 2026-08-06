@@ -104,14 +104,25 @@ METHOD_PATHS: dict[str, MethodPaths] = {
     ),
 }
 
-# Display labels of the methods whose per-cell-type RANK enters the consensus.
-# Conditional MI is scored and reported but does NOT rank: its per-cell-type
-# ordering is not identifiable at the cohort N (estimation error exceeds the
-# between-cell-type spread, and no cell-type pair separates), so a rank column
-# drawn from it carries no information while diluting every count that sums over
-# methods. Its two resolvable sibling fields are not substitutes either, each
-# correlating above 0.90 with raw cell abundance, which the consensus already
-# carries as a model-free comparator.
+# Display labels of the methods whose per-cell-type RANK enters the consensus
+# ON THE COMPOSITE (raw cogn_global) TARGET. Conditional MI is scored and reported
+# but does NOT rank there: its per-cell-type ordering is not identifiable on that
+# target (estimation error exceeds the between-cell-type spread, and no cell-type
+# pair separates), so a rank column drawn from it carries no information while
+# diluting every count that sums over methods. Its two resolvable sibling fields
+# are not substitutes either, each correlating above 0.90 with raw cell abundance,
+# which the consensus already carries as a model-free comparator.
+#
+# THE EXCLUSION IS TARGET-SPECIFIC, NOT A PROPERTY OF THE COHORT SIZE. Measured at
+# the SAME n=516 with the same 200 Politis-Romano subsamples at m=400: on the
+# composite target the implied true between-cell-type variance is NEGATIVE
+# (-2.69e-04) with 0 of 465 pairs separating, while on the multi_axis RESIDUAL
+# target it is POSITIVE (+2.92e-04) with 71 of 465 separating. On the composite
+# every cell type sits near CMI 0.20 and there is nothing to separate; residualizing
+# pathology out removes that shared component and the remainder varies by cell type.
+# So this tuple is the COMPOSITE target's voting set. Pass ``rank_methods`` to
+# ``compute_consensus`` for any other target rather than reusing this one, or a
+# method carrying real signal is silently deleted (EXP-123, D357).
 RANK_CONSENSUS_METHODS: tuple[str, ...] = (
     "IG", "GradientSHAP", "SmoothGrad", "AttnLRP", "GMAR",
     "GAF AF", "GAF AGF", "GAF GF", "Wasserstein", "LOCO",
