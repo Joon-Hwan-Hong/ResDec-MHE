@@ -23,37 +23,39 @@ import numpy as np
 import pandas as pd
 
 from src.utils.io import load_dataframe, load_attention_weights
-from src.visualization import (
-    # Config
+from src.visualization.config import (
     setup_seaborn_style,
     setup_matplotlib_defaults,
     save_figure,
-    # Attention plots
+)
+from src.visualization.attention_plots import (
     plot_cell_type_attention_heatmap,
     plot_cell_type_importance_bar,
     plot_attention_distribution,
     plot_gene_gate_heatmap,
     plot_resilience_signature_heatmap,
-    # Importance plots
+)
+from src.visualization.importance_plots import (
     plot_top_genes_per_cell_type,
     plot_gene_importance_volcano,
     plot_ccc_network_summary,
     plot_top_interactions_heatmap,
     plot_regional_gene_importance,
-    # Prediction plots
+)
+from src.visualization.prediction_plots import (
     plot_predicted_vs_actual,
     plot_calibration_curve,
     plot_residuals,
     plot_uncertainty_vs_error,
     plot_uncertainty_correlates,
-    # Embedding plots
+)
+from src.visualization.embedding_plots import (
     plot_umap_scatter,
     plot_cluster_composition,
     plot_linear_probe_results,
     plot_embedding_summary,
-    # Training curves
-    plot_training_summary,
 )
+from src.visualization.training_curves import plot_training_summary
 from src.data.constants import CELL_TYPE_ORDER
 
 logger = logging.getLogger(__name__)

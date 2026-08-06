@@ -48,7 +48,7 @@ from src.utils.manifest import (
     file_ref,
     write_manifest,
 )
-from src.visualization import (
+from src.visualization.config import (
     ACCENT_CORAL,
     ACCENT_PEACH,
     ACCENT_TEAL,

@@ -64,14 +64,26 @@ def _import_cost(module: str) -> tuple[int, set[str]]:
     return payload["n"], set(payload["tops"])
 
 
-# Packages whose eager re-exports were removed, with what they cost before. All three had
-# ZERO consumers of the re-exported NAMES: an AST scan found only submodule imports, which
-# Python resolves without the package's help. `src.analysis` (8 real consumers) and
-# `src.visualization` (28) are NOT here; they need a lazy __getattr__ instead (#448).
+# Packages whose eager re-exports were removed, with what they cost before.
+#
+# ALL FIVE, one rule: a package does not re-export its submodules. `src.analysis` and
+# `src.visualization` were briefly planned to get a lazy PEP 562 `__getattr__` instead, on the
+# grounds that they had "8 and 28 real consumers". That was a count of distinct NAMES, not files.
+# An AST scan over 761 files gives 3 files and 2 files, and 2 of those 5 need no edit at all
+# because they import SUBMODULES (`conditional_mi`, `resdec_ccc_importance`), which resolve by
+# submodule fallback with an empty __init__. The real migration was three files under
+# `scripts/analysis/`, so the shim's one advantage (touching no consumer) was not worth a second
+# mechanism plus a 71-entry name->module map that can drift out of sync with the code.
+#
+# The `was` figures for analysis/visualization are recorded as None: the cost was established by
+# the AST consumer scan and the module counts below, not by a before/after measurement on a loaded
+# box, and inventing a number here would be a figure with no referent.
 _LIGHT_PACKAGES = {
     "src.data": 6020,
     "src.models": 1257,
     "src.utils": 3672,
+    "src.analysis": None,
+    "src.visualization": None,
 }
 
 
@@ -91,9 +103,9 @@ def test_a_stripped_package_does_not_pull_the_model_stack(package: str, was: int
         f"`import {package}` now pulls {offenders}, so its __init__ imports the model "
         f"stack again. Import submodules directly; it brought in {n} modules."
     )
+    before = f"; it was {was} before the eager re-export was removed" if was else ""
     assert n <= _MAX_MODULES, (
-        f"`import {package}` pulled {n} modules (limit {_MAX_MODULES}); it was {was} "
-        "before the eager re-export was removed."
+        f"`import {package}` pulled {n} modules (limit {_MAX_MODULES}){before}."
     )
 
 

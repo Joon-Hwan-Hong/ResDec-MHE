@@ -32,16 +32,16 @@ import pandas as pd
 
 from src.utils.io import load_dataframe, load_attention_weights, save_dataframe, unpack_hgt_for_ccc
 from src.utils.statistics import derive_resilience_groups
-from src.analysis import (
-    CellTypeImportanceAnalyzer,
-    GeneImportanceAnalyzer,
-    CCCImportanceAnalyzer,
-    ResilienceSignatureAnalyzer,
-    RegionalAnalyzer,
+from src.analysis.cell_type_importance import CellTypeImportanceAnalyzer
+from src.analysis.gene_importance import GeneImportanceAnalyzer
+from src.analysis.ccc_importance import CCCImportanceAnalyzer
+from src.analysis.resilience_signatures import ResilienceSignatureAnalyzer
+from src.analysis.regional_analysis import RegionalAnalyzer
+from src.analysis.uncertainty_analysis import (
     UncertaintyAnalyzer,
     compute_ece_regression,
-    EmbeddingAnalyzer,
 )
+from src.analysis.embedding_analysis import EmbeddingAnalyzer
 from src.data.constants import CELL_TYPE_ORDER, REGION_ORDER
 
 logging.basicConfig(
