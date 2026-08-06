@@ -1,4 +1,14 @@
-"""Assess whether the per-cell-type CMI ranking is identifiable at the cohort N.
+"""Assess whether the per-cell-type CMI ranking is identifiable ON A GIVEN TARGET.
+
+IDENTIFIABILITY IS A PROPERTY OF THE TARGET, NOT OF THE COHORT SIZE, and this script
+exists to measure it per target rather than settle it once. Measured at the SAME n=516
+with the same 200 Politis-Romano subsamples at m=400: the COMPOSITE (raw cogn_global)
+target gives a NEGATIVE implied true between-cell-type variance (-2.69e-04) with 0 of
+465 pairs separating, while the multi_axis RESIDUAL target gives a POSITIVE one
+(+2.92e-04) with 71 of 465 separating. On the composite every cell type sits near CMI
+0.20 so there is nothing to separate; residualizing pathology out removes that shared
+component and the remainder varies by cell type. Reusing one target's verdict on
+another silently deletes a method that carries real signal (EXP-123, D357).
 
 The cross-method consensus scores cell types on
 ``conditional_mi_given_pathology`` and turns that into a RANK. A rank is only
