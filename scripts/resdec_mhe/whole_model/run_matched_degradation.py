@@ -40,7 +40,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from omegaconf import OmegaConf
+from omegaconf import DictConfig, OmegaConf
 
 _WORKTREE_ROOT = Path(__file__).resolve().parents[3]
 if str(_WORKTREE_ROOT) not in sys.path:
@@ -53,6 +53,7 @@ from src.analysis.whole_model.matched_degradation import (  # noqa: E402
     weight_noise_scales,
 )
 from src.analysis.whole_model.occlusion import per_ct_importance_from_deltas  # noqa: E402
+from src.data.constants import CELL_TYPE_ORDER  # noqa: E402
 from src.data.splits import load_splits  # noqa: E402
 from src.utils.provenance import git_sha, pick_max_r2_ckpt  # noqa: E402
 from scripts.resdec_mhe.interpretability._fold_loader import (  # noqa: E402
@@ -116,27 +117,44 @@ def _perturb_weights(model, scale: float, seed: int):
             p.add_(noise.to(p.device, p.dtype) * (scale * sd))
 
 
+def build_cfg(args: argparse.Namespace) -> DictConfig:
+    """Assemble the run config. Separated from ``main`` so it can be tested directly.
+
+    Four properties have to hold together, and the crash that kept this driver unrun
+    came from the first two being absent:
+
+    * ``configs/default.yaml`` is MERGED IN. It is the only file defining
+      ``data.metadata_path`` and ``data.precomputed_dir``; ``canonical.yaml`` has
+      neither. Assigning them without the merge would appear to work, because
+      ``set_struct(False)`` creates missing keys on assignment, while every other key
+      default.yaml supplies would still be missing.
+    * both data paths are taken from the ARGS, because default.yaml ships PLACEHOLDER
+      values. ``_load_base_context`` reads the args directly and the fold loader reads
+      them off ``cfg``, so both routes must agree.
+    * the head is forced DETERMINISTIC. The merged config would otherwise be
+      ``head.type: bayesian``, inherited from ``configs/default.yaml``, which
+      ``canonical.yaml`` does not override. A stochastic head would put sampling noise
+      into the very composite R2 the knob calibration targets, as well as differing
+      from the occlusion arms this control exists to license.
+    """
+    cfg = OmegaConf.merge(
+        OmegaConf.load(_WORKTREE_ROOT / "configs/default.yaml"),
+        OmegaConf.load(args.config),
+    )
+    OmegaConf.set_struct(cfg, False)
+    cfg.model.head.type = "deterministic"
+    cfg.data.metadata_path = str(args.metadata_path)
+    cfg.data.precomputed_dir = str(args.precomputed_dir)
+    return cfg
+
+
 def main(args: argparse.Namespace) -> int:
     device = torch.device(args.device)
 
     # _target_deltas reaches base_ct_deltas, which builds a real TabPFN V2_6.
     resolve_tabpfn_cache_dir(default=_TABPFN_CACHE_DEFAULT)
 
-    # configs/default.yaml is the only file defining data.metadata_path and
-    # data.precomputed_dir, and it ships PLACEHOLDER values, so the merge supplies
-    # the keys and the args supply the paths. _load_base_context reads the args
-    # directly; the fold loader reads them off cfg, so both must be set.
-    cfg = OmegaConf.merge(
-        OmegaConf.load(_WORKTREE_ROOT / "configs/default.yaml"),
-        OmegaConf.load(args.config),
-    )
-    OmegaConf.set_struct(cfg, False)
-    # A stochastic head would put sampling noise into the very composite R2 the
-    # knob calibration targets, so both degradation curves are read off the same
-    # deterministic head the occlusion arms use.
-    cfg.model.head.type = "deterministic"
-    cfg.data.metadata_path = str(args.metadata_path)
-    cfg.data.precomputed_dir = str(args.precomputed_dir)
+    cfg = build_cfg(args)
 
     splits = load_splits(args.splits_path)
     out_dir = Path(args.out_dir) if args.out_dir else _DEFAULT_OUT
@@ -232,6 +250,11 @@ def main(args: argparse.Namespace) -> int:
     payload = {
         "cohort": "rosmap",
         "fold": fold,
+        # Name the axis the per_ct vectors are indexed on. Without this a consumer has
+        # to resolve names from a constant living elsewhere, which can be reordered
+        # independently of this artifact; every sibling artifact in this family names
+        # its own axis.
+        "cell_types": list(CELL_TYPE_ORDER),
         "undegraded_r2": baseline["r2"],
         "base_curve": base_curve,
         "residual_curve": residual_curve,
