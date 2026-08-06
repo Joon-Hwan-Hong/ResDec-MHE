@@ -8,7 +8,7 @@ imported the Lightning datamodule and its whole closure:
     import src.data   -> 6020 modules, including torch, pandas, scipy, sklearn,
                           matplotlib and PIL
 
-A feature loader has no need of a plotting stack. 204 modules in this repo import
+A feature loader has no need of a plotting stack. 205 modules in this repo import
 something from ``src.data.*``, and ``tests/conftest.py`` imports ``src.data.constants``, so
 every pytest session paid it at collection. The re-export had ZERO consumers: all fifteen
 real users write ``from src.data.datamodule import CognitiveResilienceDataModule``, and
@@ -62,6 +62,39 @@ def _import_cost(module: str) -> tuple[int, set[str]]:
 
     payload = json.loads(out.stdout.strip().splitlines()[-1])
     return payload["n"], set(payload["tops"])
+
+
+# Packages whose eager re-exports were removed, with what they cost before. All three had
+# ZERO consumers of the re-exported NAMES: an AST scan found only submodule imports, which
+# Python resolves without the package's help. `src.analysis` (8 real consumers) and
+# `src.visualization` (28) are NOT here; they need a lazy __getattr__ instead (#448).
+_LIGHT_PACKAGES = {
+    "src.data": 6020,
+    "src.models": 1257,
+    "src.utils": 3672,
+}
+
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("package,was", sorted(_LIGHT_PACKAGES.items()))
+def test_a_stripped_package_does_not_pull_the_model_stack(package: str, was: int) -> None:
+    """FAILS ON: a convenience re-export creeping back into any of them.
+
+    These files are short and inviting, and one `from src.X.y import Z` line costs every
+    consumer the whole closure.
+    """
+    n, tops = _import_cost(package)
+    offenders = sorted(set(_HEAVY) & tops)
+    assert not offenders, (
+        f"`import {package}` now pulls {offenders}, so its __init__ imports the model "
+        f"stack again. Import submodules directly; it brought in {n} modules."
+    )
+    assert n <= _MAX_MODULES, (
+        f"`import {package}` pulled {n} modules (limit {_MAX_MODULES}); it was {was} "
+        "before the eager re-export was removed."
+    )
 
 
 def test_importing_the_data_package_does_not_pull_the_model_stack() -> None:

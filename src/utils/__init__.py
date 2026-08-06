@@ -1,82 +1,16 @@
-"""Utility functions and helpers."""
+"""Utility modules for the cognitive resilience project.
 
-from src.utils.config import (
-    load_config,
-    save_config,
-    validate_config,
-)
-from src.utils.hashing import (
-    generate_experiment_hash,
-    hash_config,
-)
-from src.utils.reproducibility import (
-    set_seed,
-    get_rng_states,
-    set_rng_states,
-)
-from src.utils.experiment import (
-    Experiment,
-    ExperimentManager,
-)
-from src.utils.io import (
-    save_attention_weights,
-    load_attention_weights,
-    # DataFrame utilities
-    save_dataframe,
-    load_dataframe,
-)
-from src.utils.device import (
-    move_batch_to_device,
-)
-from src.utils.statistics import (
-    CalibrationResult,
-    CALIBRATION_LEVELS,
-    compute_calibration_metrics,
-    calibration_error,
-    gini_coefficient,
-    cohens_d,
-    cohens_d_with_ci,
-    cohens_d_vectorized,
-    cohens_d_ci_vectorized,
-    benjamini_hochberg,
-    attention_entropy,
-    derive_resilience_groups,
-)
+DELIBERATELY EMPTY OF IMPORTS. This package used to eagerly re-export its submodules'
+names, so importing ANYTHING under ``src.utils`` first imported all of them and their
+closure. Measured 2026-08-06: ``import src.utils`` pulled 3672 modules (torch, scipy), against
+1 for ``import src``.
 
-__all__ = [
-    # Config
-    "load_config",
-    "save_config",
-    "validate_config",
-    # Hashing
-    "generate_experiment_hash",
-    "hash_config",
-    # Reproducibility
-    "set_seed",
-    "get_rng_states",
-    "set_rng_states",
-    # Experiment
-    "Experiment",
-    "ExperimentManager",
-    # IO
-    "save_attention_weights",
-    "load_attention_weights",
-    # DataFrame utilities
-    "save_dataframe",
-    "load_dataframe",
-    # Device
-    "move_batch_to_device",
-    # Statistics
-    "CalibrationResult",
-    "CALIBRATION_LEVELS",
-    "compute_calibration_metrics",
-    "calibration_error",
-    "gini_coefficient",
-    "cohens_d",
-    "cohens_d_with_ci",
-    "cohens_d_vectorized",
-    "cohens_d_ci_vectorized",
-    "benjamini_hochberg",
-    "attention_entropy",
-    "derive_resilience_groups",
-]
+The re-exports had **zero** consumers. An AST scan over src/, scripts/ and tests/ found
+no module importing a re-exported NAME from this package. The only
+``from src.utils import X`` lines name SUBMODULES, which Python resolves without any
+help from here.
+So this is a removal, not a lazy shim: a ``__getattr__`` would preserve an API nobody
+uses, which is debt wearing the costume of compatibility.
+
+Import submodules directly.
+"""
