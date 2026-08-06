@@ -652,3 +652,48 @@ def test_selection_note_travels_with_the_artifact():
     assert "DISPLAY subset" in note
     assert "conditions on selection" in note
     assert "full_roster_cts" in note and "row_cts" in note
+
+
+# ---------------------------------------------------------------------------
+# rank_methods: the voting set is a property of the TARGET, not a global
+# ---------------------------------------------------------------------------
+def test_rank_methods_parameter_is_LIVE_and_changes_the_counts():
+    """Passing a different voting set must move the counts, not just be accepted.
+
+    THE DEFECT THIS NAMES. `RANK_CONSENSUS_METHODS` excludes CMI because its
+    per-cell-type ordering is not identifiable at this N on the COMPOSITE target
+    (implied true between-CT variance -2.69e-04, 0 of 465 pairs separating). On the
+    multi_axis RESIDUAL target it IS identifiable (+2.92e-04, 71 of 465), so the same
+    exclusion is right for one target and wrong for the other (D357). A `rank_methods`
+    parameter that were accepted and ignored would silently keep deleting CMI's votes
+    from a consensus that should carry them.
+    """
+    paths = mod.resolve_method_json_paths("rosmap")
+    default = mod.compute_consensus(paths, top_n_rows=10)
+    with_cmi = mod.compute_consensus(
+        paths, top_n_rows=10, rank_methods=tuple(mod.METHOD_ORDER)
+    )
+    assert default["n_rank_methods"] == len(mod.RANK_CONSENSUS_METHODS)
+    assert with_cmi["n_rank_methods"] == len(mod.METHOD_ORDER)
+    assert with_cmi["n_rank_methods"] > default["n_rank_methods"], (
+        "METHOD_ORDER must be wider than the voting set, else this test proves nothing"
+    )
+    assert default["top5_counts"] != with_cmi["top5_counts"], (
+        "widening the voting set did not change a single count, so rank_methods is "
+        "accepted and ignored"
+    )
+    # the extra method can only ADD placements, never remove them
+    assert with_cmi["n_placements_total"] > default["n_placements_total"]
+    assert with_cmi["n_cts_with_any_vote"] >= default["n_cts_with_any_vote"]
+
+
+def test_rank_methods_defaults_to_the_registry_set():
+    """Omitting the parameter must reproduce the deployed behaviour exactly."""
+    paths = mod.resolve_method_json_paths("rosmap")
+    a = mod.compute_consensus(paths, top_n_rows=10)
+    b = mod.compute_consensus(
+        paths, top_n_rows=10, rank_methods=mod.RANK_CONSENSUS_METHODS
+    )
+    assert a["top5_counts"] == b["top5_counts"]
+    assert a["row_cts"] == b["row_cts"]
+    assert a["rank_consensus_methods"] == list(mod.RANK_CONSENSUS_METHODS)

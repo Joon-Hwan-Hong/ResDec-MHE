@@ -161,6 +161,7 @@ def _load_all_rankings(
 
 def _rank_all_cts(
     rankings: dict[str, dict[str, int]],
+    rank_methods: tuple[str, ...] = RANK_CONSENSUS_METHODS,
 ) -> tuple[list[str], dict[str, int]]:
     """Order the FULL cell-type roster by top-5 frequency across the RANK methods.
 
@@ -168,7 +169,15 @@ def _rank_all_cts(
     rank-consensus methods placed it in their own top 5; a cell type absent from
     ``freq`` received no vote at all.
 
-    Methods outside ``RANK_CONSENSUS_METHODS`` are still displayed in the grid but
+    ``rank_methods`` is the set whose top-5 placements COUNT, defaulting to the
+    registry's ``RANK_CONSENSUS_METHODS``. It is a parameter because the voting set is
+    a property of the TARGET, not a global: CMI's per-cell-type ordering is not
+    identifiable on the composite target (implied true between-CT variance NEGATIVE,
+    0 of 465 pairs separating) but IS on the multi_axis residual target (+2.92e-04,
+    71 of 465), so the same exclusion is right for one and wrong for the other
+    (D357). Passing the wrong set silently deletes or admits a method's votes.
+
+    Methods outside ``rank_methods`` are still displayed in the grid but
     do not vote for which rows appear, so a method whose ordering is not
     identifiable cannot pull a cell type into the figure.
 
@@ -181,7 +190,7 @@ def _rank_all_cts(
     """
     freq: dict[str, int] = {}
     for method, ranks in rankings.items():
-        if method not in RANK_CONSENSUS_METHODS:
+        if method not in rank_methods:
             continue
         for ct, rank in ranks.items():
             if rank <= 5:
@@ -239,6 +248,7 @@ def compute_consensus(
     top_n_rows: int = 10,
     cohort: str = "rosmap",
     region: str | None = None,
+    rank_methods: tuple[str, ...] = RANK_CONSENSUS_METHODS,
 ) -> dict:
     """Compute the P6 cross-method consensus ``matrix_summary`` for one cohort/region.
 
@@ -274,7 +284,7 @@ def compute_consensus(
     Inner rank keys follow ``METHOD_ORDER``.
     """
     rankings = _load_all_rankings(method_json_paths, cohort, region)
-    roster, freq = _rank_all_cts(rankings)
+    roster, freq = _rank_all_cts(rankings, rank_methods)
     rows = roster[:top_n_rows]
     # The grid spans the FULL roster. The figure is drawn from ``row_cts`` alone
     # (see ``_grid_from_matrix_summary``), so widening the emitted grid adds
@@ -282,7 +292,7 @@ def compute_consensus(
     grid = _build_rank_grid(rankings, roster, METHOD_ORDER)
     # Columns whose rank votes: the grid still DISPLAYS every method, so a reader
     # sees the non-ranking method's ordering, but it does not enter any count.
-    rank_cols = [j for j, m in enumerate(METHOD_ORDER) if m in RANK_CONSENSUS_METHODS]
+    rank_cols = [j for j, m in enumerate(METHOD_ORDER) if m in rank_methods]
     voting = [ct for ct in roster if freq.get(ct, 0) > 0]
     placements_total = sum(freq.values())
     placements_shown = sum(freq.get(ct, 0) for ct in rows)
@@ -311,8 +321,8 @@ def compute_consensus(
         # a round trip: the registry owns the order as an immutable tuple, and the
         # emitted payload must have the shape it deserializes to.
         "methods": list(METHOD_ORDER),
-        "rank_consensus_methods": list(RANK_CONSENSUS_METHODS),
-        "n_rank_methods": len(RANK_CONSENSUS_METHODS),
+        "rank_consensus_methods": list(rank_methods),
+        "n_rank_methods": len(rank_methods),
         "ranks": {
             ct: {m: int(grid[i, j]) if not np.isnan(grid[i, j]) else None
                  for j, m in enumerate(METHOD_ORDER)}
@@ -467,6 +477,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--top-n-rows", type=int, default=10,
                    help="Number of rows (CTs) by total top-5 frequency.")
     p.add_argument(
+        "--rank-methods", default=None,
+        help="Comma-separated display names whose top-5 placements COUNT toward the "
+             "consensus. Defaults to the registry's RANK_CONSENSUS_METHODS. The voting "
+             "set is a property of the TARGET, not a global: CMI is not identifiable on "
+             "the composite target but IS on the multi_axis residual one (D357), so the "
+             "residual consensus needs it included. Names must match METHOD_ORDER.",
+    )
+    p.add_argument(
         "--cohort", choices=["rosmap", "seaad"], default="rosmap",
         help="Cohort whose per-method JSONs feed the consensus. 'rosmap' (default) "
              "uses the explicit --captum-ig/... paths (deployed defaults, "
@@ -512,11 +530,23 @@ def main() -> int:
 
     t0 = time.perf_counter()
     # Single compute path shared with any cohort/region consumer of the consensus.
+    if args.rank_methods:
+        rank_methods = tuple(m.strip() for m in args.rank_methods.split(",") if m.strip())
+        unknown = [m for m in rank_methods if m not in METHOD_ORDER]
+        if unknown:
+            raise SystemExit(
+                f"--rank-methods names {unknown} which are not in METHOD_ORDER "
+                f"{list(METHOD_ORDER)}. A misspelt name would silently drop that "
+                "method's votes and change every count that sums over methods."
+            )
+    else:
+        rank_methods = RANK_CONSENSUS_METHODS
     matrix_summary = compute_consensus(
         method_json_paths,
         args.top_n_rows,
         cohort=args.cohort,
         region=args.region if args.cohort == "seaad" else None,
+        rank_methods=rank_methods,
     )
     rows = matrix_summary["row_cts"]
     grid = _grid_from_matrix_summary(matrix_summary)
