@@ -185,3 +185,55 @@ class TestProvenanceStamp:
                 base_predict=_make_predict([], batch_sensitive=False),
                 predict_chunk_size=0,
             )
+
+
+class TestTheStampAndTheDocstringTellTheSameStory:
+    """FAILS ON: updating one representation of the sweep and not the other.
+
+    The production sweep is recorded twice: as a table in `base_ct_deltas`' docstring,
+    which is what a reader consults, and as a dict inside
+    `occlusion_batching_provenance`, which is what a consumer receives. Nothing else ties
+    them together, and the only thing tying EITHER to reality is a manual GPU run
+    (`.scratchpad/tabpfn_batch/verify_production_seam.py`). A future correction applied to
+    one and not the other would leave the prose and the artifacts disagreeing, which is
+    exactly the failure the stamp exists to prevent, one level up.
+    """
+
+    def test_every_docstring_row_matches_the_stamp(self) -> None:
+        import re
+
+        from src.analysis.whole_model.occlusion import base_ct_deltas
+
+        doc = base_ct_deltas.__doc__ or ""
+        # Rows look like:  "    8   17.1 s    2.74x        0.005%   1.000000     SAME"
+        rows = re.findall(
+            r"^\s+(\d+)\s+[\d.]+ s\s+[\d.]+x\s+([\d.]+)%", doc, flags=re.M
+        )
+        assert len(rows) >= 6, (
+            f"expected the production sweep table in the docstring, found {len(rows)} rows"
+        )
+        for chunk_s, drift_s in rows:
+            chunk, drift = int(chunk_s), float(drift_s)
+            stamped = occlusion_batching_provenance(chunk)["measured_delta_drift_pct"]
+            assert stamped is not None, (
+                f"chunk {chunk} appears in the docstring sweep but the stamp reports no "
+                "measured drift for it"
+            )
+            assert stamped == pytest.approx(drift), (
+                f"chunk {chunk}: docstring says {drift}%, stamp says {stamped}%"
+            )
+
+    def test_the_docstring_does_not_still_advertise_the_reimplementation_figures(
+        self,
+    ) -> None:
+        # 0.033 and 1.011 came from a scratchpad copy that batched the unoccluded query
+        # WITH the occluded ones. They must survive only as the explicitly-labelled
+        # superseded values, never as a live claim about this function.
+        from src.analysis.whole_model.occlusion import base_ct_deltas
+
+        doc = base_ct_deltas.__doc__ or ""
+        for stale in ("0.033%", "1.011%"):
+            if stale in doc:
+                assert "SUPERSEDE" in doc.upper(), (
+                    f"the docstring still quotes {stale} without marking it superseded"
+                )
