@@ -37,9 +37,30 @@ If a future question demands running one of these tests:
 
 ## Policy
 
-- **Do not run tests in this directory.** pytest invocations should use
-  `--ignore=tests/unit/archive` (or a matching `norecursedirs` rule).
+- **Do not run tests in this directory.** This is enforced by `conftest.py`
+  here, which deselects everything under this directory unless `--run-archived`
+  is passed. Pass that flag to run them deliberately (see *Restoring a test*).
 - **Do not add new tests here.** Archive is write-once: entries should
   document historical tests, not accumulate new dead tests. If a test is
   obsolete, fix or delete it in its original location in the same PR that
   makes it obsolete.
+
+### Why a conftest and not just `--ignore`
+
+`pytest.ini` carries `--ignore=tests/unit/archive` in `addopts`, and that is
+still there, but **an `--ignore` in `addopts` does not survive explicitly named
+paths.** Naming a file or directory on the command line re-includes this tree.
+That matters because the project's own Tier-2 testing guidance (`agent.md`) is
+to run *the test files covering the modules you edited*, by path, which is
+precisely the invocation `--ignore` fails to cover.
+
+On 2026-08-06 a targeted run listing 48 files by path pulled this directory in
+and reported 54 failures. They were read first as evidence that an unrelated
+refactor had broken something, then as machine-load flakes. Both wrong: the
+errors were `ModuleNotFoundError` for `src.models.components.cell_type_selector`
+and similar, modules deleted in past redesigns, which is exactly what an archive
+of pre-redesign tests is expected to contain. The tests behaved correctly; the
+enforcement did not exist. `norecursedirs` would not have closed it either, since
+it governs directory recursion rather than explicitly named files. A `conftest.py`
+in the directory it governs is consulted however collection reached the file, and
+it lives beside this README, so rule and enforcement cannot drift apart.
