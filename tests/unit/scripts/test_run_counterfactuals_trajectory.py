@@ -112,6 +112,11 @@ def test_run_batched_includes_trajectory_when_flag_set(monkeypatch):
         # is the main thing a signature-matched double is for.
         nonnegative=False,
         l2_budget=None,
+        # The observability hook. Added here rather than absorbed into **kwargs for the
+        # reason stated above, and this double EARNED that rationale: it failed the
+        # moment the driver started passing `progress_cb`, which is exactly the signal a
+        # permissive double would have swallowed.
+        progress_cb=None,
     ):
         B = x_init.shape[0]
         results = []
