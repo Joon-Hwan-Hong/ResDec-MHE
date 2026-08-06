@@ -241,9 +241,12 @@ def base_ct_deltas(
     Benchmarks in ``.scratchpad/tabpfn_batch/`` (synthetic and real), full
     tradeoff in task #443 and D354 to D356. ``base_per_gene_deltas`` has the same shape at
     52x the call count and is where the hours actually are (213 to 316 min per SEA-AD
-    region against occlusion's 20). Its bins WERE swept and fall in the same places
-    (0.000 / 0.003 / 0.003 / 0.082 / 0.082 percent at chunk 2 / 4 / 8 / 16 / 32),
-    because the bin is set by TOTAL query rows and both paths share the 104-row block.
+    region against occlusion's 20), **but its numbers are NOT these numbers.** Measured on
+    that function directly, its magnitudes do not survive chunking at any size (drift
+    against ``mean|delta|`` of 1135 to 2858 percent) while its ranking nearly does
+    (rho 0.99989), because a per-gene delta perturbs one gene of 4785 and is tiny against
+    the same absolute normalisation shift. An earlier version of this note asserted the
+    two paths shared bins; they do not. See that function's own docstring.
     """
     predict = _default_base_predict if base_predict is None else base_predict
     if int(predict_chunk_size) < 1:

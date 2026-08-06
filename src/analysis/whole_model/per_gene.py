@@ -297,12 +297,33 @@ def base_per_gene_deltas(
         How many perturbed queries to send per ``predict`` call. **Defaults to 1, the
         deployed behaviour, which reproduces every recorded number exactly.** This path is
         where the hours are: 1624 predicts per fold against the per-cell-type path's 32,
-        213 to 316 min per SEA-AD region against 20. Its drift bins were measured to fall
-        in the SAME places as that path (0.000 / 0.003 / 0.003 / 0.082 / 0.082 per cent at
-        chunk 2 / 4 / 8 / 16 / 32), because the bin is set by TOTAL query rows and both
-        share the 104-row block, so 8 is the last rank-safe setting here too. Raising it
-        MOVES THE MAGNITUDES; stamp the value with
-        ``occlusion.occlusion_batching_provenance``.
+        213 to 316 min per SEA-AD region against 20, and the speedup is correspondingly
+        larger (7.9x at chunk 2, 11.6x at 4, measured below).
+
+        **DO NOT CARRY THE PER-CELL-TYPE DRIFT FIGURES ACROSS TO THIS PATH.** An earlier
+        version of this docstring claimed the bins fell in the same places
+        (0.003 per cent at chunk 4 and 8), from a scratchpad measurement. Driving THIS
+        function on real ROSMAP fold-0 data says otherwise:
+
+            chunk    time   speedup   delta drift   rank rho
+                1   67.5 s    1.00x        0.000%   1.000000
+                2    8.5 s    7.93x     1135.468%   1.000000
+                4    5.8 s   11.61x     2857.212%   0.999889
+                8    7.8 s    8.66x     2857.812%   0.999889
+               16    5.2 s   12.95x     2857.812%   0.999889
+               32    6.1 s   11.07x     1486.599%   0.999889
+
+        **The MAGNITUDES do not survive chunking here at any size, and the RANKING very
+        nearly does.** The drift is expressed against ``mean|delta|``, and a per-gene delta
+        is tiny (one gene of 4785 perturbed, against a whole cell type on the other path),
+        so the same absolute normalisation shift is enormous relative to this estimand.
+        That is the point rather than an artifact: a per-gene MAGNITUDE claim cannot be
+        made from a chunked run, while a per-gene RANKING survives at rho 0.99989.
+
+        So the deployed default of 1 is not merely conservative here, it is required for
+        any magnitude readout. Stamp whatever is used with
+        ``occlusion.occlusion_batching_provenance``, whose figures describe the
+        per-cell-type path and NOT this one.
 
         Under ``primitive="permutation"`` the per-gene RNG draw stays inside the block and
         in gene order, so the permutation sequence is identical to the unchunked loop's.
