@@ -73,6 +73,7 @@ from src.analysis.whole_model.occlusion import (
     per_ct_importance_from_deltas,
     residual_ct_deltas,
     residual_ct_deltas_chunked,
+    residual_ct_deltas_per_subject,
 )
 from src.analysis.replication.transport_permutation_null import _MIN_PERM
 from src.analysis.whole_model.inputs import SHUFFLE_SEED_RULE
@@ -178,7 +179,16 @@ def _target_deltas(
     ``chunked=False`` takes the ROSMAP val batches. With ``want_unocc`` the un-occluded
     base + f_hat_1 + the true outcome are also returned (they feed the LOCO composites).
     """
+    per_subject = bool(getattr(args, "residual_per_subject", False))
     if chunked:
+        if per_subject:
+            raise ValueError(
+                "--residual-per-subject is ROSMAP-only: the SEA-AD path reduces through "
+                "residual_ct_deltas_chunked, which has no per-subject primitive. Silently "
+                "falling back to the batch-wide protocol would make the SEA-AD floor differ "
+                "from the arm it bounds in the PROTOCOL as well as the structure, which is "
+                "the defect this flag exists to remove."
+            )
         residual, sids = residual_ct_deltas_chunked(model, batches)
         query_pb = np.concatenate(
             [cb["pseudobulk"].detach().cpu().numpy() for cb in batches], axis=0
@@ -209,7 +219,14 @@ def _target_deltas(
     extra: dict[str, list[np.ndarray]] = {"base_unocc": [], "f1_unocc": [], "true_y": []}
     for batch in batches:
         sids = [str(s) for s in batch["subject_ids"]]
-        residual = residual_ct_deltas(model, batch)
+        # EXP-106 (#423) measured the batch-wide protocol suppressing the residual arm
+        # by 1.963x and CHANGING its argmax, so a floor for a per-subject observed arm
+        # must be computed under the per-subject protocol too.
+        residual = (
+            residual_ct_deltas_per_subject(model, batch)
+            if per_subject
+            else residual_ct_deltas(model, batch)
+        )
         query_pb = batch["pseudobulk"].detach().cpu().numpy()
         base, base_unocc = base_ct_deltas(
             query_pb, X_ctx_topk, y_ctx, top_k_indices,
@@ -757,6 +774,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="SEA-AD region (e.g. DFC/MTG/MEC). Required when --cohort=seaad.",
     )
     p.add_argument(
+        "--residual-per-subject", action="store_true",
+        help=(
+            "ROSMAP only. Compute the residual arm by occluding ONE subject at a time "
+            "against an intact reference population, matching the base arm's query-only "
+            "protocol. EXP-106 measured the deployed batch-wide protocol suppressing the "
+            "residual by 1.963x and CHANGING its top cell type, so a floor for a "
+            "per-subject observed arm MUST be computed this way: a batch-wide floor would "
+            "differ from the arm it bounds in the protocol as well as the structure. Gets "
+            "its own out-dir suffix."
+        ),
+    )
+    p.add_argument(
         "--seaad-encoder-chunk", type=int, default=20,
         help="Donor-chunk size for the SEA-AD encoder sub-batching (bounds the encoder's "
              "HGT-edge GPU memory; the NPT head still runs once over the full roster). "
@@ -770,7 +799,14 @@ def _resolve_out_dir(args: argparse.Namespace) -> Path:
         return Path(args.out_dir)
     if args.cohort == "seaad":
         return _SEAAD_OUT_ROOT / args.region
-    return _ROSMAP_DEFAULT_OUT
+    base = _ROSMAP_DEFAULT_OUT
+    # The per-subject arm is a DIFFERENT estimand under identical filenames, so it gets
+    # its own directory rather than a stamp. Every deployed floor artifact predates the
+    # flag and therefore carries no opinion about it, which is exactly how a deployed arm
+    # ends up unable to protect itself from an overwrite (D190).
+    if getattr(args, "residual_per_subject", False):
+        base = base.with_name(base.name + "_residual_per_subject")
+    return base
 
 
 def main(args: argparse.Namespace) -> int:

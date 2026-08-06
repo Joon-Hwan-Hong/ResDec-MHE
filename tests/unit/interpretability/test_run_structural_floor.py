@@ -598,3 +598,89 @@ def test_the_OBSERVED_pass_receives_UNSHUFFLED_input(monkeypatch):
             f"floor arm seen[{idx}] is identical to the observed arm; the fixture cannot "
             "express the defect this test names"
         )
+
+
+# --------------------------------------------------------------------------- #
+# --residual-per-subject: the floor must share the OBSERVED arm's protocol
+# --------------------------------------------------------------------------- #
+def test_per_subject_flag_gets_its_own_out_dir():
+    """The deployed floor must be unreachable from the per-subject arm.
+
+    Same filenames, different estimand. Every deployed floor artifact predates the flag
+    and so carries no opinion about it, which is how a deployed arm ends up unable to
+    protect itself from an overwrite.
+    """
+    off = mod._resolve_out_dir(
+        argparse.Namespace(out_dir=None, cohort="rosmap", region=None,
+                           residual_per_subject=False)
+    )
+    on = mod._resolve_out_dir(
+        argparse.Namespace(out_dir=None, cohort="rosmap", region=None,
+                           residual_per_subject=True)
+    )
+    assert off.as_posix().endswith("whole_model/structural_floor")
+    assert on.as_posix().endswith("whole_model/structural_floor_residual_per_subject")
+    assert on != off
+
+
+def test_per_subject_flag_is_REFUSED_on_the_seaad_chunked_path():
+    """Silently ignoring it would produce a floor that differs from the arm it bounds
+    in the PROTOCOL as well as the structure, which is the defect the flag removes."""
+    batches = [{"pseudobulk": torch.zeros(2, 31, 4), "subject_ids": ["a", "b"]}]
+    args = argparse.Namespace(seed=42, residual_per_subject=True)
+    with pytest.raises(ValueError, match="ROSMAP-only"):
+        mod._target_deltas(
+            object(), batches, np.zeros((2, 3)), np.zeros(2), np.arange(3),
+            args, torch.device("cpu"), chunked=True,
+        )
+
+
+def test_the_flag_ROUTES_to_the_per_subject_primitive_and_the_default_does_not(monkeypatch):
+    """The wiring, which is what actually went wrong on the counterfactual driver.
+
+    A test that only checks the primitive exists, or only that the flag parses, cannot
+    see which function the driver calls. This spies BOTH primitives and asserts exactly
+    one of them ran, in each direction.
+    """
+    calls: list[str] = []
+    monkeypatch.setattr(
+        mod, "residual_ct_deltas",
+        lambda model, batch: calls.append("batch_wide") or np.zeros((2, 31)),
+    )
+    monkeypatch.setattr(
+        mod, "residual_ct_deltas_per_subject",
+        lambda model, batch: calls.append("per_subject") or np.zeros((2, 31)),
+    )
+    monkeypatch.setattr(
+        mod, "base_ct_deltas",
+        lambda *a, **k: (np.zeros((2, 31)), np.zeros(2)),
+    )
+    monkeypatch.setattr(
+        mod, "align_deltas_by_subject",
+        lambda b, bs, r, rs: (b, r, list(bs)),
+    )
+    monkeypatch.setattr(mod, "composite_ct_deltas", lambda b, r: b + r)
+
+    batches = [{"pseudobulk": torch.zeros(2, 31, 4), "subject_ids": ["a", "b"]}]
+    common = dict(
+        batches=batches, X_ctx_topk=np.zeros((2, 3)), y_ctx=np.zeros(2),
+        top_k_indices=np.arange(3), device=torch.device("cpu"), chunked=False,
+    )
+
+    calls.clear()
+    mod._target_deltas(
+        object(), common["batches"], common["X_ctx_topk"], common["y_ctx"],
+        common["top_k_indices"],
+        argparse.Namespace(seed=42, residual_per_subject=True),
+        common["device"], chunked=False,
+    )
+    assert calls == ["per_subject"], f"flag ON must use the per-subject primitive, got {calls}"
+
+    calls.clear()
+    mod._target_deltas(
+        object(), common["batches"], common["X_ctx_topk"], common["y_ctx"],
+        common["top_k_indices"],
+        argparse.Namespace(seed=42, residual_per_subject=False),
+        common["device"], chunked=False,
+    )
+    assert calls == ["batch_wide"], f"flag OFF must keep the deployed protocol, got {calls}"
