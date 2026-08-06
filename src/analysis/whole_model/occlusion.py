@@ -849,6 +849,15 @@ def occlusion_batching_provenance(predict_chunk_size: int) -> dict:
         "measured_delta_drift_pct": {
             1: 0.0, 2: 0.0, 4: 0.005, 8: 0.005, 16: 6.940, 31: 6.940
         }.get(chunk),
+        # The SCOPE of that drift figure, carried in the dict and not only in a
+        # docstring, because a consumer receives this object and not the prose. One
+        # fold, one cohort, one context/query shape. A reader who needs the figure to
+        # hold elsewhere has to re-measure, and this says so without their having to
+        # find the source.
+        "drift_measured_on": (
+            "ROSMAP fold 0, 412x2000 context, 104 query, "
+            "occluded queries batched and the unoccluded reference predicted separately"
+        ),
     }
 
 

@@ -237,3 +237,20 @@ class TestTheStampAndTheDocstringTellTheSameStory:
                 assert "SUPERSEDE" in doc.upper(), (
                     f"the docstring still quotes {stale} without marking it superseded"
                 )
+
+    def test_the_stamp_states_the_scope_of_its_own_drift_figure(self) -> None:
+        """FAILS ON: a drift number with no stated scope.
+
+        A consumer receives this dict, not the docstring. `measured_delta_drift_pct` is
+        a single-fold, single-cohort, single-shape measurement, and the batching scheme
+        it was measured under (occlusions batched, unoccluded reference predicted
+        separately) is the very thing that made the earlier reimplementation figures
+        wrong. Both facts have to travel with the number.
+        """
+        scope = occlusion_batching_provenance(8)["drift_measured_on"]
+        assert "fold 0" in scope
+        assert "unoccluded" in scope, (
+            "the scope must name the batching scheme: measuring under a scheme that "
+            "batches the unoccluded query WITH the occlusions gives different figures, "
+            "which is how the previous stamp came to be wrong"
+        )
