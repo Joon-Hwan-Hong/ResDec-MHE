@@ -705,6 +705,18 @@ def build_parser() -> argparse.ArgumentParser:
             "a replacement. Give it its own --out-dir."
         ),
     )
+    p.add_argument(
+        "--permute-outcome", type=int, default=None, metavar="SEED",
+        help=(
+            "CALIBRATION ONLY. Permute the outcome (cognition) across subjects with this "
+            "seed before fitting, producing a genuine-null replicate: every real "
+            "relationship the outcome has is destroyed while the design, confounds, "
+            "channel scores and tested set are untouched. Used to measure whether the "
+            "observed p-vector's departure from uniform exceeds what a CORRECT null "
+            "produces at the same n under the same channel dependence (D226/EXP-107). "
+            "A run with this set is NOT a result; give it its own --out-dir."
+        ),
+    )
     p.add_argument("--n-jobs", type=int, default=-1,
                    help="joblib worker count for the per-channel pool. Default -1.")
     p.add_argument("--no-cache", action="store_true",
@@ -750,6 +762,24 @@ def main(argv: list[str] | None = None) -> int:
         liana_dir=args.liana_dir,
         metadata_csv=args.metadata_csv,
     )
+
+    # 2b. CALIBRATION arm: permute the outcome to build a genuine null.
+    #
+    # Destroys every real relationship cognition has, while leaving the design, the
+    # confounds, the channel scores and the tested SET exactly as they are. It exists
+    # because four mechanism-level fixes were built for this analysis's "non-uniform
+    # null" before anyone asked whether the observed deviation EXCEEDS what a correct
+    # null produces on the same n under the same channel dependence (D226). At n=400 it
+    # did not. Settling it at full scale needs replicates over all 10542 channels, and
+    # this flag is how each replicate is produced. NEVER use it for a reported result.
+    if args.permute_outcome is not None:
+        cogn = np.random.default_rng(args.permute_outcome).permutation(
+            np.asarray(cogn, dtype=float)
+        )
+        logger.info(
+            "CALIBRATION ARM: cognition PERMUTED with seed %d. This is a NULL replicate, "
+            "not a result.", args.permute_outcome,
+        )
 
     # 3. Counts + confounds in a single .pt pass (build_confounds is NOT called,
     # it would re-load every .pt). counts_df is also reused by the cell-gate.
@@ -844,7 +874,13 @@ def main(argv: list[str] | None = None) -> int:
             "seed": args.seed,
             "cell_gate": args.cell_gate,
             "substrate_pairs": args.substrate_pairs,
+            "gpath_squared": bool(args.gpath_squared),
+            # Present and non-null ONLY on a calibration replicate. A replicate writes a
+            # per_channel.csv structurally identical to a result, so the artifact has to
+            # carry the fact itself rather than relying on its directory name.
+            "permute_outcome_seed": args.permute_outcome,
         },
+        "is_null_replicate": args.permute_outcome is not None,
         "cohort_n": len(subject_ids),
         "channels": {
             "in_scope": n_in_scope,
