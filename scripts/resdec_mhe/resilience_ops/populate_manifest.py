@@ -39,9 +39,19 @@ MANIFEST = ROOT_OUT / "manifest.json"
 
 
 def _git_sha() -> str:
-    return subprocess.check_output(
-        ["git", "rev-parse", "HEAD"], cwd=_ROOT,
-    ).decode().strip()
+    """Repo-root ``git rev-parse HEAD``, or ``"unknown"`` when git is unavailable.
+
+    Delegates to the shared helper instead of shelling out here, so this script
+    inherits the per-run memo: the sha is pinned to the LAUNCH commit rather than
+    re-sampled when each artifact is written. A commit landing mid-run otherwise
+    restamps work it did not produce (D327/D343). Imported inside the function because
+    these scripts extend ``sys.path`` at module level, so a top-level import would
+    depend on that having run first. Kept as a module-level NAME because tests
+    monkeypatch it.
+    """
+    from src.utils.provenance import git_sha
+
+    return git_sha(_ROOT)
 
 
 def _row_count(path: Path) -> int | None:

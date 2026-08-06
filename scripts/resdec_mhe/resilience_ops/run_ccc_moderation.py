@@ -68,7 +68,6 @@ import hashlib  # noqa: E402
 import json  # noqa: E402
 import logging
 import math  # noqa: E402
-import subprocess  # noqa: E402
 import sys  # noqa: E402
 import time  # noqa: E402
 from datetime import datetime, timezone  # noqa: E402
@@ -160,17 +159,19 @@ def _sha256_of_text(text: str) -> str:
 
 
 def _git_sha() -> str:
-    """Best-effort ``git rev-parse HEAD`` of the repo root, else ``"unknown"``."""
-    try:
-        out = subprocess.run(
-            ["git", "-C", str(_ROOT), "rev-parse", "HEAD"],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        return out.stdout.strip()
-    except (subprocess.CalledProcessError, FileNotFoundError, OSError):
-        return "unknown"
+    """Repo-root ``git rev-parse HEAD``, or ``"unknown"`` when git is unavailable.
+
+    Delegates to the shared helper instead of shelling out here, so this script
+    inherits the per-run memo: the sha is pinned to the LAUNCH commit rather than
+    re-sampled when each artifact is written. A commit landing mid-run otherwise
+    restamps work it did not produce (D327/D343). Imported inside the function because
+    these scripts extend ``sys.path`` at module level, so a top-level import would
+    depend on that having run first. Kept as a module-level NAME because tests
+    monkeypatch it.
+    """
+    from src.utils.provenance import git_sha
+
+    return git_sha(_ROOT)
 
 
 def _rosmap_cohort_sources(

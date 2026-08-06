@@ -58,7 +58,6 @@ os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"
 import argparse  # noqa: E402
 import json  # noqa: E402
 import logging  # noqa: E402
-import subprocess  # noqa: E402
 import time  # noqa: E402
 from pathlib import Path  # noqa: E402
 
@@ -83,13 +82,17 @@ PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
 
 def _git_sha() -> str:
-    """Return short git SHA of the worktree HEAD ('unknown' on failure)."""
-    try:
-        return subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=PROJECT_ROOT, text=True
-        ).strip()
-    except (subprocess.CalledProcessError, FileNotFoundError, OSError):  # pragma: no cover  - non-fatal probe
-        return "unknown"
+    """Worktree HEAD sha, or ``"unknown"`` on failure.
+
+    Delegates to the shared helper rather than shelling out here, so this script
+    inherits the per-run memo: the sha is pinned to the LAUNCH commit instead of being
+    re-sampled when each artifact is written (D327/D343). Imported inside the function
+    because this script extends ``sys.path`` at module level. Kept as a module-level
+    NAME so tests can monkeypatch it.
+    """
+    from src.utils.provenance import git_sha
+
+    return git_sha(PROJECT_ROOT)
 
 
 def _full_model_signature() -> dict[str, str | bool]:
