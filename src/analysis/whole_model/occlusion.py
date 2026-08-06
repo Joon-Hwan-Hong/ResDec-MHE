@@ -812,6 +812,12 @@ def per_ct_argmax_identifiability(
     }
 
 
+# The chunk sizes the production sweep actually visited
+# (`.scratchpad/tabpfn_batch/verify_production_seam.py`, real ROSMAP fold-0 data).
+# Anything else is an inference from its neighbours, and the stamp says so.
+_SWEPT_CHUNK_SIZES: frozenset[int] = frozenset({1, 2, 4, 8, 16, 31})
+
+
 def occlusion_batching_provenance(predict_chunk_size: int) -> dict:
     """Record how a TabPFN occlusion run batched its predicts, for a run's provenance.
 
@@ -836,7 +842,14 @@ def occlusion_batching_provenance(predict_chunk_size: int) -> dict:
         # Measured on real ROSMAP fold-0 data (D354, D362): Spearman +1.000000 through
         # chunk 8, +0.999590 at 16 and above, with the drift stepping at the same bins on
         # both the per-cell-type and the per-gene path.
+        # An INFERENCE for sizes between measured points, not a measurement. The sweep
+        # covered 1, 2, 4, 8, 16 and 31; 3, 5, 6 and 7 sit inside a bracket whose
+        # endpoints both measured exact, so exactness there is interpolated rather than
+        # observed. `chunk_size_directly_measured` says which case a caller is in, so a
+        # claim resting on rank-exactness at an unmeasured size can be recognised as
+        # resting on an inference.
         "exact_ranks": chunk <= 8,
+        "chunk_size_directly_measured": chunk in _SWEPT_CHUNK_SIZES,
         # Measured by driving THIS function on real ROSMAP fold-0 data
         # (`.scratchpad/tabpfn_batch/verify_production_seam.py`), NOT by the earlier
         # scratchpad reimplementation. The two differ and the difference is structural:

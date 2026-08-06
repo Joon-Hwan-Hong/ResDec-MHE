@@ -254,3 +254,38 @@ class TestTheStampAndTheDocstringTellTheSameStory:
             "batches the unoccluded query WITH the occlusions gives different figures, "
             "which is how the previous stamp came to be wrong"
         )
+
+
+class TestMeasuredIsDistinguishedFromInterpolated:
+    """FAILS ON: a stamp that presents an inference as a measurement.
+
+    `exact_ranks` is True through chunk 8, but the sweep only visited 1, 2, 4, 8, 16 and
+    31. Sizes 3, 5, 6 and 7 sit inside a bracket whose endpoints both measured exact, so
+    exactness there is INTERPOLATED. A consumer resting a rank claim on one of those
+    sizes is resting it on an inference, and the stamp has to let them tell.
+    """
+
+    def test_the_swept_sizes_are_flagged_as_measured(self) -> None:
+        for chunk in (1, 2, 4, 8, 16, 31):
+            p = occlusion_batching_provenance(chunk)
+            assert p["chunk_size_directly_measured"] is True, f"chunk {chunk}"
+            assert p["measured_delta_drift_pct"] is not None, f"chunk {chunk}"
+
+    def test_sizes_between_measured_points_are_flagged_as_not_measured(self) -> None:
+        for chunk in (3, 5, 6, 7):
+            p = occlusion_batching_provenance(chunk)
+            assert p["chunk_size_directly_measured"] is False, f"chunk {chunk}"
+            # exact_ranks is still True there, and that is the point: the flag is what
+            # separates the inference from the observation.
+            assert p["exact_ranks"] is True, f"chunk {chunk}"
+            assert p["measured_delta_drift_pct"] is None, f"chunk {chunk}"
+
+    def test_the_measured_set_matches_what_the_drift_table_carries(self) -> None:
+        """The two must not drift apart: a size is 'measured' iff it has a drift figure."""
+        for chunk in range(1, 40):
+            p = occlusion_batching_provenance(chunk)
+            has_drift = p["measured_delta_drift_pct"] is not None
+            assert p["chunk_size_directly_measured"] == has_drift, (
+                f"chunk {chunk}: measured={p['chunk_size_directly_measured']} but "
+                f"drift figure {'present' if has_drift else 'absent'}"
+            )
