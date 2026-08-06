@@ -328,6 +328,7 @@ def find_counterfactual_mode_a_adaptive_batch(
     l2_budget: float | None = None,
     nonnegative: bool = False,
     record_trajectory: bool = False,
+    progress_cb: Callable[[dict[str, float]], None] | None = None,
 ) -> list[CounterfactualResult]:
     """Batched Wachter Mode-A counterfactual search.
 
@@ -526,6 +527,18 @@ def find_counterfactual_mode_a_adaptive_batch(
         # Update lam_attempted for ACTIVE subjects (those still searching).
         for i in np.where(active)[0]:
             lam_attempted[i] = lam
+
+        if progress_cb is not None:
+            resid = np.abs(y_curr - target)
+            progress_cb(
+                {
+                    "lam": float(lam),
+                    "n_converged": int(converged_mask.sum()),
+                    "n_total": int(B),
+                    "mean_abs_residual": float(resid.mean()),
+                    "max_abs_residual": float(resid.max()),
+                }
+            )
 
         # All converged → done.
         if converged_mask.all():

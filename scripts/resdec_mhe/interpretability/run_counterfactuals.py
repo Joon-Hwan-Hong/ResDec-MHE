@@ -1800,6 +1800,12 @@ def _run_batched(
             lambda_mult=args.lambda_mult,
             nonnegative=args.nonnegative,
             record_trajectory=args.record_trajectory,
+            progress_cb=lambda s, _t0=t0: logger.info(
+                "CF lambda=%.4g: %d/%d converged, |residual| mean %.4g max %.4g, %.1f min elapsed",
+                s["lam"], s["n_converged"], s["n_total"],
+                s["mean_abs_residual"], s["max_abs_residual"],
+                (time.time() - _t0) / 60,
+            ),
         )
         elapsed_min = round((time.time() - t0) / 60, 2)
         logger.info("batched CF search complete: %.1f min", elapsed_min)

@@ -231,3 +231,48 @@ def test_progress_cb_reports_true_state_each_lambda_round():
     # subset would report mean == max here, since one subject remains.
     assert seen[-1]["n_converged"] == 1
     assert seen[-1]["mean_abs_residual"] < seen[-1]["max_abs_residual"]
+
+
+def test_EVERY_batched_search_call_site_in_the_driver_passes_progress_cb():
+    """Both branches of `_run_batched` must be observable, not just one.
+
+    `_run_batched` chooses between the on-GPU torch search and the numpy search on
+    `args.on_gpu`. The progress hook was wired to the torch branch only, and the
+    deployed runs do NOT pass `--on-gpu`, so a 4.5-hour production search emitted
+    nothing between its start and its end while a unit test on the library happily
+    proved the callback fires.
+
+    That is the gap this closes: a library test cannot see WHICH call site the driver
+    reaches. This reads the driver's own source and requires the keyword at every call
+    to either batched search, so adding a third branch without the hook fails here.
+    """
+    import ast
+
+    from tests.conftest import WORKTREE_ROOT
+
+    src = (WORKTREE_ROOT / "scripts/resdec_mhe/interpretability/run_counterfactuals.py").read_text()
+    tree = ast.parse(src)
+
+    targets = {
+        "find_counterfactual_mode_a_adaptive_batch",
+        "find_counterfactual_mode_a_adaptive_batch_torch",
+    }
+    missing = []
+    found = 0
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        name = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", None)
+        if name not in targets:
+            continue
+        found += 1
+        if not any(kw.arg == "progress_cb" for kw in node.keywords):
+            missing.append((name, node.lineno))
+
+    assert found >= 2, (
+        f"expected the driver to call both batched searches; found {found}. If a branch "
+        "was removed, update this test deliberately rather than letting it pass vacuously."
+    )
+    assert not missing, "batched search call sites without progress_cb: " + ", ".join(
+        f"{n} at line {ln}" for n, ln in missing
+    )
