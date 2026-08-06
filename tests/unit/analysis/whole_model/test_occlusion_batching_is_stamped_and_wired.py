@@ -117,3 +117,28 @@ def test_the_artifact_stamps_the_batching_block(tree) -> None:
             "the stamp must record the SAME value the run used, read from "
             f"args.predict_chunk_size; got {ast.dump(node)[:80]}"
         )
+
+
+def test_the_stamp_names_its_path_explicitly(tree) -> None:
+    """FAILS ON: relying on the default path for a value that differs by 5 orders of magnitude.
+
+    This driver drives `base_ct_deltas`. The per-gene producer's drift at the same chunk
+    size is about 2858 per cent against this path's 0.005, so which table the artifact
+    records is not a detail. The default happens to be correct here, and a default that
+    happens to be correct is the kind that breaks silently when it changes.
+    """
+    stamped = [
+        n for n in ast.walk(tree)
+        if isinstance(n, ast.Call)
+        and getattr(n.func, "id", "") == "occlusion_batching_provenance"
+    ]
+    assert stamped, "no stamp call found"
+    for call in stamped:
+        kw = {k.arg: k.value for k in call.keywords}
+        assert "path" in kw, (
+            "occlusion_batching_provenance called without an explicit path; the default "
+            "is per_cell_type and this driver relies on it silently"
+        )
+        assert isinstance(kw["path"], ast.Constant) and kw["path"].value == "per_cell_type", (
+            f"expected path='per_cell_type', got {ast.dump(kw['path'])[:60]}"
+        )

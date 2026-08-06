@@ -662,8 +662,12 @@ def _write_outputs(
             # of the estimand and a 0.033 per cent magnitude shift is invisible in
             # a printed table. Without this an artifact produced at a different
             # chunk size is indistinguishable from a deployed one.
+            # `path` stated explicitly rather than taken from the default: this driver
+            # drives `base_ct_deltas`, and the per-gene producer's drift at the same chunk
+            # size is five orders of magnitude larger. A value that matters this much is
+            # not left to a default that could later change.
             "base_predict_batching": occlusion_batching_provenance(
-                args.predict_chunk_size
+                args.predict_chunk_size, path="per_cell_type"
             ),
             "seed": int(args.seed),
             "top_k": int(args.top_k),

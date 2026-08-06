@@ -815,66 +815,118 @@ def per_ct_argmax_identifiability(
     }
 
 
-# The chunk sizes the production sweep actually visited
-# (`.scratchpad/tabpfn_batch/verify_production_seam.py`, real ROSMAP fold-0 data).
-# Anything else is an inference from its neighbours, and the stamp says so.
-_SWEPT_CHUNK_SIZES: frozenset[int] = frozenset({1, 2, 4, 8, 16, 31})
+# What the production sweep MEASURED, per producer. Both were taken by driving the real
+# function on real ROSMAP fold-0 data, never a reimplementation: the earlier proxy figures
+# were wrong on both paths (D373 for per-cell-type, D379 for per-gene).
+#
+# The two differ because the ESTIMANDS differ, not the code: zeroing a cell type moves the
+# prediction far more than zeroing one gene of 4785, so the same absolute normalisation
+# shift is a 0.005 per cent drift on one and about 2858 per cent on the other. Keeping one
+# table for both is how a per-gene run would come to be stamped with a figure five orders
+# of magnitude too small.
+_BATCHING_PROFILES: dict[str, dict] = {
+    "per_cell_type": {
+        # `.scratchpad/tabpfn_batch/verify_production_seam.py`
+        "swept": frozenset({1, 2, 4, 8, 16, 31}),
+        "drift_pct": {1: 0.0, 2: 0.0, 4: 0.005, 8: 0.005, 16: 6.940, 31: 6.940},
+        # Ranks measured exact at every swept size; capped at 8 because one fold does not
+        # license the wider claim and the drift jumps three orders of magnitude after it.
+        "exact_ranks_through": 8,
+        "magnitudes_survive": True,
+        "measured_on": (
+            "ROSMAP fold 0, 412x2000 context, 104 query, occluded queries batched and "
+            "the unoccluded reference predicted separately"
+        ),
+    },
+    "per_gene": {
+        # `.scratchpad/tabpfn_batch/verify_per_gene_seam.py`
+        "swept": frozenset({1, 2, 4, 8, 16, 32}),
+        "drift_pct": {
+            1: 0.0, 2: 1135.468, 4: 2857.212, 8: 2857.812, 16: 2857.812, 32: 1486.599
+        },
+        # The RANKING survives everywhere measured (rho 1.000000 at chunk 2, 0.999889
+        # above), which is why this is not simply 1: a rank-only consumer can chunk and
+        # take a 7.9x to 12.9x speedup. The MAGNITUDES do not survive at any size.
+        "exact_ranks_through": 32,
+        "magnitudes_survive": False,
+        "measured_on": (
+            "ROSMAP fold 0, 412-subject context, 104 query, 60 reachable genes, "
+            "perturbed queries batched and the unperturbed reference predicted separately"
+        ),
+    },
+}
 
 
-def occlusion_batching_provenance(predict_chunk_size: int) -> dict:
+def occlusion_batching_provenance(predict_chunk_size: int, *, path: str = "per_cell_type") -> dict:
     """Record how a TabPFN occlusion run batched its predicts, for a run's provenance.
 
     The chunk size is not a performance detail that leaves the numbers alone. TabPFN
-    normalises across the query set, so batch composition is part of the estimand: at
-    chunk 8 the deltas move 0.033 per cent against the deployed chunk 1, and at chunk 31
-    they move 1.011 per cent and the per-cell-type ranking stops being exactly preserved.
+    normalises across the query set, so batch composition is part of the estimand, and a
+    shift small enough to be invisible in a printed table is exactly the shift that has to
+    be stamped: two artifacts at different chunk sizes look identical to a reader comparing
+    quoted magnitudes, and the difference surfaces later as an unexplained disagreement.
 
-    A 0.033 per cent shift is invisible in a printed table, which is exactly why it has to
-    be stamped. Two artifacts produced at different chunk sizes look identical to a reader
-    comparing quoted magnitudes, and the difference would surface only as an unexplained
-    disagreement much later. ``exact_ranks`` records whether the setting is inside the
-    range where the ranking was measured to be preserved exactly, so a consumer that only
-    needs ranks can act on the stamp without re-deriving the sweep.
+    ``path`` IS REQUIRED TO BE CORRECT AND IS NOT COSMETIC. The two producers have
+    different estimands, not different implementations: ``base_ct_deltas`` zeroes a whole
+    cell type, ``base_per_gene_deltas`` zeroes ONE gene of 4785. The same absolute
+    normalisation shift is therefore a drift of 0.005 per cent on one and about 2858 per
+    cent on the other, both measured on real ROSMAP fold-0 data. Stamping a per-gene run
+    with the per-cell-type table understates its drift by five orders of magnitude, which
+    is worst on the path that carries the compute and is most likely to be chunked
+    (1624 predicts per fold against 32).
+
+    The default is ``per_cell_type`` because that is the only path with a live stamping
+    caller today; a per-gene caller must say so.
+
+    Parameters
+    ----------
+    predict_chunk_size
+        The value the run actually used. Must be at least 1.
+    path
+        ``"per_cell_type"`` or ``"per_gene"``, naming which producer's estimand the
+        returned figures describe.
+
+    Returns
+    -------
+    dict
+        ``predict_chunk_size``, ``path``, ``is_deployed_default``, ``exact_ranks``,
+        ``chunk_size_directly_measured``, ``measured_delta_drift_pct``,
+        ``magnitudes_survive_chunking`` and ``drift_measured_on``.
+
+    Raises
+    ------
+    ValueError
+        If ``predict_chunk_size`` is below 1, or ``path`` is not a known producer.
     """
     chunk = int(predict_chunk_size)
     if chunk < 1:
         raise ValueError(f"predict_chunk_size must be at least 1, got {chunk}")
+    if path not in _BATCHING_PROFILES:
+        raise ValueError(
+            f"path must be one of {sorted(_BATCHING_PROFILES)}; got {path!r}. The two "
+            "producers have different estimands and therefore different drift, so this "
+            "cannot be defaulted silently."
+        )
+    profile = _BATCHING_PROFILES[path]
     return {
         "predict_chunk_size": chunk,
+        "path": path,
         "is_deployed_default": chunk == 1,
-        # Measured on real ROSMAP fold-0 data (D354, D362): Spearman +1.000000 through
-        # chunk 8, +0.999590 at 16 and above, with the drift stepping at the same bins on
-        # both the per-cell-type and the per-gene path.
-        # An INFERENCE for sizes between measured points, not a measurement. The sweep
-        # covered 1, 2, 4, 8, 16 and 31; 3, 5, 6 and 7 sit inside a bracket whose
-        # endpoints both measured exact, so exactness there is interpolated rather than
-        # observed. `chunk_size_directly_measured` says which case a caller is in, so a
-        # claim resting on rank-exactness at an unmeasured size can be recognised as
-        # resting on an inference.
-        "exact_ranks": chunk <= 8,
-        "chunk_size_directly_measured": chunk in _SWEPT_CHUNK_SIZES,
-        # Measured by driving THIS function on real ROSMAP fold-0 data
-        # (`.scratchpad/tabpfn_batch/verify_production_seam.py`), NOT by the earlier
-        # scratchpad reimplementation. The two differ and the difference is structural:
-        # the reimplementation batched the UNOCCLUDED query together with the occluded
-        # ones, while this function always predicts the unoccluded reference in its own
-        # call and batches only the occlusions. Batch composition is what moves TabPFN's
-        # normalisation, so a different composition is a different drift profile. The
-        # reimplementation's figures (0.033% at 4 and 8, 1.011% at 16 and 31) do not
-        # describe this code and are not reported here.
-        "measured_delta_drift_pct": {
-            1: 0.0, 2: 0.0, 4: 0.005, 8: 0.005, 16: 6.940, 31: 6.940
-        }.get(chunk),
-        # The SCOPE of that drift figure, carried in the dict and not only in a
-        # docstring, because a consumer receives this object and not the prose. One
-        # fold, one cohort, one context/query shape. A reader who needs the figure to
-        # hold elsewhere has to re-measure, and this says so without their having to
-        # find the source.
-        "drift_measured_on": (
-            "ROSMAP fold 0, 412x2000 context, 104 query, "
-            "occluded queries batched and the unoccluded reference predicted separately"
-        ),
+        # Ranks are exact through this bound on BOTH paths, but for different reasons and
+        # with different margins; see each profile. Sizes between measured points are an
+        # INFERENCE, which `chunk_size_directly_measured` distinguishes.
+        "exact_ranks": chunk <= profile["exact_ranks_through"],
+        "chunk_size_directly_measured": chunk in profile["swept"],
+        "measured_delta_drift_pct": profile["drift_pct"].get(chunk),
+        # Whether a MAGNITUDE readout is defensible at all on this path at chunk > 1. On
+        # the per-gene path it is not, at any size: the ranking survives (rho 0.99989) and
+        # the magnitudes do not. A consumer quoting a magnitude has to read this.
+        "magnitudes_survive_chunking": chunk == 1 or profile["magnitudes_survive"],
+        # The SCOPE of the drift figure, carried in the dict and not only in a docstring,
+        # because a consumer receives this object and never reads the prose.
+        "drift_measured_on": profile["measured_on"],
     }
+
 
 
 def consensus_top_k_stability(

@@ -169,7 +169,7 @@ class TestProvenanceStamp:
     def test_the_swept_grid_reports_its_measured_drift(self) -> None:
         # The inverse: a chunk size that WAS measured must report its figure, or the
         # stamp is uninformative exactly where it was supposed to be authoritative.
-        measured = {1: 0.0, 2: 0.0, 4: 0.005, 8: 0.005, 16: 6.940, 31: 6.940}
+        measured = {1: 0.0, 2: 0.0, 4: 0.005, 8: 0.005, 16: 6.940, 31: 6.940}  # per_cell_type
         for chunk, want in measured.items():
             got = occlusion_batching_provenance(chunk)["measured_delta_drift_pct"]
             assert got == pytest.approx(want), f"chunk {chunk}: stamp says {got}, swept {want}"
@@ -289,3 +289,49 @@ class TestMeasuredIsDistinguishedFromInterpolated:
                 f"chunk {chunk}: measured={p['chunk_size_directly_measured']} but "
                 f"drift figure {'present' if has_drift else 'absent'}"
             )
+
+
+
+class TestTheStampIsPerPath:
+    """FAILS ON: one drift table serving two estimands.
+
+    `base_ct_deltas` zeroes a whole cell type; `base_per_gene_deltas` zeroes ONE gene of
+    4785. The same absolute normalisation shift is therefore 0.005 per cent on one path
+    and about 2858 per cent on the other, both measured on real fold-0 data. A single
+    table would understate per-gene drift by five orders of magnitude, on the path that
+    carries the compute and is the most likely to be chunked.
+    """
+
+    def test_the_two_paths_report_different_drift_at_the_same_chunk_size(self) -> None:
+        ct = occlusion_batching_provenance(8, path="per_cell_type")
+        pg = occlusion_batching_provenance(8, path="per_gene")
+        assert ct["measured_delta_drift_pct"] == pytest.approx(0.005)
+        assert pg["measured_delta_drift_pct"] == pytest.approx(2857.812)
+        assert ct["path"] == "per_cell_type" and pg["path"] == "per_gene"
+
+    def test_per_gene_magnitudes_are_flagged_as_not_surviving_chunking(self) -> None:
+        # The distinction the per-gene sweep actually found: ranks survive everywhere
+        # measured, magnitudes do not survive anywhere above 1. A consumer quoting a
+        # per-gene magnitude from a chunked run has to be able to see that.
+        assert occlusion_batching_provenance(1, path="per_gene")["magnitudes_survive_chunking"] is True
+        for chunk in (2, 4, 8, 16, 32):
+            p = occlusion_batching_provenance(chunk, path="per_gene")
+            assert p["magnitudes_survive_chunking"] is False, f"chunk {chunk}"
+            assert p["exact_ranks"] is True, f"chunk {chunk}: ranks were measured to survive"
+
+    def test_per_cell_type_magnitudes_do_survive_in_its_safe_bin(self) -> None:
+        for chunk in (1, 2, 4, 8):
+            assert occlusion_batching_provenance(chunk)["magnitudes_survive_chunking"] is True
+
+    def test_an_unknown_path_is_rejected_rather_than_defaulted(self) -> None:
+        # FAILS ON: falling back to per_cell_type for an unrecognised path, which is how a
+        # per-gene run would silently receive the wrong table.
+        with pytest.raises(ValueError, match="path must be one of"):
+            occlusion_batching_provenance(8, path="per_subject")
+
+    def test_each_path_carries_its_own_measurement_scope(self) -> None:
+        ct = occlusion_batching_provenance(8)["drift_measured_on"]
+        pg = occlusion_batching_provenance(8, path="per_gene")["drift_measured_on"]
+        assert ct != pg
+        assert "reachable genes" in pg and "unperturbed" in pg
+        assert "unoccluded" in ct

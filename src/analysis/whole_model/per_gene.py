@@ -321,9 +321,12 @@ def base_per_gene_deltas(
         made from a chunked run, while a per-gene RANKING survives at rho 0.99989.
 
         So the deployed default of 1 is not merely conservative here, it is required for
-        any magnitude readout. Stamp whatever is used with
-        ``occlusion.occlusion_batching_provenance``, whose figures describe the
-        per-cell-type path and NOT this one.
+        any magnitude readout, while a RANK-only consumer can take the 7.9x to 12.9x.
+        Stamp whatever is used with
+        ``occlusion.occlusion_batching_provenance(chunk, path="per_gene")``. The ``path``
+        argument is not cosmetic: the per-cell-type table would report this run's drift as
+        0.005 per cent when it is about 2858, and the function REFUSES an unknown path
+        rather than defaulting to one.
 
         Under ``primitive="permutation"`` the per-gene RNG draw stays inside the block and
         in gene order, so the permutation sequence is identical to the unchunked loop's.
