@@ -58,6 +58,7 @@ from src.utils.provenance import git_sha, pick_max_r2_ckpt  # noqa: E402
 from scripts.resdec_mhe.interpretability._fold_loader import (  # noqa: E402
     load_fold_model_and_val_batches,
 )
+from scripts.resdec_mhe.tabpfn._helpers import resolve_tabpfn_cache_dir  # noqa: E402
 from scripts.resdec_mhe.whole_model.run_occlusion import move_batch_to_device  # noqa: E402
 from scripts.resdec_mhe.whole_model.run_structural_floor import (  # noqa: E402
     _load_base_context,
@@ -68,6 +69,8 @@ logging.basicConfig(
     level=logging.INFO, format="%(asctime)s | [%(levelname)s] %(message)s",
 )
 logger = logging.getLogger("run_matched_degradation")
+
+_TABPFN_CACHE_DEFAULT = "/host/milan/tank/Joon/__external_programs/tabpfn"
 
 _DEFAULT_OUT = (
     _WORKTREE_ROOT / "outputs/canonical/interpretability/whole_model/matched_degradation"
@@ -115,7 +118,26 @@ def _perturb_weights(model, scale: float, seed: int):
 
 def main(args: argparse.Namespace) -> int:
     device = torch.device(args.device)
-    cfg = OmegaConf.load(args.config)
+
+    # _target_deltas reaches base_ct_deltas, which builds a real TabPFN V2_6.
+    resolve_tabpfn_cache_dir(default=_TABPFN_CACHE_DEFAULT)
+
+    # configs/default.yaml is the only file defining data.metadata_path and
+    # data.precomputed_dir, and it ships PLACEHOLDER values, so the merge supplies
+    # the keys and the args supply the paths. _load_base_context reads the args
+    # directly; the fold loader reads them off cfg, so both must be set.
+    cfg = OmegaConf.merge(
+        OmegaConf.load(_WORKTREE_ROOT / "configs/default.yaml"),
+        OmegaConf.load(args.config),
+    )
+    OmegaConf.set_struct(cfg, False)
+    # A stochastic head would put sampling noise into the very composite R2 the
+    # knob calibration targets, so both degradation curves are read off the same
+    # deterministic head the occlusion arms use.
+    cfg.model.head.type = "deterministic"
+    cfg.data.metadata_path = str(args.metadata_path)
+    cfg.data.precomputed_dir = str(args.precomputed_dir)
+
     splits = load_splits(args.splits_path)
     out_dir = Path(args.out_dir) if args.out_dir else _DEFAULT_OUT
     out_dir.mkdir(parents=True, exist_ok=True)

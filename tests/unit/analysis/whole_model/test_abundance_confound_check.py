@@ -118,7 +118,18 @@ def test_real_artifacts_full_roster_beats_the_selected_subset():
         / "consensus_heatmap_data.json"
     )
     if cons_path.exists():
-        selected = json.loads(cons_path.read_text())["top5_counts"]
+        payload = json.loads(cons_path.read_text())
+        # `top5_counts` is keyed on the FULL roster, so restricting to `row_cts` (the
+        # figure's display rows) is what reintroduces the selection. Reading
+        # `top5_counts` wholesale would recompute the full-roster number under the
+        # name of the subset and the two sides would agree by construction.
+        counts, rows = payload["top5_counts"], payload["row_cts"]
+        selected = {ct: counts[ct] for ct in rows if ct in counts}
+        assert 0 < len(selected) < len(counts), (
+            "the display rows must be a PROPER subset of the full roster, else this "
+            f"guard compares a vector against itself; got {len(selected)} rows of "
+            f"{len(counts)} cell types"
+        )
         profile = mod.load_profiles(_REAL_PROFILE)["cell_abundance"]
         shared = sorted(set(selected) & set(profile))
         sel_rho = spearmanr(
