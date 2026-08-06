@@ -335,3 +335,34 @@ class TestTheStampIsPerPath:
         assert ct != pg
         assert "reachable genes" in pg and "unperturbed" in pg
         assert "unoccluded" in ct
+
+
+class TestTheProfileStatesItsScale:
+    """FAILS ON: a drift figure whose measurement scale is not recoverable from the stamp.
+
+    The per-gene sweep ran on 60 reachable genes; production reaches about 1624. The
+    DRIFT transfers, because each predict call carries chunk x n_query rows whatever the
+    total gene count, so batch composition is identical at both scales. The SPEEDUP does
+    not, because fixed per-call overhead amortises over 27x more calls. A consumer must be
+    able to tell which figure they are holding without reading the source.
+    """
+
+    def test_the_per_gene_scope_names_the_gene_count_it_was_measured_on(self) -> None:
+        scope = occlusion_batching_provenance(4, path="per_gene")["drift_measured_on"]
+        assert "60 reachable genes" in scope, (
+            "the per-gene drift was measured on a bounded gene set and the stamp must say "
+            f"so; got {scope!r}"
+        )
+
+    def test_the_per_cell_type_scope_names_its_own_shape(self) -> None:
+        scope = occlusion_batching_provenance(4)["drift_measured_on"]
+        assert "104 query" in scope and "412x2000 context" in scope
+
+    def test_neither_scope_claims_the_other_paths_shape(self) -> None:
+        ct = occlusion_batching_provenance(4)["drift_measured_on"]
+        pg = occlusion_batching_provenance(4, path="per_gene")["drift_measured_on"]
+        assert "reachable genes" not in ct, "the per-cell-type path has no gene loop"
+        assert "occluded queries" not in pg, (
+            "the per-gene path perturbs genes, not cell types; its scope must not "
+            "describe the other path's perturbation"
+        )

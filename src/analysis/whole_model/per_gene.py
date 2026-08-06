@@ -303,7 +303,8 @@ def base_per_gene_deltas(
         **DO NOT CARRY THE PER-CELL-TYPE DRIFT FIGURES ACROSS TO THIS PATH.** An earlier
         version of this docstring claimed the bins fell in the same places
         (0.003 per cent at chunk 4 and 8), from a scratchpad measurement. Driving THIS
-        function on real ROSMAP fold-0 data says otherwise:
+        function on real ROSMAP fold-0 data (412-subject context, 104 query, **60
+        reachable genes**) says otherwise:
 
             chunk    time   speedup   delta drift   rank rho
                 1   67.5 s    1.00x        0.000%   1.000000
@@ -312,6 +313,15 @@ def base_per_gene_deltas(
                 8    7.8 s    8.66x     2857.812%   0.999889
                16    5.2 s   12.95x     2857.812%   0.999889
                32    6.1 s   11.07x     1486.599%   0.999889
+
+        **The two columns do not extrapolate to production scale the same way, and the
+        difference is structural.** DRIFT and RANK RHO transfer: each predict call carries
+        ``chunk x n_query`` rows whatever the total gene count, so batch composition, and
+        therefore TabPFN's normalisation, is identical at 1624 genes and at 60. SPEEDUP
+        does NOT transfer: at 1624 reachable genes the fixed per-call overhead amortises
+        over 27x more calls than it did here, so treat 7.9x to 12.9x as a lower bound on
+        the production gain rather than as the number. Re-time before quoting a speedup;
+        the drift figures stand as measured.
 
         **The MAGNITUDES do not survive chunking here at any size, and the RANKING very
         nearly does.** The drift is expressed against ``mean|delta|``, and a per-gene delta
