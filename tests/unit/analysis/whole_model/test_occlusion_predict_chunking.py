@@ -146,18 +146,33 @@ class TestProvenanceStamp:
         p = occlusion_batching_provenance(8)
         assert p["is_deployed_default"] is False
         assert p["exact_ranks"] is True
-        assert p["measured_delta_drift_pct"] == pytest.approx(0.033)
+        # 0.005, not the 0.033 an earlier scratchpad REIMPLEMENTATION reported: that
+        # version batched the unoccluded query with the occluded ones, and this function
+        # does not. Measured by driving this function on real fold-0 data.
+        assert p["measured_delta_drift_pct"] == pytest.approx(0.005)
 
     def test_beyond_the_measured_safe_bin_ranks_are_not_claimed_exact(self) -> None:
-        # 16 and above measured Spearman +0.999590, so `exact_ranks` must go False.
         # FAILS ON: a stamp that reports every setting as rank-safe.
+        # On real fold-0 data ranks came back exact at EVERY chunk size, but the
+        # magnitude drift jumps from 0.005% to 6.940% between 8 and 16, and one fold does
+        # not license a wider rank claim. `exact_ranks` stays capped at 8 deliberately:
+        # it is a conservative bound, not a transcription of the sweep.
         for chunk in (16, 31, 32):
             assert occlusion_batching_provenance(chunk)["exact_ranks"] is False
 
     def test_an_unmeasured_chunk_size_reports_no_drift_figure_rather_than_zero(self) -> None:
         # FAILS ON: defaulting the drift to 0.0, which would assert a measurement that
-        # was never taken.
-        assert occlusion_batching_provenance(16)["measured_delta_drift_pct"] is None
+        # was never taken. 3, 5 and 64 are not on the swept grid (1, 2, 4, 8, 16, 31).
+        for chunk in (3, 5, 64):
+            assert occlusion_batching_provenance(chunk)["measured_delta_drift_pct"] is None
+
+    def test_the_swept_grid_reports_its_measured_drift(self) -> None:
+        # The inverse: a chunk size that WAS measured must report its figure, or the
+        # stamp is uninformative exactly where it was supposed to be authoritative.
+        measured = {1: 0.0, 2: 0.0, 4: 0.005, 8: 0.005, 16: 6.940, 31: 6.940}
+        for chunk, want in measured.items():
+            got = occlusion_batching_provenance(chunk)["measured_delta_drift_pct"]
+            assert got == pytest.approx(want), f"chunk {chunk}: stamp says {got}, swept {want}"
 
     def test_a_chunk_size_below_one_is_rejected(self) -> None:
         with pytest.raises(ValueError, match="at least 1"):

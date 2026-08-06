@@ -203,11 +203,30 @@ def base_ct_deltas(
     base-vs-Splatter 22x, the 1.963x protocol attenuation, LOCO delta-R2) would shift.
 
     THE TRADEOFF IS TUNABLE BY CHUNK SIZE, and full batching is the wrong end of it.
-    Sweeping chunk size on real data: chunk 8 gives **3.02x** with the ranking preserved
-    EXACTLY (Spearman +1.000000) and only **0.033%** delta drift, while chunk 31 buys a
-    further 1.5x at 1.011% drift and rho +0.999590. The drift moves in STEPS (4 and 8
-    identical, 16 and 31 identical), which is TabPFN binning the query set, so the
-    question is which bin and the last safe one is 8.
+    Sweeping this function on real ROSMAP fold-0 data (412 x 2000 context, 104 query):
+
+        chunk    time   speedup   delta drift   rank rho   argmax
+            1   46.8 s    1.00x        0.000%   1.000000        -
+            2   30.3 s    1.55x        0.000%   1.000000     SAME
+            4   21.1 s    2.22x        0.005%   1.000000     SAME
+            8   17.1 s    2.74x        0.005%   1.000000     SAME
+           16   12.3 s    3.80x        6.940%   1.000000     SAME
+           31   12.7 s    3.69x        6.940%   1.000000     SAME
+
+    The drift moves in STEPS (4 and 8 identical, 16 and 31 identical), which is TabPFN
+    binning the query set, so the question is which bin and the last cheap one is 8: it
+    takes 2.74x of the available 3.80x at a thousandfold smaller magnitude shift.
+
+    THESE NUMBERS SUPERSEDE AN EARLIER SWEEP that measured a REIMPLEMENTATION of this
+    loop rather than the loop itself, and the two differ structurally. That version
+    batched the UNOCCLUDED query together with the occluded ones; this function always
+    predicts the unoccluded reference in its own call and batches only the occlusions.
+    Batch composition is exactly what moves TabPFN's normalisation, so the schemes have
+    different drift profiles: it reported 0.033% at chunk 8 and 1.011% at 31 against the
+    0.005% and 6.940% measured here. Ranks came back EXACT at every chunk size on this
+    fold, where the reimplementation saw +0.999590 above 8; ``exact_ranks`` is still
+    capped at 8 because one fold does not license the wider claim and the magnitude
+    shift above 8 is three orders of magnitude larger.
 
     Measure on REAL pseudobulk if you revisit this. A Gaussian-array benchmark gave
     4.56x, 2.36% and an exact Spearman at full batching, so it overstated the magnitude
@@ -818,7 +837,18 @@ def occlusion_batching_provenance(predict_chunk_size: int) -> dict:
         # chunk 8, +0.999590 at 16 and above, with the drift stepping at the same bins on
         # both the per-cell-type and the per-gene path.
         "exact_ranks": chunk <= 8,
-        "measured_delta_drift_pct": {1: 0.0, 2: 0.0, 4: 0.033, 8: 0.033}.get(chunk),
+        # Measured by driving THIS function on real ROSMAP fold-0 data
+        # (`.scratchpad/tabpfn_batch/verify_production_seam.py`), NOT by the earlier
+        # scratchpad reimplementation. The two differ and the difference is structural:
+        # the reimplementation batched the UNOCCLUDED query together with the occluded
+        # ones, while this function always predicts the unoccluded reference in its own
+        # call and batches only the occlusions. Batch composition is what moves TabPFN's
+        # normalisation, so a different composition is a different drift profile. The
+        # reimplementation's figures (0.033% at 4 and 8, 1.011% at 16 and 31) do not
+        # describe this code and are not reported here.
+        "measured_delta_drift_pct": {
+            1: 0.0, 2: 0.0, 4: 0.005, 8: 0.005, 16: 6.940, 31: 6.940
+        }.get(chunk),
     }
 
 
