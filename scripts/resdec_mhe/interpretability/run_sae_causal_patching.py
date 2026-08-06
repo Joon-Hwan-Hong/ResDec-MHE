@@ -212,7 +212,16 @@ def _resolve_d_metadata(model: ResDecLightningModule) -> int:
 
 
 def _zero_metadata(B: int, device: torch.device, d_metadata: int) -> torch.Tensor:
-    """Canonical zero-metadata vector (FiLM identity) for inference."""
+    """Fixed zero metadata vector: this harness's declared conditioning.
+
+    This is NOT the FiLM identity. At zero metadata the trained head applies
+    ``gamma = gamma_proj.bias`` and ``beta = beta_proj.bias``, which in the deployed
+    checkpoints depart from (1, 0) by up to 9.3e-3 and 5.6e-3, so the head is
+    evaluated at a conditioning close to but distinct from the deployed one. Every
+    arm (encoder_baseline, sae_baseline, patch) uses the SAME fixed vector, so the
+    reported quantities are within-harness contrasts, and the FiLM metadata weights
+    are bounded by 2.0e-2, which bounds how far this shared choice can rescale one.
+    """
     return torch.zeros(B, d_metadata, device=device)
 
 
@@ -314,7 +323,10 @@ def forward_with_patched_fused(
         Trained SAE (canonical batch_topk/fused).
     mode
         One of:
-          * ``"encoder_baseline"`` — use raw fused (no SAE); recovers canonical R².
+          * ``"encoder_baseline"`` — use raw fused (no SAE). The harness's OWN
+            no-SAE reference, which sits below the deployed headline R² because the
+            head is evaluated at the fixed zero metadata vector rather than the
+            deployed conditioning (see :func:`_zero_metadata`).
           * ``"sae_baseline"`` — SAE encode→decode round-trip (no patch).
           * ``"patch"`` — SAE encode → set feature_idx := patch_value → decode.
     feature_idx
