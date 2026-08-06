@@ -118,6 +118,7 @@ from src.analysis.whole_model.occlusion import (
     composite_ct_deltas,
     deployed_residual_forward,
     ensemble_mean_over_folds,
+    occlusion_batching_provenance,
 )
 from src.analysis.whole_model.per_gene import (
     DELETION_STEP,
@@ -410,16 +411,19 @@ def rosmap_bake_off_fold(
             query_pb, X_ctx_topk, y_ctx, top_k_indices,
             primitive="occlusion", seed=args.seed, perm_seed=fold, device=str(device),
             return_unoccluded=True,
+            predict_chunk_size=args.predict_chunk_size,
         )
         _check_base_faithfulness(fold, sids, unocc_base, args.base_oof_dir)
     else:
         base_occ = base_per_gene_deltas(
             query_pb, X_ctx_topk, y_ctx, top_k_indices,
             primitive="occlusion", seed=args.seed, perm_seed=fold, device=str(device),
+            predict_chunk_size=args.predict_chunk_size,
         )
     base_perm = base_per_gene_deltas(
         query_pb, X_ctx_topk, y_ctx, top_k_indices,
         primitive="permutation", seed=args.seed, perm_seed=fold, device=str(device),
+        predict_chunk_size=args.predict_chunk_size,
     )
 
     # P10 deletion-AUC: zero the top-fraction genes in EVERY val batch, forward f_hat_1
@@ -536,6 +540,7 @@ def seaad_fold_deltas(
     base_occ = base_per_gene_deltas(
         query_pb, X_ctx_topk, y_ctx, top_k_indices,
         primitive="occlusion", seed=args.seed, perm_seed=fold, device=str(device),
+        predict_chunk_size=args.predict_chunk_size,
     )
     if primitive == "occlusion":
         base_sel, res_sel = base_occ, res_occ
@@ -546,6 +551,7 @@ def seaad_fold_deltas(
         base_sel = base_per_gene_deltas(
             query_pb, X_ctx_topk, y_ctx, top_k_indices,
             primitive="permutation", seed=args.seed, perm_seed=fold, device=str(device),
+            predict_chunk_size=args.predict_chunk_size,
         )
 
     base_al, res_al, common = align_deltas_by_subject(base_sel, sids, res_sel, sids)
@@ -728,6 +734,16 @@ def _write_outputs(
             # Auditable scale-align parameters (donor / fold-train counts behind the two
             # per-gene stat sets, the ROSMAP source dir, the std floor); None on raw.
             "scale_align": scale_align_provenance,
+            # HOW THE BASE ARM BATCHED ITS PREDICTS, stamped with path="per_gene"
+            # EXPLICITLY. The per-cell-type table would report this run's drift as 0.005
+            # per cent when it is about 2858: the two producers have different estimands
+            # (one gene of 4785 here against a whole cell type there), so the same
+            # absolute normalisation shift is five orders of magnitude larger relative to
+            # this one. The stamp also carries `magnitudes_survive_chunking`, which is
+            # False here at every size above 1 (D379).
+            "base_predict_batching": occlusion_batching_provenance(
+                args.predict_chunk_size, path="per_gene"
+            ),
             "seed": int(args.seed),
             "top_k": int(args.top_k),
             "pred_root": str(args.pred_root),
@@ -779,6 +795,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--n-folds", type=int, default=5)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--device", default="cuda:0")
+    p.add_argument(
+        "--predict-chunk-size", type=int, default=1,
+        help="Perturbed queries per TabPFN predict call in the BASE arm. Default 1 "
+             "is the deployed behaviour and reproduces every recorded number "
+             "exactly. THIS PATH IS NOT THE PER-CELL-TYPE PATH: measured on real "
+             "fold-0 data it gains 7.9x at chunk 2 and 11.6x at 4, but its "
+             "MAGNITUDES do not survive chunking at any size (drift 1135 to 2858 "
+             "per cent against mean|delta|, because a per-gene delta perturbs one "
+             "gene of 4785) while its RANKING does (rho 1.000000 at 2, 0.999889 "
+             "above). So raise it ONLY for a rank-only readout, never for a "
+             "magnitude claim. Recorded in the artifact provenance (D379).",
+    )
     p.add_argument(
         "--deletion-step", type=float, default=DELETION_STEP,
         help="P10 deletion-curve fraction step (default 0.05 -> 21 fractions 0.0..1.0). "

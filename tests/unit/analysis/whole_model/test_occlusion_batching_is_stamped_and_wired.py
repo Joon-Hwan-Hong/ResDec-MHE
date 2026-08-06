@@ -142,3 +142,80 @@ def test_the_stamp_names_its_path_explicitly(tree) -> None:
         assert isinstance(kw["path"], ast.Constant) and kw["path"].value == "per_cell_type", (
             f"expected path='per_cell_type', got {ast.dump(kw['path'])[:60]}"
         )
+
+
+_PER_GENE_DRIVER = WORKTREE_ROOT / "scripts/resdec_mhe/whole_model/run_per_gene_faithfulness.py"
+
+
+@pytest.fixture(scope="module")
+def per_gene_tree() -> ast.Module:
+    return ast.parse(_PER_GENE_DRIVER.read_text())
+
+
+class TestThePerGeneDriverIsWiredAndStampsItsOwnPath:
+    """The per-gene driver has the same seam and a DIFFERENT drift profile.
+
+    Its magnitudes do not survive chunking at any size (1135 to 2858 per cent against
+    mean|delta|) while its ranking does. Stamping it with the per-cell-type table would
+    report 0.005 per cent, five orders of magnitude too small, on the path that carries
+    the compute and is therefore the most likely to be chunked.
+    """
+
+    def test_every_base_per_gene_deltas_call_site_receives_the_chunk_size(
+        self, per_gene_tree
+    ) -> None:
+        calls = _calls(per_gene_tree, "base_per_gene_deltas")
+        assert len(calls) == 5, f"expected 5 call sites, found {len(calls)}"
+        missing = [
+            c.lineno for c in calls
+            if "predict_chunk_size" not in {k.arg for k in c.keywords}
+        ]
+        assert not missing, (
+            f"base_per_gene_deltas called without predict_chunk_size at line(s) {missing}. "
+            "The artifact stamps ONE chunk size for the whole base arm, so a site left at "
+            "the default makes that stamp false for part of the run."
+        )
+
+    def test_the_chunk_size_comes_from_the_flag(self, per_gene_tree) -> None:
+        for call in _calls(per_gene_tree, "base_per_gene_deltas"):
+            node = {k.arg: k.value for k in call.keywords}["predict_chunk_size"]
+            assert isinstance(node, ast.Attribute) and node.attr == "predict_chunk_size", (
+                f"line {call.lineno}: must be args.predict_chunk_size"
+            )
+
+    def test_the_flag_is_declared_at_the_deployed_default(self, per_gene_tree) -> None:
+        decls = [
+            n for n in ast.walk(per_gene_tree)
+            if isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Attribute)
+            and n.func.attr == "add_argument"
+            and n.args
+            and isinstance(n.args[0], ast.Constant)
+            and n.args[0].value == "--predict-chunk-size"
+        ]
+        assert len(decls) == 1, "expected exactly one --predict-chunk-size declaration"
+        default = {k.arg: k.value for k in decls[0].keywords}.get("default")
+        assert isinstance(default, ast.Constant) and default.value == 1
+
+    def test_it_stamps_the_PER_GENE_path_explicitly(self, per_gene_tree) -> None:
+        """FAILS ON: stamping this driver with the per-cell-type table.
+
+        This is the whole reason `path` exists. A default here would be per_cell_type and
+        would understate this run's drift by five orders of magnitude.
+        """
+        stamped = [
+            n for n in ast.walk(per_gene_tree)
+            if isinstance(n, ast.Call)
+            and getattr(n.func, "id", "") == "occlusion_batching_provenance"
+        ]
+        assert stamped, "the per-gene driver never stamps how it batched"
+        for call in stamped:
+            kw = {k.arg: k.value for k in call.keywords}
+            assert "path" in kw, "stamped without an explicit path"
+            assert isinstance(kw["path"], ast.Constant) and kw["path"].value == "per_gene", (
+                f"expected path='per_gene', got {ast.dump(kw['path'])[:60]}"
+            )
+            assert call.args and isinstance(call.args[0], ast.Attribute) \
+                and call.args[0].attr == "predict_chunk_size", (
+                "the stamp must record the value the run used"
+            )

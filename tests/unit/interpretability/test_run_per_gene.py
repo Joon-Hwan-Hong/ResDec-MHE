@@ -91,6 +91,9 @@ def _args(tmp_path, **overrides) -> argparse.Namespace:
         seaad_encoder_chunk=20,
         bracket="raw",
     )
+    # The driver reads this at every base call site and stamps it into the artifact
+    # provenance, so a fake args namespace must carry it. 1 is the deployed default.
+    base.setdefault("predict_chunk_size", 1)
     base.update(overrides)
     return argparse.Namespace(**base)
 
