@@ -256,7 +256,11 @@ def _target_deltas(
 # LOCO per-subject predictions (run_loco persists only per-CT summaries)
 # --------------------------------------------------------------------------- #
 def _loco_predictions(
-    observed: dict, args: argparse.Namespace, fold: int, cohort: str
+    observed: dict,
+    args: argparse.Namespace,
+    fold: int,
+    cohort: str,
+    fixed_base_override: np.ndarray | None = None,
 ) -> dict:
     """Rebuild LOCO's canonical + per-CT composites for the 3 targets, one fold.
 
@@ -273,7 +277,12 @@ def _loco_predictions(
     residual_delta = np.asarray(observed["residual"], dtype=np.float64)
     n_ct = base_delta.shape[1]
 
-    if cohort == "rosmap":
+    if fixed_base_override is not None:
+        # A FLOOR arm: use its own un-occluded base. Reading the deployed OOF cache here
+        # would mix a REAL base with FLOORED deltas, so the result would not bound the
+        # arm it sits beside.
+        fixed_base = np.asarray(fixed_base_override, dtype=np.float64)
+    elif cohort == "rosmap":
         tabpfn_map = _load_tabpfn_outer_map(Path(args.tabpfn_dir), fold)
         fixed_base = np.array(
             [float(tabpfn_map[str(s)]) for s in observed["subject_ids"]], dtype=np.float64
@@ -410,6 +419,7 @@ def process_fold(
     # byte-for-byte), "independent" is a sensitivity arm stored
     # separately (`floor_region_independent`) so nothing downstream needs to change.
     floor: dict[str, dict[str, np.ndarray]] = {}
+    floor_loco: dict[str, dict] = {}
     floor_region_independent: dict[str, dict[str, np.ndarray]] | None = (
         {} if args.cohort == "rosmap" else None
     )
@@ -422,9 +432,22 @@ def process_fold(
             shuffled = shuffle_chunk_batches(batches, kind, seed=fold)
         res = _target_deltas(
             model, shuffled, X_ctx_topk, y_ctx, top_k_indices, args, device,
-            chunked=chunked,
+            chunked=chunked, want_unocc=True,
         )
         floor[kind] = {t: res[t] for t in TARGETS}
+        # LOCO's floor comes free from these arrays: a per-CT composite IS the canonical
+        # composite plus that target's occlusion delta, so no second forward is needed
+        # (see _loco_predictions). Without it LOCO was one of only two rank-consensus
+        # methods with no structural floor, which left the DEPLOYED consensus unfloorable
+        # as a whole (EXP-108).
+        #
+        # The override makes this floor use the FLOOR ARM'S OWN un-occluded base rather
+        # than the deployed tabpfn_outer cache the observed arm uses. A floor must differ
+        # from the arm it bounds in the SHUFFLE variable alone; splicing a real base into
+        # a shuffled arm reintroduces exactly the mismatch the floor exists to control.
+        floor_loco[kind] = _loco_predictions(
+            res, args, fold, args.cohort, fixed_base_override=res["base_unocc"],
+        )
         logger.info("fold %d: floor '%s' done", fold, kind)
 
         if args.cohort == "rosmap":
@@ -453,6 +476,7 @@ def process_fold(
         "subject_ids": list(observed["subject_ids"]),
         "observed": {t: observed[t] for t in TARGETS},
         "floor": floor,
+        "floor_loco": floor_loco,
         "random_model": {t: control[t] for t in TARGETS},
         "loco": _loco_predictions(observed, args, fold, args.cohort),
         "region_path_verified": True,

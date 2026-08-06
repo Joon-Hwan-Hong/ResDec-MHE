@@ -684,3 +684,68 @@ def test_the_flag_ROUTES_to_the_per_subject_primitive_and_the_default_does_not(m
         common["device"], chunked=False,
     )
     assert calls == ["batch_wide"], f"flag OFF must keep the deployed protocol, got {calls}"
+
+
+# --------------------------------------------------------------------------- #
+# Floored LOCO: the floor must use the FLOOR ARM'S OWN base, not the deployed cache
+# --------------------------------------------------------------------------- #
+def test_loco_floor_uses_the_override_base_and_not_the_deployed_cache(monkeypatch):
+    """A floor must differ from its arm in the SHUFFLE variable alone.
+
+    On ROSMAP the observed LOCO deliberately reads the deployed `tabpfn_outer` OOF cache
+    so the null matches the deployed estimand byte-for-byte. Reusing that real base for a
+    FLOORED arm would splice a real base onto shuffled deltas, so the result would not
+    bound the arm it sits beside. This pins that the override wins and that the cache is
+    not even consulted.
+    """
+    called = []
+    n, n_ct = 6, 4
+
+    def _spy_map(*a, **k):
+        # POPULATED on purpose: an empty map would make the mutation fail with a
+        # KeyError, which is a failure for the wrong reason. With a usable cache the
+        # test fails on its own assertion and names the defect.
+        called.append("cache")
+        return {f"s{i}": 5.0 for i in range(n)}
+
+    monkeypatch.setattr(mod, "_load_tabpfn_outer_map", _spy_map)
+    obs = {
+        "subject_ids": [f"s{i}" for i in range(n)],
+        "base_unocc": np.full(n, 7.0),
+        "f1_unocc": np.zeros(n),
+        "true_y": np.zeros(n),
+        "base": np.zeros((n, n_ct)),
+        "residual": np.zeros((n, n_ct)),
+    }
+    args = argparse.Namespace(tabpfn_dir="unused", seed=42)
+
+    override = np.full(n, -3.0)
+    got = mod._loco_predictions(obs, args, 0, "rosmap", fixed_base_override=override)
+
+    assert called == [], "the deployed OOF cache must NOT be read for a floored arm"
+    # residual canonical = fixed_base + f1_unocc, so the override must show through.
+    np.testing.assert_allclose(got["canonical"]["residual"], override)
+
+
+def test_loco_without_the_override_still_reads_the_deployed_cache(monkeypatch):
+    """The OBSERVED arm's behaviour must be untouched by adding the override."""
+    called = []
+
+    def _fake_map(*a, **k):
+        called.append("cache")
+        return {f"s{i}": 5.0 for i in range(6)}
+
+    monkeypatch.setattr(mod, "_load_tabpfn_outer_map", _fake_map)
+    n, n_ct = 6, 4
+    obs = {
+        "subject_ids": [f"s{i}" for i in range(n)],
+        "base_unocc": np.full(n, 7.0),
+        "f1_unocc": np.zeros(n),
+        "true_y": np.zeros(n),
+        "base": np.zeros((n, n_ct)),
+        "residual": np.zeros((n, n_ct)),
+    }
+    args = argparse.Namespace(tabpfn_dir="unused", seed=42)
+    got = mod._loco_predictions(obs, args, 0, "rosmap")
+    assert called == ["cache"], "the observed arm must still read the deployed cache"
+    np.testing.assert_allclose(got["canonical"]["residual"], np.full(n, 5.0))
