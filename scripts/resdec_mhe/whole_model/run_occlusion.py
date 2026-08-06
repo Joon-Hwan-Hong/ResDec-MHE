@@ -92,6 +92,7 @@ from src.analysis.whole_model.brackets import (
 from src.analysis.whole_model.occlusion import (
     align_deltas_by_subject,
     base_ct_deltas,
+    occlusion_batching_provenance,
     composite_ct_deltas,
     ensemble_mean_over_folds,
     per_ct_importance_from_deltas,
@@ -371,6 +372,7 @@ def process_fold(
         base = base_ct_deltas(
             query_pb, X_ctx_topk, y_ctx, top_k_indices,
             seed=args.seed, device=str(device),
+            predict_chunk_size=args.predict_chunk_size,
         )  # [N, 31]
         base_al, res_al, common = align_deltas_by_subject(base, sids, residual, sids)
         composite = composite_ct_deltas(base_al, res_al)
@@ -422,6 +424,7 @@ def process_fold(
             base, unocc_base = base_ct_deltas(
                 query_pb, X_ctx_topk, y_ctx, top_k_indices,
                 seed=args.seed, device=str(device), return_unoccluded=True,
+                predict_chunk_size=args.predict_chunk_size,
             )
             unocc_sids.extend(sids)
             unocc_vals.append(np.asarray(unocc_base, dtype=np.float64).reshape(-1))
@@ -429,6 +432,7 @@ def process_fold(
             base = base_ct_deltas(
                 query_pb, X_ctx_topk, y_ctx, top_k_indices,
                 seed=args.seed, device=str(device),
+                predict_chunk_size=args.predict_chunk_size,
             )
 
         base_al, res_al, common = align_deltas_by_subject(base, sids, residual, sids)
@@ -653,6 +657,14 @@ def _write_outputs(
             # Auditable scale-align parameters (donor / fold-train counts behind the two
             # per-gene stat sets, the ROSMAP source dir, the std floor); None on raw.
             "scale_align": scale_align_provenance,
+            # HOW THE BASE ARM BATCHED ITS PREDICTS. Not a performance footnote:
+            # TabPFN normalises across the query set, so batch composition is part
+            # of the estimand and a 0.033 per cent magnitude shift is invisible in
+            # a printed table. Without this an artifact produced at a different
+            # chunk size is indistinguishable from a deployed one.
+            "base_predict_batching": occlusion_batching_provenance(
+                args.predict_chunk_size
+            ),
             "seed": int(args.seed),
             "top_k": int(args.top_k),
             "pred_root": str(args.pred_root),
@@ -705,6 +717,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--n-folds", type=int, default=5)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--device", default="cuda:0")
+    p.add_argument(
+        "--predict-chunk-size", type=int, default=1,
+        help="Occluded queries per TabPFN predict call in the BASE arm. Default 1 "
+             "is the deployed behaviour and reproduces every recorded number "
+             "exactly. Raising it is a real speedup (3.02x at 8, measured on real "
+             "fold-0 data) that also MOVES THE MAGNITUDES by 0.033 per cent, "
+             "because TabPFN normalises across the query set and the batch "
+             "composition is part of that set. Ranks are exact through 8 and only "
+             "approximate above it. The setting is recorded in the artifact's "
+             "provenance, so two vintages are distinguishable on sight rather than "
+             "differing invisibly in the fourth decimal (D354, D362, D366).",
+    )
     p.add_argument(
         "--residual-per-subject", action="store_true",
         help=(

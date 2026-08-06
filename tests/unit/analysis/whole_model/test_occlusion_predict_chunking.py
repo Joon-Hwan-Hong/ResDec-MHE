@@ -1,0 +1,172 @@
+"""Guards for the ``predict_chunk_size`` seam on ``base_ct_deltas``.
+
+The seam exists so that a 3x speedup is a one-flag caller decision instead of a rewrite,
+and so that the flag's setting is recorded rather than inferred. Two properties have to
+hold and they pull in opposite directions:
+
+* at the default of 1 the refactor must be INERT, reproducing the unbatched result
+  exactly, because every recorded occlusion number was produced that way;
+* above 1 the calls must actually be batched, or the seam is decorative and a future
+  reader would believe a speedup that is not happening.
+
+A test that only checked the deltas would miss the second entirely, so the stub records
+the SHAPES it was called with.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from src.analysis.whole_model.occlusion import (
+    base_ct_deltas,
+    occlusion_batching_provenance,
+)
+
+# `flatten_to_feature_set_A` validates the checkpoint axes exactly, so the fixture uses
+# the real 31-supercluster / 4785-gene shape rather than a miniature of it. Only the
+# query count and the top-k width are shrunk, neither of which the validator constrains.
+N_QUERY, N_CT, N_GENES, TOP_K = 4, 31, 4785, 64
+
+
+class _RecordingRegressor:
+    """Deterministic stand-in for a fitted TabPFN. No GPU, no pretrained weights."""
+
+    def __init__(self) -> None:
+        self.weights: np.ndarray | None = None
+
+    def fit(self, X: np.ndarray, y: np.ndarray) -> None:
+        rng = np.random.default_rng(0)
+        self.weights = rng.normal(size=X.shape[1])
+
+
+def _make_predict(calls: list[int], *, batch_sensitive: bool):
+    """Return a predict stub that logs the row count of every call it receives.
+
+    ``batch_sensitive`` mimics TabPFN's per-query-set normalisation: the returned value
+    depends on the composition of the batch, which is precisely why chunking is not a
+    free optimisation. With it off, chunking must be numerically inert.
+    """
+
+    def predict(reg, X: np.ndarray) -> np.ndarray:
+        X = np.asarray(X, dtype=np.float64)
+        calls.append(X.shape[0])
+        raw = X @ reg.weights
+        if batch_sensitive:
+            raw = raw / (1.0 + np.abs(raw).mean())
+        return raw
+
+    return predict
+
+
+def _inputs():
+    rng = np.random.default_rng(7)
+    query = np.abs(rng.normal(size=(N_QUERY, N_CT, N_GENES)))
+    ctx = rng.normal(size=(20, TOP_K))
+    y = rng.normal(size=20)
+    idx = list(range(TOP_K))
+    return query, ctx, y, idx
+
+
+def _run(chunk: int, *, batch_sensitive: bool):
+    query, ctx, y, idx = _inputs()
+    calls: list[int] = []
+    deltas = base_ct_deltas(
+        query, ctx, y, idx,
+        regressor_factory=lambda **_: _RecordingRegressor(),
+        base_predict=_make_predict(calls, batch_sensitive=batch_sensitive),
+        predict_chunk_size=chunk,
+    )
+    return deltas, calls
+
+
+class TestDefaultIsInert:
+    """FAILS ON: a refactor that changes the deployed numbers at chunk size 1."""
+
+    def test_chunk_one_matches_the_unbatched_result_exactly(self) -> None:
+        # Equality, not a tolerance. At chunk 1 no arithmetic is reordered and nothing
+        # crosses a device, so this is an INERT change and the instrument is `==`.
+        one, _ = _run(1, batch_sensitive=False)
+        # A batch-insensitive predict makes any chunking numerically inert, which
+        # isolates "did the refactor preserve the computation" from "does batching move
+        # the numbers" (the next test).
+        for chunk in (2, 8, N_CT):
+            other, _ = _run(chunk, batch_sensitive=False)
+            assert np.array_equal(one, other), f"chunk={chunk} disagreed at exact equality"
+
+    def test_the_default_really_is_one(self) -> None:
+        query, ctx, y, idx = _inputs()
+        calls: list[int] = []
+        base_ct_deltas(
+            query, ctx, y, idx,
+            regressor_factory=lambda **_: _RecordingRegressor(),
+            base_predict=_make_predict(calls, batch_sensitive=False),
+        )
+        # One unoccluded call plus one call per cell type, each of n_query rows.
+        assert calls == [N_QUERY] * (N_CT + 1)
+
+
+class TestChunkingActuallyBatches:
+    """FAILS ON: accepting the parameter and ignoring it (a decorative seam)."""
+
+    @pytest.mark.parametrize(
+        "chunk,expected_occluded_calls", [(1, 31), (2, 16), (8, 4), (31, 1)]
+    )
+    def test_call_count_and_row_counts_follow_the_chunk_size(
+        self, chunk: int, expected_occluded_calls: int
+    ) -> None:
+        _, calls = _run(chunk, batch_sensitive=False)
+        occluded = calls[1:]  # calls[0] is the unoccluded pass
+        assert len(occluded) == expected_occluded_calls
+        # Every occluded call carries chunk * n_query rows except a short final block.
+        assert sum(occluded) == N_CT * N_QUERY
+        assert max(occluded) == min(chunk, N_CT) * N_QUERY
+
+
+class TestBatchingMovesTheNumbers:
+    """FAILS ON: a stub or an implementation that hides the estimand change."""
+
+    def test_a_batch_sensitive_predict_gives_different_deltas_when_chunked(self) -> None:
+        # This is the property that keeps the default at 1. If chunking were free, the
+        # parameter would not need a default, a stamp, or sign-off.
+        one, _ = _run(1, batch_sensitive=True)
+        many, _ = _run(N_CT, batch_sensitive=True)
+        assert not np.allclose(one, many)
+
+
+class TestProvenanceStamp:
+    def test_the_deployed_default_is_flagged_and_rank_safe(self) -> None:
+        p = occlusion_batching_provenance(1)
+        assert p["predict_chunk_size"] == 1
+        assert p["is_deployed_default"] is True
+        assert p["exact_ranks"] is True
+        assert p["measured_delta_drift_pct"] == 0.0
+
+    def test_the_recommended_operating_point_is_rank_safe_but_not_the_default(self) -> None:
+        p = occlusion_batching_provenance(8)
+        assert p["is_deployed_default"] is False
+        assert p["exact_ranks"] is True
+        assert p["measured_delta_drift_pct"] == pytest.approx(0.033)
+
+    def test_beyond_the_measured_safe_bin_ranks_are_not_claimed_exact(self) -> None:
+        # 16 and above measured Spearman +0.999590, so `exact_ranks` must go False.
+        # FAILS ON: a stamp that reports every setting as rank-safe.
+        for chunk in (16, 31, 32):
+            assert occlusion_batching_provenance(chunk)["exact_ranks"] is False
+
+    def test_an_unmeasured_chunk_size_reports_no_drift_figure_rather_than_zero(self) -> None:
+        # FAILS ON: defaulting the drift to 0.0, which would assert a measurement that
+        # was never taken.
+        assert occlusion_batching_provenance(16)["measured_delta_drift_pct"] is None
+
+    def test_a_chunk_size_below_one_is_rejected(self) -> None:
+        with pytest.raises(ValueError, match="at least 1"):
+            occlusion_batching_provenance(0)
+        query, ctx, y, idx = _inputs()
+        with pytest.raises(ValueError, match="at least 1"):
+            base_ct_deltas(
+                query, ctx, y, idx,
+                regressor_factory=lambda **_: _RecordingRegressor(),
+                base_predict=_make_predict([], batch_sensitive=False),
+                predict_chunk_size=0,
+            )

@@ -131,6 +131,7 @@ def base_ct_deltas(
     regressor_factory=build_regressor,
     base_predict=None,
     return_unoccluded: bool = False,
+    predict_chunk_size: int = 1,
 ) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
     """Per-(subject, CT) base occlusion deltas for one fold (P4).
 
@@ -172,6 +173,14 @@ def base_ct_deltas(
         When True, also return the unoccluded base prediction ``[n_query]``, so a caller
         can self-check it against the deployed OOF base cache (``tabpfn_outer_fold{f}.npz``
         ``y_tabpfn``) without a second predict pass. Default False.
+    predict_chunk_size
+        How many occluded queries to send per ``predict`` call. **Defaults to 1, which is
+        the deployed behaviour and reproduces every recorded number exactly.** Raising it
+        is a speedup that also MOVES THE NUMBERS, because TabPFN normalises across the
+        query set and the batch composition is part of that set. See the Notes for the
+        measured tradeoff and for why 8 is the operating point if it is ever raised. The
+        value is returned to callers through ``occlusion_batching_provenance`` so a run's
+        vintage is recorded rather than inferred.
 
     Returns
     -------
@@ -205,8 +214,12 @@ def base_ct_deltas(
     shift threefold AND wrongly implied full batching preserved ranks. Real pseudobulk is
     about 62% exact zeros and log1p-shaped.
 
-    Still a change to recorded magnitudes, so it needs sign-off rather than being applied
-    silently. Benchmarks in ``.scratchpad/tabpfn_batch/`` (synthetic and real), full
+    Still a change to recorded magnitudes, so the DEFAULT stays 1 and raising
+    ``predict_chunk_size`` is an explicit caller decision, never a silent one. What the
+    parameter removes is the reason the choice was hard: with the chunk size stamped into
+    every artifact (``occlusion_batching_provenance``), old and new magnitudes are
+    distinguishable on sight instead of differing invisibly in the fourth decimal.
+    Benchmarks in ``.scratchpad/tabpfn_batch/`` (synthetic and real), full
     tradeoff in task #443 and D354 to D356. ``base_per_gene_deltas`` has the same shape at
     52x the call count and is where the hours actually are (213 to 316 min per SEA-AD
     region against occlusion's 20). Its bins WERE swept and fall in the same places
@@ -214,6 +227,11 @@ def base_ct_deltas(
     because the bin is set by TOTAL query rows and both paths share the 104-row block.
     """
     predict = _default_base_predict if base_predict is None else base_predict
+    if int(predict_chunk_size) < 1:
+        raise ValueError(
+            f"predict_chunk_size must be at least 1, got {predict_chunk_size}"
+        )
+    predict_chunk_size = int(predict_chunk_size)
     query_pseudobulk = np.asarray(query_pseudobulk)
     n_query, n_cell_types, _n_genes = query_pseudobulk.shape
 
@@ -231,13 +249,22 @@ def base_ct_deltas(
     )
 
     deltas = np.empty((n_query, n_cell_types), dtype=np.float64)
-    for c in range(n_cell_types):
-        occ_pb = zero_ct_pseudobulk(query_pseudobulk, c)
-        occ_pred = np.asarray(
-            predict(reg, select_top_k(flatten_to_feature_set_A(occ_pb), top_k_indices)),
-            dtype=np.float64,
-        )
-        deltas[:, c] = occ_pred - unocc
+    for lo in range(0, n_cell_types, predict_chunk_size):
+        block = range(lo, min(lo + predict_chunk_size, n_cell_types))
+        rows = [
+            select_top_k(
+                flatten_to_feature_set_A(zero_ct_pseudobulk(query_pseudobulk, c)),
+                top_k_indices,
+            )
+            for c in block
+        ]
+        # At the default of 1 this is a single-element stack, so the array handed to
+        # `predict` is the same object shape and content as the unbatched call built.
+        # The equality is exercised by a test rather than asserted here.
+        stacked = rows[0] if len(rows) == 1 else np.concatenate(rows, axis=0)
+        preds = np.asarray(predict(reg, stacked), dtype=np.float64)
+        for i, c in enumerate(block):
+            deltas[:, c] = preds[i * n_query : (i + 1) * n_query] - unocc
     if return_unoccluded:
         return deltas, unocc
     return deltas
@@ -763,6 +790,35 @@ def per_ct_argmax_identifiability(
         "seed": int(seed),
         "ci": float(ci),
         "stratified": strata is not None,
+    }
+
+
+def occlusion_batching_provenance(predict_chunk_size: int) -> dict:
+    """Record how a TabPFN occlusion run batched its predicts, for a run's provenance.
+
+    The chunk size is not a performance detail that leaves the numbers alone. TabPFN
+    normalises across the query set, so batch composition is part of the estimand: at
+    chunk 8 the deltas move 0.033 per cent against the deployed chunk 1, and at chunk 31
+    they move 1.011 per cent and the per-cell-type ranking stops being exactly preserved.
+
+    A 0.033 per cent shift is invisible in a printed table, which is exactly why it has to
+    be stamped. Two artifacts produced at different chunk sizes look identical to a reader
+    comparing quoted magnitudes, and the difference would surface only as an unexplained
+    disagreement much later. ``exact_ranks`` records whether the setting is inside the
+    range where the ranking was measured to be preserved exactly, so a consumer that only
+    needs ranks can act on the stamp without re-deriving the sweep.
+    """
+    chunk = int(predict_chunk_size)
+    if chunk < 1:
+        raise ValueError(f"predict_chunk_size must be at least 1, got {chunk}")
+    return {
+        "predict_chunk_size": chunk,
+        "is_deployed_default": chunk == 1,
+        # Measured on real ROSMAP fold-0 data (D354, D362): Spearman +1.000000 through
+        # chunk 8, +0.999590 at 16 and above, with the drift stepping at the same bins on
+        # both the per-cell-type and the per-gene path.
+        "exact_ranks": chunk <= 8,
+        "measured_delta_drift_pct": {1: 0.0, 2: 0.0, 4: 0.033, 8: 0.033}.get(chunk),
     }
 
 

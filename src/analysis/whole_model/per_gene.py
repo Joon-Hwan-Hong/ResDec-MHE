@@ -254,6 +254,7 @@ def base_per_gene_deltas(
     regressor_factory=build_regressor,
     base_predict=None,
     return_unoccluded: bool = False,
+    predict_chunk_size: int = 1,
 ) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
     """Per-(subject, gene) base occlusion/permutation deltas for one fold (P4).
 
@@ -292,6 +293,21 @@ def base_per_gene_deltas(
     return_unoccluded
         When True, also return the unoccluded base prediction ``[n_query]``.
 
+    predict_chunk_size
+        How many perturbed queries to send per ``predict`` call. **Defaults to 1, the
+        deployed behaviour, which reproduces every recorded number exactly.** This path is
+        where the hours are: 1624 predicts per fold against the per-cell-type path's 32,
+        213 to 316 min per SEA-AD region against 20. Its drift bins were measured to fall
+        in the SAME places as that path (0.000 / 0.003 / 0.003 / 0.082 / 0.082 per cent at
+        chunk 2 / 4 / 8 / 16 / 32), because the bin is set by TOTAL query rows and both
+        share the 104-row block, so 8 is the last rank-safe setting here too. Raising it
+        MOVES THE MAGNITUDES; stamp the value with
+        ``occlusion.occlusion_batching_provenance``.
+
+        Under ``primitive="permutation"`` the per-gene RNG draw stays inside the block and
+        in gene order, so the permutation sequence is identical to the unchunked loop's.
+        Drawing per block instead would silently re-seed the null.
+
     Returns
     -------
     numpy.ndarray or tuple
@@ -300,6 +316,11 @@ def base_per_gene_deltas(
     if primitive not in _PRIMITIVES:
         raise ValueError(f"primitive must be one of {_PRIMITIVES}; got {primitive!r}")
     predict = _default_base_predict if base_predict is None else base_predict
+    if int(predict_chunk_size) < 1:
+        raise ValueError(
+            f"predict_chunk_size must be at least 1, got {predict_chunk_size}"
+        )
+    predict_chunk_size = int(predict_chunk_size)
     query_pseudobulk = np.asarray(query_pseudobulk)
     n_query, _n_cell_types, n_genes = query_pseudobulk.shape
 
@@ -318,16 +339,28 @@ def base_per_gene_deltas(
 
     deltas = np.zeros((n_query, n_genes), dtype=np.float64)
     rng = np.random.default_rng(perm_seed)
-    for g in _genes_reachable_by_topk(top_k_indices, n_genes):
-        if primitive == "occlusion":
-            pert = zero_gene_in_pseudobulk(query_pseudobulk, g)
-        else:  # permutation: a fold-seeded donor permutation, fresh per gene
-            pert = permute_gene_in_pseudobulk(query_pseudobulk, g, rng.permutation(n_query))
-        occ_pred = np.asarray(
-            predict(reg, select_top_k(flatten_to_feature_set_A(pert), top_k_indices)),
-            dtype=np.float64,
-        )
-        deltas[:, g] = occ_pred - unocc
+    reachable = list(_genes_reachable_by_topk(top_k_indices, n_genes))
+    for lo in range(0, len(reachable), predict_chunk_size):
+        block = reachable[lo : lo + predict_chunk_size]
+        rows = []
+        for g in block:
+            if primitive == "occlusion":
+                pert = zero_gene_in_pseudobulk(query_pseudobulk, g)
+            else:
+                # permutation: a fold-seeded donor permutation, fresh per gene. The draw
+                # happens HERE, inside the block in gene order, so the RNG sequence is
+                # the same one the unchunked loop consumed. Drawing per block, or
+                # vectorising the draws, would silently re-seed the null.
+                pert = permute_gene_in_pseudobulk(
+                    query_pseudobulk, g, rng.permutation(n_query)
+                )
+            rows.append(
+                select_top_k(flatten_to_feature_set_A(pert), top_k_indices)
+            )
+        stacked = rows[0] if len(rows) == 1 else np.concatenate(rows, axis=0)
+        preds = np.asarray(predict(reg, stacked), dtype=np.float64)
+        for i, g in enumerate(block):
+            deltas[:, g] = preds[i * n_query : (i + 1) * n_query] - unocc
     if return_unoccluded:
         return deltas, unocc
     return deltas
