@@ -140,3 +140,46 @@ def test_a_one_dimensional_threshold_broadcasts_down_a_batch():
     assert out.shape == (2, 3)
     assert out[0].tolist() == pytest.approx([0.4, -0.3, 0.0])
     assert out[1].tolist() == pytest.approx([10.4, 9.7, 10.0])
+
+
+def test_result_defaults_leave_the_squared_l2_path_untouched():
+    # INERTNESS. Every existing construction omits both fields, so both must
+    # default to None and no existing caller may need editing.
+    from src.analysis.counterfactual_resilience import CounterfactualResult
+
+    r = CounterfactualResult(
+        x_init=np.zeros(2), x_cf=np.zeros(2), y_init=0.0, y_cf=0.0,
+        target_y=0.0, success=True, n_steps_used=0, l2_distance=0.0,
+    )
+    assert r.mad_l1_distance is None
+    assert r.n_features_perturbable is None
+
+
+def test_both_new_fields_are_emitted_even_when_they_do_not_apply():
+    # A MISSING key and a NULL key must mean different things: missing says the
+    # artifact predates the field, null says the run recorded that it does not
+    # apply. An implementation that omits the keys when None collapses the two and
+    # makes absence unreadable, which is the failure mode a partially-populated
+    # status field already caused once in this project's registry.
+    from src.analysis.counterfactual_resilience import CounterfactualResult
+
+    r = CounterfactualResult(
+        x_init=np.zeros(2), x_cf=np.zeros(2), y_init=0.0, y_cf=0.0,
+        target_y=0.0, success=True, n_steps_used=0, l2_distance=0.0,
+    )
+    d = r.to_dict(compact=True)
+    assert "mad_l1_distance" in d and d["mad_l1_distance"] is None
+    assert "n_features_perturbable" in d and d["n_features_perturbable"] is None
+
+
+def test_populated_fields_round_trip_through_to_dict():
+    from src.analysis.counterfactual_resilience import CounterfactualResult
+
+    r = CounterfactualResult(
+        x_init=np.zeros(2), x_cf=np.array([0.5, 0.0]), y_init=0.0, y_cf=1.0,
+        target_y=1.0, success=True, n_steps_used=3, l2_distance=0.5,
+        mad_l1_distance=2.5, n_features_perturbable=1,
+    )
+    d = r.to_dict(compact=True)
+    assert d["mad_l1_distance"] == pytest.approx(2.5)
+    assert d["n_features_perturbable"] == 1

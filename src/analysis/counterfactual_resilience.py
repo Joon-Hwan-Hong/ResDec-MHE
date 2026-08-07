@@ -49,6 +49,19 @@ class CounterfactualResult:
     lambda_used
         Deprecated alias for ``lambda_best``; preserved for backward
         compatibility with existing JSON consumers.
+    mad_l1_distance
+        ``sum_j |x_cf_j - x_init_j| / MAD_j``, the distance actually minimised on
+        the MAD-weighted L1 path. ``None`` on the squared-L2 path, where
+        ``l2_distance`` is the minimised quantity. Both are always emitted so a
+        reader can tell which one the search was steering.
+    n_features_perturbable
+        How many features had a nonzero MAD and were therefore movable. ``None``
+        on the squared-L2 path, where every feature is. This is NOT bookkeeping:
+        excluding features CHANGES THE FEATURE SPACE the search ran in, so a
+        per-cell-type score computed over a reduced set is not comparable to one
+        computed over the full set, and an excluded feature is indistinguishable
+        from a feature the search declined to move by looking at the delta alone
+        (both are exactly 0.0).
     """
     x_init: np.ndarray
     x_cf: np.ndarray
@@ -62,6 +75,8 @@ class CounterfactualResult:
     lambda_max_attempted: float = 0.0  # final λ tried in the adaptive search
     gap: float = 0.0  # |y_cf - target_y|
     trajectory: list = field(default_factory=list)  # list[tuple[float, float]]
+    mad_l1_distance: float | None = None  # sum |d_j| / MAD_j; None on the squared-L2 path
+    n_features_perturbable: int | None = None  # movable features; None on the squared-L2 path
 
     @property
     def lambda_used(self) -> float:
@@ -93,6 +108,13 @@ class CounterfactualResult:
             "lambda_max_attempted": self.lambda_max_attempted,
             "gap": self.gap,
             "trajectory": list(self.trajectory),
+            # Emitted UNCONDITIONALLY, including as null on the squared-L2 path, so
+            # that a missing key and a null key mean different things: missing says
+            # the artifact predates the field, null says the run recorded that the
+            # field does not apply to it. Omitting when None would collapse those
+            # two into one state and make absence unreadable.
+            "mad_l1_distance": self.mad_l1_distance,
+            "n_features_perturbable": self.n_features_perturbable,
         }
         if compact:
             # Top-K by absolute magnitude.
