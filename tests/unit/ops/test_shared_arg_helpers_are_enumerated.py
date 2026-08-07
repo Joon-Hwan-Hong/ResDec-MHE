@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import ast
 import collections
+import functools
 import pathlib
 
 from tests.conftest import WORKTREE_ROOT
@@ -58,11 +59,22 @@ _EXPECTED_SHARED_ARG_HELPERS: dict[tuple[str, str], frozenset[str]] = {
 _PARTIALLY_DECLARED_FIELDS = frozenset({"predict_chunk_size"})
 
 
+@functools.lru_cache(maxsize=1)
 def _scan() -> tuple[dict[tuple[str, str], set[str]], dict[tuple[str, str], set[str]]]:
     """Return ({(module, helper): importers}, {(module, helper): args fields read}).
 
     AST-based on both sides: `ast.ImportFrom` sees multi-line import blocks that a regex
     over `from X import Y` does not.
+
+    CACHED because all three tests in this file ask the same question of an unchanging tree.
+    Measured 2026-08-07: the scan walks 185 files under scripts/resdec_mhe and parses each
+    TWICE (a takes_args pass and an importers pass), so three independent calls cost about
+    1110 `ast.parse` invocations per run against 370 for one. That is a 3x reduction with no
+    assertion weakened, which is the only kind of test speedup worth taking: it removes
+    duplicated work, it does not remove coverage.
+
+    Safe because nothing in this file writes to the tree it scans. If a future test ever
+    mutates a script under `scripts/resdec_mhe`, it must call `_scan.cache_clear()`.
     """
     files = sorted(_ROOT.rglob("*.py"))
     takes_args: dict[tuple[str, str], set[str]] = {}
