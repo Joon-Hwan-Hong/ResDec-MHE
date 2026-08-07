@@ -22,29 +22,34 @@ import sys
 from pathlib import Path
 
 import numpy as np
-import torch
 
 # Allow `uv run python scripts/...` invocation by ensuring repo root is on
 # sys.path before importing src.* (mirrors sibling scripts/resdec_mhe/).
 _ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(_ROOT))
 
+# Only the parser's own dependency stays at module level. FEATURE_SETS is needed to build
+# `--feature-set`'s choices, and since src.data.enriched_features stopped importing torch and
+# pandas it costs +111 modules rather than +1339.
+#
+# EVERYTHING ELSE IS IMPORTED INSIDE THE FUNCTION THAT USES IT, so `--help` does not pay for a
+# run it is not going to do. MEASURED with fresh-subprocess module counts, which unlike wall
+# clock do not move with this shared box's load:
+#
+#     module-level cost of this script:  7693  ->  2901 (after enriched_features)  ->  see the
+#     import-light guard for the current figure
+#
+# This matters beyond tidiness: `test_build_tabpfn_cache_cogn_residual_help_works` runs this
+# script's `--help` in a subprocess with a timeout, and it has been failing intermittently since
+# at least 2026-08-05 because printing a help string was importing torch, pandas and sklearn. A
+# `--help` that costs 744 s is a broken CLI, not a slow box.
+#
+# Relocating an import is INERT: it changes WHEN the module is executed, never what any function
+# computes.
 from src.data.enriched_features import (  # noqa: E402
     FEATURE_SETS,
     FEATURE_SET_SIZES,
 )
-from src.data.feature_loaders import (  # noqa: E402
-    load_features_by_set,
-    load_residualized_targets,
-)
-from src.data.splits import all_subject_ids, load_splits  # noqa: E402
-
-from scripts.resdec_mhe.tabpfn._helpers import (  # noqa: E402
-    TabPFNFoldArgs,
-    resolve_tabpfn_cache_dir,
-)
-from scripts.resdec_mhe.tabpfn.compute_oof import process_oof_fold  # noqa: E402
-from scripts.resdec_mhe.tabpfn.compute_outer import process_outer_fold  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +74,7 @@ def _load_full_fold_targets(
     enters the stage-1 TRAINING residual, not a reported validation metric, and
     the canonical raw-cogn pipeline does not residualize and is unaffected.
     """
+    from src.data.feature_loaders import load_residualized_targets
     npz = np.load(
         cache_dir / f"residual_target_fold{fold_idx}.npz", allow_pickle=True,
     )
@@ -126,6 +132,18 @@ def main() -> int:
     )
 
     args = p.parse_args()
+
+    # Heavy imports deferred to here: --help and argument errors exit above without paying
+    # for torch, sklearn and the feature loaders. See the module docstring for the numbers.
+    import torch
+    from src.data.feature_loaders import load_features_by_set
+    from src.data.splits import all_subject_ids, load_splits
+    from scripts.resdec_mhe.tabpfn._helpers import (
+        TabPFNFoldArgs,
+        resolve_tabpfn_cache_dir,
+    )
+    from scripts.resdec_mhe.tabpfn.compute_oof import process_oof_fold
+    from scripts.resdec_mhe.tabpfn.compute_outer import process_outer_fold
 
     logging.basicConfig(
         level=logging.INFO,
