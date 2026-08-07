@@ -406,6 +406,7 @@ def _rosmap_base_true_arrays(
         base_delta_b, base_unocc_b = base_ct_deltas(
             query_pb, X_ctx_topk, y_ctx, top_k_indices,
             seed=args.seed, device=str(device), return_unoccluded=True,
+            predict_chunk_size=args.predict_chunk_size,
         )
         residual_delta_b = residual_ct_deltas(model, batch_d)
         f1_unocc_b = deployed_residual_forward(model, batch_d)
@@ -489,6 +490,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--top-k", type=int, default=2000)
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument(
+        "--predict-chunk-size", type=int, default=1,
+        help="Occluded queries per TabPFN predict call in the BASE arm. Default 1 "
+             "is the deployed behaviour and reproduces every recorded number "
+             "exactly. Raising it is a real speedup (3.02x at 8, measured on real "
+             "fold-0 data) that also MOVES THE MAGNITUDES by 0.033 per cent, "
+             "because TabPFN normalises across the query set and the batch "
+             "composition is part of that set. Ranks are exact through 8 and only "
+             "approximate above it. The setting is recorded in the artifact's "
+             "provenance, so two vintages are distinguishable on sight rather than "
+             "differing invisibly in the fourth decimal (D354, D362, D366).",
+    )
     p.add_argument("--n-folds", type=int, default=5)
     p.add_argument("--n-cell-types", type=int, default=31)
     p.add_argument("--device", default="cuda:0")
@@ -698,6 +711,7 @@ def main(args: argparse.Namespace) -> int:
             base_delta, base_unocc = base_ct_deltas(
                 query_pb, X_ctx_topk, y_ctx, top_k_indices,
                 seed=args.seed, device=str(device), return_unoccluded=True,
+                predict_chunk_size=args.predict_chunk_size,
             )
             base_unocc = np.asarray(base_unocc, dtype=np.float64)
             base_delta = np.asarray(base_delta, dtype=np.float64)

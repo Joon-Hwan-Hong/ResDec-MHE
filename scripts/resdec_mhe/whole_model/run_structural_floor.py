@@ -171,6 +171,7 @@ def _target_deltas(
     *,
     chunked: bool,
     want_unocc: bool = False,
+    predict_chunk_size: int = 1,
 ) -> dict:
     """Per-(subject, CT) base / residual / composite occlusion deltas for one pass.
 
@@ -180,6 +181,13 @@ def _target_deltas(
     donor-chunk list (encoder per chunk, NPT head once over the full cohort);
     ``chunked=False`` takes the ROSMAP val batches. With ``want_unocc`` the un-occluded
     base + f_hat_1 + the true outcome are also returned (they feed the LOCO composites).
+
+    ``predict_chunk_size`` is an EXPLICIT KEYWORD rather than another field read off ``args``,
+    and that is load-bearing. This helper is imported and called by
+    ``run_matched_degradation``, whose parser does not declare the flag, so reading
+    ``args.predict_chunk_size`` here would raise ``AttributeError`` at RUNTIME in a real job
+    while every test that hand-builds an args ``Namespace`` stayed green. A default of 1
+    keeps that caller, and every recorded number, exactly as they were.
     """
     per_subject = bool(getattr(args, "residual_per_subject", False))
     if chunked:
@@ -198,6 +206,7 @@ def _target_deltas(
         base, base_unocc = base_ct_deltas(
             query_pb, X_ctx_topk, y_ctx, top_k_indices,
             seed=args.seed, device=str(device), return_unoccluded=True,
+            predict_chunk_size=predict_chunk_size,
         )
         base_al, res_al, common = align_deltas_by_subject(base, sids, residual, sids)
         out = {
@@ -233,6 +242,7 @@ def _target_deltas(
         base, base_unocc = base_ct_deltas(
             query_pb, X_ctx_topk, y_ctx, top_k_indices,
             seed=args.seed, device=str(device), return_unoccluded=True,
+            predict_chunk_size=predict_chunk_size,
         )
         base_al, res_al, common = align_deltas_by_subject(base, sids, residual, sids)
         sids_all.extend(common)
@@ -402,6 +412,7 @@ def process_fold(
     observed = _target_deltas(
         model, batches, X_ctx_topk, y_ctx, top_k_indices, args, device,
         chunked=chunked, want_unocc=True,
+        predict_chunk_size=args.predict_chunk_size,
     )
     if args.cohort == "rosmap" and args.check_base:
         # Runtime invariant BEFORE the multi-hour floor passes: the recomputed
@@ -435,6 +446,7 @@ def process_fold(
         res = _target_deltas(
             model, shuffled, X_ctx_topk, y_ctx, top_k_indices, args, device,
             chunked=chunked, want_unocc=True,
+            predict_chunk_size=args.predict_chunk_size,
         )
         floor[kind] = {t: res[t] for t in TARGETS}
         # LOCO's floor comes free from these arrays: a per-CT composite IS the canonical
@@ -459,6 +471,7 @@ def process_fold(
             res_indep = _target_deltas(
                 model, shuffled_indep, X_ctx_topk, y_ctx, top_k_indices, args, device,
                 chunked=chunked,
+                predict_chunk_size=args.predict_chunk_size,
             )
             floor_region_independent[kind] = {t: res_indep[t] for t in TARGETS}
             logger.info("fold %d: floor '%s' (region-independent) done", fold, kind)
@@ -471,6 +484,7 @@ def process_fold(
     control = _target_deltas(
         rand_model, batches, X_ctx_topk, y_ctx_shuffled, top_k_indices, args, device,
         chunked=chunked,
+        predict_chunk_size=args.predict_chunk_size,
     )
     del rand_model
 
@@ -819,6 +833,21 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--top-k", type=int, default=2000)
     p.add_argument("--n-folds", type=int, default=5)
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument(
+        "--predict-chunk-size", type=int, default=1,
+        help="Occluded queries per TabPFN predict call in the BASE arm. Default 1 "
+             "is the deployed behaviour and reproduces every recorded number "
+             "exactly. Raising it is a real speedup (3.02x at 8, measured on real "
+             "fold-0 data) that also MOVES THE MAGNITUDES by 0.033 per cent, "
+             "because TabPFN normalises across the query set and the batch "
+             "composition is part of that set. Ranks are exact through 8 and only "
+             "approximate above it. The setting is recorded in the artifact's "
+             "provenance, so two vintages are distinguishable on sight rather than "
+             "differing invisibly in the fourth decimal (D354, D362, D366). "
+             "Passed to _target_deltas as an EXPLICIT KEYWORD, never read off args "
+             "inside it: run_matched_degradation imports that helper and does not "
+             "declare this flag (D382).",
+    )
     p.add_argument("--device", default="cuda:0")
     p.add_argument(
         "--n-perm", type=int, default=1000,
