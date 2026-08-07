@@ -1,7 +1,18 @@
 import numpy as np
 import pytest
 
-from src.analysis.counterfactual_resilience import mad_weights, soft_threshold_toward
+from src.analysis.counterfactual_resilience import (
+    find_counterfactual_mode_a_adaptive_batch,
+    mad_weights,
+    soft_threshold_toward,
+)
+
+# Recorded by running the solver on the fixture below BEFORE the `distance` option
+# existed, so the inertness guard cannot be a tautology.
+EXPECTED_L2_XCF = [
+    [0.7575747288225747, 0.37878736441128735, 0.18939368220564368],
+    [-0.7575747288225747, -0.37878736441128735, -0.18939368220564368],
+]
 
 
 def test_mad_is_the_median_absolute_deviation_per_feature():
@@ -183,3 +194,158 @@ def test_populated_fields_round_trip_through_to_dict():
     d = r.to_dict(compact=True)
     assert d["mad_l1_distance"] == pytest.approx(2.5)
     assert d["n_features_perturbable"] == 1
+
+
+def _linear_closure(w, b=0.0):
+    """f(x) = w . x + b, so the search has a known analytic answer."""
+    def f_and_grad(X):
+        X = np.asarray(X, dtype=np.float64)
+        return X @ w + b, np.broadcast_to(w, X.shape).copy()
+    return f_and_grad
+
+
+def test_default_distance_is_unchanged_by_this_feature():
+    # INERTNESS GUARD. Every deployed counterfactual number must still reproduce, so
+    # the default path has to be bit-identical to the pre-option code on a pure-numpy
+    # closure. No GPU, no RNG and no reassociation are involved, so `==` is the
+    # correct instrument here and a tolerance would be too weak to detect a changed
+    # objective. EXPECTED_L2_XCF was recorded from the solver before the option
+    # existed; recording it afterwards would make this guard a tautology.
+    w = np.array([1.0, 0.5, 0.25])
+    x_init = np.zeros((2, 3))
+    target = np.array([1.0, -1.0])
+    res = find_counterfactual_mode_a_adaptive_batch(
+        _linear_closure(w), x_init, target, max_steps=50,
+    )
+    assert [r.x_cf.tolist() for r in res] == EXPECTED_L2_XCF
+
+
+def test_mad_l1_produces_a_SPARSE_perturbation_where_l2_produces_a_dense_one():
+    # The substantive claim. With a linear f every coordinate has a nonzero gradient,
+    # so squared L2 moves ALL of them; L1 moves only those whose gradient beats their
+    # own price.
+    w = np.array([1.0, 0.01, 0.001])
+    mad = np.array([1.0, 1.0, 1.0])
+    x_init = np.zeros((1, 3))
+    target = np.array([0.5])
+    l2 = find_counterfactual_mode_a_adaptive_batch(
+        _linear_closure(w), x_init, target, max_steps=200,
+    )
+    l1 = find_counterfactual_mode_a_adaptive_batch(
+        _linear_closure(w), x_init, target, max_steps=200,
+        distance="mad_l1", mad=mad, perturbable=np.array([True, True, True]),
+    )
+    n_moved_l2 = int((l2[0].x_cf != 0.0).sum())
+    n_moved_l1 = int((l1[0].x_cf != 0.0).sum())
+    assert n_moved_l2 == 3
+    assert n_moved_l1 < n_moved_l2
+
+
+def test_excluded_features_never_move():
+    w = np.array([1.0, 1.0, 1.0])
+    mad = np.array([1.0, 0.0, 1.0])
+    perturbable = np.array([True, False, True])
+    x_init = np.zeros((1, 3))
+    res = find_counterfactual_mode_a_adaptive_batch(
+        _linear_closure(w), x_init, np.array([0.5]), max_steps=200,
+        distance="mad_l1", mad=mad, perturbable=perturbable,
+    )
+    assert res[0].x_cf[1] == 0.0
+
+
+def test_a_cheap_feature_moves_further_than_an_expensive_one_at_equal_gradient():
+    # This is the whole mechanism: identical gradients, different MAD, so the low-MAD
+    # (sparse-gene-like) coordinate is the one the search declines to use.
+    w = np.array([1.0, 1.0])
+    mad = np.array([10.0, 0.001])
+    x_init = np.zeros((1, 2))
+    res = find_counterfactual_mode_a_adaptive_batch(
+        _linear_closure(w), x_init, np.array([0.5]), max_steps=200,
+        distance="mad_l1", mad=mad, perturbable=np.array([True, True]),
+    )
+    assert abs(res[0].x_cf[0]) > abs(res[0].x_cf[1])
+
+
+def test_mad_l1_requires_mad_and_perturbable():
+    with pytest.raises(ValueError, match="distance='mad_l1' requires"):
+        find_counterfactual_mode_a_adaptive_batch(
+            _linear_closure(np.ones(2)), np.zeros((1, 2)), np.array([0.5]),
+            distance="mad_l1",
+        )
+
+
+def test_unknown_distance_is_refused():
+    with pytest.raises(ValueError, match="unknown distance"):
+        find_counterfactual_mode_a_adaptive_batch(
+            _linear_closure(np.ones(2)), np.zeros((1, 2)), np.array([0.5]),
+            distance="cosine",
+        )
+
+
+def test_the_reported_distance_is_the_one_the_search_minimised_over_the_space_it_searched():
+    # Three defects this names, none of which the behavioural tests above can see.
+    #
+    # (1) DIVIDE, NOT MULTIPLY. The MADs here are 2.0 and 0.5, so weighting by `mad`
+    #     instead of by `1/mad` changes the reported number by a factor of four on
+    #     the moving coordinate. The other tests use all-ones or zero MADs, where the
+    #     two are indistinguishable.
+    # (2) THE EXCLUDED FEATURE CONTRIBUTES ZERO AND NOT NaN. A literal `1.0 / mad`
+    #     over all features gives `inf` at the zero-MAD entry, and `0.0 * inf` is
+    #     `nan`, which would poison the whole sum while every behavioural assertion
+    #     about the delta still passed.
+    # (3) THE COUNT IS OF THE PERTURBABLE SET, NOT THE FEATURE AXIS. That count is
+    #     what tells a reader the score was computed over a REDUCED space, so
+    #     reporting 3 here instead of 2 would make a reduced run indistinguishable
+    #     from a full one.
+    w = np.array([1.0, 1.0, 1.0])
+    mad = np.array([2.0, 0.0, 0.5])
+    perturbable = np.array([True, False, True])
+    x_init = np.zeros((1, 3))
+    res = find_counterfactual_mode_a_adaptive_batch(
+        _linear_closure(w), x_init, np.array([0.5]), max_steps=200,
+        distance="mad_l1", mad=mad, perturbable=perturbable,
+    )
+    r = res[0]
+    delta = r.x_cf - r.x_init
+    expected = abs(delta[0]) / 2.0 + abs(delta[2]) / 0.5
+    assert np.isfinite(r.mad_l1_distance)
+    assert r.mad_l1_distance == pytest.approx(expected)
+    assert abs(delta[0]) > 0.0  # otherwise (1) is not identifiable from this fixture
+    assert r.n_features_perturbable == 2
+    assert delta[1] == 0.0
+
+    # The squared-L2 path must report NEITHER, since neither applies to it, and a
+    # value there would say the run searched a reduced space when it searched all of
+    # it.
+    l2 = find_counterfactual_mode_a_adaptive_batch(
+        _linear_closure(w), x_init, np.array([0.5]), max_steps=200,
+    )
+    assert l2[0].mad_l1_distance is None
+    assert l2[0].n_features_perturbable is None
+
+
+def test_the_threshold_tracks_the_clipped_step_and_not_the_bare_learning_rate():
+    # The one place the implementation had a choice, and the choice is invisible in
+    # every fixture where the gradient clipping never engages.
+    #
+    # The clipping rescales the descent direction to unit row-norm, so the step this
+    # loop actually takes is `lr * scale_i`, not `lr`. Threshold at the bare `lr`
+    # instead and the shrinkage is priced ABOVE the step that preceded it: with a
+    # unit-MAD feature the whole per-step displacement is then at most the threshold,
+    # so every coordinate snaps back to x_init on every step and the search returns
+    # an identically zero perturbation while still reporting itself as having run.
+    #
+    # The fixture forces the clipped regime. `lambda_best` is asserted to sit far
+    # above the 1/(2*|residual|*|w|) = 0.33 onset of clipping for this closure, so a
+    # pass cannot come from a lambda where the two prices coincide.
+    w = np.array([3.0, 0.001])
+    mad = np.array([1.0, 1.0])
+    x_init = np.zeros((1, 2))
+    res = find_counterfactual_mode_a_adaptive_batch(
+        _linear_closure(w), x_init, np.array([0.5]), max_steps=200,
+        distance="mad_l1", mad=mad, perturbable=np.array([True, True]),
+    )
+    r = res[0]
+    assert r.lambda_best > 1.0
+    assert r.x_cf[0] != 0.0
+    assert r.success

@@ -410,6 +410,9 @@ def find_counterfactual_mode_a_adaptive_batch(
     lambda_max: float = 1e3,
     lambda_mult: float = 2.0,
     l2_budget: float | None = None,
+    distance: str = "l2sq",
+    mad: np.ndarray | None = None,
+    perturbable: np.ndarray | None = None,
     nonnegative: bool = False,
     record_trajectory: bool = False,
     progress_cb: Callable[[dict[str, float]], None] | None = None,
@@ -439,6 +442,19 @@ def find_counterfactual_mode_a_adaptive_batch(
         Same semantics as ``find_counterfactual_mode_a_adaptive``. The projection
         applies to ACTIVE rows only, matching the budget projection, so a row frozen
         at convergence is never edited afterwards.
+    distance
+        Which distance the objective minimises. ``"l2sq"`` is the squared L2
+        ``‖x - x_init‖²`` of the deployed runs and is the default, so every
+        counterfactual number already on disk stays reproducible. ``"mad_l1"``
+        is Wachter et al. 2017's ``sum_j |x_j - x_init,j| / MAD_j``, which prices
+        each feature's move in that feature's own observed dispersion; the inner
+        loop then becomes proximal gradient (ISTA) rather than plain gradient
+        descent, because the L1 term is not differentiable at zero.
+    mad, perturbable
+        ``[n_features]`` arrays from :func:`mad_weights`, required when
+        ``distance="mad_l1"`` and ignored otherwise. ``perturbable`` is False for
+        features whose MAD is zero; those are frozen at ``x_init`` exactly rather
+        than priced at a large finite cost.
     record_trajectory
         If True, each per-subject result's ``trajectory`` is populated with
         ``(λ, residual_at_end)`` tuples per λ doubling.
@@ -467,6 +483,34 @@ def find_counterfactual_mode_a_adaptive_batch(
         raise ValueError(
             f"target_y batch size {target.shape[0]} != x_init batch size {B}"
         )
+    if distance not in ("l2sq", "mad_l1"):
+        raise ValueError(
+            f"unknown distance {distance!r}; expected 'l2sq' (the deployed squared-L2, "
+            "which every deployed counterfactual number is measured under) or 'mad_l1' "
+            "(Wachter et al. 2017's MAD-weighted L1)"
+        )
+    if distance == "mad_l1":
+        if mad is None or perturbable is None:
+            raise ValueError(
+                "distance='mad_l1' requires both `mad` and `perturbable` from "
+                "`mad_weights`; the MAD is the distance's units and the mask records "
+                "which features have any"
+            )
+        mad = np.asarray(mad, dtype=np.float64)
+        perturbable = np.asarray(perturbable, dtype=bool)
+        if mad.shape != (n_features,) or perturbable.shape != (n_features,):
+            raise ValueError(
+                f"mad {mad.shape} and perturbable {perturbable.shape} must both be "
+                f"({n_features},) to match x_init's feature axis"
+            )
+        # An excluded feature has no admissible unit of distance, so it cannot be
+        # PRICED at all: its `inv_mad` entry is 0, which makes the prox step the
+        # identity there and keeps a 1/0 out of the array. What actually freezes it is
+        # the gradient mask in the inner loop, so the freeze is exact rather than the
+        # effect of a large finite price. Mutation-probed: dropping that mask lets the
+        # excluded feature absorb the whole displacement.
+        inv_mad = np.zeros(n_features, dtype=np.float64)
+        inv_mad[perturbable] = 1.0 / mad[perturbable]
 
     # P1.4: single evaluation at x_init reused across all λ doublings.
     y_init, g_init = f_and_grad_batch(X_init)
@@ -552,7 +596,14 @@ def find_counterfactual_mode_a_adaptive_batch(
 
             # Compute gradient updates for active subjects.
             # grad_L_i = 2*(x_i - x_init_i) + 2*λ*(y_i - target_i)*g_i
-            grad_L = 2.0 * (x - X_init) + 2.0 * lam * residual[:, None] * g_at_x
+            if distance == "l2sq":
+                grad_L = 2.0 * (x - X_init) + 2.0 * lam * residual[:, None] * g_at_x
+            else:
+                # Proximal gradient: ONLY the smooth term enters the gradient. The L1
+                # term is applied by the prox step below, which is what produces exact
+                # zeros; folding it in as a subgradient would not.
+                grad_L = 2.0 * lam * residual[:, None] * g_at_x
+                grad_L = grad_L * perturbable[None, :]
             # Per-subject unit-norm clipping: each row independent.
             row_norms = np.linalg.norm(grad_L, axis=1)  # [B]
             # Avoid division by zero on rows with grad_L == 0 (e.g. frozen).
@@ -562,6 +613,18 @@ def find_counterfactual_mode_a_adaptive_batch(
             # Apply update only to active subjects.
             mask = active[:, None]
             x = np.where(mask, x - lr * grad_L, x)
+
+            if distance == "mad_l1":
+                # The effective step was `lr * scale_i`, so the ISTA threshold is that
+                # same quantity divided by each feature's MAD. Using bare `lr` would
+                # price the shrinkage differently from the step that preceded it.
+                #
+                # Ordered BEFORE the non-negativity clamp and the budget projection
+                # that follow: both of those are projections onto feasible sets, and
+                # composing them after the prox is what keeps the feasible set the
+                # last word about the iterate.
+                thresh = (lr * scale)[:, None] * inv_mad[None, :]
+                x = np.where(mask, soft_threshold_toward(x, X_init, thresh), x)
 
             if nonnegative:
                 # Ordered before the budget projection, which preserves the result by
@@ -666,6 +729,13 @@ def find_counterfactual_mode_a_adaptive_batch(
                 lambda_max_attempted=lam_max_i,
                 gap=float(gap_i),
                 trajectory=trajectories[i] if record_trajectory else [],
+                mad_l1_distance=(
+                    float(np.abs(x_cf_i - X_init[i]).dot(inv_mad))
+                    if distance == "mad_l1" else None
+                ),
+                n_features_perturbable=(
+                    int(perturbable.sum()) if distance == "mad_l1" else None
+                ),
             )
         )
     return results
