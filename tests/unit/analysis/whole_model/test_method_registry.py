@@ -158,7 +158,13 @@ def test_the_registry_declares_no_heavy_import_of_its_own():
             roots.update(a.name.split(".")[0] for a in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
             roots.add(node.module.split(".")[0])
-    allowed = {"__future__", "collections", "typing", "numpy", "src"}
+    # `json` and `pathlib` joined when the consensus computation moved here from the
+    # plotting script (it reads cached ranking JSON off disk). Both are stdlib and cost
+    # nothing; the point of this allowlist is to keep a SCIENCE stack out, not to freeze
+    # the stdlib set. The heavy dependency that came with that move,
+    # `src.analysis.resilience_distributional` at +1429 modules, is imported INSIDE
+    # `_load_all_rankings` rather than declared here, which is why this list stays short.
+    allowed = {"__future__", "collections", "typing", "numpy", "src", "json", "pathlib"}
     assert roots <= allowed, f"registry declares unexpected imports: {roots - allowed}"
 
 

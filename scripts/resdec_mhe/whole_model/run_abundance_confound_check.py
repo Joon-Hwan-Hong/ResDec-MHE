@@ -103,12 +103,20 @@ def _partial_spearman(x: np.ndarray, y: np.ndarray, z: np.ndarray) -> float:
 
 def assess(profile_path: Path, cohort: str = "rosmap", region: str | None = None) -> dict:
     """Run the three readouts. Returns a summary dict."""
-    import make_consensus_heatmap_figure as consensus
-    from src.analysis.whole_model.method_registry import RANK_CONSENSUS_METHODS
+    # Both of these now come from the registry rather than from a matplotlib-importing
+    # figure script. This function used to import the figure module INSIDE the body
+    # specifically to dodge that cost, which was the clearest sign the dependency ran
+    # backwards: an analysis module should not reach into a plotting script for its data
+    # definitions.
+    from src.analysis.whole_model.method_registry import (
+        RANK_CONSENSUS_METHODS,
+        _load_all_rankings,
+        resolve_method_json_paths,
+    )
 
     profiles = load_profiles(profile_path)
-    paths = consensus.resolve_method_json_paths(cohort, region)
-    rankings = consensus._load_all_rankings(paths, cohort, region)
+    paths = resolve_method_json_paths(cohort, region)
+    rankings = _load_all_rankings(paths, cohort, region)
 
     roster = sorted({ct for r in rankings.values() for ct in r})
     # One vote per RANKING method, over the FULL roster. The loaded rankings cover

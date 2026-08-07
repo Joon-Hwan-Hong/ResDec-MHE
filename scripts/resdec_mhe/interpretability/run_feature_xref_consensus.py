@@ -84,7 +84,7 @@ logger = logging.getLogger(__name__)
 # specific historical reference on purpose.
 def consensus_frequencies() -> dict[str, int]:
     """Per-cell-type top-5 membership count across the RANK consensus methods."""
-    from scripts.resdec_mhe.interpretability.make_consensus_heatmap_figure import (
+    from src.analysis.whole_model.method_registry import (
         compute_consensus,
         resolve_method_json_paths,
     )
