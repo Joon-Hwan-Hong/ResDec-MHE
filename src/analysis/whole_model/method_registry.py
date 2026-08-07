@@ -568,12 +568,44 @@ def _rank_all_cts(
     return ordered, freq
 
 
+def _extend_to_tie(roster: Sequence[str], freq: Mapping[str, int], n: int) -> list[str]:
+    """Take the first ``n`` of ``roster``, then keep every entry TIED with the n-th.
+
+    THE DEFECT THIS REMOVES. The roster is ordered by a tally of small integers over 10 or 11
+    methods, so the boundary at any fixed ``n`` is routinely TIED. On the composite artifact two
+    cell types sit on the same count at the cut and one is dropped; on multi_axis, four are tied
+    and one is dropped. Which one survives is settled by an arbitrary tie-break among equals.
+
+    That is not a presentation detail. The dropped cell type on the composite is Upper-layer
+    intratelencephalic, which the moderation consensus ranks FOURTH, and the paper's crux is the
+    comparison between what moderation implicates and what attribution ranks. A reader checking
+    whether the moderation substrate appears in the attribution set finds it ABSENT while a cell
+    type on the SAME vote count is present, so the absence reads as a result and is a coin flip.
+
+    Returning a tied group whole makes the cut honest: the row count becomes data-dependent, which
+    is the correct trade. A caller that needs a fixed count must decide the tie explicitly rather
+    than inherit whatever ``sorted`` did.
+    """
+    roster = list(roster)
+    if n >= len(roster):
+        return roster
+    # `.get(ct, 0)`, not `freq[ct]`: the roster spans the FULL cell-type set while `freq` holds
+    # only those that received a vote, so a bare lookup raises KeyError on the first zero-vote
+    # cell type past the cut (measured: 'Deep-layer near-projecting'). A zero-vote entry has a
+    # frequency, and it is 0.
+    cutoff = freq.get(roster[n - 1], 0)
+    return roster[:n] + [ct for ct in roster[n:] if freq.get(ct, 0) == cutoff]
+
+
 def _select_rows(rankings: dict[str, dict[str, int]], top_n: int) -> list[str]:
     """Select rows = top-N CTs by total top-5 frequency across the RANK methods.
 
-    A truncation of :func:`_rank_all_cts`, which owns the ordering.
+    A truncation of :func:`_rank_all_cts`, which owns the ordering. When :func:`_extend_to_tie`
+    is adopted (task #446) this and ``compute_consensus`` MUST both use it: truncating in two
+    places is how the two disagree, which is the divergence the registry centralisation exists
+    to remove.
     """
-    ordered, _ = _rank_all_cts(rankings)
+    ordered, _freq = _rank_all_cts(rankings)
     return ordered[:top_n]
 
 
@@ -637,6 +669,10 @@ def compute_consensus(
     """
     rankings = _load_all_rankings(method_json_paths, cohort, region)
     roster, freq = _rank_all_cts(rankings, rank_methods)
+    # NOT extended through ties yet: see _extend_to_tie and task #446. Applying it changes the
+    # displayed row set, which 13 deployed consensus_heatmap_data.json artifacts and four tests
+    # pin. Since the figures are being rebuilt from scratch, the change lands then, when those
+    # artifacts regenerate anyway.
     rows = roster[:top_n_rows]
     # The grid spans the FULL roster. The figure is drawn from ``row_cts`` alone
     # (see ``_grid_from_matrix_summary``), so widening the emitted grid adds

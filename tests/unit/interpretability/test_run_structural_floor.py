@@ -25,6 +25,7 @@ import pytest
 import torch
 
 from tests.conftest import WORKTREE_ROOT as _WORKTREE_ROOT
+from tests.support.driver_args import args_for
 
 from src.data.constants import PFC_REGION_IDX
 
@@ -55,16 +56,22 @@ def _args(tmp_path, **overrides) -> argparse.Namespace:
         cohort="rosmap",
         region=None,
         seaad_encoder_chunk=20,
-        # Every dest the driver's parser declares must appear here, because process_fold reads
-        # them off this Namespace. A missing one raises AttributeError at RUNTIME, in whatever
-        # test happens to reach that line, with nothing pointing back at the parser change that
-        # caused it. That is the D374/D382 shape and this fixture has now been bitten by it once
-        # (--predict-chunk-size, 2026-08-06). See #450 for the standing fix: derive these from
-        # `build_parser().parse_args([])` so a new dest cannot be missed by hand.
         predict_chunk_size=1,
     )
     base.update(overrides)
-    return argparse.Namespace(**base)
+    # DERIVED from the driver's own parser, not hand-assembled. Every key above is applied as an
+    # OVERRIDE on top of `build_parser().parse_args([])`, so the values this fixture deliberately
+    # differs on (n_folds=2 for speed, device="cpu", tmp out_dir) are preserved exactly, while any
+    # dest the parser declares and this dict omits arrives at its REAL default instead of being
+    # absent.
+    #
+    # That absence was the bug. A hand-built Namespace is a second definition of the driver's
+    # argument list: add a dest and it goes stale, and the failure surfaces as AttributeError at
+    # RUNTIME inside whatever test reaches the new code path, pointing nowhere near the parser
+    # change. It happened here on 2026-08-06 (--predict-chunk-size, six tests) and it was the
+    # SIXTH occurrence of that shape. `args_for` also rejects an override naming a dest the parser
+    # does not declare, which catches the silent typo where a test sets a field nothing reads.
+    return args_for(mod, **base)
 
 
 def _fake_fold(fold: int, *, shared_roster: bool) -> dict:
