@@ -21,11 +21,25 @@ from pathlib import Path
 from typing import Iterable
 
 import numpy as np
-import pandas as pd
-import torch
 
-from src.data.tabpfn_input import _load_meta_df, flatten_pseudobulk
-
+# torch, pandas and src.data.tabpfn_input are imported INSIDE the functions that use them,
+# not here. MEASURED 2026-08-06 (fresh subprocess, module counts, which unlike wall clock do
+# not move with this shared box's load):
+#
+#     import src.data.enriched_features   ->  +1339 modules (torch, pandas)
+#     torch alone                          ->   +979
+#     pandas alone                         ->   +509
+#
+# `compute_oof`, `compute_outer`, `compute_top_k_features` and
+# `build_tabpfn_cache_cogn_residual` import this module ONLY for FEATURE_SETS and
+# FEATURE_SET_SIZES, which are a literal tuple and a dict over constants. They were paying
+# the whole numerical stack to read two constants, and it is why that script's `--help`
+# takes 744 s on a loaded box. Every torch/pandas/tabpfn_input use in this file is inside a
+# function body, so deferring them changes no behaviour.
+#
+# Deferring torch alone would have achieved NOTHING: `src.data.tabpfn_input` imports torch
+# and pandas at ITS module level, so this file kept paying through that import. All three
+# had to move together, which is only visible if you follow the chain rather than the name.
 logger = logging.getLogger(__name__)
 
 # ── Constants shared with scripts/analysis/run_baselines.py ─────────────────
@@ -45,6 +59,7 @@ FEATURE_SETS = ("A", "A+C", "A+C+E", "A+C+E+P+R")
 
 def extract_composition(pt_data: dict) -> np.ndarray:
     """Cell-type proportions [31], cell_counts normalised to sum to 1."""
+    import torch
     cell_counts = pt_data["cell_counts"].float()
     total = cell_counts.sum()
     if total > 0:
@@ -62,6 +77,7 @@ def extract_ccc_dense(pt_data: dict) -> np.ndarray:
     source=s, target=r, edge_type=t. Most cells will be 0 because CCC edges
     are sparse.
     """
+    import torch
     edge_index = pt_data["ccc_edge_index"]  # [2, n_edges]
     edge_type = pt_data["ccc_edge_type"]    # [n_edges]
     edge_attr = pt_data["ccc_edge_attr"]    # [n_edges, edge_dim]
@@ -99,6 +115,7 @@ def extract_ccc_aggregate(pt_data: dict) -> np.ndarray:
     Global node-degree: mean, std, max (based on source nodes).
     Total: 5 + 5 + 5 + 3 = 18.
     """
+    import torch
     edge_index = pt_data["ccc_edge_index"]
     edge_type = pt_data["ccc_edge_type"]
     edge_attr = pt_data["ccc_edge_attr"]
@@ -137,6 +154,7 @@ def extract_ccc_aggregate(pt_data: dict) -> np.ndarray:
 
 def extract_region_mask(pt_data: dict) -> np.ndarray:
     """Region-mask boolean indicator [6], cast to float32 (0.0 / 1.0)."""
+    import torch
     mask = pt_data["region_mask"]
     if not isinstance(mask, torch.Tensor):
         mask = torch.as_tensor(mask)
@@ -178,6 +196,7 @@ def build_features(
         ``float32`` 1-D array of length :data:`FEATURE_SET_SIZES`
         ``[feature_set]``.
     """
+    from src.data.tabpfn_input import flatten_pseudobulk
     if feature_set not in FEATURE_SETS:
         raise ValueError(
             f"Unknown feature_set={feature_set!r}. "
@@ -232,6 +251,8 @@ def load_pathology(
 
     Returns: ``{subject_id -> np.ndarray[len(columns)] float32}``.
     """
+    import pandas as pd
+    from src.data.tabpfn_input import _load_meta_df
     subject_ids = list(subject_ids)
     df = _load_meta_df(Path(meta_csv))
     wanted = set(subject_ids)
@@ -270,6 +291,7 @@ def load_enriched_features(
     ``feature_set="A+C+E+P+R"``, subjects not present in ``pathology`` are
     also skipped (so the caller must load pathology first).
     """
+    import torch
     if feature_set not in FEATURE_SETS:
         raise ValueError(
             f"Unknown feature_set={feature_set!r}. Supported: {list(FEATURE_SETS)}"
