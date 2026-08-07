@@ -171,6 +171,40 @@ def mad_weights(reference: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return mad, perturbable
 
 
+def _check_mad_perturbable_consistent(
+    mad: np.ndarray, perturbable: np.ndarray
+) -> None:
+    """Refuse a ``(mad, perturbable)`` pair that ``mad_weights`` could not have made.
+
+    ``perturbable`` True at a zero-MAD feature is the dangerous inconsistency, and it
+    fails SILENTLY rather than loudly: ``1.0 / 0.0`` is ``inf``, so that feature's prox
+    threshold is infinite and it never moves, while its gradient is still computed and
+    still enters the row norm used for clipping. The result is a feature that is frozen
+    without being recorded as excluded, so ``n_features_perturbable`` overstates the
+    space the search actually ran in, which is exactly what that field exists to pin
+    down.
+
+    Measured with this guard disabled, the damage also reaches the artifact: the
+    ``inf`` entry meets a zero displacement in the distance sum, ``0.0 * inf`` is
+    ``nan``, and BOTH solvers emit ``mad_l1_distance = nan`` under nothing louder than
+    a ``RuntimeWarning``. So the run completes and writes a NaN distance rather than
+    failing, which is why this is refused at the input instead of checked downstream.
+
+    The reverse direction, ``perturbable`` False at a nonzero-MAD feature, is a
+    deliberate narrowing rather than an error, so it is allowed.
+
+    Shared by both solvers so they cannot diverge on what they accept. A validation
+    rule with two implementations does not stay one rule.
+    """
+    bad = perturbable & (mad <= 0.0)
+    if bad.any():
+        raise ValueError(
+            f"perturbable is True at {int(bad.sum())} feature(s) whose mad is <= 0; "
+            "their price would be infinite, so they would be frozen by the threshold "
+            "while still counted as movable and still contributing gradient"
+        )
+
+
 def soft_threshold_toward(
     x: np.ndarray, x_init: np.ndarray, threshold: np.ndarray
 ) -> np.ndarray:
@@ -503,6 +537,7 @@ def find_counterfactual_mode_a_adaptive_batch(
                 f"mad {mad.shape} and perturbable {perturbable.shape} must both be "
                 f"({n_features},) to match x_init's feature axis"
             )
+        _check_mad_perturbable_consistent(mad, perturbable)
         # An excluded feature has no admissible unit of distance, so it cannot be
         # PRICED at all: its `inv_mad` entry is 0, which makes the prox step the
         # identity there and keeps a 1/0 out of the array. What actually freezes it is
@@ -876,6 +911,11 @@ def find_counterfactual_mode_a_adaptive_batch_torch(
                 f"mad {tuple(mad_t.shape)} and perturbable {tuple(perturbable_t.shape)} "
                 f"must both be ({n_features},) to match x_init's feature axis"
             )
+        # Checked on the HOST arrays, so both solvers apply one rule to one input and
+        # cannot drift apart on what they accept.
+        _check_mad_perturbable_consistent(
+            np.asarray(mad, dtype=np.float64), np.asarray(perturbable, dtype=bool)
+        )
         # An excluded feature gets inv_mad 0, hence a prox threshold of 0, hence a
         # prox step that is the IDENTITY on it. The prox therefore freezes NOTHING:
         # the gradient mask below is the sole freeze mechanism, and removing it lets

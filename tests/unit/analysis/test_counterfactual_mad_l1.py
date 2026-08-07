@@ -349,3 +349,82 @@ def test_the_threshold_tracks_the_clipped_step_and_not_the_bare_learning_rate():
     assert r.lambda_best > 1.0
     assert r.x_cf[0] != 0.0
     assert r.success
+
+
+def _linear(w):
+    def f_and_grad(X):
+        X = np.asarray(X, dtype=np.float64)
+        return X @ w, np.broadcast_to(w, X.shape).copy()
+    return f_and_grad
+
+
+@pytest.mark.parametrize("solver", ["numpy", "torch"])
+def test_perturbable_true_at_a_zero_mad_feature_is_refused_by_BOTH_solvers(solver):
+    # THE SILENT FAILURE THIS PINS. 1.0/0.0 is inf, so such a feature's prox threshold
+    # is infinite: it never moves, yet it is still counted in n_features_perturbable
+    # and still contributes gradient to the row norm used for clipping. The search
+    # would then report a larger movable space than it actually had, which is the one
+    # thing that field exists to record. Checked in BOTH solvers from one shared
+    # helper, since a validation rule with two implementations does not stay one rule.
+    from src.analysis.counterfactual_resilience import (
+        find_counterfactual_mode_a_adaptive_batch,
+        find_counterfactual_mode_a_adaptive_batch_torch,
+    )
+
+    w = np.array([1.0, 1.0])
+    kwargs = dict(
+        distance="mad_l1",
+        mad=np.array([1.0, 0.0]),
+        perturbable=np.array([True, True]),  # inconsistent: index 1 has no dispersion
+    )
+    with pytest.raises(ValueError, match="perturbable is True at 1 feature"):
+        if solver == "numpy":
+            find_counterfactual_mode_a_adaptive_batch(
+                _linear(w), np.zeros((1, 2)), np.array([0.5]), max_steps=5, **kwargs
+            )
+        else:
+            import torch
+
+            def closure(xt):
+                y = (xt * torch.as_tensor(w, dtype=torch.float32)).sum(dim=1)
+                g = torch.as_tensor(w, dtype=torch.float32).expand_as(xt).clone()
+                return y.detach(), g
+            find_counterfactual_mode_a_adaptive_batch_torch(
+                closure, np.zeros((1, 2)), np.array([0.5]),
+                device="cpu", max_steps=5, **kwargs
+            )
+
+
+@pytest.mark.parametrize("solver", ["numpy", "torch"])
+def test_a_NARROWED_perturbable_mask_is_allowed_by_both_solvers(solver):
+    # The reverse inconsistency is legitimate: refusing to move a feature that HAS
+    # dispersion is a deliberate narrowing of the search space, not a defect. A guard
+    # written as `(mad > 0) != perturbable` would reject this and forbid a valid call.
+    from src.analysis.counterfactual_resilience import (
+        find_counterfactual_mode_a_adaptive_batch,
+        find_counterfactual_mode_a_adaptive_batch_torch,
+    )
+
+    w = np.array([1.0, 1.0])
+    kwargs = dict(
+        distance="mad_l1",
+        mad=np.array([1.0, 1.0]),
+        perturbable=np.array([True, False]),  # narrowing, both have dispersion
+    )
+    if solver == "numpy":
+        res = find_counterfactual_mode_a_adaptive_batch(
+            _linear(w), np.zeros((1, 2)), np.array([0.5]), max_steps=20, **kwargs
+        )
+    else:
+        import torch
+
+        def closure(xt):
+            y = (xt * torch.as_tensor(w, dtype=torch.float32)).sum(dim=1)
+            g = torch.as_tensor(w, dtype=torch.float32).expand_as(xt).clone()
+            return y.detach(), g
+        res = find_counterfactual_mode_a_adaptive_batch_torch(
+            closure, np.zeros((1, 2)), np.array([0.5]),
+            device="cpu", max_steps=20, **kwargs
+        )
+    assert res[0].x_cf[1] == 0.0
+    assert res[0].n_features_perturbable == 1
