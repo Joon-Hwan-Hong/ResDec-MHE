@@ -64,20 +64,6 @@ if not (_WORKTREE_ROOT / "src").is_dir():
     )
 sys.path.insert(0, str(_WORKTREE_ROOT))
 
-from src.analysis.sae_io import (  # noqa: E402
-    expand_fold_idx_to_rows,
-    load_metadata_lookup,
-    save_sae_model,
-)
-from src.analysis.sparse_autoencoder import (  # noqa: E402
-    ActivationBundle,
-    SAEConfig,
-    evaluate_reconstruction_with_cached_codes,
-    interpret_features,
-    reconstruction_metrics_from_slice,
-    train_sae_batch_topk,
-    train_sae_topk,
-)
 from src.utils.provenance import git_sha  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -131,6 +117,30 @@ def main() -> int:
         ),
     )
     args = p.parse_args()
+
+    # Heavy imports deferred past parse_args: --help and argument errors exit above without
+    # importing torch. src.analysis.sae_io and src.analysis.sparse_autoencoder legitimately
+    # NEED torch (they train and serialise a torch model), so the fix belongs here in the CLI
+    # rather than in those modules. Measured, fresh subprocess: this script cost +1562 modules
+    # with torch, of which sae_io is +1560 and sparse_autoencoder +1559; the torch arrives
+    # TRANSITIVELY, so grepping this file for `import torch` finds nothing.
+    # `test_run_sae_sweep_smaller_m.py` runs this script's --help in a subprocess, which is
+    # what makes the cost a defect rather than a preference.
+    # Relocating an import is INERT: it changes when a module executes, not what it computes.
+    from src.analysis.sae_io import (  # noqa: E402
+        expand_fold_idx_to_rows,
+        load_metadata_lookup,
+        save_sae_model,
+    )
+    from src.analysis.sparse_autoencoder import (  # noqa: E402
+        ActivationBundle,
+        SAEConfig,
+        evaluate_reconstruction_with_cached_codes,
+        interpret_features,
+        reconstruction_metrics_from_slice,
+        train_sae_batch_topk,
+        train_sae_topk,
+    )
 
     logging.basicConfig(
         level=logging.INFO,
