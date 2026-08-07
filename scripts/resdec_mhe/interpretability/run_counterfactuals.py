@@ -7,7 +7,14 @@ adaptive λ doubling.
 MAD-weighted L1, ``Σ_j |x_j − x_init,j| / MAD_j``, taken over the fold's
 TRAIN subjects, which prices each feature's move in its own observed
 dispersion and freezes features that have none. It is part of the run
-identity, so the two distances cannot share an ``--out-dir``. The
+identity, so the two distances cannot share an ``--out-dir``. It also
+carries a pre-flight gate the squared L2 needs no equivalent of: the
+proximal step has a threshold to clear, so a λ ladder whose top rung
+cannot clear it returns ``x_cf == x_init`` for every subject after
+spending the whole evaluation budget. The activating λ is computed per
+subject from quantities the run already holds, logged, recorded in the
+summary, and a ladder that can move nothing is refused before the
+search starts (see :func:`lambda_activation_per_subject`). The
 default is the squared L2 every deployed counterfactual number is
 measured under. The ladder itself is unchanged:
 
@@ -1136,6 +1143,174 @@ def _distance_kwargs(
     }
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Whether a mad_l1 ladder can move anything at all
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+class _LambdaActivation(NamedTuple):
+    """Per-subject smallest λ that moves any coordinate, and how many λ never does.
+
+    ``per_subject`` is ``[B]`` and holds ``inf`` for a subject no λ can move at all.
+    ``n_inert`` counts the subjects whose activating λ exceeds the ladder's ceiling.
+    """
+
+    per_subject: np.ndarray
+    n_inert: int
+
+
+def lambda_activation_per_subject(
+    g_init: np.ndarray,
+    residual_init: np.ndarray,
+    mad: np.ndarray,
+    perturbable: np.ndarray,
+) -> np.ndarray:
+    """Smallest λ at which a ``mad_l1`` search can move ANY coordinate of subject i.
+
+    A ``mad_l1`` rung can be a PROVABLE no-op, and it costs exactly what a working rung
+    costs. At step 0 of every λ rung the iterate is ``x_init``, so the displacement
+    ``d = x - x_init`` is zero and both sides of the proximal step take a closed form:
+
+      * the smooth gradient is ``G_j = 2 λ r_i g_ij``, masked to the perturbable features,
+      * the clipped step gives ``d⁺_j = -lr · scale_i · G_j``,
+      * the proximal threshold is ``lr · scale_i / MAD_j``,
+      * so coordinate j survives the soft-threshold iff ``|d⁺_j| > lr · scale_i / MAD_j``.
+
+    ``lr`` and the clip scale ``scale_i`` are the same strictly positive factor on both
+    sides and cancel exactly, so neither the step size nor the gradient's magnitude enters
+    the condition, which reduces to
+
+        2 · λ · |r_i| · |g_ij| · MAD_j  >  1.
+
+    That is monotone in λ, so the smallest λ satisfying it for at least one coordinate is
+
+        λ_activate_i = 1 / (2 · |r_i| · max_j (|g_ij| · MAD_j)),
+
+    the max taken over the PERTURBABLE features only. An excluded feature has a zero
+    gradient (the mask) and a zero threshold (``inv_mad`` is 0 there), so ``0 > 0`` is
+    false and it never moves at any λ. Taking the max over every feature instead would
+    let a feature the mask excludes at a nonzero MAD set the bound.
+
+    Below λ_activate_i the entire rung is a fixed point from its first step: nothing
+    moves, so ``x``, hence ``y``, hence ``g`` are unchanged, and each remaining inner step
+    repeats the identity. The rung spends ``--max-steps`` model evaluations and returns
+    ``x_init``.
+
+    Returns ``inf`` for a subject whose initial residual is zero or whose gradient
+    vanishes on every perturbable feature, both of which mean no λ moves it.
+    """
+    g = np.abs(np.asarray(g_init, dtype=np.float64))
+    mad_arr = np.asarray(mad, dtype=np.float64)
+    mask = np.asarray(perturbable, dtype=bool)
+    r = np.abs(np.asarray(residual_init, dtype=np.float64).reshape(-1))
+    if g.ndim != 2:
+        raise ValueError(f"g_init must be 2D [B, n_features]; got shape {g.shape}")
+    n_features = g.shape[1]
+    if mad_arr.shape != (n_features,) or mask.shape != (n_features,):
+        raise ValueError(
+            f"mad {mad_arr.shape} and perturbable {mask.shape} must both be "
+            f"({n_features},) to match the gradient's feature axis"
+        )
+    if r.shape != (g.shape[0],):
+        raise ValueError(
+            f"residual_init has {r.shape[0]} entries against {g.shape[0]} gradient rows"
+        )
+    if not mask.any():
+        raise ValueError(
+            "no feature is perturbable, so no coordinate can move at any λ and the "
+            "search would return x_cf == x_init for every subject"
+        )
+    priced = g[:, mask] * mad_arr[mask][None, :]
+    denom = 2.0 * r * priced.max(axis=1)
+    out = np.full(r.shape, np.inf, dtype=np.float64)
+    np.divide(1.0, denom, out=out, where=denom > 0.0)
+    return out
+
+
+def _check_lambda_activation(
+    args: argparse.Namespace,
+    mad_spec: _MadSpec | None,
+    *,
+    g_init: np.ndarray,
+    residual_init: np.ndarray,
+    subject_ids: list[str],
+) -> _LambdaActivation | None:
+    """Log the per-subject activating λ, and REFUSE a ladder that can move nothing.
+
+    Runs on the ``mad_l1`` path only and returns None elsewhere: the squared-L2 step has
+    no threshold to clear, so any nonzero gradient moves the iterate at every λ.
+
+    Costs no model evaluation of its own. Both inputs are already resident by the time
+    the search starts: :func:`_fold_train_mad` builds the MAD on the CPU, and the gradient
+    is the one the caller's single evaluation at ``x_init`` returned while building the
+    per-subject targets.
+
+    The diagnostic is logged whether or not the run proceeds, because a reader comparing
+    two ``mad_l1`` arms needs to know how much of the λ ladder either of them could use.
+    """
+    if args.distance != "mad_l1":
+        return None
+    lam_act = lambda_activation_per_subject(
+        g_init, residual_init, mad_spec.mad, mad_spec.perturbable,
+    )
+    lambda_max = float(args.lambda_max)
+    inert = lam_act > lambda_max
+    for sid, lam_i, is_inert in zip(subject_ids, lam_act, inert):
+        logger.info(
+            "mad_l1 activation: subject %s moves its first coordinate at lambda %.6g%s",
+            sid, float(lam_i), " (ABOVE --lambda-max, so never)" if is_inert else "",
+        )
+    lam_min = float(np.min(lam_act))
+    logger.info(
+        "mad_l1 activation over %d subjects: min %.6g, median %.6g, max %.6g, against "
+        "--lambda-max %.6g",
+        lam_act.size, lam_min, float(np.median(lam_act)), float(np.max(lam_act)),
+        lambda_max,
+    )
+    if bool(inert.all()):
+        # The remedy differs by CAUSE, and pointing at the wrong one costs a second
+        # failed run: a finite minimum is a ladder that stops too low, an infinite one
+        # is a search with no direction, which no ladder reaches.
+        remedy = (
+            f"Raise --lambda-max above {lam_min:.6g} (each doubling adds ONE rung to "
+            "the ladder, so the cost of reaching it is linear in the number of "
+            "doublings) or run a distance whose step has no threshold to clear."
+            if np.isfinite(lam_min) else
+            "No --lambda-max helps: an infinite activating lambda means every subject's "
+            "initial residual, or its whole masked gradient, is zero, so the smooth term "
+            "the proximal step has to overcome vanishes at x_init and the search has no "
+            "direction to move in at any lambda."
+        )
+        raise ValueError(
+            f"--distance mad_l1 with --lambda-max {lambda_max:.6g} is a provable no-op "
+            f"for all {lam_act.size} subjects: the smallest activating lambda over "
+            f"subjects is {lam_min:.6g}, so at every rung of the ladder the proximal "
+            "step shrinks every coordinate back to x_init, the rung is a fixed point "
+            "from its first step, and the search returns x_cf == x_init for every "
+            f"subject after spending its whole evaluation budget. {remedy}"
+        )
+    if bool(inert.any()):
+        logger.warning(
+            "mad_l1 activation: %d of %d subjects have no rung that can move any "
+            "coordinate (their activating lambda exceeds --lambda-max %.6g), so their "
+            "x_cf equals x_init exactly and they enter every per-subject aggregate as a "
+            "structural zero rather than as a searched result.",
+            int(inert.sum()), lam_act.size, lambda_max,
+        )
+    return _LambdaActivation(lam_act, int(inert.sum()))
+
+
+def _finite_or_none(value) -> float | None:
+    """``float(value)``, or None when it is not finite.
+
+    An activating λ is infinite for a subject no rung can move, and JSON has no number
+    for that: ``json.dumps`` emits the bare token ``Infinity``, which is outside the JSON
+    grammar and which a strict reader rejects.
+    """
+    v = float(value)
+    return v if np.isfinite(v) else None
+
+
 def _run_identity(args: argparse.Namespace, region: str | None) -> dict:
     """The settings that decide what a ``counterfactuals_fold{f}.json`` MEANS."""
     return {
@@ -1600,6 +1775,9 @@ def main(args):
     # _run_batched / _run_per_subject both return {"results": [...], "__elapsed_min__": ...}.
     results_list = results["results"]
     elapsed_min = results["__elapsed_min__"]
+    # Absent on the per-subject path and on an empty selection, where there is no
+    # gradient at x_init to derive it from.
+    activation = results.get("__lambda_activation__")
 
     summary = {
         "method": (
@@ -1660,6 +1838,24 @@ def main(args):
         ),
         "mad_reference": (
             "fold_train_subjects" if args.distance == "mad_l1" else None
+        ),
+        # The λ at which each subject's first coordinate can clear the mad_l1 proximal
+        # threshold, emitted under the same unconditional rule as the four fields above.
+        # A reader needs it even when the run proceeds: it says how much of the λ ladder
+        # the search could actually use, which nothing else in the artifact records. A
+        # null ENTRY inside the per-subject list is a subject no λ moves at all (its
+        # initial residual, or its whole masked gradient, is zero), which is an infinite
+        # activating λ and has no JSON number.
+        "lambda_activate_per_subject": (
+            None if activation is None
+            else [_finite_or_none(v) for v in activation.per_subject]
+        ),
+        "lambda_activate_min": (
+            None if activation is None
+            else _finite_or_none(np.min(activation.per_subject))
+        ),
+        "lambda_activate_n_inert": (
+            None if activation is None else int(activation.n_inert)
         ),
         "seed": args.seed,
         **shuffle_stamps(args.input_shuffle),
@@ -1928,15 +2124,23 @@ def _run_batched(
         x_init_t = (
             rp[:, region_slot, :, :].detach().reshape(B, -1).to(torch.float32)
         )
-        # Initial y: ONE batched forward to determine relative-mode targets.
+        # Initial y: ONE batched forward to determine relative-mode targets. Its
+        # GRADIENT is the other half of the mad_l1 pre-flight check below, so it is
+        # kept rather than discarded and the check costs no evaluation of its own.
         xt0 = x_init_t.clone().requires_grad_(True)
-        y_init_t, _g = f_and_grad_batch_torch(xt0)
+        y_init_t, g_init_t = f_and_grad_batch_torch(xt0)
         y_init_np = y_init_t.detach().cpu().numpy().astype(np.float64).reshape(-1)
         target_y_batch = np.zeros(B, dtype=np.float64)
         for i, sid in enumerate(sids_ordered):
             target_y_batch[i] = _build_target_y(
                 float(y_init_np[i]), regime_map[sid], args,
             )
+        activation = _check_lambda_activation(
+            args, mad_spec,
+            g_init=g_init_t.detach().cpu().numpy().astype(np.float64),
+            residual_init=y_init_np - target_y_batch,
+            subject_ids=sids_ordered,
+        )
         t0 = time.time()
         logger.info(
             "starting batched CF search (on-GPU fp32): B=%d, n_features=%d, "
@@ -1977,18 +2181,26 @@ def _run_batched(
 
         # Initial y: ONE batched forward to determine relative-mode targets.
         # We call f_and_grad_batch directly (it manages its own requires_grad
-        # via the closure-internal leaf buffer); the gradient output is unused
-        # at this stage but the call is cheap. This y_init is then re-derived
+        # via the closure-internal leaf buffer). This y_init is then re-derived
         # inside find_counterfactual_mode_a_adaptive_batch's first invocation,
         # which is fine — both calls are at the same x_init so the model is
         # bit-identical and only one inner-loop step's worth of work is wasted.
-        y_init_batch, _g = f_and_grad_batch(x_init_batch)
+        # The GRADIENT this returns is the other half of the mad_l1 pre-flight
+        # check below, so it is kept rather than discarded and that check costs
+        # no evaluation of its own.
+        y_init_batch, g_init_batch = f_and_grad_batch(x_init_batch)
 
         target_y_batch = np.zeros(B, dtype=np.float64)
         for i, sid in enumerate(sids_ordered):
             target_y_batch[i] = _build_target_y(
                 float(y_init_batch[i]), regime_map[sid], args,
             )
+
+        activation = _check_lambda_activation(
+            args, mad_spec, g_init=g_init_batch,
+            residual_init=y_init_batch - target_y_batch,
+            subject_ids=sids_ordered,
+        )
 
         t0 = time.time()
         logger.info(
@@ -2070,6 +2282,7 @@ def _run_batched(
         "results": results,
         "__elapsed_min__": elapsed_min,
         "__deltas__": deltas,
+        "__lambda_activation__": activation,
     }
 
 

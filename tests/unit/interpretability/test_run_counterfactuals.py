@@ -22,12 +22,21 @@ Plus the inertness guard: the default path must reach the solver with
 ``distance="l2sq"`` and no weights at all, or every deployed counterfactual number
 moves.
 
+And the pre-flight ACTIVATION gate, which is a fifth thing a wrong implementation gets
+past everything else: a ``mad_l1`` ladder whose top rung cannot clear the proximal
+threshold returns ``x_cf == x_init`` for every subject, having spent the full evaluation
+budget doing it. The formula behind the gate is an algebraic identity in the solver's own
+step, so the test that matters is the one comparing it against a hand-computed value on a
+fixture that DISCRIMINATES: a factor of 2, a min instead of a max over features, ``1/MAD``
+instead of ``MAD``, and dropping the perturbable mask each give a different answer there.
+
 GPU-free and model-free: the checkpoint pick, the model load, the head assert, the
 closure builders and the searches themselves are monkeypatched.
 """
 from __future__ import annotations
 
 import json
+import logging
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -161,7 +170,7 @@ def _args(tmp_out: Path, **overrides):
     return args_for(mod, **settings)
 
 
-def _install_main_fakes(monkeypatch, *, dm, capture=None):
+def _install_main_fakes(monkeypatch, *, dm, capture=None, activation=None):
     """Fake everything main() drives that needs a GPU, a checkpoint or a model."""
     monkeypatch.setattr(mod, "pick_max_r2_ckpt", lambda p: Path("/fake/best.ckpt"))
     monkeypatch.setattr(
@@ -175,7 +184,12 @@ def _install_main_fakes(monkeypatch, *, dm, capture=None):
         if capture is not None:
             capture["mad_spec"] = mad_spec
             capture["order"] = [sid for sid, _ in subject_batches]
-        return {"results": [], "__elapsed_min__": 0.0, "__deltas__": []}
+        # The key is always present, as the real runner always emits it, so a summary
+        # field reading it is exercised rather than defaulted away.
+        return {
+            "results": [], "__elapsed_min__": 0.0, "__deltas__": [],
+            "__lambda_activation__": activation,
+        }
 
     monkeypatch.setattr(mod, "_run_batched", _fake_run_batched)
 
@@ -363,7 +377,11 @@ def _capture_solver_kwargs(monkeypatch, args, *, mad_spec=None, n_ct=2, n_gene=3
 
         def f_and_grad_batch(X):
             B = np.asarray(X).shape[0]
-            return np.zeros(B), np.zeros((B, n_features))
+            # A UNIT gradient, not a zero one. A model whose gradient vanishes at x_init
+            # has no direction to move in at any λ, which the mad_l1 activation gate
+            # refuses by design, so a zero placeholder would make these tests exercise
+            # that refusal instead of the weights reaching the solver.
+            return np.zeros(B), np.ones((B, n_features))
 
         return f_and_grad_batch, n_features, (n_ct, n_gene)
 
@@ -499,7 +517,8 @@ _PROVENANCE_KEYS = (
 )
 
 
-def _run_main(monkeypatch, tmp_path, *, distance, train_block=None, capture=None):
+def _run_main(monkeypatch, tmp_path, *, distance, train_block=None, capture=None,
+              activation=None):
     monkeypatch.chdir(_WORKTREE_ROOT)
     n_ct, n_gene = 3, 5
     cf_ids = ["cf_0", "cf_1"]
@@ -512,7 +531,7 @@ def _run_main(monkeypatch, tmp_path, *, distance, train_block=None, capture=None
         val_batches=val_batches,
         train_batches=_reference_with_mad(block, train_ids),
     )
-    _install_main_fakes(monkeypatch, dm=dm, capture=capture)
+    _install_main_fakes(monkeypatch, dm=dm, capture=capture, activation=activation)
     monkeypatch.setattr(
         mod, "load_splits",
         lambda p: {"folds": [{"train": list(train_ids)} for _ in range(5)]},
@@ -575,3 +594,261 @@ def test_all_four_provenance_keys_are_POPULATED_on_the_mad_l1_path(
     # what pins it.
     assert capture["order"] == ["cf_0", "cf_1"]
     assert capture["mad_spec"].mad.tolist() == pytest.approx(block.reshape(-1).tolist())
+
+
+# --------------------------------------------------------------------------- #
+# The pre-flight activation gate
+# --------------------------------------------------------------------------- #
+def _drive_run_batched(monkeypatch, args, *, g_rows, mad_spec=None, n_ct=2, n_gene=2):
+    """Drive the REAL ``_run_batched`` with a closure of KNOWN gradient and no solver.
+
+    The gradient is the whole input to the gate that the run does not already hold on the
+    CPU, so fixing it here is what makes the activating λ a known quantity. The solver is
+    stubbed, so a test can also assert the gate fired BEFORE the multi-hour search rather
+    than merely alongside it.
+
+    Every subject starts at ``y = 0`` and the parser's own ``--target-mode relative
+    --target-delta 0.5`` is left in place, so each initial residual is exactly ±0.5, which
+    is the deployed setting the gate was derived for.
+    """
+    g_rows = np.asarray(g_rows, dtype=np.float64)
+    B, n_features = g_rows.shape
+    assert n_features == n_ct * n_gene, "the fixture gradient must span the whole slice"
+    seen: dict = {}
+
+    def _fake_search(f_and_grad_batch, x_init, target_y, **kwargs):
+        seen["reached_the_search"] = True
+        seen.update(kwargs)
+        return []
+
+    monkeypatch.setattr(mod, "find_counterfactual_mode_a_adaptive_batch", _fake_search)
+
+    def _fake_closure(model, merged, device, region_slot=_PFC):
+        def f_and_grad_batch(X):
+            return np.zeros(np.asarray(X).shape[0]), g_rows.copy()
+
+        return f_and_grad_batch, n_features, (n_ct, n_gene)
+
+    monkeypatch.setattr(mod, "_build_batched_pfc_only_closure", _fake_closure)
+
+    sids = [f"S{i}" for i in range(B)]
+    subject_batches = [(s, _batch([s], np.zeros((n_ct, n_gene)))) for s in sids]
+    regimes = {
+        s: ("resilient" if i % 2 == 0 else "vulnerable") for i, s in enumerate(sids)
+    }
+    out = mod._run_batched(
+        _FakeModel(), subject_batches, regimes, "cpu", args, mad_spec=mad_spec,
+    )
+    return seen, out
+
+
+# The hand-computed fixture. ``mad`` and ``perturbable`` disagree at feature 3: the mask
+# excludes it although its MAD is nonzero, which `mad_weights` never produces but the
+# solver explicitly ALLOWS as a narrowing, and which is the only way to tell a max over
+# the perturbable features from a max over all of them.
+_FORMULA_MAD = np.array([0.5, 2.0, 1.0, 4.0])
+_FORMULA_PERTURBABLE = np.array([True, True, True, False])
+_FORMULA_G = np.array([
+    [1.0, 0.2, 0.1, 100.0],   # priced (perturbable only): 0.5, 0.4, 0.1  -> max 0.5
+    [0.2, 0.1, 0.05, 0.0],    # priced:                    0.1, 0.2, 0.05 -> max 0.2
+    [0.0, 0.0, 0.0, 7.0],     # priced:                    0, 0, 0        -> max 0
+])
+_FORMULA_RESIDUAL = np.array([-0.5, 0.5, -0.5])
+# λ_activate = 1 / (2 |r| max_j |g_j| MAD_j): 1/(2·0.5·0.5)=2, 1/(2·0.5·0.2)=5, 1/0=inf.
+_FORMULA_EXPECTED = [2.0, 5.0, np.inf]
+
+
+def _wrong_variants_on_the_fixture() -> dict[str, list[float]]:
+    """Each way the expression can be got wrong, EVALUATED on the same fixture.
+
+    Computed rather than hand-typed: a hand-typed wrong value that happened to equal the
+    right one would silently turn the discrimination check below into a tautology.
+    """
+    g = np.abs(_FORMULA_G)
+    r = np.abs(_FORMULA_RESIDUAL)
+    mask = _FORMULA_PERTURBABLE
+    priced = g[:, mask] * _FORMULA_MAD[mask][None, :]
+
+    def _inv(denom):
+        out = np.full(denom.shape, np.inf)
+        np.divide(1.0, denom, out=out, where=denom > 0.0)
+        return out.tolist()
+
+    return {
+        "min over j instead of max": _inv(2.0 * r * priced.min(axis=1)),
+        "no factor of 2": _inv(r * priced.max(axis=1)),
+        "1/MAD instead of MAD": _inv(
+            2.0 * r * (g[:, mask] / _FORMULA_MAD[mask][None, :]).max(axis=1)
+        ),
+        "perturbable mask dropped": _inv(
+            2.0 * r * (g * _FORMULA_MAD[None, :]).max(axis=1)
+        ),
+    }
+
+
+def test_the_activation_lambda_matches_the_hand_computed_formula():
+    """THE ALGEBRA. Everything else here is plumbing around this one expression, and it
+    is an identity in the solver's own step rather than an estimate, so it is checked
+    against a value computed by hand and not against a re-implementation.
+
+    ``lr`` and the per-row clip scale appear on BOTH sides of the proximal step's
+    survival test and cancel, which is why neither is an argument here. A variant that
+    kept either would have to be given a value, and no value of it changes the answer.
+    """
+    got = mod.lambda_activation_per_subject(
+        _FORMULA_G, _FORMULA_RESIDUAL, _FORMULA_MAD, _FORMULA_PERTURBABLE,
+    )
+    assert got.tolist() == _FORMULA_EXPECTED
+    # The fixture DISCRIMINATES: every wrong variant differs from the right answer on it,
+    # so the equality above can actually fail under each of them.
+    for name, wrong in _wrong_variants_on_the_fixture().items():
+        assert wrong != _FORMULA_EXPECTED, f"the fixture cannot detect: {name}"
+
+
+def test_a_subject_no_lambda_can_move_gets_an_INFINITE_activation_rather_than_a_number():
+    """A zero initial residual and an all-zero masked gradient both mean the survival
+    test ``2 λ |r| |g| MAD > 1`` has a left side that is identically zero, so no λ moves
+    that subject. Reporting a finite λ there would claim a rung exists that does not."""
+    g = np.array([[1.0, 0.2, 0.1, 100.0], [0.0, 0.0, 0.0, 7.0]])
+    zero_residual = mod.lambda_activation_per_subject(
+        g, np.array([0.0, 0.5]), _FORMULA_MAD, _FORMULA_PERTURBABLE,
+    )
+    assert zero_residual[0] == np.inf     # residual is zero
+    assert zero_residual[1] == np.inf     # gradient vanishes on every perturbable feature
+
+
+def test_the_gate_REFUSES_a_ladder_that_can_move_NOTHING_before_the_search_starts(
+    monkeypatch, tmp_path,
+):
+    """THE DEFECT THIS NAMES, and it is silent by construction: every rung of a mad_l1
+    ladder whose top λ cannot clear the proximal threshold is a fixed point from its first
+    step, so the run completes normally, writes a well-formed artifact, and returns
+    ``x_cf == x_init`` for every subject after spending its whole evaluation budget.
+    Nothing in the summary distinguishes that from a search that found no perturbation
+    worth making.
+
+    The gate must fire BEFORE the search, not merely before the write, which is what the
+    ``reached_the_search`` assertion pins.
+    """
+    n_features = 4
+    mad_spec = mod._MadSpec(np.ones(n_features), np.ones(n_features, dtype=bool), _PFC, 9)
+    args = _args(tmp_path, distance="mad_l1")
+    # |r| = 0.5 and |g| MAD = 1e-6, so λ_activate = 1e6 against the default λ_max of 1e3.
+    with pytest.raises(ValueError) as exc:
+        _drive_run_batched(
+            monkeypatch, args, g_rows=np.full((2, n_features), 1e-6),
+            mad_spec=mad_spec, n_ct=2, n_gene=2,
+        )
+    message = str(exc.value)
+    assert "1e+06" in message, "the measured minimum is not in the refusal"
+    assert "1000" in message, "the --lambda-max it was measured against is not in it"
+    assert "x_cf == x_init" in message
+    assert "--lambda-max" in message
+
+
+def test_the_refusal_names_the_CAUSE_and_does_not_advise_raising_lambda_max_past_inf(
+    monkeypatch, tmp_path,
+):
+    """A vanished gradient and a ladder that stops too low are both refused, and they
+    need OPPOSITE advice. Telling an operator to raise ``--lambda-max`` above an infinite
+    minimum costs a second failed run of the same length as the first."""
+    n_features = 4
+    mad_spec = mod._MadSpec(np.ones(n_features), np.ones(n_features, dtype=bool), _PFC, 9)
+    with pytest.raises(ValueError) as exc:
+        _drive_run_batched(
+            monkeypatch, _args(tmp_path, distance="mad_l1"),
+            g_rows=np.zeros((2, n_features)), mad_spec=mad_spec, n_ct=2, n_gene=2,
+        )
+    message = str(exc.value)
+    assert "No --lambda-max helps" in message
+    assert "masked gradient" in message
+    assert "Raise --lambda-max above inf" not in message
+
+
+def test_the_gate_PASSES_and_only_WARNS_when_SOME_subjects_activate(
+    monkeypatch, tmp_path, caplog,
+):
+    """A partially inert run is still interpretable, so it must not be refused. It does
+    change what the per-subject aggregate is over, because an inert subject contributes an
+    exact structural zero rather than a searched result, so it must not be silent either.
+    """
+    n_features = 4
+    mad_spec = mod._MadSpec(np.ones(n_features), np.ones(n_features, dtype=bool), _PFC, 9)
+    g_rows = np.array([
+        [1.0, 0.0, 0.0, 0.0],      # λ_activate = 1/(2·0.5·1) = 1, well inside the ladder
+        [1e-6, 0.0, 0.0, 0.0],     # λ_activate = 1e6, outside it
+    ])
+    with caplog.at_level(logging.WARNING):
+        seen, out = _drive_run_batched(
+            monkeypatch, _args(tmp_path, distance="mad_l1"),
+            g_rows=g_rows, mad_spec=mad_spec, n_ct=2, n_gene=2,
+        )
+    assert seen["reached_the_search"] is True
+    activation = out["__lambda_activation__"]
+    assert activation.per_subject.tolist() == [1.0, 1e6]
+    assert activation.n_inert == 1
+    assert "1 of 2" in caplog.text
+    assert "structural zero" in caplog.text
+
+
+def test_the_gate_is_INERT_on_the_l2sq_path(monkeypatch, tmp_path):
+    """The squared-L2 step has no threshold to clear, so a gradient this small still
+    moves the iterate at every λ and refusing it would block the deployed arm. The
+    gradient here is the SAME one the mad_l1 gate refuses above, so this pins the gate's
+    scope rather than merely observing that l2sq happens to pass."""
+    seen, out = _drive_run_batched(
+        monkeypatch, _args(tmp_path, distance="l2sq"),
+        g_rows=np.full((2, 4), 1e-6), mad_spec=None, n_ct=2, n_gene=2,
+    )
+    assert seen["reached_the_search"] is True
+    assert seen["distance"] == "l2sq"
+    assert out["__lambda_activation__"] is None
+
+
+_ACTIVATION_KEYS = (
+    "lambda_activate_per_subject", "lambda_activate_min", "lambda_activate_n_inert",
+)
+
+
+def test_the_three_activation_keys_are_PRESENT_and_null_on_the_l2sq_path(
+    monkeypatch, tmp_path,
+):
+    """Same rule the four distance fields follow: a missing key says the artifact
+    predates the field, a null key says the run recorded that it does not apply. This
+    pins that ``main`` EMITS all three; that the l2sq path is what produces the null is
+    pinned by the real-runner test above."""
+    summary, _ = _run_main(monkeypatch, tmp_path, distance="l2sq")
+    for key in _ACTIVATION_KEYS:
+        assert key in summary, f"{key} absent from the l2sq summary"
+        assert summary[key] is None
+
+
+def _no_constants(token):
+    raise AssertionError(f"the summary carries the non-JSON token {token!r}")
+
+
+def test_the_summary_records_the_activation_and_an_INERT_subject_reads_as_null(
+    monkeypatch, tmp_path,
+):
+    """A reader needs the per-subject λ even when the run proceeds: it is the only record
+    of how much of the ladder the search could use, and the minimum is what a follow-up
+    would have to raise ``--lambda-max`` past.
+
+    ``inf`` is written as null rather than as a number: ``json.dumps`` would emit the bare
+    token ``Infinity``, which is outside the JSON grammar, and any finite stand-in would
+    claim a rung that does not exist.
+    """
+    activation = mod._LambdaActivation(np.array([2.0, np.inf]), 1)
+    summary, _ = _run_main(
+        monkeypatch, tmp_path, distance="mad_l1", activation=activation,
+    )
+    assert summary["lambda_activate_per_subject"] == [2.0, None]
+    assert summary["lambda_activate_min"] == 2.0
+    assert summary["lambda_activate_n_inert"] == 1
+    # Written to disk and read back through a STRICT parser, so the null is a real null
+    # rather than a token that only Python's permissive reader accepts.
+    reread = json.loads(
+        (tmp_path / "counterfactuals_fold0.json").read_text(),
+        parse_constant=_no_constants,
+    )
+    assert reread["lambda_activate_per_subject"] == [2.0, None]
