@@ -149,6 +149,26 @@ def mad_weights(reference: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return mad, perturbable
 
 
+def soft_threshold_toward(
+    x: np.ndarray, x_init: np.ndarray, threshold: np.ndarray
+) -> np.ndarray:
+    """Shrink ``x`` toward ``x_init`` by ``threshold``, snapping to it when smaller.
+
+    The proximal operator of ``t * sum_j |d_j| / MAD_j`` in ``d = x - x_init``, with
+    ``threshold_j = t / MAD_j``. Exact zeros in ``d`` are the POINT: they are what
+    makes the counterfactual sparse and what encodes "this feature is not worth
+    moving at this price". A subgradient step produces no exact zeros and is not a
+    substitute.
+
+    Broadcasts: ``x`` and ``x_init`` are ``[B, n_features]`` in the solver, while
+    ``threshold`` may be ``[n_features]`` (one price per feature, shared by the
+    batch) or ``[B, n_features]`` (a per-row step size).
+    """
+    delta = x - x_init
+    shrunk = np.sign(delta) * np.maximum(np.abs(delta) - threshold, 0.0)
+    return x_init + shrunk
+
+
 def find_counterfactual_mode_a_adaptive(
     f: Callable[[np.ndarray], float],
     grad_f: Callable[[np.ndarray], np.ndarray],
