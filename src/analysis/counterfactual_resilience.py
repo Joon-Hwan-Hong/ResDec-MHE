@@ -684,6 +684,9 @@ def find_counterfactual_mode_a_adaptive_batch_torch(
     lambda_max: float = 1e3,
     lambda_mult: float = 2.0,
     l2_budget: float | None = None,
+    distance: str = "l2sq",
+    mad=None,
+    perturbable=None,
     nonnegative: bool = False,
     record_trajectory: bool = False,
     progress_cb: Callable[[dict[str, float]], None] | None = None,
@@ -728,6 +731,21 @@ def find_counterfactual_mode_a_adaptive_batch_torch(
     lr, max_steps, tol, lambda_start, lambda_max, lambda_mult, l2_budget,
     nonnegative, record_trajectory
         Same semantics as :func:`find_counterfactual_mode_a_adaptive_batch`.
+    distance
+        ``'l2sq'`` (default) is the squared-L2 term every deployed counterfactual
+        number is measured under. ``'mad_l1'`` is Wachter et al. 2017's
+        MAD-weighted L1, ``sum_j |x_j - x_init_j| / MAD_j``, which prices each
+        feature's move in its own observed dispersion. The L1 term is
+        non-differentiable at zero, so ``'mad_l1'`` makes the inner loop a
+        proximal-gradient (ISTA) step: gradient on the smooth ``λ(f-y)²`` term
+        alone, then a per-feature soft-threshold of ``x - x_init``.
+    mad, perturbable
+        Both ``[n_features]``, as returned by :func:`mad_weights`, and both
+        required when ``distance='mad_l1'``. Features outside ``perturbable`` have
+        no observed dispersion to price a move in, and the masked gradient holds
+        them at ``x_init`` exactly, so the search runs in a REDUCED feature space
+        and ``result.n_features_perturbable`` records its size. Ignored on the
+        squared-L2 path.
     progress_cb
         Optional observability hook, invoked once per λ round (never per step)
         with ``{lam, n_converged, n_total, mean_abs_residual, max_abs_residual}``.
@@ -764,6 +782,39 @@ def find_counterfactual_mode_a_adaptive_batch_torch(
         raise ValueError(
             f"target_y batch size {int(target.shape[0])} != x_init batch size {B}"
         )
+
+    if distance not in ("l2sq", "mad_l1"):
+        raise ValueError(
+            f"unknown distance {distance!r}; expected 'l2sq' (the deployed squared-L2, "
+            "which every deployed counterfactual number is measured under) or 'mad_l1' "
+            "(Wachter et al. 2017's MAD-weighted L1)"
+        )
+    inv_mad_t = None
+    perturbable_t = None
+    n_perturbable = None
+    if distance == "mad_l1":
+        if mad is None or perturbable is None:
+            raise ValueError(
+                "distance='mad_l1' requires both `mad` and `perturbable` from "
+                "`mad_weights`; the MAD is the distance's units and the mask records "
+                "which features have any"
+            )
+        mad_t = torch.as_tensor(mad, dtype=torch.float32, device=device)
+        perturbable_t = torch.as_tensor(perturbable, dtype=torch.bool, device=device)
+        if tuple(mad_t.shape) != (n_features,) or tuple(perturbable_t.shape) != (n_features,):
+            raise ValueError(
+                f"mad {tuple(mad_t.shape)} and perturbable {tuple(perturbable_t.shape)} "
+                f"must both be ({n_features},) to match x_init's feature axis"
+            )
+        # An excluded feature gets inv_mad 0, hence a prox threshold of 0, hence a
+        # prox step that is the IDENTITY on it. The prox therefore freezes NOTHING:
+        # the gradient mask below is the sole freeze mechanism, and removing it lets
+        # an excluded feature absorb the whole perturbation. Zero is used rather than
+        # a large finite price so that a perturbable feature's threshold is never
+        # contaminated by an arbitrary constant.
+        inv_mad_t = torch.zeros(n_features, dtype=torch.float32, device=device)
+        inv_mad_t[perturbable_t] = 1.0 / mad_t[perturbable_t]
+        n_perturbable = int(perturbable_t.sum().item())
 
     # Leaf buffer reused across all forward/backward calls (the closure copies
     # the current x into it and zeroes its grad). Keeping a single leaf avoids
@@ -863,8 +914,15 @@ def find_counterfactual_mode_a_adaptive_batch_torch(
                 if not active.any():
                     break
 
-            # grad_L_i = 2*(x_i - x_init_i) + 2*λ*(y_i - target_i)*g_i
-            grad_L = 2.0 * (x - X_init) + 2.0 * lam * residual.unsqueeze(1) * g_at_x
+            if distance == "l2sq":
+                # grad_L_i = 2*(x_i - x_init_i) + 2*λ*(y_i - target_i)*g_i
+                grad_L = 2.0 * (x - X_init) + 2.0 * lam * residual.unsqueeze(1) * g_at_x
+            else:
+                # Proximal gradient: ONLY the smooth term enters the gradient. The
+                # L1 term is applied by the prox step below, which is what produces
+                # exact zeros; folding it in as a subgradient would not.
+                grad_L = 2.0 * lam * residual.unsqueeze(1) * g_at_x
+                grad_L = grad_L * perturbable_t.unsqueeze(0)
             # Per-subject unit-norm clipping: each row independent.
             row_norms = torch.linalg.norm(grad_L, dim=1)  # [B]
             scale = torch.where(
@@ -875,6 +933,22 @@ def find_counterfactual_mode_a_adaptive_batch_torch(
             grad_L = grad_L * scale.unsqueeze(1)
             # Apply update only to active subjects.
             x = torch.where(conv_col, x, x - lr * grad_L)
+
+            if distance == "mad_l1":
+                # The effective step really was ``lr * scale_i``, so the ISTA
+                # threshold is that same quantity divided by each feature's MAD;
+                # a bare ``lr`` would price the shrinkage differently from the step
+                # that preceded it.
+                #
+                # ORDERING: the prox runs BEFORE the nonnegative clamp and BEFORE the
+                # l2_budget projection. Those two are projections onto feasible sets
+                # and must have the last word, or the returned point can sit outside
+                # the set the caller asked for. The order is not inferable from the
+                # code, so it is stated here.
+                thresh = (lr * scale).unsqueeze(1) * inv_mad_t.unsqueeze(0)
+                d = x - X_init
+                shrunk = X_init + torch.sign(d) * torch.clamp(d.abs() - thresh, min=0.0)
+                x = torch.where(conv_col, x, shrunk)
 
             if nonnegative:
                 # Mirrors the numpy path, including that the converged-row guard is
@@ -949,6 +1023,10 @@ def find_counterfactual_mode_a_adaptive_batch_torch(
     best_y_np = best_y.detach().cpu().numpy().astype(np.float64)
     y_init_np = y_init.detach().cpu().numpy().astype(np.float64)
     target_np = target.detach().cpu().numpy().astype(np.float64)
+    inv_mad_np = (
+        None if inv_mad_t is None
+        else inv_mad_t.detach().cpu().numpy().astype(np.float64)
+    )
 
     results: list[CounterfactualResult] = []
     for i in range(B):
@@ -966,6 +1044,13 @@ def find_counterfactual_mode_a_adaptive_batch_torch(
             lam_best_i = float(best_lambda[i])
             lam_max_i = float(lam_attempted[i])
         gap_i = abs(y_cf_i - float(target_np[i]))
+        # The distance the search was actually minimising, in the units it was
+        # minimising it in. Left None on the squared-L2 path, where l2_distance is
+        # that quantity, so a reader can tell the two runs apart from the artifact.
+        mad_l1_i = (
+            None if inv_mad_np is None
+            else float(np.abs(x_cf_i - X_init_np[i]) @ inv_mad_np)
+        )
         results.append(
             CounterfactualResult(
                 x_init=X_init_np[i],
@@ -980,6 +1065,8 @@ def find_counterfactual_mode_a_adaptive_batch_torch(
                 lambda_max_attempted=lam_max_i,
                 gap=float(gap_i),
                 trajectory=trajectories[i] if record_trajectory else [],
+                mad_l1_distance=mad_l1_i,
+                n_features_perturbable=n_perturbable,
             )
         )
     return results
