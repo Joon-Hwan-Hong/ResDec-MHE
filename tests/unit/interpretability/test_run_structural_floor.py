@@ -55,6 +55,13 @@ def _args(tmp_path, **overrides) -> argparse.Namespace:
         cohort="rosmap",
         region=None,
         seaad_encoder_chunk=20,
+        # Every dest the driver's parser declares must appear here, because process_fold reads
+        # them off this Namespace. A missing one raises AttributeError at RUNTIME, in whatever
+        # test happens to reach that line, with nothing pointing back at the parser change that
+        # caused it. That is the D374/D382 shape and this fixture has now been bitten by it once
+        # (--predict-chunk-size, 2026-08-06). See #450 for the standing fix: derive these from
+        # `build_parser().parse_args([])` so a new dest cannot be missed by hand.
+        predict_chunk_size=1,
     )
     base.update(overrides)
     return argparse.Namespace(**base)

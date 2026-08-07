@@ -162,29 +162,49 @@ def test_the_registry_declares_no_heavy_import_of_its_own():
     assert roots <= allowed, f"registry declares unexpected imports: {roots - allowed}"
 
 
-def test_importing_the_registry_is_heavy_only_because_of_the_package_init():
-    """Records the ACTUAL cost, so nobody reads the test above as a cheapness claim.
+def test_importing_the_registry_is_cheap():
+    """Importing the registry must not drag in the plotting or model stack.
 
-    If ``src/analysis/__init__.py`` is ever slimmed, this test fails and should be
-    replaced by a real cheapness assertion. Failing on an IMPROVEMENT is deliberate:
-    it is how the stale expectation gets noticed.
+    THIS TEST REPLACED ITS OWN PREDECESSOR, EXACTLY AS THAT ONE ASKED. The previous version
+    asserted the opposite -- that the import DOES pull matplotlib and torch -- so that nobody
+    would misread it as a cheapness claim, and its message said: if ``src/analysis/__init__.py``
+    is ever slimmed, fail, and replace this with a real cheapness assertion. On 2026-08-06 the
+    package was stripped of its eager re-exports and this fired with ``Observed: False False``.
+    Failing on an improvement is what made the stale expectation visible, which is the whole
+    reason it was written that way.
+
+    A registry is a lookup table of names and small callables. Nothing about consulting one
+    requires a plotting library, and the reason it used to was never the registry itself: a
+    submodule import executes its package ``__init__``, and that file eagerly re-exported 34
+    names from 11 modules.
     """
     import subprocess
     import sys
 
     probe = (
-        "import sys; from src.analysis.whole_model import method_registry; "
-        "print('matplotlib' in sys.modules, 'torch' in sys.modules)"
+        "import sys; before = set(sys.modules); "
+        "from src.analysis.whole_model import method_registry; "
+        "new = set(sys.modules) - before; "
+        "print('matplotlib' in sys.modules, 'torch' in sys.modules, len(new))"
     )
     out = subprocess.run(
         [sys.executable, "-c", probe], cwd=WORKTREE_ROOT,
         capture_output=True, text=True, env={"PYTHONPATH": str(WORKTREE_ROOT)},
     )
     assert out.returncode == 0, out.stderr
-    assert out.stdout.split() == ["True", "True"], (
-        "src/analysis/__init__.py no longer pulls matplotlib and torch; the "
-        "registry may now be genuinely cheap to import, so replace this test with "
-        f"a real cheapness assertion. Observed: {out.stdout.strip()}"
+    mpl, torch_, n_new = out.stdout.split()
+    assert (mpl, torch_) == ("False", "False"), (
+        "importing the registry pulls the plotting or model stack again "
+        f"(matplotlib={mpl}, torch={torch_}). Something under src/analysis is importing "
+        "eagerly; a package must not re-export its submodules."
+    )
+    # A module COUNT rather than a timing: this box is shared and its load moved between 4.5
+    # and 89 while these numbers were being taken, so no wall-clock figure here would be a
+    # property of the code. The ceiling is generous because the point is to catch the model
+    # stack coming back, not to police a module or two of drift.
+    assert int(n_new) <= 400, (
+        f"importing the registry pulled {n_new} modules, which is the shape of a heavy "
+        "transitive import creeping back in."
     )
 
 

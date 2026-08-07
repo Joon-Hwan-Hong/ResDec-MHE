@@ -96,7 +96,14 @@ _ROSMAP_SENTINEL = [_rosmap_batch(["r1", "r2", "r3"])]
 
 
 def _args(tmp_path, **overrides) -> argparse.Namespace:
-    """A Namespace with every field main() reads, defaults for a tiny rosmap run."""
+    """A Namespace with every field main() reads, defaults for a tiny rosmap run.
+
+    "Every field" is a claim this fixture cannot enforce, and on 2026-08-06 it was false: adding
+    ``--predict-chunk-size`` to the driver's parser made main() read a dest that is not listed
+    here, and three tests in this file failed with AttributeError at runtime while nothing in the
+    change itself pointed here. See #450 for the standing fix, deriving this from the driver's own
+    ``build_parser().parse_args([])`` so the list cannot go stale by hand.
+    """
     base = dict(
         config=_WORKTREE_ROOT / "configs/resdec_mhe/canonical.yaml",
         canonical_dir=_WORKTREE_ROOT / "outputs/canonical/p5_canonical_seed42",
@@ -115,6 +122,7 @@ def _args(tmp_path, **overrides) -> argparse.Namespace:
         region=None,
         seaad_encoder_chunk=2,
         bracket="raw",
+        predict_chunk_size=1,
     )
     base.update(overrides)
     return argparse.Namespace(**base)
@@ -419,7 +427,13 @@ def _install_seaad_fakes(monkeypatch, *, provider_calls, load_kwargs=None, nan_d
     def _fake_f1_chunked(model, chunk_batches):
         return _SEAAD_F1_UNOCC.copy()
 
-    def _fake_base(query_pb, X, y, idx, *, seed=42, device="cpu", return_unoccluded=False):
+    # Signature kept EXPLICIT rather than absorbing extras with **kwargs. A fake that accepts
+    # anything cannot notice the real `base_ct_deltas` growing a parameter, and this stub exists
+    # to stand in for that function faithfully. The cost is that a new kwarg breaks this line
+    # (it did, with --predict-chunk-size on 2026-08-06); the benefit is that the break is visible
+    # here rather than silently swallowed. #450 removes the duplication properly.
+    def _fake_base(query_pb, X, y, idx, *, seed=42, device="cpu", return_unoccluded=False,
+                   predict_chunk_size=1):
         n = np.asarray(query_pb).shape[0]
         bd = _SEAAD_BASE_DELTA[:n].copy()
         if return_unoccluded:
