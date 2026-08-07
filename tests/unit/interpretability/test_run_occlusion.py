@@ -30,6 +30,7 @@ import torch
 from pathlib import Path
 
 from tests.conftest import WORKTREE_ROOT as _WORKTREE_ROOT
+from tests.support.driver_args import args_for
 
 from scripts.resdec_mhe.whole_model import run_occlusion as mod
 
@@ -92,12 +93,15 @@ def _args(tmp_path, **overrides) -> argparse.Namespace:
         # it ON explicitly in the dedicated F1 tests.
         check_base=False,
     )
-    # The driver reads this at every base call site and stamps it into the artifact
-    # provenance, so a fake args namespace must carry it. 1 is the deployed default:
-    # one predict per occluded query, reproducing every recorded number exactly.
     base.setdefault("predict_chunk_size", 1)
     base.update(overrides)
-    return argparse.Namespace(**base)
+    # DERIVED from the driver's own parser: the dict above is applied as OVERRIDES on top of
+    # `build_parser().parse_args([])`, so this fixture's deliberate values survive while any dest
+    # the parser declares and this dict omits arrives at its REAL default instead of being absent.
+    # That is what keeps a newly added flag from reaching the driver as an AttributeError here.
+    # The `predict_chunk_size` setdefault above is therefore a deliberate value, not a patch: 1 is
+    # the deployed setting, one predict per occluded query, reproducing every recorded number.
+    return args_for(mod, **base)
 
 
 def _install_common_fakes(monkeypatch, *, base_calls, res_calls, ctx_calls, load_kwargs=None):
