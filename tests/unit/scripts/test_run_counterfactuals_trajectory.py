@@ -112,6 +112,12 @@ def test_run_batched_includes_trajectory_when_flag_set(monkeypatch):
         # is the main thing a signature-matched double is for.
         nonnegative=False,
         l2_budget=None,
+        # The distance selector and its weights, for the same reason. The driver passes
+        # all three on every call, including as None on the squared-L2 path, so a double
+        # that did not declare them would fail rather than swallow a wiring mistake.
+        distance="l2sq",
+        mad=None,
+        perturbable=None,
         # The observability hook. Added here rather than absorbed into **kwargs for the
         # reason stated above, and this double EARNED that rationale: it failed the
         # moment the driver started passing `progress_cb`, which is exactly the signal a

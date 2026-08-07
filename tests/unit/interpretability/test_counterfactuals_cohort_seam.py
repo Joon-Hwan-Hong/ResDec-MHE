@@ -349,8 +349,9 @@ def test_main_really_runs_the_floor_arm_end_to_end(monkeypatch, tmp_path):
 
     seen: dict[str, list] = {}
 
-    def _capture(model, subject_batches, regime_map, device, args):
+    def _capture(model, subject_batches, regime_map, device, args, mad_spec=None):
         seen["batches"] = subject_batches
+        seen["mad_spec"] = mad_spec
         return {"results": [], "__elapsed_min__": 0.0}
 
     monkeypatch.setattr(mod, "_run_batched", _capture)

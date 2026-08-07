@@ -222,8 +222,9 @@ def _install_fakes(monkeypatch) -> dict:
 
     monkeypatch.setattr(mod, "build_seaad_region_batch", _fake_provider)
 
-    def _fake_run_batched(model, subject_batches, regime_map, device, args):
+    def _fake_run_batched(model, subject_batches, regime_map, device, args, mad_spec=None):
         recorded["regime_map"] = dict(regime_map)
+        recorded["mad_spec"] = mad_spec
         recorded["order"] = [sid for sid, _ in subject_batches]
         return {
             "results": [

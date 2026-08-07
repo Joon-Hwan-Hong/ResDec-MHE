@@ -1,11 +1,21 @@
 """Per-subject counterfactual explanations (Wachter et al. 2017 Mode-A literal).
 
 Minimizes ``L(x, λ) = ‖x − x_init‖² + λ · (f(x) − y_target)²`` with
-adaptive λ doubling:
+adaptive λ doubling.
+
+``--distance mad_l1`` replaces the squared-L2 term with the reference's
+MAD-weighted L1, ``Σ_j |x_j − x_init,j| / MAD_j``, taken over the fold's
+TRAIN subjects, which prices each feature's move in its own observed
+dispersion and freezes features that have none. It is part of the run
+identity, so the two distances cannot share an ``--out-dir``. The
+default is the squared L2 every deployed counterfactual number is
+measured under. The ladder itself is unchanged:
 
   * Start λ at ``--lambda-start`` (small → distance dominates).
   * Run inner gradient descent for up to ``--max-steps`` iterations
-    with unit-norm L2 gradient clipping for stability at high λ.
+    with unit-norm L2 gradient clipping for stability at high λ. Under
+    ``mad_l1`` the step becomes proximal gradient: the same clipped
+    gradient on the smooth λ-term, then a per-feature soft-threshold.
   * If target not reached (``|f(x) − target| > --tol``), reset
     ``x ← x_init``, multiply λ by ``--lambda-mult`` (default 2.0),
     and retry.
@@ -46,8 +56,8 @@ are selected from the ROSMAP residual CSV and their PFC slices are perturbed. Th
 itself is unchanged from the pre-seam driver; two pre-flight gates were added and DO
 apply to ROSMAP, because both catch silent data loss rather than cohort-specific
 mistakes: a residual CSV with duplicate subject ids is refused, and an ``--out-dir``
-already holding a different run's output (mode, cohort, region or target delta) is
-refused. On ``--cohort seaad`` the deployed ROSMAP-trained fold model is
+already holding a different run's output (mode, cohort, region, target delta or
+distance) is refused. On ``--cohort seaad`` the deployed ROSMAP-trained fold model is
 applied to a SEA-AD region instead: subjects are selected from that region's SEA-AD
 residual CSV (``--seaad-residual-csv``) by the SAME top-N-largest / top-N-smallest
 rule, and their per-donor batches come from ``build_seaad_region_batch`` (one
@@ -95,6 +105,7 @@ from src.analysis.counterfactual_resilience import (  # noqa: E402
     find_counterfactual_mode_a_adaptive,
     find_counterfactual_mode_a_adaptive_batch,
     find_counterfactual_mode_a_adaptive_batch_torch,
+    mad_weights,
 )
 from src.analysis.whole_model.batch_provider import (  # noqa: E402
     build_seaad_region_batch,
@@ -1000,6 +1011,131 @@ def _select_seaad_donors(args: argparse.Namespace) -> _SeaadSelection:
     return _SeaadSelection(cohort, top_res, top_vul, regime_map, residual_csv)
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# The dispersion reference behind --distance mad_l1
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+class _MadSpec(NamedTuple):
+    """The dispersion metric a ``mad_l1`` search prices its moves in.
+
+    ``region_slot`` travels WITH the vectors because ``mad``'s feature order is the
+    flatten of ONE region slot's ``(n_cell_type, n_gene)`` block. A vector built for a
+    different slot has the right length and the wrong meaning, so the search would
+    complete normally with every feature priced in another slot's dispersion. The
+    runner compares this field against the slot it resolved rather than assuming they
+    agree.
+    """
+
+    mad: np.ndarray
+    perturbable: np.ndarray
+    region_slot: int
+    n_reference_subjects: int
+
+
+def _fold_train_mad(
+    args: argparse.Namespace,
+    dm,
+    *,
+    region_slot: int,
+    searched_subject_ids: list[str],
+) -> _MadSpec:
+    """Per-feature MAD over the fold's TRAIN subjects, in the search's feature order.
+
+    Wachter et al. 2017 take the MAD over the training set, and this driver already has
+    that seam: ``_seaad_val_batches`` reads ``splits["folds"][fold]["train"]`` for the
+    FiLM age statistics, and the same ids define the reference here. On the seaad path
+    the reference stays the ROSMAP fold-train subjects for the same reason the age stats
+    do, namely that they are the population the loaded model was fitted on.
+
+    The SEARCHED subjects are held out by construction, so letting one into the
+    reference would let a subject's own value set the price of moving it. Any such
+    subject is refused rather than dropped.
+
+    FEATURE ORDER IS THE ENTIRE CORRECTNESS CONDITION. The search optimises
+    ``region_pseudobulk[:, region_slot, :, :]`` flattened per subject, so cell type c
+    owns positions ``[c * n_gene, (c + 1) * n_gene)``. The reference is flattened by
+    that same expression rather than by a rebuilt one: a transposed or otherwise
+    re-ordered build gives every feature another feature's price, the run completes, and
+    the numbers look plausible while meaning nothing.
+
+    The floor arm does NOT re-derive this. ``apply_cf_input_shuffle`` destroys the
+    SELECTED subjects' inputs, and holding the metric fixed across the two arms is what
+    leaves the searched input as the only variable between them.
+    """
+    splits = load_splits(str(args.splits_path))
+    train_ids = {str(s) for s in splits["folds"][int(args.fold)]["train"]}
+    searched = {str(s) for s in searched_subject_ids}
+
+    rows: list[np.ndarray] = []
+    seen: list[str] = []
+    for batch in dm.train_dataloader():
+        rp = batch["region_pseudobulk"]
+        flat = (
+            rp[:, region_slot, :, :]
+            .detach().cpu().numpy().reshape(rp.shape[0], -1).astype(np.float64)
+        )
+        for i, sid in enumerate(str(s) for s in batch["subject_ids"]):
+            if sid not in train_ids:
+                raise ValueError(
+                    f"the training loader yielded subject {sid}, which is not in "
+                    f"fold {args.fold}'s train split of {args.splits_path}; the MAD "
+                    "would be taken over a different population than the one named"
+                )
+            if sid in searched:
+                raise ValueError(
+                    f"subject {sid} is both in the MAD reference and among the "
+                    "subjects being searched; its own value would set the price of "
+                    "moving it"
+                )
+            rows.append(flat[i])
+            seen.append(sid)
+
+    if not rows:
+        raise ValueError(
+            f"fold {args.fold}'s training loader yielded no subject, so there is no "
+            "population to take the MAD over"
+        )
+    mad, perturbable = mad_weights(np.stack(rows))
+    n_perturbable = int(perturbable.sum())
+    logger.info(
+        "mad_l1 reference: %d fold-%d train subjects, region slot %d, "
+        "%d of %d features perturbable (%d excluded at zero MAD)",
+        len(seen), args.fold, region_slot, n_perturbable, mad.shape[0],
+        mad.shape[0] - n_perturbable,
+    )
+    return _MadSpec(mad, perturbable, int(region_slot), len(seen))
+
+
+def _distance_kwargs(
+    args: argparse.Namespace, mad_spec: _MadSpec | None, region_slot: int,
+) -> dict:
+    """The distance arguments for one batched-solver call, checked against the slot.
+
+    On the squared-L2 path ``mad`` and ``perturbable`` are passed as ``None``
+    EXPLICITLY rather than omitted, so the deployed path reaches the solver with a
+    fully-specified call and cannot inherit a weighting from anywhere.
+    """
+    if args.distance != "mad_l1":
+        return {"distance": args.distance, "mad": None, "perturbable": None}
+    if mad_spec is None:
+        raise ValueError(
+            "--distance mad_l1 reached the search with no MAD reference; the search "
+            "would silently fall back to a distance the run is not named for"
+        )
+    if mad_spec.region_slot != region_slot:
+        raise ValueError(
+            f"the MAD reference was built for region slot {mad_spec.region_slot} and "
+            f"the search perturbs slot {region_slot}; every feature would be priced in "
+            "another slot's dispersion"
+        )
+    return {
+        "distance": "mad_l1",
+        "mad": mad_spec.mad,
+        "perturbable": mad_spec.perturbable,
+    }
+
+
 def _run_identity(args: argparse.Namespace, region: str | None) -> dict:
     """The settings that decide what a ``counterfactuals_fold{f}.json`` MEANS."""
     return {
@@ -1007,6 +1143,10 @@ def _run_identity(args: argparse.Namespace, region: str | None) -> dict:
         "cohort": args.cohort,
         "region": region,
         "target_delta": args.target_delta,
+        # An l2sq and a mad_l1 run differ in the objective they minimise and in nothing
+        # a reader can see from the filename, so without this they share a directory and
+        # one's delta sidecar is read as the other's.
+        "distance": args.distance,
         # The arm belongs here for the same reason the mode does: a floor summary and an
         # observed summary are structurally identical, so nothing else would stop one
         # being read as the other if it landed in the wrong directory.
@@ -1028,6 +1168,11 @@ _IDENTITY_ABSENT_DEFAULTS: dict[str, object] = {
     # the unconstrained search. Without this the gate would let a projected run overwrite
     # the very unconstrained arm the projected arm exists to be compared against.
     "nonnegative": False,
+    # Every deployed counterfactual summary predates `--distance`, so absence proves the
+    # squared-L2 search: the solvers had no other distance to run, and both of them
+    # default `distance` to "l2sq", so the pre-flag call sites are the squared-L2 path
+    # by construction rather than by convention.
+    "distance": "l2sq",
 }
 
 
@@ -1203,6 +1348,15 @@ def build_parser() -> argparse.ArgumentParser:
             "expression and -0.8194 with SEA-AD cell count. Clamped to the block width."
         ),
     )
+    p.add_argument(
+        "--distance", choices=["l2sq", "mad_l1"], default="l2sq",
+        help=(
+            "Distance term in the Wachter objective. 'l2sq' is the deployed squared L2 "
+            "and every deployed counterfactual number is measured under it. 'mad_l1' is "
+            "the reference's MAD-weighted L1, which prices each feature's move in its "
+            "own dispersion and excludes features that have none."
+        ),
+    )
     p.add_argument("--target-delta", type=float, default=0.5)
     p.add_argument(
         "--target-mode", choices=["relative", "absolute"], default="relative",
@@ -1279,6 +1433,13 @@ def main(args):
         raise ValueError(
             "--region is required when --cohort=seaad (the SEA-AD region to run "
             "the counterfactual search on, e.g. DFC/MTG/MEC); got --region=None."
+        )
+    if args.distance == "mad_l1" and args.per_subject:
+        raise ValueError(
+            "--distance mad_l1 is not available under --per-subject: the legacy "
+            "single-subject reference solver minimises the squared L2 only, so the run "
+            "would produce squared-L2 counterfactuals in an output labelled mad_l1. Drop "
+            "--per-subject to use the batched search, which carries both distances."
         )
     logging.basicConfig(
         level=logging.INFO,
@@ -1413,13 +1574,25 @@ def main(args):
         subject_batches, args.input_shuffle, fold=args.fold, slot_support=slot_support,
     )
 
+    # Built for the slot the search perturbs and for the subjects it does NOT search.
+    # Nothing here runs on the default squared-L2 path, where the distance has no
+    # reference population.
+    mad_spec = (
+        _fold_train_mad(
+            args, dm, region_slot=slot_perturbed,
+            searched_subject_ids=[sid for sid, _ in subject_batches],
+        )
+        if args.distance == "mad_l1" and subject_batches
+        else None
+    )
+
     if args.per_subject:
         results = _run_per_subject(
             model, subject_batches, regime_map, device, args,
         )
     else:
         results = _run_batched(
-            model, subject_batches, regime_map, device, args,
+            model, subject_batches, regime_map, device, args, mad_spec=mad_spec,
         )
 
     n_features, pfc_shape = _shape_summary(subject_batches[0][1]) if subject_batches else (None, None)
@@ -1433,7 +1606,14 @@ def main(args):
             "Wachter et al. 2017 Mode-A literal, adaptive λ doubling"
             + (", projected onto the non-negative orthant" if args.nonnegative else "")
         ),
-        "loss": "L(x, λ) = ‖x - x_init‖² + λ · (f(x) - y_target)²",
+        # The distance term is the half of this the --distance flag selects, so the
+        # string is built from the flag rather than fixed. A hardcoded squared-L2 form
+        # would make a mad_l1 artifact state a loss it did not minimise.
+        "loss": (
+            "L(x, λ) = ‖x - x_init‖² + λ · (f(x) - y_target)²"
+            if args.distance == "l2sq"
+            else "L(x, λ) = Σ_j |x_j - x_init,j| / MAD_j + λ · (f(x) - y_target)²"
+        ),
         "nonnegative": bool(args.nonnegative),
         "target_mode": args.target_mode,
         "cohort": args.cohort,
@@ -1465,6 +1645,22 @@ def main(args):
         # VALUE depends on it, and a consumer reading that field otherwise cannot tell
         # which k produced the number it is comparing.
         "per_ct_top_k": args.per_ct_top_k,
+        # All four are emitted UNCONDITIONALLY, as null on the squared-L2 path, so a
+        # missing key and a null key mean different things: missing says the artifact
+        # predates the field, null says the run recorded that it does not apply. A
+        # consumer cannot recover the excluded count from the delta array, because an
+        # excluded feature and a feature the search declined to move both read as
+        # exactly 0.0 there.
+        "distance": args.distance,
+        "n_features_perturbable": (
+            None if mad_spec is None else int(mad_spec.perturbable.sum())
+        ),
+        "n_features_excluded_zero_mad": (
+            None if mad_spec is None else int((~mad_spec.perturbable).sum())
+        ),
+        "mad_reference": (
+            "fold_train_subjects" if args.distance == "mad_l1" else None
+        ),
         "seed": args.seed,
         **shuffle_stamps(args.input_shuffle),
         # A list of records, not an int-keyed dict: json.dumps stringifies int keys, so a
@@ -1692,12 +1888,17 @@ def _run_per_subject(
 
 
 def _run_batched(
-    model, subject_batches, regime_map, device, args,
+    model, subject_batches, regime_map, device, args, mad_spec=None,
 ) -> dict:
     """Canonical batched path: ONE forward+backward per CF inner-loop step.
 
     P1.2 — drives ``find_counterfactual_mode_a_adaptive_batch`` with a single
     batched closure that processes all B subjects in a single forward+backward.
+
+    ``mad_spec`` carries the dispersion metric for ``--distance mad_l1`` and is None on
+    the squared-L2 path. It is checked against the region slot resolved HERE rather than
+    trusted, because the two are resolved from different objects: the caller reads one
+    subject's batch and this reads the merged one.
     """
     if not subject_batches:
         return {"results": [], "__elapsed_min__": 0.0, "__deltas__": []}
@@ -1713,6 +1914,7 @@ def _run_batched(
     rp = merged["region_pseudobulk"]
     B = rp.shape[0]
     region_slot = _resolve_region_slot(merged)
+    distance_kwargs = _distance_kwargs(args, mad_spec, region_slot)
 
     if getattr(args, "on_gpu", False):
         # On-device path: optimizer state stays on `device` in float32; no
@@ -1749,6 +1951,7 @@ def _run_batched(
             lr=args.lr, max_steps=args.max_steps, tol=args.tol,
             lambda_start=args.lambda_start, lambda_max=args.lambda_max,
             lambda_mult=args.lambda_mult,
+            **distance_kwargs,
             nonnegative=args.nonnegative,
             record_trajectory=args.record_trajectory,
             progress_cb=lambda s, _t0=t0: logger.info(
@@ -1798,6 +2001,7 @@ def _run_batched(
             lr=args.lr, max_steps=args.max_steps, tol=args.tol,
             lambda_start=args.lambda_start, lambda_max=args.lambda_max,
             lambda_mult=args.lambda_mult,
+            **distance_kwargs,
             nonnegative=args.nonnegative,
             record_trajectory=args.record_trajectory,
             progress_cb=lambda s, _t0=t0: logger.info(
@@ -1830,6 +2034,13 @@ def _run_batched(
             "success": cf.success,
             "n_steps_used": cf.n_steps_used,
             "l2_distance": cf.l2_distance,
+            # The distance the search was actually steering under --distance mad_l1,
+            # and the size of the feature space it ran in. Null on the squared-L2 path,
+            # where l2_distance is the minimised quantity and every feature is movable.
+            # Emitted beside l2_distance rather than in place of it so both runs report
+            # the same fields and a reader can tell which one was being minimised.
+            "mad_l1_distance": cf.mad_l1_distance,
+            "n_features_perturbable": cf.n_features_perturbable,
             "lambda_used": cf.lambda_best,
             "lambda_best": cf.lambda_best,
             "lambda_max_attempted": cf.lambda_max_attempted,
