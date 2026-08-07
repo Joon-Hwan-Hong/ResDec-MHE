@@ -32,6 +32,28 @@ def test_requires_2d_reference():
         mad_weights(np.zeros(5))
 
 
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
+def test_non_finite_reference_raises_instead_of_silently_shrinking_the_perturbable_set(bad):
+    # THE DEFECT THIS PINS. A non-finite entry propagates to a non-finite MAD, and
+    # `nan > 0.0` is False, so without this guard the feature is marked
+    # non-perturbable and lands in the excluded count beside features that
+    # genuinely have no dispersion. The count is what the artifact stamps to say
+    # how many features had no admissible unit of distance, so the two must not be
+    # merged: one is a modelling choice and the other is a data defect.
+    x = np.array([[1.0, 1.0], [2.0, 2.0], [3.0, 3.0]])
+    x[0, 0] = bad
+    with pytest.raises(ValueError, match="non-finite values in 1 of 2 features"):
+        mad_weights(x)
+
+
+def test_finite_reference_is_unaffected_by_the_guard():
+    # The guard must not change any accepted input. Same fixture as the first test.
+    x = np.array([[1.0, 7.0], [2.0, 7.0], [3.0, 7.0], [4.0, 7.0], [5.0, 7.0]])
+    mad, perturbable = mad_weights(x)
+    assert mad[0] == pytest.approx(1.0)
+    assert perturbable.tolist() == [True, False]
+
+
 def test_skewed_features_are_priced_about_the_median_not_the_mean():
     # Both features are asymmetric, so the mean and the median of each differ
     # and the centring of the deviation is identifiable. Feature 0 is sparse:

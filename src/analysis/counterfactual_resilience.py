@@ -125,6 +125,19 @@ def mad_weights(reference: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     ref = np.asarray(reference, dtype=np.float64)
     if ref.ndim != 2:
         raise ValueError(f"reference must be 2D [N, n_features]; got shape {ref.shape}")
+    if not np.isfinite(ref).all():
+        # A non-finite entry does NOT fail loudly on its own: it propagates through
+        # the median to a non-finite MAD, and `nan > 0.0` is False, so the feature
+        # is marked non-perturbable and vanishes into the excluded count. That count
+        # is the artifact's record of how many features have no admissible unit of
+        # distance, and a silently shrunk perturbable set would make it report a data
+        # defect as a modelling choice. The two must stay distinguishable.
+        n_bad = int((~np.isfinite(ref)).any(axis=0).sum())
+        raise ValueError(
+            f"reference carries non-finite values in {n_bad} of {ref.shape[1]} "
+            "features; they would be excluded as if they had zero MAD and become "
+            "indistinguishable from features that genuinely have none"
+        )
     med = np.median(ref, axis=0)
     mad = np.median(np.abs(ref - med), axis=0)
     perturbable = mad > 0.0
