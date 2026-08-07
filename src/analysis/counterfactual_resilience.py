@@ -107,6 +107,35 @@ class CounterfactualResult:
         return out
 
 
+def mad_weights(reference: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Per-feature median absolute deviation, and which features are perturbable.
+
+    ``reference`` is ``[N_subjects, n_features]``, the TRAINING subjects' inputs.
+    Wachter et al. 2017 weight the L1 distance by each feature's MAD over the
+    training set, so a move is priced in units of that feature's own observed
+    dispersion.
+
+    Features whose MAD is exactly zero are EXCLUDED (``perturbable`` False) rather
+    than floored. A zero-MAD feature has no observed variation, so there is no
+    empirical scale in which to price a move of it, and any floor would become a
+    free parameter setting how cheap the sparsest genes are. That is the whole
+    mechanism under test: the deployed score's abundance confound is localised to
+    per-cell-type sparsity, exact-zero fraction +0.8622.
+    """
+    ref = np.asarray(reference, dtype=np.float64)
+    if ref.ndim != 2:
+        raise ValueError(f"reference must be 2D [N, n_features]; got shape {ref.shape}")
+    med = np.median(ref, axis=0)
+    mad = np.median(np.abs(ref - med), axis=0)
+    perturbable = mad > 0.0
+    if not perturbable.any():
+        raise ValueError(
+            "every feature has zero MAD, so no feature is perturbable and the "
+            "search would return a zero perturbation for every subject"
+        )
+    return mad, perturbable
+
+
 def find_counterfactual_mode_a_adaptive(
     f: Callable[[np.ndarray], float],
     grad_f: Callable[[np.ndarray], np.ndarray],
