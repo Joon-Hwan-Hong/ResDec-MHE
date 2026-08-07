@@ -35,6 +35,7 @@ from sklearn.metrics import r2_score
 
 from tests.conftest import WORKTREE_ROOT as _WORKTREE_ROOT
 
+from tests.support.driver_args import args_for  # noqa: E402
 from scripts.resdec_mhe.interpretability import (  # noqa: E402
     run_loco_zero_out as mod,
 )
@@ -96,13 +97,16 @@ _ROSMAP_SENTINEL = [_rosmap_batch(["r1", "r2", "r3"])]
 
 
 def _args(tmp_path, **overrides) -> argparse.Namespace:
-    """A Namespace with every field main() reads, defaults for a tiny rosmap run.
+    """Defaults for a tiny rosmap run, DERIVED from the driver's own parser.
 
-    "Every field" is a claim this fixture cannot enforce, and on 2026-08-06 it was false: adding
-    ``--predict-chunk-size`` to the driver's parser made main() read a dest that is not listed
-    here, and three tests in this file failed with AttributeError at runtime while nothing in the
-    change itself pointed here. See #450 for the standing fix, deriving this from the driver's own
-    ``build_parser().parse_args([])`` so the list cannot go stale by hand.
+    The dict below is applied as OVERRIDES on top of ``build_parser().parse_args([])``, so the
+    values this fixture deliberately differs on are preserved while any dest the parser declares
+    and this dict omits arrives at its real default instead of being absent.
+
+    That absence was the bug. This docstring used to claim "every field main() reads", which a
+    hand-built Namespace cannot enforce, and on 2026-08-06 it was false: adding
+    ``--predict-chunk-size`` made main() read a dest not listed here and three tests in this file
+    failed with AttributeError at runtime, with nothing in the change pointing here.
     """
     base = dict(
         config=_WORKTREE_ROOT / "configs/resdec_mhe/canonical.yaml",
@@ -125,7 +129,7 @@ def _args(tmp_path, **overrides) -> argparse.Namespace:
         predict_chunk_size=1,
     )
     base.update(overrides)
-    return argparse.Namespace(**base)
+    return args_for(mod, **base)
 
 
 def _install_shared_fakes(monkeypatch):
