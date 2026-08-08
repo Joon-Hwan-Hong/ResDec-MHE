@@ -36,6 +36,7 @@ from sklearn.metrics import r2_score
 from tests.conftest import WORKTREE_ROOT as _WORKTREE_ROOT
 
 from tests.support.driver_args import args_for  # noqa: E402
+from tests.support.encoder_double import CachedCellEmbDouble
 from scripts.resdec_mhe.interpretability import (  # noqa: E402
     run_loco_zero_out as mod,
 )
@@ -270,7 +271,7 @@ def test_rosmap_residual_delta_r2_matches_cache_path(monkeypatch, tmp_path):
 # INTEGRATION: the real (non-mocked) _prepare_val_batches_cached +
 # _zero_out_and_predict composition matches a naive full-forward reference.
 # --------------------------------------------------------------------------- #
-class _FakeCachedEncoder:
+class _FakeCachedEncoder(CachedCellEmbDouble):
     """Cell-branch stand-in exposing the cached-forward API
     (``compute_cell_emb_only`` / ``forward_with_cached_cell_emb``) that
     ``_prepare_val_batches_cached`` + ``_zero_out_and_predict`` call for real (neither
@@ -280,7 +281,7 @@ class _FakeCachedEncoder:
         B = int(batch["pseudobulk"].shape[0])
         return torch.zeros(B, 1)  # fixed; the fake head reads ``attended``, not cell_emb
 
-    def forward_with_cached_cell_emb(self, batch, cell_emb):
+    def _forward_cached(self, batch, cell_emb):
         return {"attended": batch["pseudobulk"]}  # [B, C, G]
 
 

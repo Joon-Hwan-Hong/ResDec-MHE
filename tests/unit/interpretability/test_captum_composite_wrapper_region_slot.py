@@ -22,11 +22,12 @@ from scripts.resdec_mhe.interpretability.captum_composite_attribution import (
     _ResDecCompositeWrapper,
 )
 from src.data.constants import N_CELL_TYPES, N_REGIONS, PFC_REGION_IDX
+from tests.support.encoder_double import CachedCellEmbDouble
 
 _G = 6  # small gene dim, tests check placement/shape only
 
 
-class _FakeEncoder:
+class _FakeEncoder(CachedCellEmbDouble):
     """Records the encoder kwargs the wrapper built.
 
     These batches carry no cell tensors, so the cell branch is a zero-width stand-in:
@@ -40,10 +41,7 @@ class _FakeEncoder:
     def compute_cell_emb_only(self, batch):
         return torch.zeros(batch["region_pseudobulk"].shape[0], 0)
 
-    def forward_with_cached_cell_emb(self, batch, cell_emb,
-                                     return_attention_weights=None):
-        # The flag is accepted and ignored: this stand-in has no attention weights
-        # to skip, and the wrapper under test passes it on every forward.
+    def _forward_cached(self, batch, cell_emb):
         self.last_kwargs = batch
         B = batch["region_pseudobulk"].shape[0]
         return {"attended": torch.zeros(B, 4)}

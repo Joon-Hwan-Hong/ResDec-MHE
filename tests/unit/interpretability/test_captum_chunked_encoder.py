@@ -56,6 +56,7 @@ from scripts.resdec_mhe.interpretability import (
 )
 from src.data.constants import N_REGIONS
 from tests.support.driver_args import args_for
+from tests.support.encoder_double import CachedCellEmbDouble
 
 _N_CT, _N_GENES, _D_SUBJECT, _D_METADATA = 3, 4, 8, 8
 _ROSTER = ["dA", "dB", "dC", "dD", "dE", "dF", "dG"]
@@ -75,7 +76,7 @@ _EQUIVALENCE_ATOL = 1e-6
 # --------------------------------------------------------------------------- #
 # fixtures: a stub encoder that reads its fixed inputs, and the REAL head
 # --------------------------------------------------------------------------- #
-class _StubEncoder(torch.nn.Module):
+class _StubEncoder(CachedCellEmbDouble, torch.nn.Module):
     """Per-donor-independent encoder that READS the per-chunk fixed inputs.
 
     ``pathology`` and ``cell_type_mask`` are row-aligned, so pairing chunk i's pseudobulk
@@ -108,12 +109,7 @@ class _StubEncoder(torch.nn.Module):
     def compute_cell_emb_only(self, batch: dict) -> torch.Tensor:
         return torch.zeros(int(batch["region_pseudobulk"].shape[0]), 0)
 
-    def forward_with_cached_cell_emb(
-        self, batch: dict, cell_emb: torch.Tensor,
-        return_attention_weights: bool | None = None,
-    ) -> dict:
-        # The flag is accepted and ignored: this stand-in has no attention weights
-        # to skip, and the wrapper under test passes it on every forward.
+    def _forward_cached(self, batch: dict, cell_emb: torch.Tensor) -> dict:
         return self._attend(**batch)
 
     def forward_encoder_only(self, **kwargs) -> dict:

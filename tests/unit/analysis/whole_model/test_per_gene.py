@@ -36,6 +36,7 @@ from src.analysis.whole_model.per_gene import (
 from src.analysis.whole_model.per_gene import _genes_reachable_by_topk
 from src.analysis.whole_model.occlusion import deployed_residual_forward
 from src.data.constants import N_CELL_TYPES
+from tests.support.encoder_double import CachedCellEmbDouble
 
 
 # --------------------------------------------------------------------------- #
@@ -63,7 +64,7 @@ def _sum_selected(reg, X):
     return np.asarray(X, dtype=np.float64).sum(axis=1)
 
 
-class _FakeEncoder:
+class _FakeEncoder(CachedCellEmbDouble):
     """Cell-branch + rest-of-encoder stand-in exposing the cached-forward model API.
 
     ``compute_cell_emb_only`` returns a FIXED tensor (the real cell_emb is ignored by the
@@ -80,7 +81,7 @@ class _FakeEncoder:
         B = int(batch["pseudobulk"].shape[0])
         return torch.zeros(B, 1)  # fixed; the fake head reads ``attended``, not cell_emb
 
-    def forward_with_cached_cell_emb(self, batch, cell_emb):
+    def _forward_cached(self, batch, cell_emb):
         self._parent.cached_forward_calls += 1
         self._parent.received.append(batch)
         return {"attended": batch["pseudobulk"]}  # [B, C, G], gene-dependent
@@ -366,7 +367,7 @@ def test_per_gene_permutation_cached_equals_naive_and_caches_cell_branch():
 # --------------------------------------------------------------------------- #
 # RESIDUAL per-gene (chunked): cell branch cached per chunk, NPT head ONCE over cohort
 # --------------------------------------------------------------------------- #
-class _FakeChunkedEncoder:
+class _FakeChunkedEncoder(CachedCellEmbDouble):
     """Chunked cell-branch stand-in: ``compute_cell_emb_only`` returns a fixed tensor + counts
     calls (so a test can assert the cell branch is cached ONCE per chunk, not per gene);
     ``forward_with_cached_cell_emb`` returns ``{"attended": pseudobulk.sum(dim=1)}`` (per-donor
@@ -381,7 +382,7 @@ class _FakeChunkedEncoder:
         B = int(batch["pseudobulk"].shape[0])
         return torch.zeros(B, 1)  # fixed; the fake head reads ``attended``, not cell_emb
 
-    def forward_with_cached_cell_emb(self, batch, cell_emb):
+    def _forward_cached(self, batch, cell_emb):
         self._parent.cached_forward_calls += 1
         pb = batch["pseudobulk"]  # [B, C, G]
         return {"attended": pb.sum(dim=1)}  # [B, G] per-donor, row-independent

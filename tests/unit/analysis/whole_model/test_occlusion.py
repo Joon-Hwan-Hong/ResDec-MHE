@@ -38,6 +38,7 @@ from src.analysis.whole_model.occlusion import (
     residual_ct_deltas_chunked,
 )
 from src.data.constants import N_CELL_TYPES
+from tests.support.encoder_double import CachedCellEmbDouble
 
 
 # --------------------------------------------------------------------------- #
@@ -72,7 +73,7 @@ def _sum_selected(reg, X):
     return np.asarray(X, dtype=np.float64).sum(axis=1)
 
 
-class _FakeCellEncoder:
+class _FakeCellEncoder(CachedCellEmbDouble):
     """Cell-branch stand-in exposing the cached-forward model API (mirrors
     ``per_gene.py``'s test fixture): ``compute_cell_emb_only`` returns a fixed tensor (the
     fake head ignores it), ``forward_with_cached_cell_emb`` records the batch it saw (so
@@ -86,7 +87,7 @@ class _FakeCellEncoder:
         B = int(batch["pseudobulk"].shape[0])
         return torch.zeros(B, 1)
 
-    def forward_with_cached_cell_emb(self, batch, cell_emb):
+    def _forward_cached(self, batch, cell_emb):
         self._parent.received.append(batch)
         return {"attended": batch["pseudobulk"]}  # [B, C, G]
 
@@ -306,7 +307,7 @@ def test_occlude_ct_in_batch_zeros_only_pseudobulk_and_region_no_mutation():
 # --------------------------------------------------------------------------- #
 # RESIDUAL occlusion (chunked): encoder per chunk, NPT head ONCE over the cohort
 # --------------------------------------------------------------------------- #
-class _FakeChunkedEncoder:
+class _FakeChunkedEncoder(CachedCellEmbDouble):
     """Exposes BOTH the uncached callable encoder API (``encoder(**kwargs)``, used by
     :func:`deployed_residual_forward_chunked`, still called for single un-occluded
     forwards elsewhere) and the cached API (``compute_cell_emb_only`` /
@@ -328,7 +329,7 @@ class _FakeChunkedEncoder:
         B = int(batch["pseudobulk"].shape[0])
         return torch.zeros(B, 1)  # fixed; the fake head reads ``attended``, not cell_emb
 
-    def forward_with_cached_cell_emb(self, batch, cell_emb):
+    def _forward_cached(self, batch, cell_emb):
         self._parent.cached_forward_calls += 1
         pb = batch["pseudobulk"]  # [B, C, G]
         return {"attended": pb.sum(dim=2)}  # [B, C] per-donor, row-independent

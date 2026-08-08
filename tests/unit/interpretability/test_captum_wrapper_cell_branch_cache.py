@@ -32,6 +32,7 @@ from scripts.resdec_mhe.interpretability.gradient_shap_smoothgrad_attribution im
     _BatchTilingWrapper,
 )
 from src.data.constants import N_CELL_TYPES, N_REGIONS
+from tests.support.encoder_double import CachedCellEmbDouble
 
 _G = 4          # gene dim
 _F = 3          # per-cell feature dim
@@ -39,7 +40,7 @@ _D_CELL = _F    # the stub's cell embedding is a per-donor feature sum
 _CELLS_PER_DONOR = 2
 
 
-class _CellSensitiveEncoder(torch.nn.Module):
+class _CellSensitiveEncoder(CachedCellEmbDouble, torch.nn.Module):
     """Stub encoder whose ``attended`` depends on BOTH the pseudobulk and the cells.
 
     Both entry points a wrapper could take are implemented over the same ``_attend``, so
@@ -91,12 +92,7 @@ class _CellSensitiveEncoder(torch.nn.Module):
             self.cell_emb_from(kwargs["cell_data"], kwargs["cell_offsets"]),
         )
 
-    def forward_with_cached_cell_emb(
-        self, batch: dict, cell_emb: torch.Tensor,
-        return_attention_weights: bool | None = None,
-    ) -> dict:
-        # The flag is accepted and ignored: this stand-in has no attention weights
-        # to skip, and the wrapper under test passes it on every forward.
+    def _forward_cached(self, batch: dict, cell_emb: torch.Tensor) -> dict:
         self.cached_cell_embs.append(cell_emb)
         return self._attend(batch["region_pseudobulk"], cell_emb)
 
