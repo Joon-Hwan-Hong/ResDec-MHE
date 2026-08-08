@@ -1660,6 +1660,16 @@ def main(args):
         cfg, ckpt_path, args.splits_path, args.fold, device,
         collect_val_batches=False,
     )
+    # The search differentiates with respect to the INPUT alone and the model is never
+    # updated, but the closure calls plain ``.backward()``, which prunes nothing: without
+    # this every step computes and accumulates a ``.grad`` for every parameter and throws
+    # it away. That is a heavier waste here than on the sibling attribution producers,
+    # which call ``autograd.grad(out, inputs=[...])`` and so already prune the parameter
+    # edge; there freezing changes only what gets SAVED, here it changes what EXECUTES.
+    #
+    # Inert: grad-w.r.t.-input and grad-w.r.t.-weight are separate autograd nodes, so
+    # dropping the weight edge cannot alter the input gradient the search consumes.
+    model.requires_grad_(False)
     dm.batch_size = 1  # per-subject perturbation; avoids flattened-edge-tensor slicing issues.
 
     # P1.3b: assert deterministic head — Bayesian heads use pyro.sample which

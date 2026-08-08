@@ -1,4 +1,17 @@
-"""Model parameters are frozen on both gradient-attribution producers.
+"""Model parameters are frozen on the gradient-attribution producers.
+
+THERE ARE THREE PRODUCERS UNDER THIS RULE, and the third is asserted elsewhere. The two
+covered here are the Captum ones. The counterfactual search
+(``scripts/resdec_mhe/interpretability/run_counterfactuals.py``) is the third, and its
+freeze is pinned by ``test_run_counterfactuals.py`` where the harness for driving that
+``main()`` already lives.
+
+THE THIRD ONE PAYS MORE, and for a different reason. Captum calls
+``autograd.grad(out, inputs=[...])``, which already prunes the parameter edge, so freezing
+there changes only what gets SAVED. The counterfactual closure calls plain ``.backward()``,
+which prunes nothing, so freezing there changes what gets EXECUTED: without it every one
+of roughly 21000 inner steps computes and accumulates a ``.grad`` for every parameter and
+discards it.
 
 WHAT FREEZING BUYS. Captum differentiates the attributed function with respect to the
 INPUT alone (``torch.autograd.grad(out, inputs=[pseudobulk])``), so parameter gradients

@@ -73,6 +73,14 @@ class _FakeHead:
 class _FakeModel:
     def __init__(self):
         self.encoder = SimpleNamespace(prediction_head=_FakeHead())
+        # Records the freeze the driver owes. None means it was never called, which is
+        # the state that let ~20000 backward passes accumulate parameter gradients no
+        # one reads. A real nn.Module returns self here, so the fake does too.
+        self.requires_grad_calls: list[bool] = []
+
+    def requires_grad_(self, flag: bool):
+        self.requires_grad_calls.append(bool(flag))
+        return self
 
 
 class _FakeDataModule:
@@ -171,11 +179,15 @@ def _args(tmp_out: Path, **overrides):
 
 
 def _install_main_fakes(monkeypatch, *, dm, capture=None, activation=None):
-    """Fake everything main() drives that needs a GPU, a checkpoint or a model."""
+    """Fake everything main() drives that needs a GPU, a checkpoint or a model.
+
+    Returns the loaded-model stub so a caller can assert on what the driver did to it.
+    """
+    model = _FakeModel()
     monkeypatch.setattr(mod, "pick_max_r2_ckpt", lambda p: Path("/fake/best.ckpt"))
     monkeypatch.setattr(
         mod, "load_fold_model_and_val_batches",
-        lambda *a, **k: (_FakeModel(), dm, None),
+        lambda *a, **k: (model, dm, None),
     )
     monkeypatch.setattr(mod, "DeterministicPredictionHead", _FakeHead)
     monkeypatch.setattr(mod, "git_sha", lambda p: "fakesha")
@@ -192,6 +204,7 @@ def _install_main_fakes(monkeypatch, *, dm, capture=None, activation=None):
         }
 
     monkeypatch.setattr(mod, "_run_batched", _fake_run_batched)
+    return model
 
 
 # --------------------------------------------------------------------------- #
@@ -531,7 +544,7 @@ def _run_main(monkeypatch, tmp_path, *, distance, train_block=None, capture=None
         val_batches=val_batches,
         train_batches=_reference_with_mad(block, train_ids),
     )
-    _install_main_fakes(monkeypatch, dm=dm, capture=capture, activation=activation)
+    model = _install_main_fakes(monkeypatch, dm=dm, capture=capture, activation=activation)
     monkeypatch.setattr(
         mod, "load_splits",
         lambda p: {"folds": [{"train": list(train_ids)} for _ in range(5)]},
@@ -542,7 +555,29 @@ def _run_main(monkeypatch, tmp_path, *, distance, train_block=None, capture=None
     )
     rc = mod.main(_args(tmp_path, distance=distance))
     assert rc == 0
+    if capture is not None:
+        capture["model"] = model
     return json.loads((tmp_path / "counterfactuals_fold0.json").read_text()), dm
+
+
+def test_the_loaded_model_is_FROZEN_before_the_search_runs(monkeypatch, tmp_path):
+    """The search differentiates w.r.t. the INPUT, and the model is never updated.
+
+    But the closure calls plain ``.backward()``, which prunes nothing, so without an
+    explicit freeze every one of ~21000 steps computes and accumulates a ``.grad`` for
+    every parameter and discards it. The two sibling gradient producers already freeze
+    (see ``test_gradient_parameter_freeze.py``); this driver is the third and was the
+    one left out.
+
+    Asserted on the LOADED model rather than on a source pattern, and asserted to be
+    exactly one call with False: a freeze applied twice, or applied with True, or applied
+    after the closure is built would all satisfy a looser check while leaving the first
+    forward saving what the freeze exists to drop.
+    """
+    capture: dict = {}
+    _run_main(monkeypatch, tmp_path, distance="l2sq", capture=capture)
+
+    assert capture["model"].requires_grad_calls == [False]
 
 
 def test_all_four_provenance_keys_are_PRESENT_and_null_on_the_l2sq_path(
