@@ -33,6 +33,7 @@ from src.data.constants import CELL_TYPE_ORDER, N_CELL_TYPES, N_REGIONS, PFC_REG
 from src.models.full_model import build_model_from_config
 from tests.conftest import WORKTREE_ROOT
 
+from tests.support.driver_args import args_for
 from scripts.resdec_mhe.interpretability import (
     run_attention_attribution as mod,
 )
@@ -260,6 +261,9 @@ def test_flag_defaults_to_the_unchunked_roster():
 
 
 def test_a_chunk_size_below_one_is_refused_not_clamped():
+    # NOT derived, deliberately: this drives `seaad_encoder_chunk_size` directly rather than
+    # `main()`, and a one-field Namespace is the point. Deriving would supply thirteen other
+    # dests the function never reads and obscure what the test is holding fixed.
     args = argparse.Namespace(seaad_encoder_chunk=0)
     with pytest.raises(ValueError, match="seaad-encoder-chunk"):
         mod.seaad_encoder_chunk_size(args)
@@ -306,7 +310,10 @@ def _seaad_args(**overrides) -> argparse.Namespace:
         allow_canonical_overwrite=False,
     )
     base.update(overrides)
-    return argparse.Namespace(**base)
+    # Pure derivation: this fixture already lists every dest the parser declares, including
+    # `seaad_encoder_chunk`, so the Namespace is identical to the hand-built one. `_argv`
+    # supplies only the two arguments the parser marks REQUIRED, both then overridden above.
+    return args_for(mod, _argv=["--pred-root", "x", "--out-dir", "y"], **base)
 
 
 _SEAAD_FAKE_N_GENES = 4
@@ -455,7 +462,8 @@ def _main_args(out_dir: Path, **overrides) -> argparse.Namespace:
         "allow_canonical_overwrite": False,
     }
     base.update(overrides)
-    return argparse.Namespace(**base)
+    # Pure derivation, same as `_seaad_args` above.
+    return args_for(mod, _argv=["--pred-root", "x", "--out-dir", "y"], **base)
 
 
 def _stub_fold(args, fold, device, seaad_cache=None):
