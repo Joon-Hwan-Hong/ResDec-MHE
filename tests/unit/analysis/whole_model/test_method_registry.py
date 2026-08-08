@@ -315,3 +315,67 @@ def test_every_scored_field_names_its_refused_alternative():
                reg.score_loco, reg.score_attention):
         doc = fn.__doc__ or ""
         assert "NOT" in doc, f"{fn.__name__} must record what it refuses to read"
+
+
+# --------------------------------------------------------------------------- #
+# _extend_to_tie: written, measured, and deliberately not wired in yet
+# --------------------------------------------------------------------------- #
+# The helper has NO call site, so nothing else in the suite exercises it. Its
+# correctness currently rests on a one-off check against a live artifact, which is a
+# record rather than a guard: it cannot fail again if the helper regresses. These tests
+# make it a guard, and they can land before the figure rebuild because they depend on the
+# helper alone and not on any of the 13 deployed consensus artifacts.
+from src.analysis.whole_model.method_registry import _extend_to_tie  # noqa: E402
+
+
+def test_a_group_tied_with_the_nth_entry_is_returned_WHOLE():
+    # THE DEFECT THIS EXISTS FOR. Ranked by a tally of small integers, the boundary at a
+    # fixed n is routinely tied, and a plain slice keeps whichever member `sorted` happened
+    # to put first. On the live composite artifact that dropped Upper-layer
+    # intratelencephalic, which the moderation consensus ranks fourth, while showing a cell
+    # type on the SAME count.
+    roster = ["a", "b", "c", "d", "e"]
+    freq = {"a": 5, "b": 3, "c": 3, "d": 3, "e": 1}
+    assert _extend_to_tie(roster, freq, 2) == ["a", "b", "c", "d"]
+
+
+def test_an_untied_boundary_returns_exactly_n():
+    # The row count must stay data-dependent rather than always growing: an implementation
+    # that appends unconditionally, or compares with >= instead of ==, fails here.
+    roster = ["a", "b", "c"]
+    freq = {"a": 5, "b": 3, "c": 1}
+    assert _extend_to_tie(roster, freq, 2) == ["a", "b"]
+
+
+def test_a_ZERO_VOTE_member_past_the_cut_does_not_raise():
+    # The bug the live artifact caught and a hand-built fixture would not: `roster` spans
+    # the FULL cell-type set while `freq` holds only cell types that received a vote, so a
+    # bare `freq[ct]` raises KeyError on the first zero-vote entry past the cut. A zero-vote
+    # cell type has a frequency and it is 0.
+    roster = ["a", "b", "c", "d"]
+    freq = {"a": 5, "b": 3}          # c and d never voted
+    assert _extend_to_tie(roster, freq, 2) == ["a", "b"]
+
+
+def test_a_cut_landing_on_a_ZERO_VOTE_entry_extends_across_the_other_zeros():
+    # The same lookup read from the other side: when the n-th entry itself has no votes,
+    # every other zero-vote member ties with it. Distinguishes `freq.get(ct, 0)` from an
+    # implementation that treats "absent" as "not tied".
+    roster = ["a", "b", "c", "d"]
+    freq = {"a": 5}                  # b, c, d all at 0
+    assert _extend_to_tie(roster, freq, 2) == ["a", "b", "c", "d"]
+
+
+def test_n_at_or_past_the_roster_length_returns_the_whole_roster():
+    roster = ["a", "b", "c"]
+    freq = {"a": 2, "b": 1, "c": 1}
+    assert _extend_to_tie(roster, freq, 3) == roster
+    assert _extend_to_tie(roster, freq, 99) == roster
+
+
+def test_the_input_roster_is_not_mutated():
+    # The helper is called on a caller's ordering that other code still reads.
+    roster = ["a", "b", "c"]
+    before = list(roster)
+    _extend_to_tie(roster, {"a": 2, "b": 2, "c": 1}, 1)
+    assert roster == before
