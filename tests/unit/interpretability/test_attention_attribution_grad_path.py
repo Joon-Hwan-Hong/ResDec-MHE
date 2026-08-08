@@ -24,6 +24,7 @@ from src.analysis.whole_model.inputs import INPUT_SHUFFLE_NONE
 from src.models.full_model import build_model_from_config
 from tests.conftest import WORKTREE_ROOT, _build_canonical_batch
 
+from tests.support.driver_args import args_for
 from scripts.resdec_mhe.interpretability import (
     run_attention_attribution as mod,
 )
@@ -247,8 +248,14 @@ def _main_args(out_dir: Path, **overrides) -> argparse.Namespace:
         "allow_overwrite": False,
         "allow_canonical_overwrite": False,
     }
+    # PINS THE UN-CHUNKED WHOLE-ROSTER PATH. `seaad_encoder_chunk` is the ONLY dest this
+    # driver's parser supplies that this fixture omitted; deriving without it would switch
+    # any seaad case onto the chunked encoder rather than the path these tests have run.
+    base.setdefault("seaad_encoder_chunk", None)
     base.update(overrides)
-    return argparse.Namespace(**base)
+    # DERIVED from the driver's own parser. `_argv` supplies only the two arguments the
+    # parser marks REQUIRED; the dict above overrides both with the fixture's own values.
+    return args_for(mod, _argv=["--pred-root", "x", "--out-dir", "y"], **base)
 
 
 def test_main_refuses_a_write_into_the_deployed_tree(tmp_path, monkeypatch):
