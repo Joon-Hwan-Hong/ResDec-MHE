@@ -44,6 +44,7 @@ from scripts.resdec_mhe.interpretability import (
 from scripts.resdec_mhe.interpretability import (
     gradient_shap_smoothgrad_attribution as gs_mod,
 )
+from tests.support.driver_args import args_for
 from tests.conftest import WORKTREE_ROOT as _WORKTREE_ROOT
 from tests.unit.interpretability.test_captum_chunked_encoder import (
     _full_batch,
@@ -178,7 +179,11 @@ def _args(module, **overrides) -> argparse.Namespace:
             "attribution_batch_size": 1,
         })
     base.update(overrides)
-    return argparse.Namespace(**base)
+    # DERIVED from whichever producer this call is for. The two declare different dests (15
+    # and 26), which is precisely why a hand-built dict shared between them goes stale
+    # asymmetrically: a flag added to one producer leaves the other's fixture correct and
+    # this one silently missing a dest.
+    return args_for(module, **base)
 
 
 def test_the_ig_producer_freezes_the_loaded_model(monkeypatch):

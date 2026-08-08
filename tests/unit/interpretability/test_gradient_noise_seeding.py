@@ -54,6 +54,7 @@ import pytest
 import torch
 from captum.attr import GradientShap, NoiseTunnel
 
+from tests.support.driver_args import args_for
 from scripts.resdec_mhe.interpretability import (
     gradient_shap_smoothgrad_attribution as mod,
 )
@@ -162,7 +163,10 @@ def _args(**overrides) -> argparse.Namespace:
         "input_shuffle": "none",
     }
     base.update(overrides)
-    return argparse.Namespace(**base)
+    # DERIVED from the driver's own parser: the dict above is applied as OVERRIDES, so a dest
+    # the parser gains later arrives at its REAL default rather than being absent and
+    # surfacing as AttributeError inside the producer.
+    return args_for(mod, **base)
 
 
 def _install(monkeypatch) -> None:
