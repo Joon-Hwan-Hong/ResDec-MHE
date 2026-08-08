@@ -42,6 +42,8 @@ from typing import Any
 import numpy as np
 import pytest
 
+from tests.support.driver_args import args_for
+
 
 # --------------------------------------------------------------------------- #
 # Per-script harness: returns (module, mk_fake_one_fold, npz_basename,        #
@@ -185,10 +187,17 @@ _FIXTURES = [
 # --------------------------------------------------------------------------- #
 # Helper: build the argparse Namespace that ``main()`` expects.                #
 # --------------------------------------------------------------------------- #
-def _build_args(out_dir: Path, manifest_path: Path, *, force: bool = False
+def _build_args(module, out_dir: Path, manifest_path: Path, *, force: bool = False
                 ) -> argparse.Namespace:
-    """Mirror the CLI defaults of all 5 scripts (they share the schema)."""
-    return argparse.Namespace(
+    """Every dest ``module``'s own parser declares, with the Tier-C fields set.
+
+    DERIVED PER PRODUCER, which is what makes "all 5 scripts share the schema" a tested
+    claim rather than a comment: ``args_for`` raises on an override naming a dest the
+    parser does not declare, so a producer that drifts off the shared schema fails here
+    instead of quietly running its own defaults.
+    """
+    return args_for(
+        module,
         config="configs/resdec_mhe/canonical.yaml",
         pred_root="outputs/canonical/p5_canonical_seed42",
         splits_path="outputs/splits.json",
@@ -229,7 +238,7 @@ def test_is_stale_skip_when_fresh_output_exists(
     manifest_path = tmp_path / "manifest.json"
 
     # ---- First run: produces NPZ, provenance, manifest record. ----------- #
-    args1 = _build_args(out_dir, manifest_path)
+    args1 = _build_args(module, out_dir, manifest_path)
     rc1 = module.main(args1)
     assert rc1 == 0, "first run must succeed"
     out_npz = out_dir / fixture["npz_basename"]
@@ -253,7 +262,7 @@ def test_is_stale_skip_when_fresh_output_exists(
     time.sleep(0.01)
 
     # ---- Second run: identical args, no --force. Must skip. -------------- #
-    args2 = _build_args(out_dir, manifest_path)
+    args2 = _build_args(module, out_dir, manifest_path)
     caplog.clear()
     with caplog.at_level(logging.INFO,
                          logger=fixture["module_path"]):

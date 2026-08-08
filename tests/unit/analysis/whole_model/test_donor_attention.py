@@ -24,6 +24,7 @@ import torch
 from torch import nn
 
 from scripts.resdec_mhe.whole_model import run_donor_attention as driver
+from tests.support.driver_args import args_for
 from src.analysis.whole_model.donor_attention import (
     ATTENTION_VIEWS,
     COLUMN_REDUCTIONS,
@@ -1504,7 +1505,20 @@ def test_driver_out_dir_puts_the_bracket_in_the_path():
 
 
 def _sweep_args(tmp_path=None, **overrides):
-    args = argparse.Namespace(
+    """Every dest the driver declares, at its own defaults, with the sweep fields set.
+
+    ``_argv`` carries the three options the driver's parser marks REQUIRED, and nothing
+    else: without them ``parse_args([])`` exits rather than returning a namespace. The
+    values there are immediately replaced by the keyword overrides below, so the argv
+    states the driver's mandatory-argument rule and never a fixture value.
+    """
+    args = args_for(
+        driver,
+        _argv=[
+            "--column-reduction", "target",
+            "--donor-mass", "raw",
+            "--rollout-alpha", "0.0",
+        ],
         cohort="seaad", region="MTG", base_bracket="raw",
         column_reduction=list(COLUMN_REDUCTIONS), donor_mass=list(DONOR_MASS_MODES),
         rollout_alpha=list(ROLLOUT_ALPHAS),
