@@ -39,6 +39,7 @@ import pytest
 import torch
 
 from tests.conftest import WORKTREE_ROOT as _WORKTREE_ROOT
+from tests.support.driver_args import args_for
 
 from scripts.resdec_mhe.interpretability import run_counterfactuals as mod
 
@@ -65,6 +66,14 @@ class _FakeHead:
 class _FakeModel:
     def __init__(self):
         self.encoder = SimpleNamespace(prediction_head=_FakeHead())
+        # Records the freeze the driver owes. The driver calls ``requires_grad_(False)``
+        # on the model it just loaded, so a stand-in without this method is not a model
+        # the driver can accept. A real nn.Module returns self, so the fake does too.
+        self.requires_grad_calls: list[bool] = []
+
+    def requires_grad_(self, flag: bool):
+        self.requires_grad_calls.append(bool(flag))
+        return self
 
 
 class _FakeDataModule:
@@ -125,9 +134,12 @@ def _args(tmp_out: Path, **overrides) -> argparse.Namespace:
     stale the moment the producer gains a flag, turning every test in the file into an
     AttributeError; that has now happened twice in this producer (once here when
     --input-shuffle landed), so the fixture is derived instead of restated.
+
+    The derivation runs through the shared ``args_for`` rather than being spelled out
+    here, so an override naming a dest the parser does not declare raises instead of
+    setting an attribute nothing reads.
     """
-    base = vars(mod.build_parser().parse_args([]))
-    base.update(
+    base = dict(
         config="configs/resdec_mhe/canonical.yaml",
         fold=0,
         canonical_dir="outputs/canonical/p5_canonical_seed42",
@@ -160,7 +172,7 @@ def _args(tmp_out: Path, **overrides) -> argparse.Namespace:
         region="MTG",
     )
     base.update(overrides)
-    return argparse.Namespace(**base)
+    return args_for(mod, **base)
 
 
 @pytest.fixture(autouse=True)
