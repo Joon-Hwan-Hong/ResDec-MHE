@@ -248,10 +248,6 @@ def _main_args(out_dir: Path, **overrides) -> argparse.Namespace:
         "allow_overwrite": False,
         "allow_canonical_overwrite": False,
     }
-    # PINS THE UN-CHUNKED WHOLE-ROSTER PATH. `seaad_encoder_chunk` is the ONLY dest this
-    # driver's parser supplies that this fixture omitted; deriving without it would switch
-    # any seaad case onto the chunked encoder rather than the path these tests have run.
-    base.setdefault("seaad_encoder_chunk", None)
     base.update(overrides)
     # DERIVED from the driver's own parser. `_argv` supplies only the two arguments the
     # parser marks REQUIRED; the dict above overrides both with the fixture's own values.
