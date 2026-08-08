@@ -59,6 +59,7 @@ from tests.unit.interpretability.test_attention_encoder_chunk import (
 from scripts.resdec_mhe.interpretability import (
     captum_composite_attribution as captum_mod,
 )
+from tests.support.driver_args import args_for
 from scripts.resdec_mhe.interpretability import (
     run_attention_attribution as mod,
 )
@@ -92,7 +93,11 @@ def _main_args(out_dir: Path, **overrides) -> argparse.Namespace:
         "allow_canonical_overwrite": False,
     }
     base.update(overrides)
-    return argparse.Namespace(**base)
+    # Pure derivation: this fixture already lists every dest the parser declares, INCLUDING
+    # `seaad_encoder_chunk`, so the Namespace is identical to the hand-built one and nothing
+    # about the tested behaviour changes. `_argv` supplies only the two arguments the parser
+    # marks REQUIRED, both of which the dict above then overrides.
+    return args_for(mod, _argv=["--pred-root", "x", "--out-dir", "y"], **base)
 
 
 def _fold_rows(subject_ids, fold: int, values: dict[str, np.ndarray]) -> dict:
