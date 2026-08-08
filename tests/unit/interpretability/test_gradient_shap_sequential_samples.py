@@ -53,6 +53,7 @@ from scripts.resdec_mhe.interpretability import (
     gradient_shap_smoothgrad_attribution as mod,
 )
 from tests.conftest import WORKTREE_ROOT as _WORKTREE_ROOT
+from tests.support.driver_args import args_for
 
 _N_CT = 3
 _N_GENES = 4
@@ -185,7 +186,11 @@ def _args(**overrides) -> argparse.Namespace:
         "input_shuffle": "none",
     }
     base.update(overrides)
-    return argparse.Namespace(**base)
+    # DERIVED from the producer's parser. The dests the dict omits, ``out_dir``,
+    # ``top_k``, ``ig_npz_path``, ``smoke``, ``smoke_max_min`` and the two overwrite
+    # guards, are read inside ``main`` only, and every test here drives
+    # ``attribute_one_fold`` directly, so nothing that executes sees them.
+    return args_for(mod, **base)
 
 
 def _install(monkeypatch, *, nonlinear: bool = True, edge_coupled: bool = True) -> None:

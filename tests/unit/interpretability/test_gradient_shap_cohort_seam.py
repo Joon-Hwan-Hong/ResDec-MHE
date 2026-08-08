@@ -29,6 +29,7 @@ import pytest
 import torch
 
 from tests.conftest import WORKTREE_ROOT as _WORKTREE_ROOT  # noqa: F401
+from tests.support.driver_args import args_for
 
 from scripts.resdec_mhe.interpretability import (  # noqa: E402
     gradient_shap_smoothgrad_attribution as mod,
@@ -167,7 +168,11 @@ def _args(**overrides) -> argparse.Namespace:
         input_shuffle="none",
     )
     base.update(overrides)
-    return argparse.Namespace(**base)
+    # DERIVED from the producer's parser. The dests the dict omits, ``ig_npz_path``,
+    # ``smoke``, ``smoke_max_min`` and the two overwrite guards, are read inside ``main``
+    # only, and every test here drives ``attribute_one_fold`` directly, so supplying them
+    # at their parser defaults changes nothing that executes.
+    return args_for(mod, **base)
 
 
 def _install_common_fakes(monkeypatch, *, dm_batches):

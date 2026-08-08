@@ -154,6 +154,15 @@ def _install_seaad_fakes(monkeypatch, module) -> _RecordingProvider:
 
 
 def _seaad_args(**overrides) -> argparse.Namespace:
+    """DELIBERATELY NARROW, and not a candidate for parser derivation.
+
+    ``_seaad_val_batches`` reads ``splits_path`` and ``region`` and nothing else, by
+    plain attribute access rather than a defaulting ``getattr``; the other three fields
+    are read by the callers exercised alongside it. Naming only those makes the helper's
+    contract the thing this fixture states. Deriving the producer's full namespace here
+    would add twenty-one dests the code under test never touches, and would convert a
+    newly-read dest from a loud ``AttributeError`` into a silently-defaulted value.
+    """
     base = {
         "splits_path": "outputs/splits.json",
         "region": "MTG",
