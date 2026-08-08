@@ -66,7 +66,6 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import torch
 from scipy import stats
 from scipy.stats import false_discovery_control
 from sklearn.mixture import GaussianMixture
@@ -743,17 +742,21 @@ def main() -> int:
     if len(gene_names) != n_gene:
         raise RuntimeError(f"gene_names ({len(gene_names)}) != pseudobulk genes ({n_gene})")
 
-    # Cell counts: load from R*.pt directly (cell_counts not embedded in pseudobulk)
+    # Cell counts ride in the SAME ``.pt`` as the pseudobulk above, on the same row
+    # axis, so they come through the same loader with ``field=`` rather than through a
+    # second hand-rolled pass. That is the contract ``load_pseudobulk_matrix`` states,
+    # and opening the files a second way cost a serial re-read of the whole precomputed
+    # tree (11 GB, 516 files) to obtain 516x31 integers. The loader is threaded.
     logger.info("Loading per-subject cell_counts")
-    cell_counts = np.zeros((n_subj, n_ct), dtype=np.int64)
-    missing = 0
-    for i, sid in enumerate(subject_ids):
-        p_pt = args.precomputed_dir / f"{sid}.pt"
-        if not p_pt.exists():
-            missing += 1
-            continue
-        d = torch.load(p_pt, map_location="cpu", weights_only=False)
-        cell_counts[i] = d["cell_counts"].numpy().astype(np.int64)
+    counts_f = load_pseudobulk_matrix(
+        args.precomputed_dir, subject_ids, field="cell_counts", n_jobs=args.n_jobs,
+    )
+    # The loader marks an unloadable subject with a NaN row; this script's downstream
+    # arithmetic expects an integer count with a missing subject at zero, so the two
+    # conventions are converted here rather than propagated.
+    missing_rows = np.isnan(counts_f).any(axis=1)
+    missing = int(missing_rows.sum())
+    cell_counts = np.where(missing_rows[:, None], 0.0, counts_f).astype(np.int64)
     logger.info("Missing cell-count files: %d / %d", missing, n_subj)
 
     # --- 3. Cell-type abundance differential ---------------------------------

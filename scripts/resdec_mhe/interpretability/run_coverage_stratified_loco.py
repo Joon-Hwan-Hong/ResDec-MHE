@@ -53,6 +53,7 @@ _WORKTREE_ROOT = Path(__file__).resolve().parents[3]
 if str(_WORKTREE_ROOT) not in sys.path:
     sys.path.insert(0, str(_WORKTREE_ROOT))
 
+from src.analysis.pseudobulk_io import load_pseudobulk_matrix  # noqa: E402
 from src.data.constants import CELL_TYPE_ORDER  # noqa: E402
 from src.training.resdec_lightning_module import ResDecLightningModule  # noqa: E402
 from src.utils.provenance import git_sha, pick_max_r2_ckpt  # noqa: E402
@@ -135,28 +136,44 @@ def _load_tabpfn_outer_map(tabpfn_dir: Path, fold: int) -> dict[str, float]:
 
 
 def build_subject_cell_counts(
-    precomputed_dir: Path, n_cell_types: int = 31,
+    precomputed_dir: Path, n_cell_types: int = 31, *, n_jobs: int | None = None,
 ) -> tuple[list[str], np.ndarray]:
     """Walk ``R*.pt`` caches; return (subject_ids, counts[N, n_cell_types]).
 
     ``counts[i, ct]`` is the number of cells of cell type ``ct`` in subject
     ``i``'s precomputed cache.
+
+    ``cell_counts`` rides in the same ``.pt`` as the pseudobulk, on the same row axis,
+    so it is read through ``load_pseudobulk_matrix`` with ``field=``. That is the
+    contract that loader states, and it is threaded: a hand-rolled serial
+    ``torch.load`` per file deserializes the entire precomputed tree to extract
+    ``N x n_cell_types`` integers, which dominated this script's runtime.
+
+    The glob still decides WHICH subjects exist, because this script's cohort is
+    "every subject with a cache" rather than a caller-supplied roster.
     """
     pt_files = sorted(precomputed_dir.glob("R*.pt"))
     if not pt_files:
         raise FileNotFoundError(f"No R*.pt files in {precomputed_dir}")
-    sids: list[str] = []
-    counts_rows: list[np.ndarray] = []
-    for f in pt_files:
-        pt = torch.load(f, weights_only=False, map_location="cpu")
-        cc = pt.get("cell_counts")
-        if cc is None or not torch.is_tensor(cc) or cc.numel() != n_cell_types:
-            raise ValueError(
-                f"{f}: cell_counts missing or not length-{n_cell_types}"
-            )
-        sids.append(f.stem)
-        counts_rows.append(cc.cpu().numpy().astype(np.int64))
-    return sids, np.stack(counts_rows, axis=0)
+    sids = [f.stem for f in pt_files]
+    counts = load_pseudobulk_matrix(
+        precomputed_dir, sids, field="cell_counts", n_jobs=n_jobs,
+    )
+    # The loader returns float64 and marks an unloadable subject with a NaN row. Every
+    # sid here came from a glob of the same directory, so a NaN row means the file
+    # exists but carries no usable ``cell_counts``, which the serial version raised on.
+    if counts.ndim != 2 or counts.shape[1] != n_cell_types:
+        raise ValueError(
+            f"{precomputed_dir}: cell_counts is {counts.shape[1:]} per subject, "
+            f"expected length-{n_cell_types}"
+        )
+    bad = np.isnan(counts).any(axis=1)
+    if bad.any():
+        raise ValueError(
+            f"{precomputed_dir}: cell_counts missing for "
+            f"{[sids[i] for i in np.flatnonzero(bad)]}"
+        )
+    return sids, counts.astype(np.int64)
 
 
 # -----------------------------------------------------------------------
