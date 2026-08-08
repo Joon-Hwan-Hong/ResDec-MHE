@@ -28,6 +28,7 @@ import pytest
 import torch
 
 from tests.conftest import WORKTREE_ROOT as _WORKTREE_ROOT  # noqa: F401
+from tests.support.driver_args import args_for
 
 from scripts.resdec_mhe.interpretability import (  # noqa: E402
     captum_composite_attribution as mod,
@@ -161,7 +162,12 @@ def _args(**overrides) -> argparse.Namespace:
         seaad_encoder_chunk=mod.SEAAD_ENCODER_CHUNK_DEFAULT,
     )
     base.update(overrides)
-    return argparse.Namespace(**base)
+    # DERIVED from the driver's own parser, so a dest added to the CLI cannot go missing
+    # here. The dict above omits only ``allow_overwrite`` and ``allow_canonical_overwrite``,
+    # which the parser supplies at their default of False, the value every deployed
+    # invocation runs under. ``seaad_encoder_chunk`` stays pinned to the producer's own
+    # constant rather than being inherited: a constant cannot drift when the default moves.
+    return args_for(mod, **base)
 
 
 def _install_common_fakes(monkeypatch, *, dm_batches):
