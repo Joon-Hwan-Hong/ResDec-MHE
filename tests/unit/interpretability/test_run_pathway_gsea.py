@@ -30,6 +30,7 @@ import pytest
 from src.analysis.whole_model import pathway as pathway_mod
 
 from scripts.resdec_mhe.whole_model import run_pathway_gsea as mod
+from tests.support.driver_args import args_for
 
 
 _TARGETS = ("base", "residual", "composite")
@@ -84,7 +85,12 @@ def _args(tmp_path, **overrides) -> argparse.Namespace:
     base.update(overrides)
     if base["per_gene_json"] is None:
         base["per_gene_json"] = _write_per_gene_json(tmp_path)
-    return argparse.Namespace(**base)
+    # DERIVED from the driver's own parser: the dict above is applied as OVERRIDES on top of
+    # `build_parser().parse_args([])`, so these deliberate values survive while any dest the
+    # parser declares and this dict omits arrives at its REAL default instead of being absent.
+    # A hand-built Namespace goes stale the moment the parser gains a dest, and the failure
+    # surfaces as AttributeError inside the driver rather than here.
+    return args_for(mod, **base)
 
 
 def _install_fake_enrichr(monkeypatch, calls, *, n_terms=5):
