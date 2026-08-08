@@ -71,6 +71,7 @@ from src.analysis.whole_model.structural_floor import (
     shuffle_chunk_batches_multi_slot,
 )
 from src.data.constants import N_REGIONS
+from tests.support.driver_args import args_for
 from tests.conftest import WORKTREE_ROOT as _WORKTREE_ROOT
 
 _N_CT, _N_GENES = 2, 4
@@ -300,8 +301,16 @@ def _ig_args(out_dir, **overrides) -> argparse.Namespace:
         "allow_overwrite": False,
         "allow_canonical_overwrite": False,
     }
+    # PINS THE UN-CHUNKED WHOLE-ROSTER PATH. `seaad_encoder_chunk` is the ONLY dest this
+    # producer's parser supplies that this fixture omitted, and its CLI default is 6.
+    # `seaad_encoder_chunk_size` reads it through getattr with a None default, and its own
+    # docstring records that None "is reachable only from a hand-built Namespace", so the
+    # seaad cases here have always run the whole-roster encoder. Setting it explicitly
+    # preserves that rather than changing it; covering the chunked path needs a `region_mask`
+    # on the fake batch and is its own task.
+    base.setdefault("seaad_encoder_chunk", None)
     base.update(overrides)
-    return argparse.Namespace(**base)
+    return args_for(ig_mod, **base)
 
 
 def _gs_args(out_dir, **overrides) -> argparse.Namespace:
@@ -334,7 +343,10 @@ def _gs_args(out_dir, **overrides) -> argparse.Namespace:
         "allow_canonical_overwrite": False,
     }
     base.update(overrides)
-    return argparse.Namespace(**base)
+    # Pure derivation: this fixture omits NO dest its parser supplies, so the Namespace is
+    # identical to the hand-built one. Note this producer does NOT declare
+    # `seaad_encoder_chunk`; passing it here would raise, which is the override check working.
+    return args_for(gs_mod, **base)
 
 
 def _cohort_args(module, out_dir, cohort: str, **overrides) -> argparse.Namespace:
