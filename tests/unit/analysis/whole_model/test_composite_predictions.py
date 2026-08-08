@@ -38,6 +38,7 @@ import torch
 from tests.conftest import WORKTREE_ROOT as _WORKTREE_ROOT
 
 from scripts.resdec_mhe.whole_model import run_composite_predictions as mod
+from tests.support.driver_args import args_for
 
 
 # --------------------------------------------------------------------------- #
@@ -113,7 +114,10 @@ def _args(tmp_path: Path, **overrides) -> argparse.Namespace:
         seaad_encoder_chunk=2,
     )
     base.update(overrides)
-    return argparse.Namespace(**base)
+    # DERIVED from the driver's own parser: the dict above is applied as OVERRIDES on top of
+    # `build_parser().parse_args([])`, so a dest the parser gains later arrives at its REAL
+    # default instead of being absent and surfacing as AttributeError inside main().
+    return args_for(mod, **base)
 
 
 def _install_fakes(monkeypatch, residual_by_fold: list[list[float]]) -> dict:
@@ -464,7 +468,12 @@ def _csv_args(tmp_path: Path, **overrides) -> argparse.Namespace:
         n_folds=2,
     )
     base.update(overrides)
-    return argparse.Namespace(**base)
+    # Derived from build_seaad_residual_csv's parser, NOT the composite driver's: this fixture
+    # drives a different module, and `predictions_dir` / `out_csv` are dests only that parser
+    # declares. Deriving from the wrong module would raise here rather than silently setting
+    # attributes nothing reads.
+    from scripts.resdec_mhe.resilience_ops import build_seaad_residual_csv as _csv_mod
+    return args_for(_csv_mod, **base)
 
 
 def test_residual_csv_has_the_rosmap_schema_with_subject_id_first(tmp_path):
