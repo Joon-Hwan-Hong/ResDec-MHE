@@ -30,6 +30,7 @@ import torch
 from tests.conftest import WORKTREE_ROOT as _WORKTREE_ROOT
 
 from scripts.resdec_mhe.whole_model import run_per_gene_faithfulness as mod
+from tests.support.driver_args import args_for
 
 
 _C = 2       # fake cell-type count (real run = 31)
@@ -91,11 +92,15 @@ def _args(tmp_path, **overrides) -> argparse.Namespace:
         seaad_encoder_chunk=20,
         bracket="raw",
     )
-    # The driver reads this at every base call site and stamps it into the artifact
-    # provenance, so a fake args namespace must carry it. 1 is the deployed default.
+    # 1 is the deployed default: one predict per occluded query, reproducing every recorded
+    # number exactly. Kept explicit because this fixture's callers rely on that value, not
+    # because the dest list must be maintained by hand any more.
     base.setdefault("predict_chunk_size", 1)
     base.update(overrides)
-    return argparse.Namespace(**base)
+    # DERIVED from the driver's own parser: the dict above is applied as OVERRIDES on top of
+    # `build_parser().parse_args([])`, so these deliberate values survive while any dest the
+    # parser declares and this dict omits arrives at its REAL default instead of being absent.
+    return args_for(mod, **base)
 
 
 # deletion-AUC by primitive: occlusion ranking (importance mean 1.0) -> 0.40; permutation
