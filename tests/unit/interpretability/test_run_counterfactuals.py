@@ -172,7 +172,6 @@ def _args(tmp_out: Path, **overrides):
         "n_vulnerable": 1,
         "max_steps": 2,
         "top_k": 3,
-        "no_compile": True,
     }
     settings.update(overrides)
     return args_for(mod, **settings)

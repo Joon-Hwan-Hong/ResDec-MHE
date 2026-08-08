@@ -155,7 +155,6 @@ def _args(tmp_out: Path, **overrides) -> argparse.Namespace:
         target_delta=0.5,
         target_mode="relative",
         seed=42,
-        no_compile=True,  # skip torch.compile in tests
         per_subject=False,  # batched path (mocked)
         on_gpu=False,
         record_trajectory=False,

@@ -69,8 +69,8 @@ applied to a SEA-AD region instead: subjects are selected from that region's SEA
 residual CSV (``--seaad-residual-csv``) by the SAME top-N-largest / top-N-smallest
 rule, and their per-donor batches come from ``build_seaad_region_batch`` (one
 single-donor batch per donor, matching the ``dm.batch_size=1`` single-subject
-perturbation contract). The counterfactual GD, the attributed function (``f̂_1``),
-``torch.compile``, and the outputs are otherwise unchanged.
+perturbation contract). The counterfactual GD, the attributed function (``f̂_1``) and
+the outputs are otherwise unchanged.
 
 The two cohorts differ in what a fold means, which changes how their per-fold JSONs
 aggregate. ROSMAP's residual is a single out-of-fold value, so each fold selects a
@@ -99,6 +99,12 @@ import torch
 # `int(counts.amax())`. This is required by Phase 1's eager-mode-bit-identical
 # refactor in src/models/branches/cell_transformer.py:156. Setting this at
 # import time guarantees the flag is in effect before any torch.compile call.
+#
+# CURRENTLY INERT IN THIS MODULE, since nothing here compiles any more (see the note in
+# main() where the wrapper used to be installed). Retained rather than deleted because it
+# is a process-global setting that costs nothing when no tracing happens, and because it is
+# exactly what would have to be re-established, ahead of the first traced call, the moment
+# anything in this process does compile.
 import torch._dynamo  # noqa: E402  (import ordering after torch)
 torch._dynamo.config.capture_scalar_outputs = True
 
@@ -290,12 +296,18 @@ def _stack_subject_batches(per_subject_batches: list[dict]) -> dict:
 
 
 def _resolve_encoder(model: torch.nn.Module):
-    """Return the underlying ResDecLightningModule, unwrapping torch.compile.
+    """Return the underlying ResDecLightningModule, unwrapping a compiled wrapper.
 
     ``torch.compile`` returns an ``OptimizedModule`` whose ``_orig_mod`` is the
     original lightning module. Attribute access (``.encoder``, ``.head``)
     flows through to ``_orig_mod`` automatically, but for explicit wiring
     (e.g. dispatching ``compute_cell_emb_only``) we want a clear handle.
+
+    NOTHING IN THIS MODULE WRAPS THE MODEL TODAY, so this is currently an identity. It is
+    kept as a guard rather than inlined away: the closures below MUST call the raw module,
+    and if a compiled wrapper is ever installed upstream, resolving it here is what stops
+    them silently calling the wrapper instead. That silent call is the failure this
+    function's absence would reintroduce, not a hypothetical.
     """
     return getattr(model, "_orig_mod", model)
 
@@ -369,6 +381,13 @@ def _build_pfc_only_closures(
         step into a non-leaf tensor; the differentiable PFC slice is
         index-assigned into the clone so autograd flows back to xt_buf.
       * Pre-allocated no-grad scratch tensor for the inference path.
+      * ``return_attention_weights=False`` on every cached forward in this module.
+        The closures read ``enc_out["attended"]`` and nothing else, so the pathology
+        attention weights are computed and discarded; opting out removes a Q-K einsum,
+        a softmax and one forced device sync per step. ``attended`` and the prediction
+        are unaffected on the SDPA path, which
+        ``tests/unit/interpretability/test_attribution_skips_attention_weights.py``
+        pins with ``torch.equal`` rather than a tolerance.
     """
     if "region_pseudobulk" not in template_batch:
         raise KeyError(
@@ -417,7 +436,7 @@ def _build_pfc_only_closures(
         """Run encoder (with cached cell branch) + head; returns [B] prediction."""
         template_batch_copy["region_pseudobulk"] = rp
         enc_out = inner.encoder.forward_with_cached_cell_emb(
-            template_batch_copy, cell_emb_const,
+            template_batch_copy, cell_emb_const, return_attention_weights=False,
         )
         head_out = inner.head(enc_out["attended"], metadata_const)
         return head_out["prediction"].squeeze()
@@ -555,7 +574,7 @@ def _build_batched_pfc_only_closure(
         template_batch_copy["region_pseudobulk"] = rp
 
         enc_out = inner.encoder.forward_with_cached_cell_emb(
-            template_batch_copy, cell_emb_const,
+            template_batch_copy, cell_emb_const, return_attention_weights=False,
         )
         head_out = inner.head(enc_out["attended"], metadata_const)
         pred = head_out["prediction"].squeeze(-1) if head_out["prediction"].dim() == 2 else head_out["prediction"]
@@ -637,7 +656,7 @@ def _build_batched_pfc_only_closure_torch(
         template_batch_copy["region_pseudobulk"] = rp
 
         enc_out = inner.encoder.forward_with_cached_cell_emb(
-            template_batch_copy, cell_emb_const,
+            template_batch_copy, cell_emb_const, return_attention_weights=False,
         )
         head_out = inner.head(enc_out["attended"], metadata_const)
         pred = head_out["prediction"].squeeze(-1) if head_out["prediction"].dim() == 2 else head_out["prediction"]
@@ -973,8 +992,7 @@ def _select_seaad_donors(args: argparse.Namespace) -> _SeaadSelection:
     """Resolve, read and validate the SEA-AD selection.
 
     Depends on nothing the checkpoint load provides, so it runs FIRST: a missing,
-    foreign or too-small residual CSV then costs a second instead of a model load and a
-    torch.compile.
+    foreign or too-small residual CSV then costs a second instead of a whole model load.
 
     The candidate pool is the region's FULL donor roster, with no val-split filter. The
     ROSMAP filter restricts the search to that fold's held-out subjects AND to subjects
@@ -1546,8 +1564,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--seed", type=int, default=42,
                    help="Manual seed for torch / numpy (recorded in JSON).")
-    p.add_argument("--no-compile", action="store_true",
-                   help="Disable torch.compile (use plain eager mode).")
     p.add_argument(
         "--per-subject", action="store_true",
         help=(
@@ -1679,18 +1695,18 @@ def main(args):
         f"got {type(model.encoder.prediction_head).__name__}"
     )
 
-    # Optimization B: torch.compile the model in eval mode. Saves ~1.1-1.3×
-    # on forward+backward via op fusion. Numerically identical to ~1e-6.
-    # mode="default" instead of "reduce-overhead" because cudagraphs (used
-    # by reduce-overhead) is incompatible with FiLM's gamma_proj(metadata)
-    # tensor-reuse pattern.
-    # Skip via --no-compile when debugging.
-    if not args.no_compile:
-        try:
-            model = torch.compile(model, mode="default", fullgraph=False)
-            logger.info("torch.compile enabled (mode=default)")
-        except Exception as exc:
-            logger.warning("torch.compile failed (%s); using uncompiled model", exc)
+    # NO torch.compile HERE, deliberately. A wrapper used to be installed at this point and
+    # it was never entered: every closure builder resolves the raw module first (see
+    # _resolve_encoder) and calls that, so dynamo saw no frame. Measured rather than argued,
+    # by running main() with the wrapper installed and reading
+    # torch._dynamo.utils.counters afterwards: 0 compiled frames, empty counters. It still
+    # logged "torch.compile enabled" and still forked the inductor compile-worker pool,
+    # which torch.compile spawns eagerly at WRAP time, so the log line and the visible
+    # workers both suggested a fused step that did not exist.
+    #
+    # Making compile actually live means compiling at the boundary the closures call, which
+    # is a REASSOCIATING change (Inductor fuses and reorders) and needs a tolerance plus a
+    # matched control before any recorded number moves. That is a separate piece of work.
 
     # Branching on the selection object rather than re-testing args.cohort: it is
     # non-None for exactly the seaad path, so there is no invariant here to drift.

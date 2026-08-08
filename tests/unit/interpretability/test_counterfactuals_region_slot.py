@@ -38,11 +38,23 @@ class _FakeEncoder:
     def compute_cell_emb_only(self, batch):
         return torch.zeros(1)
 
-    def forward_with_cached_cell_emb(self, batch, cell_emb):
+    def forward_with_cached_cell_emb(
+        self, batch, cell_emb, *, return_attention_weights: bool | None = None,
+    ):
         # Sum the active region_pseudobulk so callers can verify placement via
         # the returned prediction / gradient structure without a real encoder.
+        #
+        # ``return_attention_weights`` mirrors the real signature and is accepted rather
+        # than ignored-by-**kwargs: the driver passes it explicitly, and a stand-in that
+        # silently swallowed unknown keywords would keep passing if the driver started
+        # sending one the real encoder does not have. This fake computes no attention, so
+        # the flag has nothing to switch off here; it appears in the returned dict for the
+        # same reason the real one does, so a caller reading the slot sees the same shape.
         rp = batch["region_pseudobulk"]
-        return {"attended": rp.sum(dim=(2, 3))}  # [B, n_regions] -> head sums cols
+        out = {"attended": rp.sum(dim=(2, 3))}  # [B, n_regions] -> head sums cols
+        if return_attention_weights is False:
+            out["attention_weights"] = None
+        return out
 
 
 class _FakeHead:
