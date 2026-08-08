@@ -29,6 +29,13 @@ PRECONDITION. The driver must expose a parser-BUILDER that returns the parser, s
 implicated in the 2026-08-06 break is among those 23, so conversion starts with zero refactoring;
 the remaining 66 need ``build_parser()`` extracted from ``main()`` first, which is its own task and
 must not be smuggled into a test change.
+
+A SECOND PRECONDITION, and it is a different bucket from the one above. Having a builder is not
+enough: the parser must also accept the argv it is given. A driver with a REQUIRED argument
+(``run_distributional_resilience`` takes a ``subcommand`` positional) makes ``parse_args([])`` raise
+``SystemExit(2)``. Those drivers need no refactoring either, only ``_argv`` carrying the mandatory
+arguments. Check both before calling a fixture a zero-refactor conversion; assuming the first
+implies the second broke four tests once.
 """
 
 from __future__ import annotations
@@ -53,7 +60,9 @@ def _find_builder(module: Any):
     )
 
 
-def args_for(module: Any, **overrides: Any) -> argparse.Namespace:
+def args_for(
+    module: Any, *, _argv: list[str] | None = None, **overrides: Any
+) -> argparse.Namespace:
     """Every dest the driver declares, at its real defaults, with ``overrides`` applied.
 
     Two properties matter, and both are the point:
@@ -63,13 +72,23 @@ def args_for(module: Any, **overrides: Any) -> argparse.Namespace:
        silently setting an attribute nothing reads. A typo'd override is otherwise invisible:
        the test passes while exercising a default it meant to change.
 
-    ``parse_args([])`` is used rather than ``parse_args()`` so the driver's own required-argument
-    rules apply to an EMPTY argv. A driver with required arguments will raise SystemExit here,
-    which is correct and informative: pass those explicitly via ``overrides`` after making them
-    optional in the parser, or use the driver's own defaults.
+    ``parse_args`` is given an explicit argv rather than reading ``sys.argv``, so the driver's own
+    required-argument rules apply to what the caller states rather than to pytest's command line.
+
+    ``_argv`` SUPPLIES THE DRIVER'S REQUIRED ARGUMENTS, and nothing else. A driver whose parser has
+    a required positional (``run_distributional_resilience`` takes a ``subcommand``) cannot be
+    parsed from an empty argv: ``parse_args([])`` raises ``SystemExit(2)``. Passing
+    ``_argv=["wasserstein"]`` satisfies that one requirement while every optional dest still comes
+    from the parser's own defaults.
+
+    **This does not reintroduce the defect.** The defect is a test file restating a driver's whole
+    DEST LIST, which goes stale silently when a dest is added. ``_argv`` states only the arguments
+    the driver itself declares as mandatory, and if that set changes the parser raises here rather
+    than handing back a Namespace missing a dest. It is named with a leading underscore so it
+    cannot collide with a real dest of the same name.
     """
     parser = _find_builder(module)()
-    args = parser.parse_args([])
+    args = parser.parse_args(list(_argv or []))
     for key, value in overrides.items():
         if not hasattr(args, key):
             declared = ", ".join(sorted(vars(args)))

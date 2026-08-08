@@ -17,12 +17,28 @@ import pytest
 
 from scripts.resdec_mhe.interpretability import run_distributional_resilience as mod
 from src.analysis.whole_model.inputs import INPUT_SHUFFLE_NONE
+from tests.support.driver_args import args_for
 
 
-def _args(**kw):
+def _args(**kw) -> argparse.Namespace:
+    """DERIVED from the driver's own parser, with these two applied as overrides.
+
+    A hand-built Namespace carries exactly the dests someone remembered to list, so a dest
+    the parser gains later arrives here as an AttributeError deep inside the driver rather
+    than as a missing default. Deriving means every dest not named below gets its REAL
+    default and only the two below are deliberate.
+
+    ``_argv`` supplies the driver's one REQUIRED argument, the ``subcommand`` positional.
+    Which subcommand is irrelevant to ``_apply_input_shuffle``, which reads only
+    ``input_shuffle`` and ``seed``; it is present because the parser refuses an empty argv,
+    not because the arm depends on it.
+    """
+    # Merged into a dict FIRST so a caller passing `input_shuffle=` overrides the default
+    # rather than colliding with it. Splatting both at the call site gives
+    # "multiple values for keyword argument", which is what the two defaults are for.
     base = dict(input_shuffle=INPUT_SHUFFLE_NONE, seed=42)
     base.update(kw)
-    return argparse.Namespace(**base)
+    return args_for(mod, _argv=["wasserstein"], **base)
 
 
 def _pb(seed=0):
