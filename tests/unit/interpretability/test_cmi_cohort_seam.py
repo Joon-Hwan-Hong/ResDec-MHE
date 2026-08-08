@@ -33,6 +33,8 @@ import torch
 
 from tests.conftest import WORKTREE_ROOT as _WORKTREE_ROOT  # noqa: F401
 
+from tests.support.driver_args import args_for
+
 from scripts.resdec_mhe.interpretability import (  # noqa: E402
     run_cmi_subsample_bootstrap as mod,
 )
@@ -50,7 +52,10 @@ def _args(**kw) -> argparse.Namespace:
         pred_root="outputs/canonical/p5_canonical_seed42", tabpfn_dir="data/canonical",
     )
     base.update(kw)
-    return argparse.Namespace(**base)
+    # DERIVED from the driver's parser. The dict above names every dest the parser
+    # declares today, so this changes nothing now; it is here so the next added flag
+    # arrives with its deployed default rather than being absent.
+    return args_for(mod, **base)
 
 
 def _write_substrate(tmp_path, region, n_donors, n_ct, n_genes, seed=0):

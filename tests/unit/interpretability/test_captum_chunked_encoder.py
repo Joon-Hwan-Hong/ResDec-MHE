@@ -55,6 +55,7 @@ from scripts.resdec_mhe.interpretability import (
     captum_composite_attribution as mod,
 )
 from src.data.constants import N_REGIONS
+from tests.support.driver_args import args_for
 
 _N_CT, _N_GENES, _D_SUBJECT, _D_METADATA = 3, 4, 8, 8
 _ROSTER = ["dA", "dB", "dC", "dD", "dE", "dF", "dG"]
@@ -705,7 +706,10 @@ def _args(**overrides) -> argparse.Namespace:
         "allow_canonical_overwrite": False,
     }
     base.update(overrides)
-    return argparse.Namespace(**base)
+    # DERIVED from the driver's parser. The dict above happens to name every dest the
+    # parser declares, so this changes nothing today; it is here so that the NEXT flag
+    # added to the CLI reaches this fixture instead of leaving it silently short one dest.
+    return args_for(mod, **base)
 
 
 def test_the_rosmap_path_takes_the_unchanged_forward(monkeypatch):

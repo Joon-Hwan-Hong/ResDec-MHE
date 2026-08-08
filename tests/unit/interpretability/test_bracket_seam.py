@@ -33,6 +33,7 @@ from scripts.resdec_mhe.interpretability import run_loco_zero_out as loco_mod
 from scripts.resdec_mhe.whole_model import run_occlusion as occ_mod
 from scripts.resdec_mhe.whole_model import run_per_gene_faithfulness as pg_mod
 from src.analysis.whole_model import brackets as brackets_mod
+from tests.support.driver_args import args_for
 
 
 _C = 3   # fake cell types (real run = 31)
@@ -224,7 +225,11 @@ def _occ_args(tmp_path, **overrides) -> argparse.Namespace:
     # one predict per occluded query, reproducing every recorded number exactly.
     base.setdefault("predict_chunk_size", 1)
     base.update(overrides)
-    return argparse.Namespace(**base)
+    # DERIVED from run_occlusion's parser. The only dest the dict omits is
+    # ``residual_per_subject``, whose parser default is False and whose every read site
+    # is a ``getattr(args, ..., False)``, so the derived value equals what the absent
+    # attribute already resolved to.
+    return args_for(occ_mod, **base)
 
 
 def _install_occ_fakes(monkeypatch, *, base_queries, enc_pseudobulk):
@@ -350,7 +355,10 @@ def _pg_args(tmp_path, **overrides) -> argparse.Namespace:
     # one predict per occluded query, reproducing every recorded number exactly.
     base.setdefault("predict_chunk_size", 1)
     base.update(overrides)
-    return argparse.Namespace(**base)
+    # DERIVED from run_per_gene_faithfulness's parser, which the dict already covers
+    # dest for dest. The derivation is here so the next flag added to that CLI reaches
+    # this fixture at its deployed default instead of being silently absent.
+    return args_for(pg_mod, **base)
 
 
 def _install_pg_fakes(monkeypatch, *, base_queries, enc_pseudobulk):
@@ -438,7 +446,10 @@ def _loco_args(tmp_path, **overrides) -> argparse.Namespace:
     # one predict per occluded query, reproducing every recorded number exactly.
     base.setdefault("predict_chunk_size", 1)
     base.update(overrides)
-    return argparse.Namespace(**base)
+    # DERIVED from run_loco_zero_out's parser, which the dict already covers dest for
+    # dest. The derivation is here so the next flag added to that CLI reaches this
+    # fixture at its deployed default instead of being silently absent.
+    return args_for(loco_mod, **base)
 
 
 def _install_loco_fakes(monkeypatch, *, base_queries, enc_pseudobulk):

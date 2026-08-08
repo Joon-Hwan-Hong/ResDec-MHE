@@ -48,6 +48,7 @@ from scripts.resdec_mhe.interpretability import (
 from scripts.resdec_mhe.interpretability import (
     gradient_shap_smoothgrad_attribution as gs_mod,
 )
+from tests.support.driver_args import args_for
 from src.analysis.whole_model.fold_ensemble import PER_FOLD_ATTRIBUTIONS_FILENAME
 from src.analysis.whole_model.inputs import (
     CANONICAL_INTERPRETABILITY_DIR,
@@ -145,7 +146,10 @@ def _ig_args(out_dir, **overrides) -> argparse.Namespace:
         "allow_canonical_overwrite": False,
     }
     base.update(overrides)
-    return argparse.Namespace(**base)
+    # DERIVED from the IG producer's parser. The one dest the dict omits is
+    # ``seaad_encoder_chunk``, which that producer reads on ``--cohort seaad`` only, and
+    # every construction of this fixture is rosmap, so the derived value is never read.
+    return args_for(ig_mod, **base)
 
 
 def _gs_args(out_dir, **overrides) -> argparse.Namespace:
@@ -178,7 +182,10 @@ def _gs_args(out_dir, **overrides) -> argparse.Namespace:
         "allow_canonical_overwrite": False,
     }
     base.update(overrides)
-    return argparse.Namespace(**base)
+    # DERIVED from the GradientSHAP/SmoothGrad producer's parser, which the dict already
+    # covers dest for dest. Kept so the next flag added to that CLI arrives here at its
+    # deployed default rather than being absent.
+    return args_for(gs_mod, **base)
 
 
 _PRODUCERS = [
