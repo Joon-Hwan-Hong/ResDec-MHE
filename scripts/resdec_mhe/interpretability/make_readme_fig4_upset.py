@@ -238,9 +238,11 @@ def load_top5_cts_per_method(
 
     Schema (``consensus_heatmap_data.json``):
       - ``methods``: list[str], length 11
-      - ``row_cts``: list[str], length 10 -- the union of all top-K CTs across
-        methods (smaller than the 31 source CTs because most never enter any
-        method's top-5)
+      - ``row_cts``: list[str] -- the DISPLAY subset, the cell types with the
+        highest total top-5 frequency, extended through the tied group at the
+        cut. Its length is DATA-DEPENDENT (10 or more), not fixed, so nothing
+        here may index or size against it; this function reads ``ranks``, which
+        spans the full 31-cell-type roster, and never touches ``row_cts``.
       - ``ranks``: dict[ct -> dict[method -> int rank in 1..31]]
       - ``top5_counts``: dict[ct -> int count of methods that placed ct in
         their top-5]

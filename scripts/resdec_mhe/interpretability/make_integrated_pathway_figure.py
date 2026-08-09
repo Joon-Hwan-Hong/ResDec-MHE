@@ -599,7 +599,7 @@ def draw_panel_d_overlap(
 def build_caption(
     *,
     n_methods: int,
-    n_top10_cts: int,
+    n_display_rows: int,
     splatter_top5_count: int,
     fibroblast_top5_count: int,
     reactome_top10: list[dict],
@@ -635,7 +635,7 @@ def build_caption(
         "interpretability methods (Captum IG / GradientSHAP / SmoothGrad, "
         "five attention-rollout variants, pseudobulk Wasserstein-1, raw-"
         "pseudobulk conditional MI, LOCO zero-out). Rows are the "
-        f"{n_top10_cts} cell types with the highest total top-5 frequency; "
+        f"{n_display_rows} cell types with the highest total top-5 frequency; "
         "viridis-shaded cells = rank in top-5 (rank 1 darkest); white = "
         f"outside top-5. Splatter appears in the top-5 of "
         f"{splatter_top5_count}/{n_methods} methods; Fibroblast appears in "
@@ -822,7 +822,7 @@ def build_figure(
     # Caption + summary --------------------------------------------------
     caption = build_caption(
         n_methods=len(consensus["methods"]),
-        n_top10_cts=len(consensus["row_cts"]),
+        n_display_rows=len(consensus["row_cts"]),
         splatter_top5_count=consensus["top5_counts"].get("Splatter", 0),
         fibroblast_top5_count=consensus["top5_counts"].get("Fibroblast", 0),
         reactome_top10=reactome_top10,

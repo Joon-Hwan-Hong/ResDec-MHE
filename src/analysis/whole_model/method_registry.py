@@ -600,13 +600,13 @@ def _extend_to_tie(roster: Sequence[str], freq: Mapping[str, int], n: int) -> li
 def _select_rows(rankings: dict[str, dict[str, int]], top_n: int) -> list[str]:
     """Select rows = top-N CTs by total top-5 frequency across the RANK methods.
 
-    A truncation of :func:`_rank_all_cts`, which owns the ordering. When :func:`_extend_to_tie`
-    is adopted (task #446) this and ``compute_consensus`` MUST both use it: truncating in two
-    places is how the two disagree, which is the divergence the registry centralisation exists
-    to remove.
+    A truncation of :func:`_rank_all_cts`, which owns the ordering. This and
+    ``compute_consensus`` BOTH route through :func:`_extend_to_tie`: truncating in two places
+    is how the two disagree, which is the divergence the registry centralisation exists to
+    remove. The returned length is therefore data-dependent and can exceed ``top_n``.
     """
-    ordered, _freq = _rank_all_cts(rankings)
-    return ordered[:top_n]
+    ordered, freq = _rank_all_cts(rankings)
+    return _extend_to_tie(ordered, freq, top_n)
 
 
 def _build_rank_grid(
@@ -661,7 +661,9 @@ def compute_consensus(
     Returns the ``matrix_summary`` dict written to ``consensus_heatmap_data.json``.
     ``row_cts`` is the DISPLAY subset the figure draws, in select order;
     ``full_roster_cts`` is every cell type any method ranked, in the same order
-    extended past the truncation, so ``full_roster_cts[:top_n_rows] == row_cts``.
+    extended past the truncation, so ``full_roster_cts[:len(row_cts)] == row_cts``.
+    ``row_cts`` is a PREFIX of the roster but its length is data-dependent and may
+    exceed ``top_n_rows``, because the cut is extended through a tied group.
     ``ranks`` and ``top5_counts`` are keyed on the FULL roster: a cell type's
     top-5 count is a function of its own rank vector alone, so widening the
     roster adds keys and changes no value that a narrower emission carried.
@@ -669,11 +671,15 @@ def compute_consensus(
     """
     rankings = _load_all_rankings(method_json_paths, cohort, region)
     roster, freq = _rank_all_cts(rankings, rank_methods)
-    # NOT extended through ties yet: see _extend_to_tie and task #446. Applying it changes the
-    # displayed row set, which 13 deployed consensus_heatmap_data.json artifacts and four tests
-    # pin. Since the figures are being rebuilt from scratch, the change lands then, when those
-    # artifacts regenerate anyway.
-    rows = roster[:top_n_rows]
+    # EXTENDED THROUGH TIES. A fixed cut at ``top_n_rows`` lands on a tied group routinely,
+    # because the ordering is a tally of small integers over 10 or 11 methods, and then which
+    # of the equals survives is settled by whatever ``sorted`` did. On the composite artifact
+    # the dropped cell type was Upper-layer intratelencephalic, which the moderation consensus
+    # ranks FOURTH and which the paper explicitly compares against, so its absence from the
+    # displayed set read as a result while being a coin flip. ``row_cts`` is therefore
+    # data-dependent in length, which is the correct trade: a caller needing a fixed count has
+    # to decide the tie itself rather than inherit an arbitrary one.
+    rows = _extend_to_tie(roster, freq, top_n_rows)
     # The grid spans the FULL roster. The figure is drawn from ``row_cts`` alone
     # (see ``_grid_from_matrix_summary``), so widening the emitted grid adds
     # counts and rank entries without moving a plotted row.

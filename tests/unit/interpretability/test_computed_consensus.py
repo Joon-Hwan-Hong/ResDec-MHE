@@ -364,7 +364,9 @@ def test_seaad_consensus_runs_end_to_end_on_the_real_dfc_artifacts():
     result = mod.compute_consensus(paths, top_n_rows=10, cohort="seaad", region="DFC")
 
     assert result["methods"] == list(mod.METHOD_ORDER)
-    assert len(result["row_cts"]) == 10
+    # >= 10, not == 10: the cut is extended through a tied group (#446), so the displayed
+    # length is data-dependent. What this test is about is that LOCO reached the grid.
+    assert len(result["row_cts"]) >= 10
     assert any(result["ranks"][ct]["LOCO"] is not None for ct in result["row_cts"])
 
 
@@ -587,6 +589,16 @@ def test_widening_does_not_move_a_deployed_display_row(cohort, region, artifact)
 
     HIP is included because it truncates hardest (eight hidden cell types), so a
     roster ordering that mixed voters with non-voters would surface there first.
+
+    THE ASSERTION IS A PREFIX, NOT AN EQUALITY, and that is deliberately STRONGER
+    here rather than weaker. Extending the cut through a tied group (#446) makes
+    the displayed set intentionally LONGER than what the deployed artifacts carry,
+    so an equality would now fail for the right reason and tell us nothing. What
+    must still hold is that the change only ever APPENDS: every row the figure
+    already drew is still drawn, in the same order, and no count or rank value
+    moves. Those are the properties a reordering or a dropped row would break, and
+    they are still checked against a FILE rather than against the same call's own
+    output, so the anti-tautology anchor survives.
     """
     deployed = json.loads(
         (WORKTREE_ROOT / artifact / "consensus_heatmap_data.json").read_text()
@@ -594,10 +606,22 @@ def test_widening_does_not_move_a_deployed_display_row(cohort, region, artifact)
     result = mod.compute_consensus(
         mod.resolve_method_json_paths(cohort, region), 10, cohort=cohort, region=region
     )
-    assert result["row_cts"] == deployed["row_cts"]
-    assert result["full_roster_cts"][: len(deployed["row_cts"])] == deployed["row_cts"]
-    assert result["n_display_rows"] == len(deployed["row_cts"]) == 10
+    n_dep = len(deployed["row_cts"])
+    assert result["row_cts"][:n_dep] == deployed["row_cts"], (
+        "a deployed display row moved or was dropped; the tie extension may only APPEND"
+    )
+    assert len(result["row_cts"]) >= n_dep == 10
+    assert result["full_roster_cts"][: len(result["row_cts"])] == result["row_cts"]
+    assert result["n_display_rows"] == len(result["row_cts"])
     assert result["n_full_roster"] == len(result["full_roster_cts"]) == 31
+    # Every ADDED row is tied with the last deployed one, which is the only reason
+    # this test tolerates a longer set at all. A row appended for any other reason
+    # is a defect wearing the tie extension's clothes.
+    cutoff = result["top5_counts"][deployed["row_cts"][-1]]
+    for ct in result["row_cts"][n_dep:]:
+        assert result["top5_counts"][ct] == cutoff, (
+            f"{ct} was appended but is not tied with the cut at count {cutoff}"
+        )
     # Widening ADDS keys and changes no value the deployed artifact carried.
     for ct, v in deployed["top5_counts"].items():
         assert result["top5_counts"][ct] == v
@@ -624,21 +648,74 @@ def test_counts_span_the_full_roster_and_include_a_hidden_voter():
         assert (n > 0) == (ct in result["voting_cts"])
 
 
-def test_hidden_placements_counts_votes_not_cell_types():
-    """Hidden CELL TYPES and hidden VOTES are different numbers.
+def test_hidden_placements_counts_votes_not_cell_types_SYNTHETIC():
+    """Hidden CELL TYPES and hidden VOTES are different numbers, guarded BY CONSTRUCTION.
 
-    ITG hides five cell types carrying six votes, because one of them holds two.
-    Reporting either quantity as the other misstates the truncation, so both are
-    emitted and this pins them apart on the one region where they differ.
+    THIS USED TO BE PINNED ON ITG, WHICH HID FIVE CELL TYPES CARRYING SIX VOTES. Extending
+    the cut through the tied group (#446) revealed the cell type holding two, and a sweep of
+    all eleven deployed artifacts found that NO region separates the two quantities any more:
+    every remaining hidden voter holds exactly one vote.
+
+    That is STRUCTURAL rather than a coincidence, which is why chasing another live witness
+    would be chasing a moving target. The extension reveals every cell type AT the cutoff
+    count, so whatever stays hidden sits strictly BELOW it; with the cutoff at 1 or 2 in
+    every current artifact, the hidden set is all ones and the two counts coincide. A cutoff
+    of 3 or more with a two-vote entry below it would separate them again, and nothing in the
+    data guarantees that will ever occur.
+
+    So the distinction is guarded on a CONSTRUCTED case instead. A guard tied to a contingent
+    property of today's data evaporates the moment the data legitimately changes, which is
+    exactly what happened here.
+    """
+    rankings = {
+        # Ranks are 1-based and only a placement in a method's TOP FIVE counts as a vote,
+        # so each method contributes exactly 5 votes and the tally below sums to 15.
+        #   A 3   (top-5 in all three)
+        #   B 3
+        #   C 3
+        #   D 2   (captum 4, gshap 4; smoothgrad ranks it 6, outside the top five)
+        #   E 2   (captum 5, smoothgrad 4)
+        #   F 1   (gshap 5)
+        #   G 1   (smoothgrad 5)
+        # With top_n_rows=3 the cut sits on the three-vote group, so rows = A, B, C, and
+        # the hidden set holds FOUR cell types carrying SIX votes because two of them
+        # hold two apiece. That inequality is the whole point of the fixture.
+        "captum_ig":    {"A": 1, "B": 2, "C": 3, "D": 4, "E": 5, "F": 6, "G": 7},
+        "gradientshap": {"A": 1, "B": 2, "C": 3, "D": 4, "F": 5, "E": 6, "G": 7},
+        "smoothgrad":   {"A": 1, "B": 2, "C": 3, "E": 4, "G": 5, "D": 6, "F": 7},
+    }
+    # From the REGISTRY, which owns both helpers. The figure module re-exports
+    # ``_rank_all_cts`` but not ``_extend_to_tie``, so reaching through it would test the
+    # re-export rather than the selection rule.
+    from src.analysis.whole_model import method_registry as registry
+
+    roster, freq = registry._rank_all_cts(rankings, tuple(rankings))
+    rows = registry._extend_to_tie(roster, freq, 3)
+    hidden = {ct: freq[ct] for ct in roster[len(rows):] if freq.get(ct, 0) > 0}
+
+    assert set(rows) == {"A", "B", "C"}, rows
+    assert hidden == {"D": 2, "E": 2, "F": 1, "G": 1}, hidden
+    # THE POINT: four hidden cell types, six hidden votes. Code that reported either
+    # quantity as the other would pass a test where they happened to be equal, which is
+    # precisely the state every deployed artifact is now in.
+    assert len(hidden) == 4
+    assert sum(hidden.values()) == 6
+    assert len(hidden) != sum(hidden.values())
+
+
+def test_hidden_placement_accounting_holds_on_a_deployed_artifact():
+    """The accounting identities still ride on a real artifact, where the quantities coincide.
+
+    Kept separate from the synthetic case above because these two assertions are about
+    ARITHMETIC CONSISTENCY of the emitted fields, which must hold on live data whether or not
+    the two hidden counts happen to differ there.
     """
     itg = mod.compute_consensus(
         mod.resolve_method_json_paths("seaad", "ITG"), 10, cohort="seaad", region="ITG"
     )
-    assert itg["n_hidden_voting_cts"] == 5
-    assert itg["n_hidden_placements"] == 6
-    assert itg["n_hidden_voting_cts"] != itg["n_hidden_placements"]
     assert itg["n_placements_shown"] + itg["n_hidden_placements"] == itg["n_placements_total"]
     assert itg["n_hidden_placements"] == sum(itg["hidden_voting_cts"].values())
+    assert itg["n_hidden_voting_cts"] == len(itg["hidden_voting_cts"])
 
 
 def test_selection_note_travels_with_the_artifact():
