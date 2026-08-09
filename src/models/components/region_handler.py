@@ -98,7 +98,13 @@ class RegionHandler(nn.Module):
         # instead of NaN, then zero out after. Uses -1e9 (not 0.0) to match the
         # masking convention in PathologyStratifiedAttention.
         all_masked = ~region_mask_bool.any(dim=1, keepdim=True)  # [B, 1]
-        if all_masked.any():
+        # ONE device sync, not one per guard. `if <cuda tensor>.any()` has to bring the
+        # boolean back to the host, which blocks until the queued kernels finish, and
+        # `all_masked` is not reassigned between the two guards below, so reading it twice
+        # buys nothing. Kept as a Python bool so the second guard is a host-side branch.
+        # INERT: same boolean, same branch outcomes, no arithmetic reordered.
+        any_masked = bool(all_masked.any())
+        if any_masked:
             masked_logits = masked_logits.masked_fill(
                 all_masked.expand_as(masked_logits),
                 SOFTMAX_MASK_LARGE_NEGATIVE,
@@ -108,7 +114,7 @@ class RegionHandler(nn.Module):
         # R=4-6 elements, this softmax is numerically safe in float32.
         normalized_weights = F.softmax(masked_logits, dim=1)  # [B, R]
         # Zero out weights for all-masked rows so pooled output is zero
-        if all_masked.any():
+        if any_masked:
             normalized_weights = normalized_weights * (~all_masked).float()  # [B, R]
 
         # Apply weights: [B, R, 1, 1] for broadcasting over [B, R, C, D]

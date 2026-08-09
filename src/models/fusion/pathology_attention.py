@@ -172,13 +172,22 @@ class PathologyStratifiedAttention(nn.Module):
 
         # Initialize all_masked before conditional
         all_masked = torch.zeros(B, dtype=torch.bool, device=cell_type_embeddings.device)
+        # ONE device sync for a boolean read up to three times per forward. `if <cuda
+        # tensor>.any()` brings the value to the host, which blocks until the queued
+        # kernels finish; `all_masked` is assigned here and at the line below and NOWHERE
+        # else in this method, so every later guard can branch host-side. This flag also
+        # carries the `cell_type_mask is not None` arm, staying False when there is no
+        # mask, which is exactly what those guards tested.
+        # INERT: same boolean, same branch outcomes, no arithmetic reordered.
+        any_masked = False
 
         # Apply cell type mask as additive bias (-inf for absent types)
         if cell_type_mask is not None:
             mask = cell_type_mask.unsqueeze(1).unsqueeze(2)  # [B, 1, 1, C]
             attn_bias = attn_bias.masked_fill(~mask, float('-inf'))
             all_masked = ~cell_type_mask.any(dim=1)  # [B]
-            if all_masked.any():
+            any_masked = bool(all_masked.any())
+            if any_masked:
                 all_masked_expanded = all_masked.view(-1, 1, 1, 1).expand_as(attn_bias)
                 attn_bias = attn_bias.masked_fill(all_masked_expanded, -1e9)
 
@@ -192,7 +201,7 @@ class PathologyStratifiedAttention(nn.Module):
             scores_2d = scores.squeeze(2)  # [B, H, C]
             attention_weights = F.softmax(
                 scores_2d.float(), dim=-1).to(values.dtype)  # [B, H, C]
-            if cell_type_mask is not None and all_masked.any():
+            if any_masked:
                 attention_weights = attention_weights.masked_fill(
                     all_masked.unsqueeze(-1).unsqueeze(-1).expand_as(attention_weights),
                     0.0,
@@ -201,7 +210,7 @@ class PathologyStratifiedAttention(nn.Module):
                 'bhk,bhkd->bhd', attention_weights, values
             ).reshape(B, self.d_fused)
             attended = self.out_proj(attended)
-            if cell_type_mask is not None and all_masked.any():
+            if any_masked:
                 attended = attended.masked_fill(
                     all_masked.unsqueeze(-1).expand_as(attended), 0.0
                 )
@@ -219,7 +228,7 @@ class PathologyStratifiedAttention(nn.Module):
         attended = self.out_proj(attended)
 
         # Zero out attended output for fully-masked samples
-        if cell_type_mask is not None and all_masked.any():
+        if any_masked:
             attended = attended.masked_fill(
                 all_masked.unsqueeze(-1).expand_as(attended), 0.0
             )
@@ -233,7 +242,7 @@ class PathologyStratifiedAttention(nn.Module):
                 scores = torch.einsum('bhqd,bhkd->bhqk', query, keys) / (self.d_head ** 0.5)
                 scores = scores + attn_bias
                 attention_weights = F.softmax(scores.float(), dim=-1)[:, :, 0, :]  # [B, H, C]
-                if cell_type_mask is not None and all_masked.any():
+                if any_masked:
                     attention_weights = attention_weights.masked_fill(
                         all_masked.unsqueeze(-1).unsqueeze(-1).expand_as(attention_weights), 0.0
                     )
