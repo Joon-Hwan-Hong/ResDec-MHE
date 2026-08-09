@@ -180,11 +180,38 @@ def _region_path(pseudobulk: torch.Tensor) -> dict[str, torch.Tensor]:
     return {"region_pseudobulk": rpb, "region_mask": mask}
 
 
-def _one_batch(donors: list[str], pseudobulk: torch.Tensor) -> dict:
+def _single_slot_region_path(pseudobulk: torch.Tensor) -> dict[str, torch.Tensor]:
+    """A SINGLE-slot region path, the regime a SEA-AD region batch actually carries.
+
+    THE TWO REQUIREMENTS GENUINELY CONFLICT, which is why this exists beside
+    ``_region_path`` rather than replacing it. ``_region_path`` is deliberately MULTI-slot
+    because that is the deployed ROSMAP val-batch shape, and the seam must be exercised
+    against it. But ``_ChunkedEncoderCompositeWrapper`` requires exactly ONE active slot per
+    donor row and DECLINES a multi-slot batch rather than guessing which slot a region's
+    pseudobulk belongs to, which is correct behaviour and not a defect to work around.
+
+    So the SEA-AD cases get their own batch. Before this existed they ran with
+    ``seaad_encoder_chunk=None``, selecting a whole-roster encoder path that no CLI
+    invocation of this producer can reach, because the CLI default is
+    ``SEAAD_ENCODER_CHUNK_DEFAULT`` and ``seaad_encoder_chunk_size`` only sees ``None`` from
+    a hand-built Namespace.
+    """
+    n = pseudobulk.shape[0]
+    mask = torch.zeros(n, N_REGIONS, dtype=torch.bool)
+    mask[:, 0] = True
+    rpb = torch.zeros(n, N_REGIONS, _N_CT, _N_GENES)
+    rpb[:, 0] = pseudobulk
+    return {"region_pseudobulk": rpb, "region_mask": mask}
+
+
+def _one_batch(
+    donors: list[str], pseudobulk: torch.Tensor, *, single_slot: bool = False,
+) -> dict:
+    path = _single_slot_region_path if single_slot else _region_path
     return {
         "subject_ids": donors,
         "pseudobulk": pseudobulk,
-        **_region_path(pseudobulk),
+        **path(pseudobulk),
     }
 
 
@@ -201,8 +228,18 @@ def _fold_donors(fold: int, cohort: str = "rosmap") -> list[str]:
 
 
 def _ig_fold_batches(fold: int, cohort: str = "rosmap") -> list[dict]:
-    """One multi-donor batch per fold, the canonical IG batching."""
-    return [_one_batch(_fold_donors(fold, cohort), _fold_pseudobulk(fold))]
+    """One multi-donor batch per fold, the canonical IG batching.
+
+    SEA-AD gets the SINGLE-slot region path, because that is the shape a real SEA-AD region
+    batch has and the shape the chunked encoder the CLI always selects will accept. ROSMAP
+    keeps the multi-slot path, which is the deployed val-batch shape.
+    """
+    return [
+        _one_batch(
+            _fold_donors(fold, cohort), _fold_pseudobulk(fold),
+            single_slot=(cohort == "seaad"),
+        )
+    ]
 
 
 def _gs_fold_batches(fold: int, cohort: str = "rosmap") -> list[dict]:
@@ -213,7 +250,7 @@ def _gs_fold_batches(fold: int, cohort: str = "rosmap") -> list[dict]:
     """
     pseudobulk = _fold_pseudobulk(fold)
     return [
-        _one_batch([donor], pseudobulk[i : i + 1])
+        _one_batch([donor], pseudobulk[i : i + 1], single_slot=(cohort == "seaad"))
         for i, donor in enumerate(_fold_donors(fold, cohort))
     ]
 
@@ -266,6 +303,27 @@ class _FakeWrapper(torch.nn.Module):
         return pseudobulk.sum(dim=(1, 2))
 
 
+class _FakeChunkedWrapper(_FakeWrapper):
+    """Stands in for ``_ChunkedEncoderCompositeWrapper`` on the SEA-AD path.
+
+    Its constructor signature MIRRORS the real one, ``(lit_module, chunk_batches, *,
+    region)``, rather than absorbing extras through ``**kwargs``: the whole point of this
+    stand-in is that the seaad path constructs the CHUNKED wrapper, so a signature that
+    silently accepted anything would keep passing if the producer changed how it builds it.
+
+    It records what it was built over, so a test can assert the chunking happened without
+    depending on a stub encoder rich enough to actually run ``forward_encoder_only``.
+    """
+
+    def __init__(self, lit_module, chunk_batches, *, region):
+        super().__init__(lit_module)
+        self.region = region
+        # Named `chunk_sizes` because that is what the PRODUCER reads off the real
+        # wrapper. A stand-in that renamed it would raise AttributeError inside the
+        # producer, which is how this was caught.
+        self.chunk_sizes = tuple(len(b["subject_ids"]) for b in chunk_batches)
+
+
 class _FakeAttributor:
     """Stands in for a captum attributor, returning the input it was handed.
 
@@ -301,14 +359,16 @@ def _ig_args(out_dir, **overrides) -> argparse.Namespace:
         "allow_overwrite": False,
         "allow_canonical_overwrite": False,
     }
-    # PINS THE UN-CHUNKED WHOLE-ROSTER PATH. `seaad_encoder_chunk` is the ONLY dest this
-    # producer's parser supplies that this fixture omitted, and its CLI default is 6.
-    # `seaad_encoder_chunk_size` reads it through getattr with a None default, and its own
-    # docstring records that None "is reachable only from a hand-built Namespace", so the
-    # seaad cases here have always run the whole-roster encoder. Setting it explicitly
-    # preserves that rather than changing it; covering the chunked path needs a `region_mask`
-    # on the fake batch and is its own task.
-    base.setdefault("seaad_encoder_chunk", None)
+    # PINNED TO THE PRODUCER'S OWN CONSTANT, matching test_captum_cohort_seam. A literal 6
+    # goes stale when the default moves and a None silently selects a different branch;
+    # both failure modes occurred here. This fixture used to set None, which chose the
+    # un-chunked whole-roster encoder that no CLI invocation of this producer can reach,
+    # so the seaad cases were covering a configuration production never runs.
+    #
+    # Unconditional rather than seaad-only because the dest is READ on `--cohort seaad`
+    # alone, so the value is inert on the rosmap cases and one branch here would be a
+    # second place for the two cohorts to diverge.
+    base.setdefault("seaad_encoder_chunk", ig_mod.SEAAD_ENCODER_CHUNK_DEFAULT)
     base.update(overrides)
     return args_for(ig_mod, **base)
 
@@ -423,6 +483,16 @@ def _install_fakes(monkeypatch, module, batches_for_fold) -> dict[int, _FakeData
         lambda args, cfg, fold, cache=None: list(batches_for_fold(int(fold))),
     )
     monkeypatch.setattr(module, "_ResDecCompositeWrapper", _FakeWrapper)
+    if module is ig_mod:
+        # The SEA-AD path now selects the CHUNKED wrapper, because the args fixture pins the
+        # producer's own chunk default instead of the None that chose a whole-roster encoder
+        # no CLI invocation can reach. Faked for the same reason the un-chunked wrapper is:
+        # THIS FILE OWNS THE SHUFFLE SEAM, and the chunked encoder is owned by
+        # test_captum_chunked_encoder, which drives the REAL one against a real head. Leaving
+        # it real here would make every seaad seam test depend on a stub encoder rich enough
+        # to run `forward_encoder_only`, so a defect in that stub would fail tests about
+        # shuffling.
+        monkeypatch.setattr(module, "_ChunkedEncoderCompositeWrapper", _FakeChunkedWrapper)
     monkeypatch.setattr(module, "IntegratedGradients", _FakeAttributor)
     monkeypatch.setattr(
         module, "_load_gene_names", lambda precomputed_dir, n_genes: (_GENE_NAMES, True)
@@ -978,3 +1048,67 @@ def test_the_flag_defaults_to_none_and_accepts_exactly_the_pinned_kinds(module):
         assert parser.parse_args(["--input-shuffle", kind]).input_shuffle == kind
     with pytest.raises(SystemExit):
         parser.parse_args(["--input-shuffle", "donor_axis"])
+
+
+# --------------------------------------------------------------------------- #
+# 8. the SEA-AD cases run the CHUNKED encoder, the only one the CLI can select
+# --------------------------------------------------------------------------- #
+def test_the_seaad_path_runs_the_chunked_encoder_the_cli_always_selects(
+    monkeypatch, tmp_path
+):
+    """THE DEFECT THIS NAMES: these seaad cases used to run the whole-roster encoder.
+
+    ``seaad_encoder_chunk_size`` reads the dest through ``getattr(args, ..., None)``, so a
+    hand-built Namespace omitting it selected an un-chunked path that NO CLI invocation of
+    this producer can reach, because the flag's CLI default is
+    ``SEAAD_ENCODER_CHUNK_DEFAULT``. Every seaad test in this file was therefore covering a
+    configuration production never runs.
+
+    ASSERTED ON THE WRAPPER, not only on the stamp. ``encoder_chunk_size`` is stamped from
+    the same function that gates the path, so it is a fair proxy, but a stamp is a number a
+    summary carries and the claim here is that a different CODE PATH executed. The spy is
+    what makes that observable, exactly as ``test_captum_chunked_encoder`` asserts the
+    ROSMAP path does NOT construct it.
+    """
+    spy_constructed: list[int] = []
+
+    class _CountingChunked(_FakeChunkedWrapper):
+        def __init__(self, lit_module, chunk_batches, *, region):
+            super().__init__(lit_module, chunk_batches, region=region)
+            spy_constructed.append(len(chunk_batches))
+
+    _install_fakes(monkeypatch, ig_mod, _batches_for(ig_mod, "seaad"))
+    # AFTER _install_fakes, which installs the plain fake chunked wrapper; this replaces it
+    # with the counting subclass. Installing it first would be silently overwritten.
+    monkeypatch.setattr(ig_mod, "_ChunkedEncoderCompositeWrapper", _CountingChunked)
+    base = tmp_path / "captum_ig"
+
+    assert ig_mod.main(_cohort_args(ig_mod, base, "seaad")) == 0
+
+    summary = json.loads((base / "composite_attribution_summary.json").read_text())
+    # The value, not merely the key: None is what the old fixture produced and it is the
+    # value that selects the un-chunked branch.
+    assert summary["encoder_chunk_size"] == ig_mod.SEAAD_ENCODER_CHUNK_DEFAULT
+    assert summary["encoder_chunk_size"] is not None
+    # The path: the chunked wrapper was actually built, once per fold.
+    assert spy_constructed, (
+        "the chunked encoder wrapper was never constructed, so this seaad run took the "
+        "whole-roster path the CLI cannot select"
+    )
+
+
+def test_the_rosmap_path_still_gets_the_deployed_multi_slot_batch():
+    """The SEA-AD single-slot batch must not have quietly become the ROSMAP one too.
+
+    ``_region_path`` is multi-slot ON PURPOSE: it is the deployed ROSMAP val-batch shape,
+    and ``structural_floor.region_path_matches_pseudobulk`` rejects it, which is what makes
+    the shuffle seam worth testing against it. A change that made every batch single-slot
+    to satisfy the chunked encoder would delete that coverage silently, so the two regimes
+    are pinned apart here.
+    """
+    pb = _fold_pseudobulk(0)
+    rosmap = _one_batch(_fold_donors(0, "rosmap"), pb)
+    seaad = _one_batch(_fold_donors(0, "seaad"), pb, single_slot=True)
+
+    assert rosmap["region_mask"].sum(dim=1).unique().tolist() == [2]
+    assert seaad["region_mask"].sum(dim=1).unique().tolist() == [1]

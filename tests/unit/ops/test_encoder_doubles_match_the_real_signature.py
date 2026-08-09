@@ -38,21 +38,45 @@ import pytest
 from src.models.full_model import CognitiveResilienceModel
 
 _TESTS_ROOT = Path(__file__).resolve().parents[2]
-_METHOD = "forward_with_cached_cell_emb"
+
+# BOTH cached-forward entry points, because both take interpretability options and both
+# are reimplemented by test doubles. Covering only the first left the second free to
+# drift in exactly the same way, which is the defect this file exists to remove rather
+# than to relocate.
+_METHODS = ("forward_with_cached_cell_emb", "forward_encoder_only")
+# Parameters EXCLUDED from the check, per method: the ones every caller supplies
+# positionally, so a stand-in naming them differently is a normal refactor rather than a
+# drift. Everything else the real signature declares must be ACCEPTABLE BY KEYWORD, which is
+# the invariant here. That deliberately includes data-like keywords such as
+# ``pathology`` on ``forward_encoder_only``: the test is what a caller can do, not how a
+# parameter is classified, and a producer that starts passing ``pathology=`` would raise on
+# a stand-in that cannot take it exactly as it did for ``return_attention_weights``.
+_POSITIONAL = {
+    "forward_with_cached_cell_emb": {"self", "batch", "cell_emb"},
+    "forward_encoder_only": {
+        "self", "region_pseudobulk", "region_mask", "pseudobulk", "ccc_edge_index",
+        "ccc_edge_type", "ccc_edge_attr", "cell_data", "cell_offsets", "cell_type_mask",
+    },
+}
 
 
-def _real_keyword_options() -> list[str]:
-    """The keyword-only-style options the real method offers, minus the two positionals."""
-    params = inspect.signature(getattr(CognitiveResilienceModel, _METHOD)).parameters
+def _real_keyword_options(method: str) -> list[str]:
+    """The option-style parameters ``method`` offers, minus the data it operates on."""
+    params = inspect.signature(getattr(CognitiveResilienceModel, method)).parameters
     return [
         name for name, p in params.items()
-        if name not in ("self", "batch", "cell_emb")
+        if name not in _POSITIONAL[method]
         and p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)
     ]
 
 
-def _doubles() -> list[tuple[Path, str, ast.FunctionDef]]:
-    """Every class under ``tests/`` that DEFINES the method itself, by AST.
+def _method_keyword_pairs() -> list[tuple[str, str]]:
+    """Every (method, option) pair a stand-in must be callable with."""
+    return [(m, kw) for m in _METHODS for kw in _real_keyword_options(m)]
+
+
+def _doubles(method: str) -> list[tuple[Path, str, ast.FunctionDef]]:
+    """Every class under ``tests/`` that DEFINES ``method`` itself, by AST.
 
     Found by parsing rather than by importing: several of these modules pull in torch,
     captum or a real encoder at import time, and a signature check must not depend on
@@ -74,7 +98,7 @@ def _doubles() -> list[tuple[Path, str, ast.FunctionDef]]:
         for node in ast.walk(tree):
             if isinstance(node, ast.ClassDef):
                 for item in node.body:
-                    if isinstance(item, ast.FunctionDef) and item.name == _METHOD:
+                    if isinstance(item, ast.FunctionDef) and item.name == method:
                         found.append((path, node.name, item))
     return found
 
@@ -91,11 +115,12 @@ def _accepts(fn: ast.FunctionDef, keyword: str) -> bool:
     return keyword in names
 
 
-def test_the_real_method_still_declares_keyword_options():
-    """Guard the guard: if the real signature loses its options, the scan below is vacuous."""
-    options = _real_keyword_options()
+@pytest.mark.parametrize("method", _METHODS)
+def test_the_real_method_still_declares_keyword_options(method):
+    """Guard the guard: if a real signature loses its options, the scan below is vacuous."""
+    options = _real_keyword_options(method)
     assert "return_attention_weights" in options, (
-        f"{_METHOD} no longer declares return_attention_weights; this guard's premise is "
+        f"{method} no longer declares return_attention_weights; this guard's premise is "
         f"gone. Declared options: {options}"
     )
 
@@ -108,7 +133,7 @@ def test_the_scan_finds_the_shared_base_that_everything_else_inherits():
     have to be lowered every time -- a check that weakens itself. The invariant that does
     not drift is that the ONE shared definition is in the search space.
     """
-    names = {f"{p.name}::{cls}" for p, cls, _ in _doubles()}
+    names = {f"{p.name}::{cls}" for p, cls, _ in _doubles("forward_with_cached_cell_emb")}
     assert "encoder_double.py::CachedCellEmbDouble" in names, (
         "the scan did not find the shared base's own definition, so it is looking in the "
         f"wrong place or matching the wrong name. Found: {sorted(names)}"
@@ -138,18 +163,18 @@ def test_the_acceptance_check_itself_detects_a_bad_signature(source, keyword, ex
     assert _accepts(fn, keyword) is expected
 
 
-@pytest.mark.parametrize("keyword", _real_keyword_options())
-def test_every_double_accepts_every_real_keyword_option(keyword):
+@pytest.mark.parametrize("method, keyword", _method_keyword_pairs())
+def test_every_double_accepts_every_real_keyword_option(method, keyword):
     """A double a producer cannot call the way it calls the real encoder is a latent TypeError."""
     offenders = [
         f"{path.relative_to(_TESTS_ROOT)}::{cls}"
-        for path, cls, fn in _doubles()
+        for path, cls, fn in _doubles(method)
         if not _accepts(fn, keyword)
     ]
     assert not offenders, (
-        f"these {_METHOD} doubles cannot be called with {keyword!r}, so a producer that "
+        f"these {method} doubles cannot be called with {keyword!r}, so a producer that "
         f"starts passing it raises TypeError in files nobody edited:\n  "
         + "\n  ".join(offenders)
         + f"\n\nAccept it explicitly (preferred: the next unknown keyword then still fails "
-        f"loudly) or via **kwargs. Real options: {_real_keyword_options()}"
+        f"loudly) or via **kwargs. Real options: {_real_keyword_options(method)}"
     )
