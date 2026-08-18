@@ -29,6 +29,16 @@ fi
 : "${VARIANT_NAME:?VARIANT_NAME required (e.g. copath_all)}"
 N_PERMS="${N_PERMS:-20}"
 SEED="${SEED:-42}"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="${ROOT:-$(cd "$SCRIPT_DIR/../../.." && pwd)}"
+cd "$ROOT"
+export PYTHONPATH="$ROOT"
+
+# NOTE: this block MUST stay below ROOT. Its default expands $ROOT, and under `set -u` an
+# unbound ROOT aborts the script. That failure is INVISIBLE when the caller passes
+# SPLITS_PATH (the default is then never evaluated), so it shipped while the slope run
+# passed one explicitly and only appeared on the next run that omitted it.
 # SPLITS_PATH lets a variant run on a DERIVED cohort. It exists because a target can be
 # undefined for some subjects (the cognitive-slope target has no value for the 48 donors with
 # fewer than 3 visits), and the honest handling is to drop them from the folds rather than
@@ -43,11 +53,6 @@ SPLITS_PATH="${SPLITS_PATH:-$ROOT/outputs/splits.json}"
 # is the worst of both: a cohort mismatch between the caches and the model that no step
 # would report.
 export SPLITS_PATH
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="${ROOT:-$(cd "$SCRIPT_DIR/../../.." && pwd)}"
-cd "$ROOT"
-export PYTHONPATH="$ROOT"
 
 VAR_DIR="$ROOT/outputs/canonical/cogn_residual/$VARIANT_NAME"
 CONFIG="$ROOT/configs/resdec_mhe/cogn_residual/${VARIANT_NAME}.yaml"
