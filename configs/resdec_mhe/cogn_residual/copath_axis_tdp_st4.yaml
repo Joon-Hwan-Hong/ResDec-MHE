@@ -1,0 +1,78 @@
+# ResDec-MHE variant, T2 PILOT: resilience-to-TDP-43 specifically.
+#
+# The target is cognition residualized on every co-pathology axis EXCEPT `tdp_st4`. The residual
+# therefore RETAINS TDP-43's contribution, and resilience-to-TDP is read against `tdp_st4` itself.
+# This is the partial-effect form resolved in the design: the other axes are held FIXED rather than
+# marginalized, because the median subject carries 4 of 8 axes and marginalizing would conflate an
+# axis with whatever co-occurs with it.
+#
+# WHY tdp_st4 IS THE PILOT AXIS, decided by measurement 2026-08-13 (not by convenience):
+#   axis            observed  carriers  prevalence  binding n  min detectable d  r with cognition
+#   tdp_st4         494       252       51.0%       242        0.25 sd           -0.2847
+#   ci_num2_gct     516       183       35.5%       183        0.26 sd           -0.2084
+#   arteriol_scler  513       370       72.1%       143        0.28 sd           -0.1899
+#   caa_4gp         509       388       76.2%       121        0.29 sd           -0.2449
+#   cvda_4gp2       514       437       85.0%        77        0.35 sd           -0.1640
+# `tdp_st4` is the ONLY axis that is both best-powered (binding n 242, nearly balanced at 252 vs 242)
+# and strongest-signal (-0.2847). That makes it the BEST CASE, which is what a decisive pilot needs:
+# if a per-axis profile does not resolve here, no other axis will, and the remaining loop is not worth
+# running. `gpath` cannot be a carrier contrast at all (512 of 516 are carriers, binding n = 4).
+#
+# THREE CAVEATS THAT TRAVEL WITH ANY RESULT FROM THIS CONFIG, all pushing the same way:
+#   1. `min detectable d` is the 80%-power TWO-SAMPLE bound for ONE outcome. A per-cell-type profile
+#      spans 31 cell types, so 0.25 sd is a LOWER bound on the difficulty, i.e. optimistic.
+#   2. Holding the other axes fixed spends further degrees of freedom, so the effective n is below the
+#      binding n above.
+#   3. This project has already established that a 31-cell-type ORDERING is not estimable at these
+#      sizes. The realistic output is a SET-level or magnitude statement, never a ranking. Decide what
+#      the per-axis claim IS before running, and print the effect size beside any verdict.
+#
+# Build the cache with:
+#   .venv/bin/python scripts/resdec_mhe/cogn_residual/compute_residual_target.py \
+#     --variant-name copath_axis_tdp_st4 \
+#     --axes gpath cvda_4gp2 caa_4gp arteriol_scler ci_num2_gct ci_num2_mct \
+#     --binarize-axes dlbdx hspath_typ --missing-policy nan \
+#     --missingness-indicators --missing-fill 0.0 \
+#     --out-dir outputs/canonical/cogn_residual/copath_axis_tdp_st4/cache
+#
+# The axes list below is checked against the cache's summary.json at load time
+# (src/data/feature_loaders.load_residualized_targets), so it is a contract, not a comment.
+
+experiment:
+  run_name: "cogn_residual_copath_axis_tdp_st4_seed42"
+
+model:
+  n_genes: 4785
+  n_cell_types: 31
+  resdec_head:
+    d_metadata: 8
+    n_heads: 4
+    n_stages: 1
+    aux_lambdas: [1.0]
+    use_diff_attn: false
+
+training:
+  lr: 0.0015
+  weight_decay: 5.6e-6
+  max_epochs: 20
+  early_stopping:
+    patience: 5
+    min_epochs: 3
+    min_delta: 0.0
+    monitor: "val/r2"
+    mode: "max"
+
+data:
+  dataloader:
+    batch_size: 24
+  use_cached_embeddings: false
+  residualize_against:
+    # 13 columns: `tdp_st4` is ABSENT by design, and so is its missingness indicator, since an axis
+    # excluded from the design cannot contribute one. Five indicators, not six.
+    axes: ["gpath", "cvda_4gp2", "caa_4gp", "arteriol_scler",
+           "ci_num2_gct", "ci_num2_mct", "dlbdx_bin", "hspath_typ_bin",
+           "cvda_4gp2_missing", "caa_4gp_missing", "arteriol_scler_missing",
+           "dlbdx_bin_missing", "hspath_typ_bin_missing"]
+    cache_dir: "outputs/canonical/cogn_residual/copath_axis_tdp_st4/cache"
+  tabpfn_oof_dir: outputs/canonical/cogn_residual/copath_axis_tdp_st4/stacked_cache
+  tabpfn_outer_dir: outputs/canonical/cogn_residual/copath_axis_tdp_st4/stacked_cache

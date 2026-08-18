@@ -1,0 +1,58 @@
+# ResDec-MHE variant, T2 per-axis: resilience to `caa_4gp` specifically.
+#
+# Cognition residualized on every co-pathology axis EXCEPT `caa_4gp`, so the residual RETAINS
+# caa_4gp's contribution and resilience-to-caa_4gp is read against `caa_4gp` itself. Partial-effect form:
+# the other axes are held FIXED rather than marginalized, because the median subject carries 4 of
+# 8 axes and marginalizing would conflate an axis with whatever co-occurs with it.
+#
+# THIS IS A LOOP MEMBER, NOT THE PILOT. The pilot is `tdp_st4`, chosen by measured power as the
+# BEST CASE (binding n 242, strongest marginal -0.2847). This axis is weaker on both counts:
+# prevalence 76.2%, binding n 121, r with cognition -0.2449. The plan's rule is that if a per-axis
+# profile does not resolve on the pilot, no other axis will, so read the pilot's structural-floor
+# result before interpreting anything here.
+#
+# THREE CAVEATS, all pushing the same way. (1) The binding n above is the SMALLER carrier arm and
+# the 80%-power bound it implies is for ONE outcome, so it is optimistic for a 31-cell-type
+# profile. (2) Holding the other axes fixed spends further degrees of freedom, so effective n is
+# below the binding n. (3) A 31-cell-type ORDERING is not estimable at these sizes in this
+# project; the realistic output is SET-level or magnitude, never a ranking. Print the effect size
+# and this axis's prevalence and n beside any verdict.
+#
+# Built by scripts/resdec_mhe/cogn_residual/compute_residual_target.py; the axes list below is
+# checked against the cache's summary.json at load time, so it is a contract, not a comment.
+
+experiment:
+  run_name: "cogn_residual_copath_axis_caa_4gp_seed42"
+
+model:
+  n_genes: 4785
+  n_cell_types: 31
+  resdec_head:
+    d_metadata: 8
+    n_heads: 4
+    n_stages: 1
+    aux_lambdas: [1.0]
+    use_diff_attn: false
+
+training:
+  lr: 0.0015
+  weight_decay: 5.6e-6
+  max_epochs: 20
+  early_stopping:
+    patience: 5
+    min_epochs: 3
+    min_delta: 0.0
+    monitor: "val/r2"
+    mode: "max"
+
+data:
+  dataloader:
+    batch_size: 24
+  use_cached_embeddings: false
+  residualize_against:
+    # 13 columns. `caa_4gp` is ABSENT by design and so is its missingness indicator, since an
+    # axis excluded from the design cannot contribute one.
+    axes: ["gpath", "cvda_4gp2", "arteriol_scler", "tdp_st4", "ci_num2_gct", "ci_num2_mct", "dlbdx_bin", "hspath_typ_bin", "cvda_4gp2_missing", "arteriol_scler_missing", "tdp_st4_missing", "dlbdx_bin_missing", "hspath_typ_bin_missing"]
+    cache_dir: "outputs/canonical/cogn_residual/copath_axis_caa_4gp/cache"
+  tabpfn_oof_dir: outputs/canonical/cogn_residual/copath_axis_caa_4gp/stacked_cache
+  tabpfn_outer_dir: outputs/canonical/cogn_residual/copath_axis_caa_4gp/stacked_cache

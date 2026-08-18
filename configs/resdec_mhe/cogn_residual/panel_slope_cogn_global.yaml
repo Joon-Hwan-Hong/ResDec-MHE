@@ -1,0 +1,63 @@
+# Resilience target PANEL member: DECLINE resilience (cognitive SLOPE).
+#
+# Annual rate of change in `cogn_global` residualized on the SAME 15-column co-pathology design as
+# T1. This is the phenotype a clinician means by resilience: not "high cognition at the last visit
+# given pathology" but "declines slowly given pathology". The panel measurement puts SLOPE-vs-LEVEL
+# at Spearman +0.726, so 47% of the rank variance is DISTINCT: a subject can hold cognition high at
+# the last visit while declining steeply, and the level target cannot see that.
+#
+# THE COHORT IS 468, NOT 516, AND THAT IS NOT A DEFECT.
+# A slope needs at least three visits. 48 donors do not have them, so their slope does not exist and
+# no amount of engineering creates it. They are dropped via a DERIVED splits file,
+# `outputs/splits_slope468.json`, which is the parent `outputs/splits.json` with exactly those 48
+# removed from every fold: fold ASSIGNMENT is preserved subject-for-subject, nothing was
+# re-randomised, and per-fold val sizes go from [104,103,103,103,103] to [94,94,95,91,94]. Verified
+# at build time: 0 subjects changed fold and 0 were added. **n = 468 belongs beside every number
+# from this arm**, and it is NOT comparable subject-for-subject to the 516-subject arms.
+#
+# Run it with the derived splits or it is wrong:
+#   SPLITS_PATH=outputs/splits_slope468.json VARIANT_NAME=panel_slope_cogn_global \
+#     bash scripts/resdec_mhe/cogn_residual/_launch_variant_chain.sh
+# The datamodule now RAISES rather than silently falling back to raw `cogn_global` if an undefined
+# target reaches it, so a run with the wrong splits fails loudly instead of reporting the wrong
+# estimand (that guard exists because this target would have triggered exactly that).
+#
+# SCALE: the slope residual sd is about 0.15, an order of magnitude BELOW the cogn_global targets'
+# ~0.93, the opposite direction from the MMSE arm's 7.2. R2 is scale-invariant so the reported
+# metric stays comparable; the optimization is not guaranteed to be. Read fold 0 before trusting the
+# rest, exactly as with MMSE.
+
+experiment:
+  run_name: "cogn_residual_panel_slope_cogn_global_seed42"
+
+model:
+  n_genes: 4785
+  n_cell_types: 31
+  resdec_head:
+    d_metadata: 8
+    n_heads: 4
+    n_stages: 1
+    aux_lambdas: [1.0]
+    use_diff_attn: false
+
+training:
+  lr: 0.0015
+  weight_decay: 5.6e-6
+  max_epochs: 20
+  early_stopping:
+    patience: 5
+    min_epochs: 3
+    min_delta: 0.0
+    monitor: "val/r2"
+    mode: "max"
+
+data:
+  dataloader:
+    batch_size: 24
+  use_cached_embeddings: false
+  residualize_against:
+    # 15 columns, identical to T1's design so the two are comparable.
+    axes: ["gpath", "cvda_4gp2", "caa_4gp", "arteriol_scler", "tdp_st4", "ci_num2_gct", "ci_num2_mct", "dlbdx_bin", "hspath_typ_bin", "cvda_4gp2_missing", "caa_4gp_missing", "arteriol_scler_missing", "tdp_st4_missing", "dlbdx_bin_missing", "hspath_typ_bin_missing"]
+    cache_dir: "outputs/canonical/cogn_residual/panel_slope_cogn_global/cache"
+  tabpfn_oof_dir: outputs/canonical/cogn_residual/panel_slope_cogn_global/stacked_cache
+  tabpfn_outer_dir: outputs/canonical/cogn_residual/panel_slope_cogn_global/stacked_cache

@@ -6,9 +6,11 @@ logging (counts of loaded / skipped / total).
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Sequence
 
 import numpy as np
 import pandas as pd
@@ -20,21 +22,82 @@ from src.data.tabpfn_input import _load_meta_df, flatten_pseudobulk
 logger = logging.getLogger(__name__)
 
 
-def load_flat_features(
+def flat_cache_path(precomputed_dir: Path) -> Path:
+    """Where the flat-feature cache for ``precomputed_dir`` lives.
+
+    BESIDE the directory, never inside it: a file inside would be swept up by globs over the tree
+    and would change the fingerprint of the very directory it describes.
+    """
+    precomputed_dir = Path(precomputed_dir)
+    return precomputed_dir.parent / f"{precomputed_dir.name}.flatcache.npz"
+
+
+def _flat_fingerprint(precomputed_dir: Path, subject_ids: Sequence[str]) -> str:
+    """Cheap identity of the SOURCE files behind a cache.
+
+    Each subject contributes name, byte size and mtime_ns. Stat-ing 516 files costs well under a
+    second against the 18.6 s the cache saves, so verification is effectively free and the cache
+    never has to be trusted on its filename alone.
+    """
+    parts = []
+    for sid in subject_ids:
+        p = Path(precomputed_dir) / f"{sid}.pt"
+        try:
+            st = p.stat()
+            parts.append(f"{sid}:{st.st_size}:{st.st_mtime_ns}")
+        except FileNotFoundError:
+            parts.append(f"{sid}:absent")
+    return hashlib.sha256("|".join(parts).encode()).hexdigest()
+
+
+def build_flat_feature_cache(
+    precomputed_dir: Path,
+    subject_ids: Iterable[str],
+) -> Path:
+    """Materialise the flat pseudobulk matrix for ``subject_ids`` into one file.
+
+Motivation, MEASURED 2026-08-13 (and two earlier claims about this were wrong, see below).
+    The 516 .pt files have an apparent total of 46.5 GB, and the loader traverses essentially all of
+    it (syscall-level rchar 48.16 GB, i.e. amplification 1.0x, each file read once) to produce a
+    516 x 148,335 float32 matrix of about 306 MB. Caching that matrix cuts the traversal to 0.31 GB
+    and the load from 18.6 s to 0.4 s on a quiet box.
+
+    **Two claims I made and retract.** (1) "10 min 43 s per load": that was measured while both GPUs
+    were training and another project saturated the box. Quiet it is 18.6 to 24.3 s. Wall-clock under
+    contention is a hypothesis about the machine, not a verdict about the code. (2) "3x read
+    amplification": that compared read_bytes against `du -sh`, which reports DISK BLOCKS, not the
+    apparent bytes a reader traverses. Against the right denominator the amplification is 1.0x and
+    there is no re-read defect.
+
+    What remains true, and is why this exists: 46.5 GB of traversal per call for 306 MB of result,
+    repeated once per permutation for a matrix that is identical across permutations, plus acute
+    sensitivity to contention (643 s under load against 18.6 s quiet).
+    """
+    precomputed_dir = Path(precomputed_dir)
+    subject_ids = list(subject_ids)
+    feats = _load_flat_features_uncached(precomputed_dir, subject_ids)
+    present = [s for s in subject_ids if s in feats]
+    dest = flat_cache_path(precomputed_dir)
+    np.savez(
+        dest,
+        subject_ids=np.array(present, dtype=object),
+        features=np.stack([feats[s] for s in present]) if present else np.zeros((0, 0)),
+        fingerprint=_flat_fingerprint(precomputed_dir, present),
+    )
+    logger.info("build_flat_feature_cache: wrote %d subjects to %s", len(present), dest)
+    return dest
+
+
+def _load_flat_features_uncached(
     precomputed_dir: Path,
     subject_ids: Iterable[str],
 ) -> dict[str, np.ndarray]:
-    """Flatten pseudobulk per subject. Returns {subject_id -> [F]} numpy arrays.
-
-    Logs: total requested, loaded, missing (by filename). Does NOT error on
-    missing files — skips with a warning, so callers can intersect with
-    target-available subjects explicitly.
-    """
+    """The original per-file path. Kept as the reference implementation and the fallback."""
     subject_ids = list(subject_ids)
     out: dict[str, np.ndarray] = {}
     missing: list[str] = []
     for sid in subject_ids:
-        pt_path = precomputed_dir / f"{sid}.pt"
+        pt_path = Path(precomputed_dir) / f"{sid}.pt"
         if not pt_path.exists():
             missing.append(sid)
             continue
@@ -51,6 +114,68 @@ def load_flat_features(
             "Missing .pt files (showing first 10 of %d): %s",
             len(missing), missing[:10],
         )
+    return out
+
+
+def load_flat_features(
+    precomputed_dir: Path,
+    subject_ids: Iterable[str],
+) -> dict[str, np.ndarray]:
+    """Flatten pseudobulk per subject. Returns {subject_id -> [F]} numpy arrays.
+
+    Uses the cache at :func:`flat_cache_path` when one exists AND its fingerprint still matches the
+    source ``.pt`` files, otherwise falls back to loading them individually. The cache is therefore
+    OPT-IN BY EXISTENCE: a caller that never builds one keeps the original behaviour exactly.
+
+    **The refusal is the important part.** Serving a cache whose sources have changed would feed
+    stale features into every downstream number while looking fast and healthy, so the fingerprint
+    (name, size, mtime_ns per subject) is re-checked on every load. Stat-ing 516 files costs well
+    under a second against the 18.6 s the cache saves on a quiet box, and far more under contention.
+
+    Subjects present in the request but absent from the cache are loaded individually rather than
+    dropped: callers intersect on what comes back, so a silent drop would shrink n without saying so.
+
+    Logs: total requested, loaded, missing (by filename). Does NOT error on
+    missing files — skips with a warning, so callers can intersect with
+    target-available subjects explicitly.
+    """
+    precomputed_dir = Path(precomputed_dir)
+    subject_ids = list(subject_ids)
+    cache = flat_cache_path(precomputed_dir)
+    if not cache.is_file():
+        return _load_flat_features_uncached(precomputed_dir, subject_ids)
+
+    try:
+        d = np.load(cache, allow_pickle=True)
+        cached_ids = [str(s) for s in d["subject_ids"].tolist()]
+        stored_fp = str(d["fingerprint"])
+    except Exception as exc:                      # unreadable/corrupt cache is a miss, never a crash
+        logger.warning("flat feature cache unreadable (%s); loading from source", exc)
+        return _load_flat_features_uncached(precomputed_dir, subject_ids)
+
+    if _flat_fingerprint(precomputed_dir, cached_ids) != stored_fp:
+        logger.warning(
+            "flat feature cache at %s is STALE (source .pt files changed); loading from source. "
+            "Rebuild with build_flat_feature_cache().", cache,
+        )
+        return _load_flat_features_uncached(precomputed_dir, subject_ids)
+
+    feats = d["features"]
+    index = {s: i for i, s in enumerate(cached_ids)}
+    out: dict[str, np.ndarray] = {}
+    from_source: list[str] = []
+    for sid in subject_ids:
+        if sid in index:
+            out[sid] = feats[index[sid]]
+        else:
+            from_source.append(sid)
+    if from_source:
+        out.update(_load_flat_features_uncached(precomputed_dir, from_source))
+    logger.info(
+        "load_flat_features: %d/%d subjects loaded (%d from cache %s, %d from source)",
+        len(out), len(subject_ids), len(out) - len(set(from_source) & set(out)),
+        cache.name, len(set(from_source) & set(out)),
+    )
     return out
 
 
@@ -118,12 +243,21 @@ def load_residualized_targets(
     subject_ids: Iterable[str],
     cache_dir: Path,
     fold_idx: int,
+    expected_axes: Sequence[str] | None = None,
 ) -> dict[str, float]:
     """Load fold-specific residualized targets from a cache produced by
     ``scripts/resdec_mhe/cogn_residual/compute_residual_target.py``.
 
     Returns dict[ROSMAP_IndividualID -> residual_target_float], skipping
     any subject whose stored target is NaN.
+
+    ``expected_axes`` verifies that the cache was built from the axes the caller believes it was,
+    against the ``axes`` recorded in the cache's ``summary.json``. Residualization happens only in
+    the producer script, driven by its ``--axes`` argument, so without this check a config's declared
+    axes are decorative and a config could describe one target while the run consumes another.
+    Comparison is order-insensitive, because OLS is invariant to the order of its regressors, but
+    duplicate-sensitive, because a repeated axis is a different (collinear) design. Opt-in: callers
+    that pass nothing keep the previous behaviour, including on caches with no ``summary.json``.
 
     Note: the (subject_ids, cache_dir, fold_idx) argument order intentionally
     differs from ``load_targets``'s (meta_csv, subject_ids, ...) — both
@@ -137,6 +271,24 @@ def load_residualized_targets(
             f"residual target cache not found at {npz_path}. "
             f"Run scripts/resdec_mhe/cogn_residual/compute_residual_target.py first."
         )
+    if expected_axes is not None:
+        summary_path = cache_dir / "summary.json"
+        if not summary_path.is_file():
+            raise FileNotFoundError(
+                f"cannot verify residualization axes: no summary.json in {cache_dir}. "
+                "A cache with no provenance record is exactly the case where the caller's "
+                "declared axes go unchecked, so it is refused rather than assumed to agree."
+            )
+        actual_axes = list(json.loads(summary_path.read_text())["axes"])
+        if sorted(actual_axes) != sorted(expected_axes):
+            raise ValueError(
+                f"residualization axes disagree with {summary_path}: "
+                f"caller declares {sorted(expected_axes)}, cache was built from "
+                f"{sorted(actual_axes)}. Rebuild the cache with "
+                "scripts/resdec_mhe/cogn_residual/compute_residual_target.py, or fix the "
+                "declared axes. Loading anyway would train on a target that removes different "
+                "pathology than the run reports."
+            )
     d = np.load(npz_path, allow_pickle=True)
     sids = d["subject_ids"].tolist()
     target = d["target"].astype(float).tolist()

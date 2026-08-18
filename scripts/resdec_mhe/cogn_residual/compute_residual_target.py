@@ -29,7 +29,12 @@ import pandas as pd
 # sys.path before importing src.data.* (mirrors sibling scripts/resdec_mhe/).
 _ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(_ROOT))
-from src.data.residualization import apply_residual, fit_pathology_residual  # noqa: E402
+from src.data.residualization import (  # noqa: E402
+    apply_residual,
+    binarize_axes,
+    fit_pathology_residual,
+    missingness_indicators,
+)
 
 
 def _fold_subjects(splits: dict, fold_idx: int) -> tuple[list[str], list[str]]:
@@ -53,6 +58,47 @@ def main() -> int:
                    help="Tag used in output filenames (e.g. gpath_only).")
     p.add_argument("--axes", nargs="+", required=True,
                    help="Pathology variable names to residualize against.")
+    # --- co-pathology target support (2026-08-12) -------------------------------------
+    # Sparse pathology axes enter as PRESENT/ABSENT rather than continuous burden, and
+    # "unmeasured" enters as its own level via an indicator rather than being coded zero.
+    # Both are opt-in: with neither flag this script behaves exactly as before, so the
+    # deployed gpath_only and multi_axis targets are unchanged.
+    p.add_argument(
+        "--binarize-axes", nargs="*", default=[],
+        help=(
+            "Axes to enter as present/absent (>0) instead of as continuous burden. "
+            "Each contributes '<axis>_bin' to the residualisation, NOT the raw column. "
+            "Use for sparse axes where a slope would be fit through almost no staged cases."
+        ),
+    )
+    p.add_argument(
+        "--missing-policy", choices=["nan", "absent"], default=None,
+        help=(
+            "REQUIRED when --binarize-axes is given. 'nan' keeps unrecorded values missing "
+            "(pair with --missingness-indicators); 'absent' codes them as no pathology. "
+            "Operator ruling 2026-08-12: unmeasured is NOT the same as absent, and coding "
+            "unmeasured as absent is measurably non-neutral on this cohort."
+        ),
+    )
+    p.add_argument(
+        "--missingness-indicators", action="store_true",
+        help=(
+            "Model 'unmeasured' as its own level: add a '<column>_missing' indicator for every "
+            "DESIGN column that has missing values, and fill that column with --missing-fill. "
+            "Applies to the resolved design columns, so a binarized sparse axis is handled as "
+            "'<axis>_bin'. An indicator is emitted only where values are actually missing; a "
+            "fully observed column would add a constant-zero column collinear with the intercept."
+        ),
+    )
+    p.add_argument(
+        "--missing-fill", type=float, default=None,
+        help=(
+            "REQUIRED with --missingness-indicators. Value placed where a design column is "
+            "unmeasured. The VALUE is arithmetically inert because the indicator absorbs it "
+            "(see src/data/residualization.missingness_indicators), but it is named explicitly "
+            "rather than assumed. 0.0 is the conventional choice."
+        ),
+    )
     p.add_argument("--target", default="cogn_global")
     p.add_argument("--metadata-path", type=Path,
                    default=_ROOT / "data/metadata_ROSMAP")
@@ -92,12 +138,56 @@ def main() -> int:
             f"metadata/cohort mismatch: {len(cohort_ids)} vs {len(cohort)}"
         )
 
+    # --- derive the co-pathology columns ONCE, on the full cohort ---------------------
+    # These are properties of the subject, not of the fold, so they are derived before the
+    # per-fold loop. The per-fold OLS still fits on TRAIN ONLY, which is what keeps the
+    # target honest; deriving a subject-level indicator on the full cohort leaks nothing
+    # because it uses no outcome and no other subject.
+    axes = list(args.axes)
+    if args.binarize_axes:
+        if args.missing_policy is None:
+            p.error(
+                "--missing-policy is REQUIRED with --binarize-axes. There is no default: "
+                "unmeasured is not the same as absent, and the choice must be explicit."
+            )
+        df_cohort = binarize_axes(
+            df_cohort, args.binarize_axes, missing=args.missing_policy,
+        )
+        for a in args.binarize_axes:
+            if a in axes:
+                raise ValueError(
+                    f"axis {a!r} appears in BOTH --axes and --binarize-axes. It must enter "
+                    "either as a continuous burden or as present/absent, not both: "
+                    "including both is collinear and splits one effect across two columns."
+                )
+            axes.append(f"{a}_bin")
+
+    # Runs AFTER the binarization above so that it sees the resolved DESIGN columns. Filling the
+    # raw dlbdx while the design carries dlbdx_bin would leave the derived column NaN, and the
+    # subjects the indicator exists to keep would still be dropped by the fit's dropna.
+    indicator_names: list[str] = []
+    if args.missingness_indicators:
+        if args.missing_fill is None:
+            p.error(
+                "--missing-fill is REQUIRED with --missingness-indicators. The value is "
+                "arithmetically absorbed by the indicator, but a value that enters the design "
+                "matrix is named by the caller rather than assumed. 0.0 is conventional."
+            )
+        df_cohort, indicator_names = missingness_indicators(
+            df_cohort, axes, fill=args.missing_fill, return_names=True,
+        )
+        axes.extend(indicator_names)
+        print(f"[residual] missingness indicators added for {len(indicator_names)} columns: "
+              f"{indicator_names}")
+
+    print(f"[residual] residualising {args.target} on {len(axes)} columns: {axes}")
+
     per_fold = []
     for fold in range(len(folds)):
         train_ids, val_ids = _fold_subjects(splits, fold)
         df_train = df_cohort[df_cohort["ROSMAP_IndividualID"].isin(train_ids)]
         fit = fit_pathology_residual(
-            df_train, target=args.target, axes=args.axes,
+            df_train, target=args.target, axes=axes,
         )
         target_all = apply_residual(df_cohort, target=args.target, fit=fit)
 
@@ -108,7 +198,7 @@ def main() -> int:
             subject_ids=np.array(cohort_ids, dtype=object),
             target=target_all.astype(np.float32),
             alpha=fit["alpha"],
-            **{f"beta_{a}": fit["beta"][a] for a in args.axes},
+            **{f"beta_{a}": fit["beta"][a] for a in axes},
         )
         per_fold.append({
             "fold": fold,
@@ -119,8 +209,8 @@ def main() -> int:
             "n_val": len(val_ids),
         })
 
-    aggregate: dict = {"axes": list(args.axes)}
-    for axis in args.axes:
+    aggregate: dict = {"axes": list(axes)}
+    for axis in axes:
         vals = [pf["beta"][axis] for pf in per_fold]
         aggregate[f"beta_{axis}_mean"] = statistics.fmean(vals)
         aggregate[f"beta_{axis}_std"] = _stdev_or_zero(vals)
@@ -132,7 +222,7 @@ def main() -> int:
     summary_path.write_text(json.dumps({
         "variant_name": args.variant_name,
         "target": args.target,
-        "axes": list(args.axes),
+        "axes": list(axes),
         "per_fold": per_fold,
         "aggregate": aggregate,
         "n_subjects_cohort": len(cohort_ids),
