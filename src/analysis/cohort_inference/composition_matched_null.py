@@ -270,6 +270,7 @@ def composition_matched_null(
     seed: int = 42,
     n_jobs: int = 1,  # noqa: ARG001 -- accepted for driver-kwarg parity; the
     #                    vectorized matrix-product path needs no parallelism.
+    return_null_counts: bool = False,
 ) -> dict:
     """Composition-matched cognition-label null for the substrate sign-concordance.
 
@@ -301,6 +302,20 @@ def composition_matched_null(
     n_jobs
         Accepted for driver-kwarg parity; unused. The permutation is a single
         vectorized matrix product (``C @ Cogn_perm``), which needs no parallelism.
+    return_null_counts
+        Also return the per-permutation concordance-count vectors
+        (``null_count_all`` / ``null_count_interp``, length ``n_perm``) that the
+        quantiles and p-values are computed from. Off by default: the drivers
+        serialize this dict straight to JSON, where an ndarray is not representable,
+        and one test compares two whole dicts with ``==``.
+
+        The reason to want them is that the permutation draws depend only on
+        ``(cogn, path, n_strata, seed)`` and NOT on ``frozen_df``, so two pair sets
+        run over the same donors with the same seed see the identical shuffles.
+        Their count vectors are therefore PAIRED draw-for-draw, which is what makes a
+        null for the DIFFERENCE between two substrates (a substrate against a
+        negative control) computable at all. Comparing each one's summary gap to the
+        other's is a description; differencing the paired vectors is a test.
 
     Returns
     -------
@@ -385,7 +400,14 @@ def composition_matched_null(
     q_interp = np.quantile(null_count_interp, [0.05, 0.5, 0.95])
     q_all = np.quantile(null_count_all, [0.05, 0.5, 0.95])
 
+    extra = (
+        {"null_count_all": null_count_all, "null_count_interp": null_count_interp}
+        if return_null_counts
+        else {}
+    )
+
     return {
+        **extra,
         "obs_count_all": obs_count_all,
         "obs_count_interp": obs_count_interp,
         "n_valid_all": n_valid_all,

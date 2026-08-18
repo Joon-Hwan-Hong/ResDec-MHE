@@ -350,6 +350,73 @@ def test_determinism():
     assert c["p_interp"] < 0.05
 
 
+def test_null_counts_are_opt_in_and_absent_by_default():
+    """The arrays must not appear unless asked for.
+
+    ``test_determinism`` compares two result dicts with ``a == b``; a numpy array in
+    the dict by default makes that comparison raise on an ambiguous truth value. The
+    drivers also serialize this dict straight to JSON, where an array is not
+    representable. Opt-in is what keeps both working.
+    """
+    pb, cts, genes, cogn, path, frozen_df = _planted_dataset(seed=0)
+    default = composition_matched_null(
+        pb, cts, genes, cogn, path, frozen_df, n_perm=200, seed=42
+    )
+    assert "null_count_interp" not in default
+    assert "null_count_all" not in default
+
+    asked = composition_matched_null(
+        pb, cts, genes, cogn, path, frozen_df, n_perm=200, seed=42,
+        return_null_counts=True,
+    )
+    assert asked["null_count_interp"].shape == (200,)
+    assert asked["null_count_all"].shape == (200,)
+    # The retained vector must be the one the summaries were computed from.
+    assert np.quantile(asked["null_count_interp"], 0.5) == asked["null_q50"]
+    assert np.isclose(
+        asked["null_count_interp"].mean(), asked["null_mean_interp"], atol=1e-12
+    )
+
+
+def test_permutation_draws_do_not_depend_on_the_frozen_SET():
+    """Two pair sets under one seed must see the IDENTICAL permutations.
+
+    This is the property that licenses a PAIRED comparison of a substrate against a
+    control substrate: permutation i has to apply the same shuffled cognition to both,
+    or their per-permutation counts are not comparable draw-for-draw and differencing
+    them is meaningless.
+
+    The check is additivity over disjoint pair sets. For frozen sets A and B with no
+    shared pairs, the union's per-permutation concordance count equals the sum of the
+    two individual counts EXACTLY, and only if the same permutation matrix produced
+    all three. Independently drawn permutations would break the equality on nearly
+    every draw, so this fails loudly if the RNG ever starts depending on frozen_df
+    (for instance by being seeded after a frozen-dependent branch).
+    """
+    pb, cts, genes, cogn, path, frozen_df = _planted_dataset(seed=0)
+    assert len(frozen_df) >= 4, "need enough pairs to split"
+    half = len(frozen_df) // 2
+    a_df = frozen_df.iloc[:half].reset_index(drop=True)
+    b_df = frozen_df.iloc[half:].reset_index(drop=True)
+    union_df = pd.concat([a_df, b_df], ignore_index=True)
+
+    kw = dict(n_perm=300, seed=7, return_null_counts=True)
+    a = composition_matched_null(pb, cts, genes, cogn, path, a_df, **kw)
+    b = composition_matched_null(pb, cts, genes, cogn, path, b_df, **kw)
+    u = composition_matched_null(pb, cts, genes, cogn, path, union_df, **kw)
+
+    assert np.array_equal(
+        u["null_count_all"], a["null_count_all"] + b["null_count_all"]
+    ), "union != A + B per permutation, so the two runs did NOT share draws"
+    assert np.array_equal(
+        u["null_count_interp"], a["null_count_interp"] + b["null_count_interp"]
+    )
+    # Sanity that the halves are non-degenerate: the counts actually vary across
+    # permutations, so the equality above is not the trivial 0 == 0 + 0.
+    assert a["null_count_all"].std() > 0
+    assert b["null_count_all"].std() > 0
+
+
 def test_consensus_sign_never_zero_note():
     """Guard the invariant this module relies on: the deployed effect_sign is
     never exactly 0 (consensus_sign coerces 0 -> +1), so the only difference

@@ -290,24 +290,56 @@ def pooling_readout(pooling_json: dict) -> dict:
     }
 
 
-def specificity_readout(substrate_null: dict, control_null: dict) -> dict:
+def _gap(cell: dict) -> tuple[float, float]:
+    """(null median as a fraction, observed minus that fraction) for one cell."""
+    n_valid = int(cell["n_valid_interp"])
+    q50 = cell.get("null_q50")
+    if q50 is None or not n_valid:
+        return float("nan"), float("nan")
+    q50_frac = q50 / n_valid
+    return q50_frac, cell["obs_concordance_interp"] - q50_frac
+
+
+def specificity_readout(
+    substrate_null: dict, control_null: dict, primary_key: str = PRIMARY_KEY
+) -> dict:
     """Primary-cell substrate vs control-CT concordance, side by side.
 
     Both nulls share the same 6-cell keying; this reads the PRIMARY cell from
     each so the resilience substrate and the negative-control cell types are
     directly comparable (observed concordance + permutation p + n).
+
+    Reports the margin BOTH ways, because they can disagree in sign. ``delta`` is the
+    raw concordance difference. ``delta_gap`` is the difference of the null-calibrated
+    gaps, and it is the one consistent with how this report reads every other result:
+    the frozen substrate is predominantly protective, so its composition-matched null
+    baseline is already high, and the control substrate has a DIFFERENT composition and
+    therefore a different baseline. Subtracting two raw concordances compares two
+    numbers standing on different floors, which can show the substrate beating a
+    control whose excess over its own null is in fact the larger of the two.
+
+    The two margins are not interchangeable and neither is a test of the difference:
+    they are point estimates over different pair sets with different denominators, and
+    no uncertainty is attached to either.
     """
-    s = substrate_null["cells"][PRIMARY_KEY]
-    c = control_null["cells"][PRIMARY_KEY]
+    s = substrate_null["cells"][primary_key]
+    c = control_null["cells"][primary_key]
+    s_null, s_gap = _gap(s)
+    c_null, c_gap = _gap(c)
     return {
         "region": substrate_null.get("region"),
         "substrate_concordance": s["obs_concordance_interp"],
         "substrate_p": s["p_interp"],
         "substrate_n_valid": int(s["n_valid_interp"]),
+        "substrate_null_q50_frac": s_null,
+        "substrate_gap": s_gap,
         "control_concordance": c["obs_concordance_interp"],
         "control_p": c["p_interp"],
         "control_n_valid": int(c["n_valid_interp"]),
+        "control_null_q50_frac": c_null,
+        "control_gap": c_gap,
         "delta": s["obs_concordance_interp"] - c["obs_concordance_interp"],
+        "delta_gap": s_gap - c_gap,
     }
 
 
@@ -359,7 +391,9 @@ def assemble_ct_region_matrix(per_ct_by_region: dict) -> list[dict]:
     return rows
 
 
-def build_forest_data(pooling_by_region: dict) -> dict:
+def build_forest_data(
+    pooling_by_region: dict, primary_cell: tuple[str, str] = PRIMARY_CELL
+) -> dict:
     """Per primary pair: ROSMAP beta/se + per-region SEA-AD beta/se + pooled.
 
     Assembled from the per-region pooling JSONs (each pooling JSON is the
@@ -407,13 +441,15 @@ def build_forest_data(pooling_by_region: dict) -> dict:
             }
         )
     return {
-        "primary_cell": {"outcome": PRIMARY_CELL[0], "pathology": PRIMARY_CELL[1]},
+        "primary_cell": {"outcome": primary_cell[0], "pathology": primary_cell[1]},
         "regions": REGIONS,
         "pairs": pairs,
     }
 
 
-def load_region_inputs(seaad_dir: Path, region: str) -> tuple:
+def load_region_inputs(
+    seaad_dir: Path, region: str, primary_outcome: str = PRIMARY_CELL[0]
+) -> tuple:
     """Load the committed inputs for one region (observed/null/pooling/control/signs)."""
     seaad_dir = Path(seaad_dir)
     observed = json.loads(
@@ -424,13 +460,28 @@ def load_region_inputs(seaad_dir: Path, region: str) -> tuple:
     control = json.loads(
         (seaad_dir / "negctrl_control_ct" / f"replication_null_{region}.json").read_text()
     )
-    signs_name = f"signs_{region}_{PRIMARY_CELL[0]}_{PRIMARY_CELL[1]}.csv"
+    signs_name = f"signs_{region}_{primary_outcome}_{PRIMARY_CELL[1]}.csv"
     signs = pd.read_csv(seaad_dir / signs_name)
     return observed, null, pooling, control, signs
 
 
-def build_report(seaad_dir: Path, frozen_df: pd.DataFrame) -> tuple[dict, dict]:
-    """Assemble the full report dict + the forest-data dict from committed files."""
+def build_report(
+    seaad_dir: Path,
+    frozen_df: pd.DataFrame,
+    outcomes: list[str] | None = None,
+) -> tuple[dict, dict]:
+    """Assemble the full report dict + the forest-data dict from committed files.
+
+    ``outcomes`` selects the cognition constructs, so the co-pathology-corrected arm
+    assembles through this same path instead of a one-off script. Its first entry is
+    the PRIMARY outcome, matching the two replication drivers' ``--outcomes``
+    convention, and it determines the signs CSV name and the primary cell every
+    section keys off. Defaults to the shipped 3-outcome list.
+    """
+    outcomes = list(outcomes) if outcomes else list(OUTCOMES)
+    primary_cell = (outcomes[0], PATHOLOGIES[0])
+    primary_key = f"{primary_cell[0]}__{primary_cell[1]}"
+
     concordance: dict = {}
     per_ct_records: dict = {}
     per_ct_dfs: dict = {}
@@ -443,7 +494,7 @@ def build_report(seaad_dir: Path, frozen_df: pd.DataFrame) -> tuple[dict, dict]:
 
     for region in REGIONS:
         observed, null, pooling, control, signs = load_region_inputs(
-            seaad_dir, region
+            seaad_dir, region, primary_cell[0]
         )
         concordance[region] = concordance_matrix(observed, null)
         ct_df = per_ct_concordance(signs, frozen_df)
@@ -451,7 +502,7 @@ def build_report(seaad_dir: Path, frozen_df: pd.DataFrame) -> tuple[dict, dict]:
         per_ct_records[region] = ct_df.to_dict("records")
         outcome_cmp[region] = outcome_comparison(observed, null)
         pooling_rd[region] = pooling_readout(pooling)
-        specificity[region] = specificity_readout(null, control)
+        specificity[region] = specificity_readout(null, control, primary_key)
         signs_by_region[region] = signs
         pooling_by_region[region] = pooling
         headline[region] = next(
@@ -465,10 +516,11 @@ def build_report(seaad_dir: Path, frozen_df: pd.DataFrame) -> tuple[dict, dict]:
         signs_by_region["MEC"],
         frozen_df,
     )
-    forest = build_forest_data(pooling_by_region)
+    forest = build_forest_data(pooling_by_region, primary_cell)
 
     report = {
-        "primary_cell": {"outcome": PRIMARY_CELL[0], "pathology": PRIMARY_CELL[1]},
+        "primary_cell": {"outcome": primary_cell[0], "pathology": primary_cell[1]},
+        "outcomes": outcomes,
         "regions": REGIONS,
         "concordance_matrix": concordance,
         "per_ct_concordance": per_ct_records,
@@ -644,7 +696,7 @@ def render_markdown(report: dict) -> str:
         lines.append("| --- | --- | ---: | ---: | ---: | ---: |")
         oc = report["outcome_comparison"][region]
         for pathology in PATHOLOGIES:
-            for outcome in OUTCOMES:
+            for outcome in report.get("outcomes", OUTCOMES):
                 d = oc.get(pathology, {}).get(outcome)
                 if d is None:
                     continue
@@ -690,16 +742,33 @@ def render_markdown(report: dict) -> str:
     lines.append("## Specificity (substrate vs control cell types)")
     lines.append("")
     lines.append(
-        "| Region | substrate conc (p) | control-CT conc (p) | delta |"
+        "| Region | substrate conc (null, gap, p) | control-CT conc (null, gap, p) | "
+        "raw delta | GAP delta |"
     )
-    lines.append("| --- | ---: | ---: | ---: |")
+    lines.append("| --- | ---: | ---: | ---: | ---: |")
     for region in report["regions"]:
         sp = report["specificity"][region]
         lines.append(
             f"| {region} | {_f(sp['substrate_concordance'])} "
-            f"({_f(sp['substrate_p'])}) | {_f(sp['control_concordance'])} "
-            f"({_f(sp['control_p'])}) | {_f(sp['delta'])} |"
+            f"({_f(sp['substrate_null_q50_frac'])}, {_f(sp['substrate_gap'])}, "
+            f"{_f(sp['substrate_p'])}) | {_f(sp['control_concordance'])} "
+            f"({_f(sp['control_null_q50_frac'])}, {_f(sp['control_gap'])}, "
+            f"{_f(sp['control_p'])}) | {_f(sp['delta'])} | {_f(sp['delta_gap'])} |"
         )
+    lines.append("")
+    lines.append(
+        "**Read the GAP delta, not the raw delta.** The control substrate has a "
+        "different composition from the frozen substrate and therefore a different "
+        "composition-matched null baseline, so the raw difference compares two "
+        "concordances standing on different floors. The same calibration this report "
+        "applies to every other result applies here. Where the two disagree in sign, "
+        "the substrate's apparent margin over the control is a baseline difference "
+        "rather than a difference in signal. Neither margin is a TEST of the "
+        "difference: they are point estimates over different pair sets with different "
+        "denominators (the control-CT set is roughly half the substrate's, and the "
+        "housekeeping set is an order of magnitude smaller still), and no uncertainty "
+        "is attached to either."
+    )
     lines.append("")
 
     # Honest framing.
@@ -761,15 +830,23 @@ def render_master_info(report: dict) -> str:
     lines.append("")
     lines.append("**Specificity (substrate vs control cell types).**")
     lines.append("")
-    lines.append("| Region | substrate conc (p) | control conc (p) | delta |")
-    lines.append("| --- | ---: | ---: | ---: |")
+    lines.append(
+        "| Region | substrate conc (p) | control conc (p) | raw delta | GAP delta |"
+    )
+    lines.append("| --- | ---: | ---: | ---: | ---: |")
     for region in report["regions"]:
         sp = report["specificity"][region]
         lines.append(
             f"| {region} | {_f(sp['substrate_concordance'])} "
             f"({_f(sp['substrate_p'])}) | {_f(sp['control_concordance'])} "
-            f"({_f(sp['control_p'])}) | {_f(sp['delta'])} |"
+            f"({_f(sp['control_p'])}) | {_f(sp['delta'])} | {_f(sp['delta_gap'])} |"
         )
+    lines.append("")
+    lines.append(
+        "The GAP delta is the null-calibrated specificity margin (each substrate minus "
+        "its OWN composition-matched null median) and is the readout consistent with "
+        "the rest of this entry. Neither margin tests the difference."
+    )
     lines.append("")
     cra = report["cross_region_agreement"]
     lines.append(
@@ -808,6 +885,12 @@ def main(argv: list[str] | None = None) -> dict:
         default=None,
         help="Report output dir (defaults to --seaad-dir).",
     )
+    # Mirrors the --outcomes seam on the two replication drivers; first entry is the
+    # PRIMARY outcome. Defaulted, never required, so the shipped arm is unchanged.
+    parser.add_argument(
+        "--outcomes", nargs="+", default=None,
+        help=f"Cognition constructs, first is primary (default: {OUTCOMES}).",
+    )
     args = parser.parse_args(argv)
 
     out_dir = Path(args.out_dir) if args.out_dir is not None else Path(args.seaad_dir)
@@ -816,7 +899,7 @@ def main(argv: list[str] | None = None) -> dict:
     frozen_df = pd.read_csv(args.frozen)
     logger.info("Loaded frozen substrate: %d pairs <- %s", len(frozen_df), args.frozen)
 
-    report, forest = build_report(args.seaad_dir, frozen_df)
+    report, forest = build_report(args.seaad_dir, frozen_df, args.outcomes)
 
     report_path = out_dir / "replication_report.json"
     report_path.write_text(

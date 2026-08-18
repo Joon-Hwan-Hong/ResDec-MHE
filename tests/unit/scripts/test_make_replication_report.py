@@ -245,6 +245,76 @@ def test_specificity_readout(mod):
     assert out["delta"] == pytest.approx(0.25)
 
 
+def test_specificity_delta_is_null_calibrated_not_only_raw(mod):
+    """The specificity margin must be reported against each substrate's OWN null.
+
+    The report's own framing says the null-calibrated gap is the honest readout,
+    because the frozen substrate is predominantly protective and the
+    composition-matched null baseline is therefore already high. That reasoning
+    applies to the CONTROL substrate too, and it has a different composition, so it
+    has a different baseline. Subtracting two RAW concordances compares two numbers
+    that each sit on a different floor.
+
+    This fixture is the real MEC shape: the substrate looks more concordant than the
+    control (0.87 vs 0.78, raw delta +0.09) purely because its own null baseline is
+    higher (0.66 vs 0.55). Once each is calibrated the margin is NEGATIVE. A readout
+    carrying only ``delta`` reports "substrate beats control" for this input, which is
+    the claim that must not be reachable from these numbers.
+    """
+    substrate = {
+        "region": "TST",
+        "cells": {
+            PRIMARY_KEY: {
+                "obs_concordance_interp": 0.87,
+                "p_interp": 0.04,
+                "n_valid_interp": 500,
+                "null_q50": 330,  # 0.66 of 500
+            }
+        },
+    }
+    control = {
+        "region": "TST",
+        "cells": {
+            PRIMARY_KEY: {
+                "obs_concordance_interp": 0.78,
+                "p_interp": 0.08,
+                "n_valid_interp": 300,
+                "null_q50": 165,  # 0.55 of 300
+            }
+        },
+    }
+    out = mod.specificity_readout(substrate, control)
+
+    assert out["substrate_null_q50_frac"] == pytest.approx(0.66)
+    assert out["control_null_q50_frac"] == pytest.approx(0.55)
+    assert out["substrate_gap"] == pytest.approx(0.21)
+    assert out["control_gap"] == pytest.approx(0.23)
+    # The whole point: raw and calibrated margins DISAGREE IN SIGN here.
+    assert out["delta"] > 0
+    assert out["delta_gap"] == pytest.approx(-0.02)
+    assert out["delta_gap"] < 0
+
+
+def test_specificity_gap_is_nan_when_the_null_is_absent(mod):
+    """A missing null must yield NaN, never a gap silently equal to the raw value.
+
+    Defaulting an absent ``null_q50`` to 0 would make the gap equal the observed
+    concordance and turn every such row into a spurious maximum-specificity result.
+    """
+    cells = {
+        PRIMARY_KEY: {
+            "obs_concordance_interp": 0.80,
+            "p_interp": 0.10,
+            "n_valid_interp": 100,
+        }
+    }
+    out = mod.specificity_readout(
+        {"region": "TST", "cells": cells}, {"region": "TST", "cells": cells}
+    )
+    assert np.isnan(out["substrate_gap"])
+    assert np.isnan(out["delta_gap"])
+
+
 # --------------------------------------------------------------------------
 # pooling_readout
 # --------------------------------------------------------------------------
