@@ -207,7 +207,11 @@ def _rosmap_cohort_sources(
 
 
 def _seaad_cohort_sources(
-    *, region: str, precomputed_dir: Path, config_path: Path
+    *,
+    region: str,
+    precomputed_dir: Path,
+    config_path: Path,
+    outcome_name: str = _SEAAD_OUTCOME,
 ) -> tuple[list[str], pd.Series, pd.Series]:
     """One SEA-AD region's donor roster plus its outcome and pathology series.
 
@@ -239,7 +243,7 @@ def _seaad_cohort_sources(
     )
     return (
         roster,
-        cohort.outcome(_SEAAD_OUTCOME),
+        cohort.outcome(outcome_name),
         cohort.pathology(_SEAAD_PATHOLOGY),
     )
 
@@ -301,6 +305,7 @@ def _load_cohort(
     precomputed_dir: Path,
     liana_dir: Path,
     metadata_csv: Path | None,
+    seaad_outcome: str = _SEAAD_OUTCOME,
 ) -> tuple[list[str], np.ndarray, np.ndarray]:
     """Build the analysis cohort and its aligned outcome / pathology arrays.
 
@@ -313,6 +318,7 @@ def _load_cohort(
             region=region,
             precomputed_dir=precomputed_dir,
             config_path=_SEAAD_COHORT_CONFIG,
+            outcome_name=seaad_outcome,
         )
     else:
         candidate_ids, outcome_by_id, pathology_by_id = _rosmap_cohort_sources(
@@ -718,6 +724,11 @@ def build_parser() -> argparse.ArgumentParser:
             "A run with this set is NOT a result; give it its own --out-dir."
         ),
     )
+    # Mirrors the --outcomes / --seaad-outcome seams on the replication and pooling
+    # drivers. Defaulted, never required: changing the default would retroactively alter
+    # what every ccc_moderation artifact already on disk means.
+    p.add_argument("--seaad-outcome", default=_SEAAD_OUTCOME,
+                   help=f"SEA-AD cognition construct (default: {_SEAAD_OUTCOME}).")
     p.add_argument("--n-jobs", type=int, default=-1,
                    help="joblib worker count for the per-channel pool. Default -1.")
     p.add_argument("--no-cache", action="store_true",
@@ -736,7 +747,7 @@ def main(argv: list[str] | None = None) -> int:
     # The rosmap arm has no region, so a stray --region never reaches an artifact.
     region = args.region if args.cohort == "seaad" else None
     outcome_construct = (
-        _SEAAD_OUTCOME if args.cohort == "seaad" else _ROSMAP_OUTCOME
+        args.seaad_outcome if args.cohort == "seaad" else _ROSMAP_OUTCOME
     )
     pathology_construct = (
         _SEAAD_PATHOLOGY if args.cohort == "seaad" else _ROSMAP_PATHOLOGY
@@ -762,6 +773,7 @@ def main(argv: list[str] | None = None) -> int:
         precomputed_dir=args.precomputed_dir,
         liana_dir=args.liana_dir,
         metadata_csv=args.metadata_csv,
+        seaad_outcome=args.seaad_outcome,
     )
 
     # 2b. CALIBRATION arm: permute the outcome to build a genuine null.

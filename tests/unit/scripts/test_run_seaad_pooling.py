@@ -282,3 +282,77 @@ def test_main_runs_and_writes_pooling_outputs(mod, tmp_path, monkeypatch):
         "k",
     ]
     assert len(csv) == 3
+
+
+def test_seaad_outcome_override_reaches_the_FIT_not_just_the_provenance(
+    mod, tmp_path, monkeypatch
+):
+    """``--seaad-outcome`` must change which series is FIT, not only what is recorded.
+
+    The laziest wrong implementation accepts the flag, writes it into the summary's
+    ``seaad_outcome`` field, and leaves ``_fit_cohort_betas`` reading the module-level
+    ``SEAAD_OUTCOME``. That version pools the UNCORRECTED outcome while labelling the
+    result corrected, which is worse than not having the flag at all: the numbers and
+    the label disagree and nothing on disk reveals it.
+
+    ``_FakeCohort.outcome`` asserts the name it is handed, so a fake built for the
+    corrected outcome raises if the fit still asks for the uncorrected one. The
+    provenance assertion alone would pass against the lazy version, which is why both
+    are here.
+    """
+    frozen_path = tmp_path / "frozen_substrate.csv"
+    _write_frozen(frozen_path)
+    out_dir = tmp_path / "pooling_copath"
+    corrected = "harmonized_composite_copath"
+
+    rosmap_fake = _FakeCohort(
+        outcome_name="cogn_global", pathology_name="gpath", seed=1, n_subj=60
+    )
+    seaad_fake = _FakeCohort(
+        outcome_name=corrected,
+        pathology_name="neuropath_gpath_mirror",
+        seed=2,
+        n_subj=40,
+    )
+
+    class _FakeRosmap:
+        @staticmethod
+        def from_config(config_path, *, root=None, n_jobs=None):
+            return rosmap_fake
+
+    class _FakeSeaad:
+        @staticmethod
+        def from_config(config_path, *, region, root=None, n_jobs=None):
+            return seaad_fake
+
+    monkeypatch.setattr(mod, "RosmapCohort", _FakeRosmap)
+    monkeypatch.setattr(mod, "SeaadCohort", _FakeSeaad)
+
+    summary = mod.main(
+        [
+            "--region", "MTG",
+            "--config", str(tmp_path / "unused_seaad.yaml"),
+            "--rosmap-config", str(tmp_path / "unused_rosmap.yaml"),
+            "--frozen", str(frozen_path),
+            "--out-dir", str(out_dir),
+            "--seaad-outcome", corrected,
+        ]
+    )
+
+    assert summary["seaad_outcome"] == corrected
+    assert json.loads((out_dir / "pooling_MTG.json").read_text())[
+        "seaad_outcome"
+    ] == corrected
+    # The ROSMAP side is the fixed anchor and must NOT move with the override.
+    assert summary["rosmap_outcome"] == "cogn_global"
+    assert summary["aggregate"]["n_pairs_pooled"] == 2
+
+
+def test_seaad_outcome_defaults_to_the_uncorrected_construct(mod):
+    """Omitting the flag must leave the shipped default in place.
+
+    Guards the opposite failure: a required flag, or a default silently changed to the
+    corrected construct, would retroactively alter what every existing pooling_*.json
+    on disk means.
+    """
+    assert mod.SEAAD_OUTCOME == "harmonized_composite"

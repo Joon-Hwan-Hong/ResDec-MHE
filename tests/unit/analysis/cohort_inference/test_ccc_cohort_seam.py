@@ -412,3 +412,43 @@ def test_seaad_regions_have_disjoint_liana_and_out_paths():
         out.add(args.out_dir)
     assert len(liana) == len(out) == len(mod.SEAAD_REGIONS)
     assert Path(mod._DEFAULT_OUT) not in out
+
+
+def test_seaad_outcome_override_reaches_the_COHORT_CALL(monkeypatch, tmp_path):
+    """``--seaad-outcome`` must change which series is FETCHED, not just a label.
+
+    Third instance of one defect shape in this codebase (the two replication drivers
+    were the first two, both on 2026-08-17): an outcome override that is recorded in
+    provenance while the fit keeps reading the module constant. Here the constant is
+    read in TWO places, ``_seaad_cohort_sources`` (the actual input) and ``main``'s
+    ``outcome_construct`` (the label), so threading only the label would produce a run
+    labelled corrected and fit on the uncorrected outcome.
+
+    ``_patch_cohort`` records the name handed to ``cohort.outcome()``, so this asserts
+    the value that actually reached the cohort.
+    """
+    roster = ["H1", "H2", "H3"]
+    outcome = pd.Series([1.0, 2.0, 3.0], index=roster)
+    pathology = pd.Series([0.1, 0.2, 0.3], index=roster)
+    seen = _patch_cohort(
+        monkeypatch,
+        roster=roster,
+        pseudobulk_dir=tmp_path,
+        outcome=outcome,
+        pathology=pathology,
+    )
+    mod._seaad_cohort_sources(
+        region="MTG",
+        precomputed_dir=tmp_path,
+        config_path=mod._SEAAD_COHORT_CONFIG,
+        outcome_name="harmonized_composite_copath",
+    )
+    assert seen["outcome_name"] == "harmonized_composite_copath"
+    # The pathology is NOT parameterized and must not drift with the outcome.
+    assert seen["pathology_name"] == mod._SEAAD_PATHOLOGY
+
+
+def test_seaad_outcome_defaults_to_the_shipped_construct():
+    """Omitting the flag leaves every existing ccc_moderation artifact's meaning intact."""
+    args = mod.build_parser().parse_args(["--cohort", "seaad", "--region", "MTG"])
+    assert args.seaad_outcome == mod._SEAAD_OUTCOME == "harmonized_composite"

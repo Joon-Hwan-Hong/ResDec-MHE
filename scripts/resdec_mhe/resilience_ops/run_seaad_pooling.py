@@ -332,6 +332,7 @@ def run_pooling(
     *,
     region: str,
     out_dir: Path,
+    seaad_outcome: str = SEAAD_OUTCOME,
 ) -> dict:
     """Fit both cohorts on the frozen pairs, DL-pool per pair, write the CSV.
 
@@ -339,6 +340,13 @@ def run_pooling(
     The two cohorts are fit independently on their own primary constructs, then
     each frozen pair's ``[rosmap_beta, region_beta]`` is pooled with
     :func:`src.analysis.replication.pooling.random_effects_meta` (2-study DL).
+
+    ``seaad_outcome`` selects which SEA-AD cognition construct is fit, so the
+    co-pathology-corrected composite pools through the same path as the shipped one.
+    It reaches the FIT, not only the summary's provenance block: a version that
+    recorded the name while fitting the module default would pool the uncorrected
+    outcome under a corrected label, and nothing on disk would show the mismatch.
+    The ROSMAP side is the fixed anchor and does not move with it.
     """
     frozen_pairs = frozen_df[["cell_type", "gene"]]
 
@@ -346,7 +354,7 @@ def run_pooling(
         rosmap_cohort, ROSMAP_OUTCOME, ROSMAP_PATHOLOGY, frozen_pairs
     ).rename(columns={"beta": "rosmap_beta", "se": "rosmap_se", "n_used": "rosmap_n_used"})
     seaad_fits = _fit_cohort_betas(
-        seaad_cohort, SEAAD_OUTCOME, SEAAD_PATHOLOGY, frozen_pairs
+        seaad_cohort, seaad_outcome, SEAAD_PATHOLOGY, frozen_pairs
     ).rename(columns={"beta": "seaad_beta", "se": "seaad_se", "n_used": "seaad_n_used"})
 
     # Align by (cell_type, gene); how="left" on frozen_pairs preserves order.
@@ -407,7 +415,7 @@ def run_pooling(
         "region": region,
         "rosmap_outcome": ROSMAP_OUTCOME,
         "rosmap_pathology": ROSMAP_PATHOLOGY,
-        "seaad_outcome": SEAAD_OUTCOME,
+        "seaad_outcome": seaad_outcome,
         "seaad_pathology": SEAAD_PATHOLOGY,
         "n_frozen_pairs": int(len(frozen_df)),
         "pooling_csv": str(csv_path),
@@ -428,6 +436,13 @@ def main(argv: list[str] | None = None) -> dict:
     )
     parser.add_argument("--frozen", type=Path, default=DEFAULT_FROZEN)
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
+    # Mirrors the --outcomes seam on the two replication drivers. Defaulted, never
+    # required: changing the default would retroactively alter what every pooling_*.json
+    # already on disk means.
+    parser.add_argument(
+        "--seaad-outcome", default=SEAAD_OUTCOME,
+        help=f"SEA-AD cognition construct to fit (default: {SEAAD_OUTCOME}).",
+    )
     args = parser.parse_args(argv)
 
     rosmap_cohort = RosmapCohort.from_config(args.rosmap_config)
@@ -443,6 +458,7 @@ def main(argv: list[str] | None = None) -> dict:
         frozen_df,
         region=args.region,
         out_dir=args.out_dir,
+        seaad_outcome=args.seaad_outcome,
     )
 
     json_path = args.out_dir / f"pooling_{args.region}.json"
