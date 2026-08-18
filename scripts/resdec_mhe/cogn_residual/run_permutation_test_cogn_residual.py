@@ -54,6 +54,40 @@ def _shuffle_fold_residual_target(
     np.savez(out_npz_path, **save_kwargs)
 
 
+def _write_perm_cache_summary(
+    base_residual_cache_dir: Path, perm_residual_cache_dir: Path, perm_seed: int,
+) -> None:
+    """Give the permuted cache the same provenance record as the cache it was derived from.
+
+    The permutation shuffles TARGET VALUES only; the residualization axes are by construction
+    identical to the parent's, so declaring the parent's axes here is truthful rather than a
+    convenience. Without this file the permuted cache has no provenance at all, and
+    ``load_residualized_targets(expected_axes=...)`` refuses it: the datamodule passes the config's
+    declared axes on every run, including the per-permutation runs.
+
+    **This is why it exists, and it is worth stating.** Adding that guard broke every permutation of
+    the co-pathology run (20 of 20 perms exited 1 with FileNotFoundError) while 64 consumer tests
+    stayed green, because no test constructs a residual cache AT RUNTIME the way this script does.
+    A new keyword on a producer reaches consumers that no test file mentions.
+
+    The record is marked as permuted so nobody can mistake this directory for a real target.
+    """
+    src = base_residual_cache_dir / "summary.json"
+    if not src.is_file():
+        return
+    summary = json.loads(src.read_text())
+    summary["PERMUTED"] = True
+    summary["permutation_seed"] = int(perm_seed)
+    summary["derived_from"] = str(base_residual_cache_dir)
+    summary["note"] = (
+        "Target values are SHUFFLED. Axes are inherited unchanged from derived_from because a "
+        "permutation does not change which variables were residualized out. This cache is a null "
+        "and must never be read as a resilience target."
+    )
+    perm_residual_cache_dir.mkdir(parents=True, exist_ok=True)
+    (perm_residual_cache_dir / "summary.json").write_text(json.dumps(summary, indent=2))
+
+
 def _write_variant_perm_config(
     base_config_path: Path,
     perm_residual_cache_dir: Path,
@@ -104,6 +138,9 @@ def run_one_perm(
                 perm_seed=perm_seed, fold=f,
                 out_npz_path=perm_residual_cache_dir / f"residual_target_fold{f}.npz",
             )
+        _write_perm_cache_summary(
+            base_residual_cache_dir, perm_residual_cache_dir, perm_seed,
+        )
         log.write(f"shuffled per-fold residual targets -> {perm_residual_cache_dir}\n")
 
         # 2. Build variant TabPFN cache on shuffled per-fold targets

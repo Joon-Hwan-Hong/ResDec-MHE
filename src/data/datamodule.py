@@ -142,9 +142,14 @@ class CognitiveResilienceDataModule(pl.LightningDataModule):
             ]
             if stale:
                 self.metadata = self.metadata.drop(columns=stale)
+            # expected_axes makes cfg.data.residualize_against.axes load-bearing. Residualization
+            # happens only in compute_residual_target.py, driven by its --axes argument, so without
+            # this the config's axes are decorative and the log line below would assert the config's
+            # claim as though it were the run's provenance.
             residuals = load_residualized_targets(
                 subject_ids=self.metadata["ROSMAP_IndividualID"].tolist(),
                 cache_dir=cache_dir, fold_idx=self.fold_idx,
+                expected_axes=list(rcfg.axes),
             )
             self.metadata = self.metadata.copy()
             self.metadata[override_col] = self.metadata[
@@ -260,23 +265,54 @@ class CognitiveResilienceDataModule(pl.LightningDataModule):
         target_column = self._target_column_override or self._data_cfg.get(
             "target_column", "cogn_global"
         )
-        # Variant override fallback: holdout_test subjects are NOT in the
-        # per-fold residual cache (cache spans train_val_pool only). If any
-        # of these subjects are missing from the override column, fall back
-        # to the canonical raw target column rather than crashing on NaN.
+        # Variant override fallback, NARROWED 2026-08-14 to its stated purpose.
+        #
+        # WHAT IT IS FOR: holdout_test subjects are NOT in the per-fold residual cache
+        # (the cache spans train_val_pool only), so their override value is NaN and the
+        # dataset falls back to the raw target rather than crashing.
+        #
+        # WHY IT IS NOW GUARDED: as written, ANY NaN in the override column silently
+        # swapped the WHOLE dataset onto the raw target. That is a silent substitution of
+        # the estimand, and it is not hypothetical. The `slope_cogn_global` panel target is
+        # undefined for the 48 subjects with fewer than 3 visits; `holdout_test` is EMPTY in
+        # `outputs/splits.json`, so all 48 sit in the train/val pool. Training that target
+        # would have fired this fallback on every fold, completed green, and reported a
+        # "slope resilience" result that was in fact raw `cogn_global`, with a log line
+        # blaming "likely holdout_test" that would have been false.
+        #
+        # The fallback therefore applies ONLY where its premise holds: the NaN subjects are
+        # a subset of holdout_test. Anything else raises, because a target that is undefined
+        # for part of the training cohort is a decision about the cohort, not something a
+        # loader may resolve on its own.
         if self._target_column_override:
             mcol = self.metadata.set_index("ROSMAP_IndividualID")[
                 self._target_column_override
             ]
             requested = [s for s in subject_ids if s in mcol.index]
-            if mcol.loc[requested].isna().any():
+            nan_ids = set(mcol.loc[requested].index[mcol.loc[requested].isna()])
+            if nan_ids:
+                holdout = set(self.splits.get("holdout_test") or [])
+                unexplained = nan_ids - holdout
+                if unexplained:
+                    raise ValueError(
+                        f"Variant target override '{self._target_column_override}' is NaN "
+                        f"for {len(nan_ids)} requested subject(s), of which "
+                        f"{len(unexplained)} are NOT in holdout_test "
+                        f"(e.g. {sorted(unexplained)[:5]}). The fallback to the raw target "
+                        f"exists only for holdout_test subjects absent from the per-fold "
+                        f"residual cache. Silently substituting the raw target here would "
+                        f"train and score a DIFFERENT ESTIMAND than the one requested. "
+                        f"Decide explicitly how the undefined subjects are handled (restrict "
+                        f"the cohort and rebuild the splits, or build a target defined on "
+                        f"all of them) before running this variant."
+                    )
                 target_column = self._data_cfg.get(
                     "target_column", "cogn_global"
                 )
                 logger.warning(
-                    "Variant override has NaN for some requested subjects "
-                    "(likely holdout_test); falling back to %s for this dataset.",
-                    target_column,
+                    "Variant override is NaN for %d holdout_test subject(s) absent from "
+                    "the per-fold residual cache; falling back to %s for this dataset.",
+                    len(nan_ids), target_column,
                 )
         if self.precomputed_dir is not None:
             return PrecomputedDataset(
