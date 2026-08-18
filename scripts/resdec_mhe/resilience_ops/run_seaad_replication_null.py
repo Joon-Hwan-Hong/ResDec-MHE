@@ -73,8 +73,10 @@ def run_replication_null(
     n_perm: int,
     n_strata: int,
     seed: int,
+    outcomes: list[str] | None = None,
+    primary_cell: tuple[str, str] | None = None,
 ) -> dict:
-    """Run the composition-matched null across the 6 matrix cells.
+    """Run the composition-matched null across the matrix cells.
 
     ``cohort`` supplies the pseudobulk (already CT/gene-labeled) and the per-cell
     outcome/pathology series. Returns the summary dict (also serialized to the
@@ -84,7 +86,13 @@ def run_replication_null(
     pseudobulk, subject_ids, cell_types, genes = cohort.pseudobulk()
 
     cells: dict[str, dict] = {}
-    for outcome in OUTCOMES:
+    outcomes = list(outcomes) if outcomes else list(OUTCOMES)
+    # Mirrors run_seaad_replication.py. Deriving this from the module constant instead
+    # leaves NO cell flagged primary whenever --outcomes overrides the list, with every
+    # value in the file still correct, so the omission is invisible until a consumer
+    # selects the primary cell by flag rather than by key.
+    primary_cell = primary_cell or PRIMARY_CELL
+    for outcome in outcomes:
         for pathology in PATHOLOGIES:
             # Adapter series are indexed by subject id; reindex to the pseudobulk
             # row order so cogn[i]/path[i] align with pseudobulk[i] (a missing
@@ -104,7 +112,7 @@ def run_replication_null(
                 n_strata=n_strata,
                 seed=seed,
             )
-            is_primary = (outcome, pathology) == PRIMARY_CELL
+            is_primary = (outcome, pathology) == primary_cell
             cell = dict(null_dict)
             cell["is_primary"] = is_primary
             cells[f"{outcome}__{pathology}"] = cell
@@ -146,7 +154,16 @@ def main(argv: list[str] | None = None) -> dict:
     parser.add_argument("--n-perm", type=int, default=1000)
     parser.add_argument("--n-strata", type=int, default=4)
     parser.add_argument("--seed", type=int, default=42)
+    # Mirrors run_seaad_replication.py's --outcomes. The null MUST cover the same cells as
+    # the observed arm: a concordance read against a null computed on a DIFFERENT outcome is
+    # not a p-value, it is two unrelated numbers divided.
+    parser.add_argument(
+        "--outcomes", nargs="+", default=None,
+        help=f"Override the outcome list (default: {OUTCOMES}).",
+    )
     args = parser.parse_args(argv)
+    outcomes = list(args.outcomes) if args.outcomes else list(OUTCOMES)
+    primary = (outcomes[0], PATHOLOGIES[0])
 
     cohort = SeaadCohort.from_config(args.config, region=args.region)
     frozen_df = pd.read_csv(args.frozen)
@@ -161,6 +178,8 @@ def main(argv: list[str] | None = None) -> dict:
         n_perm=args.n_perm,
         n_strata=args.n_strata,
         seed=args.seed,
+        outcomes=outcomes,
+        primary_cell=primary,
     )
 
     args.out_dir.mkdir(parents=True, exist_ok=True)

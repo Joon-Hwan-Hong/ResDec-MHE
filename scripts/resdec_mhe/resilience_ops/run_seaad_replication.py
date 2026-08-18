@@ -65,8 +65,10 @@ def run_replication(
     region: str,
     out_dir: Path,
     n_jobs: int = -1,
+    outcomes: list[str] | None = None,
+    primary_cell: tuple[str, str] | None = None,
 ) -> dict:
-    """Fit the frozen pairs + score sign concordance across the 6 matrix cells.
+    """Fit the frozen pairs + score sign concordance across the matrix cells.
 
     ``cohort`` supplies the pseudobulk (already CT/gene-labeled) and the per-cell
     outcome/pathology series. Writes one signs CSV per cell and returns the
@@ -76,8 +78,10 @@ def run_replication(
     frozen_pairs = frozen_df[["cell_type", "gene"]]
 
     out_dir.mkdir(parents=True, exist_ok=True)
+    outcomes = list(outcomes) if outcomes else list(OUTCOMES)
+    primary_cell = primary_cell or PRIMARY_CELL
     cells: list[dict] = []
-    for outcome in OUTCOMES:
+    for outcome in outcomes:
         for pathology in PATHOLOGIES:
             # Adapter series are indexed by subject id; reindex to the pseudobulk
             # row order so cogn[i]/path[i] align with pseudobulk[i] (a missing
@@ -93,7 +97,7 @@ def run_replication(
             seaad_df.to_csv(signs_path, index=False)
 
             concordance = sign_concordance(seaad_df, frozen_df)
-            is_primary = (outcome, pathology) == PRIMARY_CELL
+            is_primary = (outcome, pathology) == primary_cell
             cell = {
                 "outcome": outcome,
                 "pathology": pathology,
@@ -126,7 +130,7 @@ def run_replication(
         "region": region,
         "n_subj": int(len(subject_ids)),
         "n_frozen_pairs": int(len(frozen_df)),
-        "primary_cell": {"outcome": PRIMARY_CELL[0], "pathology": PRIMARY_CELL[1]},
+        "primary_cell": {"outcome": primary_cell[0], "pathology": primary_cell[1]},
         "cells": cells,
     }
 
@@ -143,7 +147,19 @@ def main(argv: list[str] | None = None) -> dict:
     parser.add_argument("--frozen", type=Path, default=DEFAULT_FROZEN)
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     parser.add_argument("--n-jobs", type=int, default=-1)
+    # --outcomes exists so the co-pathology-corrected outcome can be run WITHOUT widening the
+    # shipped 3x2 matrix. make_replication_report.py documents and consumes a 6-cell matrix;
+    # appending a fourth outcome to the module-level OUTCOMES would silently hand it 8 cells.
+    # The corrected arm therefore runs with its own --outcomes into its own --out-dir, leaving
+    # every existing artifact and consumer untouched.
+    parser.add_argument(
+        "--outcomes", nargs="+", default=None,
+        help="Override the outcome list (default: the shipped 3-cell "
+             f"{OUTCOMES}). Each name must be served by SeaadCohort.outcome().",
+    )
     args = parser.parse_args(argv)
+    outcomes = list(args.outcomes) if args.outcomes else list(OUTCOMES)
+    primary = (outcomes[0], PATHOLOGIES[0])
 
     cohort = SeaadCohort.from_config(args.config, region=args.region)
     frozen_df = pd.read_csv(args.frozen)
@@ -157,6 +173,8 @@ def main(argv: list[str] | None = None) -> dict:
         region=args.region,
         out_dir=args.out_dir,
         n_jobs=args.n_jobs,
+        outcomes=outcomes,
+        primary_cell=primary,
     )
 
     # out_dir already created inside run_replication (before the signs CSVs).

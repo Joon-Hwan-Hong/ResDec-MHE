@@ -233,3 +233,54 @@ def test_primary_cell_evaluable_and_deterministic(mod, tmp_path, monkeypatch):
     primary_b = summary_b["cells"]["harmonized_composite__neuropath_gpath_mirror"]
     assert primary["p_interp"] == primary_b["p_interp"]
     assert primary["p_all"] == primary_b["p_all"]
+
+
+def test_outcomes_override_moves_the_is_primary_FLAG_too(mod, tmp_path, monkeypatch):
+    """``--outcomes`` must relabel the primary cell, not only select which cells run.
+
+    The defect this guards is a half-threaded override: ``main`` computes the primary
+    cell from the overridden list and the worker keeps comparing against the
+    module-level ``PRIMARY_CELL``, so under an override NO cell is flagged primary.
+    Every value in the file is still correct, which is what makes it dangerous: the
+    numbers look fine and any consumer that selects the primary cell by flag instead of
+    by key silently finds nothing. ``make_replication_report`` does exactly that and
+    died with StopIteration on a real corrected-arm run.
+
+    The observed driver (``run_seaad_replication.py``) already takes ``primary_cell``
+    and passes it from ``main``; this asserts the null driver matches, because the two
+    files' cells are read side by side.
+    """
+    frozen_path = tmp_path / "frozen_substrate.csv"
+    _write_frozen(frozen_path)
+    out_dir = tmp_path / "seaad_out"
+    fake = _FakeCohort(seed=1)
+    fake._outcomes["casi_alt"] = fake._outcomes["casi"]
+
+    class _FakeSeaad:
+        @staticmethod
+        def from_config(config_path, *, region, root=None, n_jobs=None):
+            return fake
+
+    monkeypatch.setattr(mod, "SeaadCohort", _FakeSeaad)
+
+    summary = mod.main(
+        [
+            "--region", "DFC",
+            "--config", str(tmp_path / "unused.yaml"),
+            "--frozen", str(frozen_path),
+            "--out-dir", str(out_dir),
+            "--n-perm", "50",
+            "--seed", "7",
+            "--outcomes", "casi_alt",
+        ]
+    )
+
+    flagged = [k for k, v in summary["cells"].items() if v["is_primary"]]
+    assert flagged == ["casi_alt__neuropath_gpath_mirror"], (
+        f"expected the overridden outcome to carry the primary flag, got {flagged}"
+    )
+    # And the shipped default must be untouched: no override, flag on harmonized_composite.
+    default_summary, _ = _run(mod, tmp_path / "dflt", monkeypatch, n_perm=50)
+    assert [k for k, v in default_summary["cells"].items() if v["is_primary"]] == [
+        "harmonized_composite__neuropath_gpath_mirror"
+    ]
