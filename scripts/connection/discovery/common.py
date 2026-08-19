@@ -20,6 +20,8 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from sklearn.linear_model import Ridge
+from sklearn.model_selection import KFold
 
 ROOT = Path("/host/milan/tank/Joon/proj_ml_snrna")
 if str(ROOT) not in sys.path:
@@ -171,3 +173,50 @@ def bh(ps) -> np.ndarray:
         prev = min(prev, ps[i] * m / (m - rank))
         q[i] = prev
     return q
+
+
+def _ridge_path_coef(A: np.ndarray, y: np.ndarray, alphas: np.ndarray) -> np.ndarray:
+    """Ridge coefficients for every alpha at once. A and y must already be centred. Returns p x n_alpha."""
+    U, d, Vt = np.linalg.svd(A, full_matrices=False)
+    Uy = U.T @ y
+    scale = d[:, None] / (d[:, None] ** 2 + alphas[None, :])
+    return Vt.T @ (scale * Uy[:, None])
+
+
+def fitpred(Ztr: np.ndarray, ytr: np.ndarray, Zte: np.ndarray, seed: int = SEED):
+    """Inner-CV alpha on training donors, then one prediction of the held-out donors.
+
+    An SVD ridge path rather than a loop of sklearn fits, because the size-matched random control
+    needs thousands of these and a loop of separate fits is not affordable. This is a REASSOCIATION
+    of fitpred_sklearn below, not a method change, and step 3 asserts the two agree on the real arms
+    before it trusts this one for the control.
+    """
+    inner = list(KFold(5, shuffle=True, random_state=seed).split(Ztr))
+    err = np.zeros(len(ALPHAS))
+    for itr, iva in inner:
+        A = Ztr[itr]
+        mu = A.mean(0)
+        ymu = ytr[itr].mean()
+        coef = _ridge_path_coef(A - mu, ytr[itr] - ymu, ALPHAS)
+        pred = (Ztr[iva] - mu) @ coef + ymu
+        err += ((pred - ytr[iva][:, None]) ** 2).sum(0)
+    best = float(ALPHAS[int(np.argmin(err))])
+    mu = Ztr.mean(0)
+    ymu = ytr.mean()
+    coef = _ridge_path_coef(Ztr - mu, ytr - ymu, np.array([best]))[:, 0]
+    return (Zte - mu) @ coef + ymu, best
+
+
+def fitpred_sklearn(Ztr: np.ndarray, ytr: np.ndarray, Zte: np.ndarray, seed: int = SEED):
+    """The registered serum arms' exact code path, kept as the reference fitpred is checked against."""
+    inner = list(KFold(5, shuffle=True, random_state=seed).split(Ztr))
+    best_a, best = ALPHAS[0], np.inf
+    for al in ALPHAS:
+        s = 0.0
+        for itr, iva in inner:
+            m = Ridge(alpha=al).fit(Ztr[itr], ytr[itr] - ytr[itr].mean())
+            s += float(((m.predict(Ztr[iva]) + ytr[itr].mean() - ytr[iva]) ** 2).sum())
+        if s < best:
+            best, best_a = s, al
+    ymu = ytr.mean()
+    return Ridge(alpha=best_a).fit(Ztr, ytr - ymu).predict(Zte) + ymu, float(best_a)

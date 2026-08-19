@@ -27,8 +27,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import numpy as np  # noqa: E402
 from scipy import stats  # noqa: E402
 
-from common import RESULTS, SEED, cohort_ids, load_serum, metadata, residual_target, serum_matrices  # noqa: E402
-from step3_test_prespecified_set import fitpred  # noqa: E402
+from common import (  # noqa: E402
+    RESULTS,
+    SEED,
+    cohort_ids,
+    fitpred,
+    load_serum,
+    metadata,
+    residual_target,
+    serum_matrices,
+)
 
 N_DRAWS = 2000
 

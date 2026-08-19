@@ -39,15 +39,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 from scipy import stats  # noqa: E402
-from sklearn.linear_model import Ridge  # noqa: E402
-from sklearn.model_selection import KFold  # noqa: E402
 
 from common import (  # noqa: E402
-    ALPHAS,
     RESULTS,
     SEED,
     bh,
     cohort_ids,
+    fitpred,
+    fitpred_sklearn,
     load_serum,
     load_srm,
     metadata,
@@ -58,47 +57,6 @@ from common import (  # noqa: E402
 N_PERM = 2000
 N_RANDOM = 2000
 SOLVER_TOL = 1e-8
-
-
-def _ridge_path_coef(A: np.ndarray, y: np.ndarray, alphas: np.ndarray) -> np.ndarray:
-    """Coefficients for every alpha at once. A is centred, y is centred. Returns p x n_alpha."""
-    U, d, Vt = np.linalg.svd(A, full_matrices=False)
-    Uy = U.T @ y
-    scale = d[:, None] / (d[:, None] ** 2 + alphas[None, :])
-    return Vt.T @ (scale * Uy[:, None])
-
-
-def fitpred(Ztr: np.ndarray, ytr: np.ndarray, Zte: np.ndarray, seed: int = SEED):
-    """Inner-CV alpha then one prediction of the held-out donors. Mirrors the registered arms."""
-    inner = list(KFold(5, shuffle=True, random_state=seed).split(Ztr))
-    err = np.zeros(len(ALPHAS))
-    for itr, iva in inner:
-        A = Ztr[itr]
-        mu = A.mean(0)
-        ymu = ytr[itr].mean()
-        coef = _ridge_path_coef(A - mu, ytr[itr] - ymu, ALPHAS)
-        pred = (Ztr[iva] - mu) @ coef + ymu
-        err += ((pred - ytr[iva][:, None]) ** 2).sum(0)
-    best = float(ALPHAS[int(np.argmin(err))])
-    mu = Ztr.mean(0)
-    ymu = ytr.mean()
-    coef = _ridge_path_coef(Ztr - mu, ytr - ymu, np.array([best]))[:, 0]
-    return (Zte - mu) @ coef + ymu, best
-
-
-def fitpred_sklearn(Ztr: np.ndarray, ytr: np.ndarray, Zte: np.ndarray, seed: int = SEED):
-    """The registered arms' exact code path, kept as the reference the fast solver is checked against."""
-    inner = list(KFold(5, shuffle=True, random_state=seed).split(Ztr))
-    best_a, best = ALPHAS[0], np.inf
-    for al in ALPHAS:
-        s = 0.0
-        for itr, iva in inner:
-            m = Ridge(alpha=al).fit(Ztr[itr], ytr[itr] - ytr[itr].mean())
-            s += float(((m.predict(Ztr[iva]) + ytr[itr].mean() - ytr[iva]) ** 2).sum())
-        if s < best:
-            best, best_a = s, al
-    ymu = ytr.mean()
-    return Ridge(alpha=best_a).fit(Ztr, ytr - ymu).predict(Zte) + ymu, float(best_a)
 
 
 def main() -> None:
