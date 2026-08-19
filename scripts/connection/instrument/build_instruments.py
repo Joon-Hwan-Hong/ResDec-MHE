@@ -125,7 +125,7 @@ def main():
     inst["chrom"]=inst["SNPS"].map(lambda r: pos.get(r,(None,None,None))[0])
     inst["pos_b37"]=inst["SNPS"].map(lambda r: pos.get(r,(None,None,None))[1])
     inst["ens_alleles"]=inst["SNPS"].map(lambda r: pos.get(r,(None,None,None))[2])
-    stats["rsids_requested"]=len(rsids); stats["rsids_resolved_b37"]=int(inst["pos_b37"].notna().sum())
+    stats["rsids_requested"]=len(rsids); stats["rsids_resolved_b37"]=int(inst.loc[inst["pos_b37"].notna(),"SNPS"].nunique())
     inst=inst[inst["pos_b37"].notna()].copy(); inst["pos_b37"]=inst["pos_b37"].astype(int)
     stats["assoc_with_b37_position"]=len(inst)
     stats["metabolites_final"]=int(inst["CHEM_ID"].nunique())
