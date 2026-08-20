@@ -145,7 +145,8 @@ def main() -> int:
     def longitudinal(ind: str | None, sample: str) -> dict:
         """Cognition AT the draw, and the follow-up available AFTER it."""
         out = {"draw_age": draw_age(sample), "cogn_at_draw": np.nan, "gap_draw_to_visit": np.nan,
-               "followup_years_after_draw": np.nan, "n_visits_after_draw": 0}
+               "followup_years_after_draw": np.nan, "n_visits_after_draw": 0,
+               "cogn_slope_after_draw": np.nan}
         pj = i2p.get(str(ind)) if ind else None
         if pj is None or pj not in by_pj or not np.isfinite(out["draw_age"]):
             return out
@@ -158,6 +159,13 @@ def main() -> int:
         out["n_visits_after_draw"] = int(len(after))
         if len(after):
             out["followup_years_after_draw"] = float(after["_age"].max() - out["draw_age"])
+        # THE PROGNOSTIC TARGET, fitted on visits STRICTLY AFTER the draw. That strictness is what
+        # makes it circularity-free: D530 recorded a slope target whose endpoint WAS the outcome's own
+        # last point, inflating a correlation from +0.5319 to +0.3700. Here the exposure precedes the
+        # entire window, so the trap cannot apply.
+        if len(after) >= 3:
+            out["cogn_slope_after_draw"] = float(
+                np.polyfit(after["_age"].values, after["_cog"].values, 1)[0])
         return out
 
     rows = []
@@ -218,16 +226,25 @@ def main() -> int:
 
     # The two ante-mortem arms (D588). Both need a cognition value AT the draw, which only the
     # longitudinal file supplies; metadata.csv's cogn_global is a cross-sectional summary.
-    liv = u[u.is_alive & u.cogn_at_draw.notna()]
-    prog = liv[liv.n_visits_after_draw >= 3]
-    print(f"\n  ANTE-MORTEM ON BOTH SIDES (living donors with cognition AT the draw): {len(liv)}")
-    if len(liv):
-        print(f"    draw age median {liv.draw_age.median():.1f} | "
-              f"|visit - draw| median {liv.gap_draw_to_visit.median():.2f} y")
-        print(f"    follow-up AFTER the draw: median {liv.followup_years_after_draw.median():.2f} y, "
-              f"visits median {liv.n_visits_after_draw.median():.0f}")
-    print(f"  PROGNOSTIC-CAPABLE subset (>=3 visits after the draw): {len(prog)} donors")
-    print(f"    by batch: {dict(prog.batch.value_counts())}")
+    # ANTE-MORTEM IS A PROPERTY OF THE MEASUREMENTS, NOT OF THE DONOR (D589). For every batch-A donor
+    # the draw AND the whole follow-up window precede death, so restricting to still-living donors was
+    # the wrong cut: it dropped n from 270 to 143 and took the design from powered to underpowered.
+    xs = u[u.cogn_at_draw.notna() & (u.batch == "A_novaseq_50bp")]
+    prog = u[(u.batch == "A_novaseq_50bp") & u.cogn_slope_after_draw.notna()]
+    alive_sub = prog[prog.is_alive]
+    print(f"\n  CROSS-SECTIONAL arm (batch A, cognition AT the draw): {len(xs)} donors")
+    if len(xs):
+        print(f"    draw age median {xs.draw_age.median():.1f} | "
+              f"|visit - draw| median {xs.gap_draw_to_visit.median():.2f} y")
+    print(f"  PROGNOSTIC arm (batch A, >=3 visits AFTER the draw): {len(prog)} donors")
+    if len(prog):
+        s = prog.cogn_slope_after_draw
+        print(f"    slope/yr mean {s.mean():+.4f} sd {s.std():.4f}, declining {int((s<0).sum())}/{len(s)}")
+        print(f"    follow-up median {prog.followup_years_after_draw.median():.2f} y")
+        print(f"    still-living subgroup (right-censored sensitivity): {len(alive_sub)}")
+    print(f"  batch B prognostic-capable: "
+          f"{int(((u.batch=='B_hiseq_76bp') & u.cogn_slope_after_draw.notna()).sum())} "
+          f"(blood drawn near death; no follow-up window)")
     print(f"  every guard passed; wrote {OUT}")
     return 0
 
