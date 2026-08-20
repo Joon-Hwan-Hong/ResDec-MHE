@@ -23,6 +23,17 @@ WHAT THE `analysis_role` COLUMN MEANS, because this is the column the whole desi
     external_repl    batch A, donor NOT in the cohort            -> second-platform replication only
     excluded_*       a reason is given per row; never silently dropped
 
+TARGET AVAILABILITY IS A COLUMN, NOT A SUBTRACTION (D584). Counting donors and counting USABLE donors
+are different numbers, and doing the second in your head is how 305 became the quoted size of a
+replication set that is really 112. The resilience target needs POST-MORTEM pathology, and the monocyte
+blood was drawn from LIVING participants: all 305 batch-A donors have cognition, only 37 percent have
+autopsy pathology. So every row now carries `has_resilience_target` and `has_cognition`, and the summary
+prints USABLE counts beside raw ones.
+
+That split is also an opportunity rather than only a caveat. The 193 batch-A donors with cognition but
+no autopsy cannot support a resilience arm and CAN support a raw-cognition arm, which is ante-mortem on
+BOTH sides. No other arm in this project is.
+
 Nothing here reads expression data. This is metadata only, so it is cheap and can be built and checked
 long before any quantifier finishes.
 """
@@ -70,6 +81,36 @@ def main() -> int:
 
     coh = {str(s) for s in np.load(CACHE / "residual_target_fold0.npz", allow_pickle=True)["subject_ids"]}
 
+    # ---- target availability, per donor. Cached out-of-fold target for in-cohort donors; for
+    # out-of-cohort donors the target must be BUILT, so what is checked is whether its INPUTS exist.
+    splits = json.loads((ROOT / "outputs/splits.json").read_text())
+    ids0 = [str(s) for s in np.load(CACHE / "residual_target_fold0.npz", allow_pickle=True)["subject_ids"]]
+    pos = {s: i for i, s in enumerate(ids0)}
+    oof = np.full(len(ids0), np.nan)
+    for f, spec in enumerate(splits["folds"]):
+        tg = np.asarray(np.load(CACHE / f"residual_target_fold{f}.npz", allow_pickle=True)["target"], float)
+        for s in spec["val"]:
+            oof[pos[str(s)]] = tg[pos[str(s)]]
+    md = pd.read_csv(ROOT / "data/metadata_ROSMAP/metadata.csv", low_memory=False)
+    md["ROSMAP_IndividualID"] = md["ROSMAP_IndividualID"].astype(str)
+    md = md.drop_duplicates("ROSMAP_IndividualID").set_index("ROSMAP_IndividualID")
+
+    def has_target(ind: str | None) -> bool:
+        if ind is None:
+            return False
+        if ind in pos and np.isfinite(oof[pos[ind]]):
+            return True                      # cached out-of-fold target
+        if ind not in md.index:
+            return False
+        row = md.loc[ind]
+        return bool(pd.notna(pd.to_numeric(pd.Series([row.get("cogn_global")]), errors="coerce")[0])
+                    and pd.notna(pd.to_numeric(pd.Series([row.get("gpath")]), errors="coerce")[0]))
+
+    def has_cog(ind: str | None) -> bool:
+        if ind is None or ind not in md.index:
+            return False
+        return bool(pd.notna(pd.to_numeric(pd.Series([md.loc[ind].get("cogn_global")]), errors="coerce")[0]))
+
     rows = []
     for s, d in sorted(per.items()):
         ind = s2i.get(s)
@@ -93,6 +134,7 @@ def main() -> int:
                    "would reintroduce the platform confound the design exists to avoid")
         rows.append({"sample": s, "individualID": ind, "batch": d["batch"], "n_file_pairs": n_pairs,
                      "in_cohort_516": in_coh, "analysis_role": role, "reason": why,
+                     "has_resilience_target": has_target(ind), "has_cognition": has_cog(ind),
                      "r1_files": ";".join(sorted(d["r1"])), "r2_files": ";".join(sorted(d["r2"]))})
 
     df = pd.DataFrame(rows)
@@ -108,13 +150,22 @@ def main() -> int:
     OUT.parent.mkdir(parents=True, exist_ok=True)
     df.to_csv(OUT, index=False)
 
-    print(f"\n  {'role':30s} {'samples':>8s} {'donors':>7s}")
+    print(f"\n  {'role':30s} {'samples':>8s} {'donors':>7s} {'w/ resil':>9s} {'w/ cogn':>8s}")
     for role, g in df.groupby("analysis_role"):
-        print(f"  {role:30s} {len(g):8d} {g.individualID.nunique():7d}")
+        u = g.drop_duplicates("individualID")
+        print(f"  {role:30s} {len(g):8d} {g.individualID.nunique():7d} "
+              f"{int(u.has_resilience_target.sum()):9d} {int(u.has_cognition.sum()):8d}")
     print(f"\n  file pairs per sample: {df.n_file_pairs.value_counts().sort_index().to_dict()}")
-    print(f"  PRIMARY DESIGN (batch B only): "
-          f"{(df.analysis_role=='primary_train').sum()} train / "
-          f"{(df.analysis_role=='primary_test').sum()} test samples")
+    # USABLE donor counts, not sample counts. Printing samples here is what let "112 test" circulate
+    # when only 109 of those donors have the target inputs (D584).
+    u = df.drop_duplicates("individualID")
+    tr = u[(u.analysis_role == "primary_train") & u.has_resilience_target]
+    te = u[(u.analysis_role == "primary_test") & u.has_resilience_target]
+    rp = u[(u.analysis_role == "external_repl") & u.has_resilience_target]
+    cg = u[u.analysis_role.isin(["primary_train", "primary_test", "external_repl"]) & u.has_cognition]
+    print(f"\n  PRIMARY RESILIENCE DESIGN (batch B, usable DONORS): {len(tr)} train / {len(te)} test")
+    print(f"  batch-A resilience replication (usable donors)     : {len(rp)}")
+    print(f"  RAW-COGNITION arm, needs no autopsy, both batches  : {len(cg)} donors")
     print(f"  every guard passed; wrote {OUT}")
     return 0
 
