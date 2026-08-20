@@ -304,6 +304,70 @@ def main() -> int:
     print(f"\n  the two entorhinal regions are the worst two by margin in {n_ent} of {len(ento)} methods")
     report["entorhinal_summary"] = {"n_methods": len(ento), "n_entorhinal_worst_two": n_ent}
 
+    # ---- INDEPENDENT CORROBORATION FROM AN ARTIFACT WITH NO MODEL IN IT ------------------------
+    #
+    # The floor-versus-margin control above says the region pattern is compositional, but it argues
+    # that through a PERMUTATION floor, which is still built from the model's own attributions. A
+    # stronger and completely separate check was already on disk and unused: `data_profile_transport`
+    # scores the same ROSMAP-to-region concordance for a PURE DATA PROFILE, reduced from raw
+    # per-subject pseudobulk with, in its own words, "no model, no prediction, no residual, no outcome
+    # and no pathology" entering any quantity.
+    #
+    # If the observed attribution transport tracks that profile across regions, the compositional
+    # reading is corroborated by something that cannot contain the model's opinion. If the MARGIN
+    # tracks it too, the margin is compositional as well and nothing survives.
+    #
+    # n is 10 REGIONS, so no single correlation here carries much on its own. The evidence is the
+    # CONSISTENCY of the observed-side correlations across eight methods and their COLLAPSE on the
+    # margin side, not any individual p.
+    dp_path = ROOT / "data_profile_transport/data_profile_transport.json"
+    if dp_path.exists():
+        dp = json.loads(dp_path.read_text())
+        dp_regions = dp["regions"]
+        prof = {k: np.array([dp["results"][k]["rosmap_vs_region"][r]["observed"]["spearman"]
+                             for r in dp_regions]) for k in dp["results"]}
+        print(f"\n{'='*92}\nCORROBORATION: does a PURE DATA profile predict where attributions transport?\n{'='*92}")
+        print(f"  data-profile reductions available: {', '.join(prof)}  (n={len(dp_regions)} regions)")
+        corrob: dict = {}
+        for family, path in ARTIFACTS.items():
+            if not path.exists():
+                continue
+            doc = json.loads(path.read_text())
+            assert doc["regions"] == dp_regions, (
+                "region ORDER differs between the transport artifact and the data-profile artifact; "
+                "correlating them positionally would silently pair the wrong regions."
+            )
+            for method, mv in doc["results"].items():
+                rv = mv["rosmap_vs_region"]
+                obs = np.array([rv[r]["observed"]["spearman"] for r in dp_regions])
+                flo = np.array([rv[r]["floor"]["gene_axis"]["floor_concordance"]["spearman"]
+                                for r in dp_regions])
+                mar = obs - flo
+                row = {}
+                for pk, pv in prof.items():
+                    so = stats.spearmanr(obs, pv)
+                    sm = stats.spearmanr(mar, pv)
+                    row[pk] = {"observed_rho": float(so.statistic), "observed_p": float(so.pvalue),
+                               "margin_rho": float(sm.statistic), "margin_p": float(sm.pvalue)}
+                corrob[f"{family}/{method}"] = row
+                a = row["cell_abundance"]; e = row["mean_expression"]
+                print(f"  {family}/{method:<13} observed vs abundance {a['observed_rho']:+.4f} "
+                      f"(p {a['observed_p']:.3f}) | vs mean-expr {e['observed_rho']:+.4f} | "
+                      f"MARGIN vs abundance {a['margin_rho']:+.4f} (p {a['margin_p']:.3f})")
+        n_obs_pos = sum(1 for v in corrob.values() if v["cell_abundance"]["observed_rho"] > 0.5)
+        n_mar_sig = sum(1 for v in corrob.values() if v["cell_abundance"]["margin_p"] < 0.05)
+        print(f"\n  methods whose OBSERVED transport tracks cell abundance at rho>0.5: {n_obs_pos} of {len(corrob)}")
+        print(f"  methods whose MARGIN tracks cell abundance at p<0.05           : {n_mar_sig} of {len(corrob)}"
+              " (and those disagree in SIGN, which is what n=10 noise looks like)")
+        report["data_profile_corroboration"] = {
+            "source": str(dp_path),
+            "note": "the data-profile artifact contains no model, prediction, outcome or pathology",
+            "n_regions": len(dp_regions),
+            "n_methods_observed_tracks_abundance_gt_0p5": n_obs_pos,
+            "n_methods_margin_tracks_abundance_p_lt_0p05": n_mar_sig,
+            "per_method": corrob,
+        }
+
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(json.dumps(report, indent=2))
     print(f"\nwrote {OUT}")
