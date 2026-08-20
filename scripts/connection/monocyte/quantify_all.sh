@@ -123,9 +123,14 @@ say "quantifying with $JOBS concurrent jobs x $THREADS threads"
 # xargs rather than GNU parallel: it is present everywhere and the concurrency cap is explicit.
 tr '\t' ' ' < "$WORK" | xargs -P "$JOBS" -L1 bash -c 'quant_one "$@"' _ | tee "$LOG/progress.log"
 
-ok=$(grep -c '^OK'   "$LOG/progress.log" 2>/dev/null || echo 0)
-sk=$(grep -c '^SKIP' "$LOG/progress.log" 2>/dev/null || echo 0)
-bad=$(grep -c '^FAIL' "$LOG/progress.log" 2>/dev/null || echo 0)
+# `grep -c` PRINTS 0 and EXITS 1 when there are no matches, so the common `|| echo 0` idiom appends a
+# SECOND zero and the variable becomes the two-line string "0\n0". That then fails `[ "$bad" -gt 0 ]`
+# with "integer expression expected", which is what this script did on its own successful completion.
+# Capturing first and defaulting handles both no-match (grep prints 0) and missing-file (prints nothing).
+count_lines(){ local n; n=$(grep -c "$1" "$LOG/progress.log" 2>/dev/null); printf '%s' "${n:-0}"; }
+ok=$(count_lines '^OK')
+sk=$(count_lines '^SKIP')
+bad=$(count_lines '^FAIL')
 say "DONE  ok=$ok skipped=$sk FAILED=$bad  of $N"
 [ "$bad" -gt 0 ] && { say "failures:"; grep '^FAIL' "$LOG/progress.log"; }
 say "outputs in $OUT ; per-sample quant.sf plus aux_info/meta_info.json carrying percent_mapped"
