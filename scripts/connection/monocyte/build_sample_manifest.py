@@ -50,6 +50,7 @@ FQ = B / "blood_monocyte_rnaseq/dejager_cd14_fastq"
 CACHE = ROOT / "outputs/canonical/cogn_residual/copath_all/cache"
 OUT = ROOT / ".scratchpad/monocyte/sample_manifest.csv"
 CONTROL_SAMPLES = {"Sample_615"}          # BC15_Control, per the Synapse wiki
+LONGITUDINAL = (B / "metadata/from_proj_molecular_determinants/dataset_810_long_10-30-2023.csv")
 
 
 def main() -> int:
@@ -107,9 +108,57 @@ def main() -> int:
                     and pd.notna(pd.to_numeric(pd.Series([row.get("gpath")]), errors="coerce")[0]))
 
     def has_cog(ind: str | None) -> bool:
+        """metadata.csv `cogn_global` is a CROSS-SECTIONAL SUMMARY, not the draw-visit value (D588).
+        Kept only as a coarse availability flag; the arms use the longitudinal columns below."""
         if ind is None or ind not in md.index:
             return False
         return bool(pd.notna(pd.to_numeric(pd.Series([md.loc[ind].get("cogn_global")]), errors="coerce")[0]))
+
+    def is_alive(ind: str | None) -> bool:
+        if ind is None or ind not in md.index:
+            return False
+        return bool(pd.isna(pd.to_numeric(pd.Series([md.loc[ind].get("age_death")]), errors="coerce")[0]))
+
+    # ---- LONGITUDINAL join, which is what the two cognition arms actually need (D588).
+    # The RADC file is latin-1, not utf-8, and its first column carries a BOM.
+    lg = pd.read_csv(LONGITUDINAL, low_memory=False, encoding="latin-1")
+    lg = lg.rename(columns={lg.columns[0]: "projid"})
+    lg["_age"] = pd.to_numeric(lg["age_at_visit"], errors="coerce")
+    lg["_cog"] = pd.to_numeric(lg["cogn_global"], errors="coerce")
+    lg = lg[lg["_age"].notna() & lg["_cog"].notna()]
+    by_pj = {pj: g for pj, g in lg.groupby("projid")}
+    clin = pd.read_csv(B / "metadata/synapse_canonical/ROSMAP_clinical.csv", low_memory=False)
+    i2p = {str(i): int(pj) for pj, i in zip(clin["projid"], clin["individualID"].astype(str))
+           if pd.notna(pj) and str(i) != "nan"}
+    s2sampage = dict(zip(mono["specimenID"].astype(str), mono["samplingAge"].astype(str)))
+
+    def draw_age(sample: str) -> float:
+        """samplingAge, or NaN when top-coded ('90+'). 130 of 615 specimens are top-coded."""
+        s = str(s2sampage.get(sample, "nan"))
+        if s in ("nan", "", "None") or s.endswith("+"):
+            return float("nan")
+        try:
+            return float(s)
+        except ValueError:
+            return float("nan")
+
+    def longitudinal(ind: str | None, sample: str) -> dict:
+        """Cognition AT the draw, and the follow-up available AFTER it."""
+        out = {"draw_age": draw_age(sample), "cogn_at_draw": np.nan, "gap_draw_to_visit": np.nan,
+               "followup_years_after_draw": np.nan, "n_visits_after_draw": 0}
+        pj = i2p.get(str(ind)) if ind else None
+        if pj is None or pj not in by_pj or not np.isfinite(out["draw_age"]):
+            return out
+        g = by_pj[pj]
+        gaps = (g["_age"] - out["draw_age"]).abs()
+        j = gaps.idxmin()
+        out["cogn_at_draw"] = float(g.loc[j, "_cog"])
+        out["gap_draw_to_visit"] = float(gaps.loc[j])
+        after = g[g["_age"] > out["draw_age"]]
+        out["n_visits_after_draw"] = int(len(after))
+        if len(after):
+            out["followup_years_after_draw"] = float(after["_age"].max() - out["draw_age"])
+        return out
 
     rows = []
     for s, d in sorted(per.items()):
@@ -135,6 +184,7 @@ def main() -> int:
         rows.append({"sample": s, "individualID": ind, "batch": d["batch"], "n_file_pairs": n_pairs,
                      "in_cohort_516": in_coh, "analysis_role": role, "reason": why,
                      "has_resilience_target": has_target(ind), "has_cognition": has_cog(ind),
+                     "is_alive": is_alive(ind), **longitudinal(ind, s),
                      "r1_files": ";".join(sorted(d["r1"])), "r2_files": ";".join(sorted(d["r2"]))})
 
     df = pd.DataFrame(rows)
@@ -165,7 +215,19 @@ def main() -> int:
     cg = u[u.analysis_role.isin(["primary_train", "primary_test", "external_repl"]) & u.has_cognition]
     print(f"\n  PRIMARY RESILIENCE DESIGN (batch B, usable DONORS): {len(tr)} train / {len(te)} test")
     print(f"  batch-A resilience replication (usable donors)     : {len(rp)}")
-    print(f"  RAW-COGNITION arm, needs no autopsy, both batches  : {len(cg)} donors")
+
+    # The two ante-mortem arms (D588). Both need a cognition value AT the draw, which only the
+    # longitudinal file supplies; metadata.csv's cogn_global is a cross-sectional summary.
+    liv = u[u.is_alive & u.cogn_at_draw.notna()]
+    prog = liv[liv.n_visits_after_draw >= 3]
+    print(f"\n  ANTE-MORTEM ON BOTH SIDES (living donors with cognition AT the draw): {len(liv)}")
+    if len(liv):
+        print(f"    draw age median {liv.draw_age.median():.1f} | "
+              f"|visit - draw| median {liv.gap_draw_to_visit.median():.2f} y")
+        print(f"    follow-up AFTER the draw: median {liv.followup_years_after_draw.median():.2f} y, "
+              f"visits median {liv.n_visits_after_draw.median():.0f}")
+    print(f"  PROGNOSTIC-CAPABLE subset (>=3 visits after the draw): {len(prog)} donors")
+    print(f"    by batch: {dict(prog.batch.value_counts())}")
     print(f"  every guard passed; wrote {OUT}")
     return 0
 
