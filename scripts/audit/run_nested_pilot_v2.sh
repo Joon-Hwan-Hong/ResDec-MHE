@@ -46,6 +46,12 @@ mkdir -p "$OUT" "$LOG" "$NESTED_CACHE"
 say(){ printf '[%s] %s\n' "$(date -Is)" "$*"; }
 
 say "=== STEP 0: build the TabPFN cache for the NESTED splits ==="
+# SKIP IF ALREADY BUILT. The builders write all five folds in one pass, so a second fold does not need
+# a second build. The guard in STEP 0b still runs every time and is what actually protects the run:
+# skipping the build is a time saving, skipping the CHECK would be the mistake.
+if [ -f "$NESTED_CACHE/tabpfn_oof_fold4.npz" ] && [ -f "$NESTED_CACHE/tabpfn_outer_fold4.npz" ]; then
+  say "cache already present for all 5 folds in $NESTED_CACHE; skipping the build (STEP 0b still verifies it)"
+else
 for stage in oof outer; do
   say "building $stage cache -> $NESTED_CACHE"
   CUDA_VISIBLE_DEVICES=0 PYTHONPATH=/host/milan/tank/Joon/proj_ml_snrna \
@@ -59,6 +65,7 @@ for stage in oof outer; do
   say "$stage cache rc=$rc"
   [ "$rc" -ne 0 ] && { say "FATAL: $stage cache build failed, see $LOG/nested_cache_${stage}.log"; exit 1; }
 done
+fi
 
 # GUARD THAT FAILS ON ITS OWN NAMED DEFECT. v1 died because the cache lacked the inner-val subjects.
 # Checking that the NEW cache contains them is the one check that would have caught v1 before it ran,
@@ -119,19 +126,34 @@ for SEED in $SEEDS; do
   [ "$rc" -ne 0 ] && grep -E 'Error|error:|Exception' "$LOG/nestedv2_s${SEED}_f${FOLD}_reinfer.log" | tail -3
 done
 
-say "=== RESULT: nested-selection R2 on the TRUE fold, against the canonical comparators ==="
-say "  canonical fold-0 best-epoch (selected ON the scored fold) : 0.4824"
-say "  canonical fold-0 final-epoch                              : 0.4364"
-for SEED in $SEEDS; do
-  f="$OUT/seed$SEED/fold$FOLD/val_predictions_best.npz"
-  if [ -f "$f" ]; then
-    .venv/bin/python - "$f" "$SEED" <<'PY'
+say "=== RESULT: nested-selection R2 on the TRUE fold, fold-matched against TabPFN ==="
+# COMPARATORS ARE READ PER FOLD FROM ARTIFACTS, not hardcoded. The first version of this block carried
+# fold 0's 0.4824/0.4364 as literals, which are wrong for folds 1-4 and are the exact hardcoded-literal
+# pattern the 2026-08-19 audit was called to remove.
+.venv/bin/python - "$OUT" "$FOLD" "$CANON_CACHE" $SEEDS <<'PY'
 import sys, numpy as np
-z = np.load(sys.argv[1], allow_pickle=True)
-print(f"  seed {sys.argv[2]} nested-selected, scored on the true fold: R2 {float(z['r2']):+.4f} (n={len(z['targets'])})")
+from pathlib import Path
+out, fold, cache = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+seeds = [int(s) for s in sys.argv[4:]]
+def r2(y, p):
+    y, p = np.asarray(y, float), np.asarray(p, float)
+    return float(1 - ((y - p) ** 2).sum() / ((y - y.mean()) ** 2).sum())
+z = np.load(f"{cache}/tabpfn_outer_fold{fold}.npz", allow_pickle=True)
+tab = r2(z["y_true"], z["y_tabpfn"])
+tab_ids = {str(s) for s in z["val_subject_ids"]}
+vals = []
+for s in seeds:
+    f = Path(out) / f"seed{s}" / f"fold{fold}" / "val_predictions_best.npz"
+    if not f.exists():
+        print(f"  seed {s}: no scored prediction produced"); continue
+    m = np.load(f, allow_pickle=True)
+    ids = {str(x) for x in m["subject_ids"]}
+    same = "same donors" if ids == tab_ids else f"DONOR MISMATCH ({len(ids ^ tab_ids)} differ)"
+    vals.append(float(m["r2"]))
+    print(f"  fold {fold} seed {s}: nested {float(m['r2']):+.6f}  n={len(m['targets'])}  ({same})")
+if vals:
+    mean = float(np.mean(vals))
+    extra = f" | seed spread {abs(vals[0]-vals[1]):.6f}" if len(vals) == 2 else ""
+    print(f"  fold {fold} MEAN nested {mean:+.6f} | TabPFN {tab:+.6f} | margin {mean-tab:+.6f}" + extra)
 PY
-  else
-    say "  seed $SEED: no scored prediction produced"
-  fi
-done
 say "DONE"
