@@ -24,6 +24,7 @@ cd /host/milan/tank/Joon/proj_ml_snrna
 
 VARIANT="${VARIANT:?set VARIANT, e.g. gpath_only}"
 SEEDS="${SEEDS:-42 21}"
+GPU="${GPU:-0}"          # which card to place this variant on; two variants can run at once
 FOLDS="${FOLDS:-0}"
 NESTED_SPLITS=outputs/splits_nested.json
 CANON_SPLITS=outputs/splits.json
@@ -51,7 +52,7 @@ if [ -f "$NS/tabpfn_outer_fold$(echo $FOLDARG | awk '{print $1}').npz" ]; then
   say "nested stacked cache already present; skipping the three builds (the guard below still runs)"
 else
   say "=== building the three NESTED caches for $VARIANT ==="
-  CUDA_VISIBLE_DEVICES=0 PYTHONPATH=. .venv/bin/python -u \
+  CUDA_VISIBLE_DEVICES="$GPU" PYTHONPATH=. .venv/bin/python -u \
     scripts/resdec_mhe/cogn_residual/build_tabpfn_cache_cogn_residual.py \
       --variant-name "$VARIANT" --residual-cache-dir "$RESID_CACHE" --out-dir "$NT" \
       --splits-path "$NESTED_SPLITS" --precomputed-dir data/precomputed \
@@ -107,7 +108,7 @@ done
 for F in $FOLDARG; do
  for SEED in $SEEDS; do
   say "=== $VARIANT fold $F seed $SEED : TRAIN on nested splits ==="
-  CUDA_VISIBLE_DEVICES=0 PYTHONPATH=. OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 \
+  CUDA_VISIBLE_DEVICES="$GPU" PYTHONPATH=. OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 \
   .venv/bin/python -u scripts/resdec_mhe/training/train.py \
       --config "$CFG" --fold "$F" --seed "$SEED" \
       --splits-path "$NESTED_SPLITS" \
@@ -121,7 +122,7 @@ for F in $FOLDARG; do
     continue
   fi
   say "=== $VARIANT fold $F seed $SEED : REINFER against canonical splits ==="
-  CUDA_VISIBLE_DEVICES=0 PYTHONPATH=. \
+  CUDA_VISIBLE_DEVICES="$GPU" PYTHONPATH=. \
   .venv/bin/python -u scripts/resdec_mhe/training/reinfer_best_ckpt.py \
       --config "$CFG" --fold "$F" \
       --splits-path "$CANON_SPLITS" \
