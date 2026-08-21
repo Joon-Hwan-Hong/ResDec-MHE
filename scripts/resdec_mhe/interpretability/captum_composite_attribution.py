@@ -1074,8 +1074,64 @@ def _seaad_val_batches(
     return batches.for_fold(age_mean=age_mean, age_std=age_std)
 
 
+def _fold_donor_mean_baseline(args: argparse.Namespace, cfg, fold: int,
+                              device: torch.device) -> torch.Tensor:
+    """The fold's TRAINING donors' mean pseudobulk, as an IG baseline of shape [1, n_ct, n_genes].
+
+    WHY THIS EXISTS. IG attributes ``(x - baseline) * integral(gradient)``. With a ZERO baseline and
+    non-negative expression the first factor is identically ``x``, so attribution MAGNITUDE ranks by
+    abundance by construction: Spearman(mean |attribution|, mean expression) is +0.9410 / +0.9242 /
+    +0.9576 over 132,585 gene x cell-type pairs, which is why the top genes are mitochondrial and why
+    no gene list from this pipeline has ever been reportable. A donor-mean baseline makes the first
+    factor a DEVIATION FROM A TYPICAL BRAIN instead.
+
+    TRAIN DONORS ONLY, AND IT IS ASSERTED. Averaging over all 516 would put the scored fold's own
+    donors into the reference the fold is measured against. The disjointness check below aborts rather
+    than warning, because a leaked baseline produces a plausible number rather than an error.
+
+    COMPUTED ONCE PER FOLD BY THE CALLER, NEVER INSIDE THE ATTRIBUTION CALL. The ROSMAP path calls
+    ``_ig_attribute_and_predict`` PER VAL BATCH while the SEA-AD path calls it ONCE over the whole
+    roster, so a baseline built inside that function would be a per-batch mean on one cohort and a
+    whole-roster mean on the other, silently making the two incomparable.
+
+    The stored pseudobulk reaches the model untransformed (``PrecomputedDataset`` returns
+    ``cached["pseudobulk"]`` verbatim), so this mean is in the same space as the model input and needs
+    no normalisation to match.
+    """
+    splits = load_splits(str(args.splits_path))
+    train_ids = [str(s) for s in splits["folds"][int(fold)]["train"]]
+    val_ids = {str(s) for s in splits["folds"][int(fold)]["val"]}
+    leaked = sorted(set(train_ids) & val_ids)
+    if leaked:
+        raise SystemExit(
+            f"fold {fold}: {len(leaked)} donor(s) are in BOTH train and val, so the baseline would "
+            f"contain the scored fold: {leaked[:5]}"
+        )
+
+    pre = Path(cfg.data.precomputed_dir)
+    total, n = None, 0
+    for sid in train_ids:
+        f = pre / f"{sid}.pt"
+        if not f.exists():
+            continue
+        pb = torch.load(f, map_location="cpu", weights_only=False)["pseudobulk"].to(torch.float32)
+        total = pb.clone() if total is None else total + pb
+        n += 1
+    if n == 0:
+        raise SystemExit(f"fold {fold}: no training donor tensors found under {pre}")
+    if n < 0.9 * len(train_ids):
+        raise SystemExit(
+            f"fold {fold}: only {n} of {len(train_ids)} training donors had a tensor under {pre}. "
+            "A baseline built from a fraction of the training set is not the training mean."
+        )
+    logger.info("fold %d: donor-mean IG baseline over %d/%d training donors",
+                fold, n, len(train_ids))
+    return (total / float(n)).unsqueeze(0).to(device)
+
+
 def _ig_attribute_and_predict(
     ig, wrapper, pseudobulk: torch.Tensor, args: argparse.Namespace,
+    baseline: torch.Tensor | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """One IG call plus the matching un-attributed prediction, as numpy rows.
 
@@ -1090,12 +1146,43 @@ def _ig_attribute_and_predict(
     ``IntegratedGradients`` in production and a stand-in in the seam tests, and ``wrapper``
     is either wrapper class.
     """
-    attr = ig.attribute(
-        pseudobulk,
-        baselines=torch.zeros_like(pseudobulk),
-        n_steps=int(args.n_steps),
-        internal_batch_size=int(args.internal_batch_size),
-    )
+    # ``baseline`` is None on the historical zero-baseline path, which keeps that arm bit-identical.
+    # A supplied baseline is [1, n_ct, n_genes] and broadcasts over the example axis.
+    baselines = (torch.zeros_like(pseudobulk) if baseline is None
+                 else baseline.to(pseudobulk.dtype).to(pseudobulk.device))
+
+    # COMPLETENESS. Integrated Gradients only means anything if the attributions SUM to the change in
+    # the function between the baseline and the input: sum(attr) == f(x) - f(baseline). Captum returns
+    # that residual directly as the convergence delta, so the axiom is checked rather than assumed.
+    # It matters more here than usual: changing the baseline changes f(baseline), and a baseline the
+    # integration path cannot resolve at the configured n_steps would yield attributions that still
+    # look like numbers. Enabled by --assert-completeness; it ABORTS rather than printing, because a
+    # violated axiom means the output is not an attribution.
+    tol = float(getattr(args, "assert_completeness", 0.0) or 0.0)
+    if tol > 0.0:
+        attr, delta = ig.attribute(
+            pseudobulk,
+            baselines=baselines,
+            n_steps=int(args.n_steps),
+            internal_batch_size=int(args.internal_batch_size),
+            return_convergence_delta=True,
+        )
+        worst = float(delta.abs().max().detach().cpu())
+        if worst > tol:
+            raise SystemExit(
+                f"IG COMPLETENESS VIOLATED: max |sum(attr) - (f(x) - f(baseline))| = {worst:.6g} "
+                f"exceeds the --assert-completeness tolerance {tol:.6g} at n_steps="
+                f"{int(args.n_steps)}. The attributions are not a decomposition of the prediction "
+                f"change and must not be read. Raise --n-steps or revisit the baseline."
+            )
+        logger.info("IG completeness holds: max |delta| %.6g <= tol %.6g", worst, tol)
+    else:
+        attr = ig.attribute(
+            pseudobulk,
+            baselines=baselines,
+            n_steps=int(args.n_steps),
+            internal_batch_size=int(args.internal_batch_size),
+        )
     with torch.no_grad():
         pred = wrapper(pseudobulk)
     return attr.detach().cpu().numpy(), pred.detach().cpu().numpy()
@@ -1122,6 +1209,11 @@ def attribute_one_fold(args: argparse.Namespace, fold: int,
         cfg.data.metadata_path = str(args.metadata_path)
     if args.precomputed_dir is not None:
         cfg.data.precomputed_dir = str(args.precomputed_dir)
+
+    # ONCE per fold, before either attribution branch, so the ROSMAP per-batch loop and the SEA-AD
+    # whole-roster call receive the SAME reference. See _fold_donor_mean_baseline.
+    ig_baseline = (None if getattr(args, "ig_baseline", "zeros") == "zeros"
+                   else _fold_donor_mean_baseline(args, cfg, fold, device))
 
     fold_dir = Path(args.pred_root) / f"fold{fold}"
     ckpt_path = pick_max_r2_ckpt(fold_dir / "checkpoints")
@@ -1200,7 +1292,7 @@ def attribute_one_fold(args: argparse.Namespace, fold: int,
         # and it is dead from here.
         del chunks
 
-        attr, pred = _ig_attribute_and_predict(ig, wrapper, pseudobulk, args)
+        attr, pred = _ig_attribute_and_predict(ig, wrapper, pseudobulk, args, ig_baseline)
         sids_all.extend(sids)
         attrs_all.append(attr)
         preds_all.append(pred)
@@ -1213,7 +1305,7 @@ def attribute_one_fold(args: argparse.Namespace, fold: int,
             wrapper.set_fixed_inputs(batch_d)
 
             attr, pred = _ig_attribute_and_predict(
-                ig, wrapper, batch_d["pseudobulk"], args,
+                ig, wrapper, batch_d["pseudobulk"], args, ig_baseline,
             )
             sids_all.extend(sids)
             attrs_all.append(attr)
@@ -1634,6 +1726,22 @@ def build_parser() -> argparse.ArgumentParser:
     # dir would conflict with sibling artifacts there.
     p.add_argument("--out-dir", default="outputs/canonical/interpretability/captum_ig")
     p.add_argument("--n-steps", type=int, default=50)
+    p.add_argument(
+        "--assert-completeness", type=float, default=0.0,
+        help="If > 0, request Captum's convergence delta and ABORT when any example's "
+             "|sum(attr) - (f(x) - f(baseline))| exceeds this tolerance. Off by default so the "
+             "historical runs are unchanged. Turn it on whenever the BASELINE changes: a new "
+             "reference point changes f(baseline), and an integration path the configured n_steps "
+             "cannot resolve still returns numbers that look like attributions.",
+    )
+    p.add_argument(
+        "--ig-baseline", choices=["zeros", "donor_mean"], default="zeros",
+        help="IG reference point. 'zeros' (default) is the historical behaviour and is kept so the "
+             "existing artifacts stay reproducible. 'donor_mean' uses the fold's TRAINING donors' "
+             "mean pseudobulk, which makes attribution measure deviation from a typical brain rather "
+             "than from silence. The zero baseline makes |attribution| rank by abundance BY "
+             "CONSTRUCTION, because expression is non-negative so (x - 0) = x.",
+    )
     p.add_argument(
         "--internal-batch-size", type=int, default=4,
         help="Captum's micro-batch over the STEP axis, not the example axis. Captum runs "
