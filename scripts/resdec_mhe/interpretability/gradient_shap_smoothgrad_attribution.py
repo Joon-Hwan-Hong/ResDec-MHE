@@ -1759,15 +1759,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--seaad-baseline-source", choices=["rosmap", "own"], default=None,
-        help="D-1. REQUIRED with --cohort seaad and --ig-baseline donor_mean. 'rosmap' applies "
+        help="REQUIRED with --cohort seaad and --ig-baseline donor_mean. 'rosmap' applies "
              "ROSMAP's donor-mean to SEA-AD (Option B, consistent with how FiLM age stats "
              "already cross cohorts); 'own' would use each cohort's own donor-mean (Option A) "
-             "and is not implemented. No default, because this code would otherwise pick "
-             "ROSMAP's by inheritance from which arguments happen to be in scope.",
+             "and is not implemented. No default, because this code reads the ROSMAP splits and "
+             "precomputed tree on both cohort paths, so leaving it unset would apply ROSMAP's "
+             "reference to SEA-AD by inheritance rather than by choice.",
     )
     p.add_argument(
         "--shuffle-baseline", choices=["matched", "fixed"], default=None,
-        help="D-5. REQUIRED when --input-shuffle is a shuffle kind AND --ig-baseline is "
+        help="REQUIRED when --input-shuffle is a shuffle kind AND --ig-baseline is "
              "donor_mean. 'matched' permutes each donor's reference with the SAME gene_axis "
              "order as its input, so the floor's input term is pi(x - mean); 'fixed' keeps one "
              "shared unshuffled reference, MEASURED to let gene identity back in through the "

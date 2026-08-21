@@ -1110,8 +1110,10 @@ def _fold_donor_mean_baseline(args: argparse.Namespace, cfg, fold: int,
         if not src:
             raise SystemExit(
                 "--cohort seaad with --ig-baseline donor_mean requires --seaad-baseline-source, "
-                "because the choice of reference IS operator decision D-1 and this code would "
-                "otherwise pick ROSMAP's donor-mean by inheritance. Pass 'rosmap' for one fixed "
+                "because the two cohorts would otherwise silently share ROSMAP's reference: this "
+                "code reads the ROSMAP splits and precomputed tree on BOTH cohort paths, so the "
+                "choice would be inherited from which arguments happen to be in scope rather than "
+                "made. Pass 'rosmap' for one fixed "
                 "reference across cohorts (Option B, consistent with how FiLM age stats already "
                 "cross cohorts), or 'own' for each cohort's own donor-mean (Option A, attribution as "
                 "deviation from a typical brain IN THAT COHORT). They answer different questions and "
@@ -1123,8 +1125,8 @@ def _fold_donor_mean_baseline(args: argparse.Namespace, cfg, fold: int,
                 "donor tensors, which this function does not load. Implement it deliberately rather "
                 "than letting 'own' silently fall through to the ROSMAP tree."
             )
-        logger.info("fold %d: SEA-AD donor-mean baseline sourced from ROSMAP (D-1 Option B, "
-                    "explicitly requested)", fold)
+        logger.info("fold %d: SEA-AD donor-mean baseline sourced from ROSMAP "
+                    "(--seaad-baseline-source rosmap)", fold)
 
     splits = load_splits(str(args.splits_path))
     train_ids = [str(s) for s in splits["folds"][int(fold)]["train"]]
@@ -1158,7 +1160,7 @@ def _fold_donor_mean_baseline(args: argparse.Namespace, cfg, fold: int,
 
 
 def _require_shuffle_baseline_choice(args: argparse.Namespace) -> str:
-    """D-5: with a MOVED baseline, is the floor's reference permuted along with the input?
+    """With a MOVED baseline, is the floor's reference permuted along with the input? (decision D-5)
 
     Under a ZERO baseline the question does not exist. ``x_shuffled - 0`` IS the permuted
     ``x_real - 0``, so the two readings coincide and the pinned P-floor never had to answer it.
@@ -1179,12 +1181,14 @@ def _require_shuffle_baseline_choice(args: argparse.Namespace) -> str:
     if not choice:
         raise SystemExit(
             f"--input-shuffle {kind} with --ig-baseline donor_mean requires --shuffle-baseline, "
-            "because whether the floor's REFERENCE is permuted along with its input is operator "
-            "decision D-5 and the two readings give different margins. Pass 'matched' for a "
+            "because whether the floor's REFERENCE is permuted along with its input changes the "
+            "margin and there is no safe default. Pass 'matched' for a "
             "per-donor reference permuted with the SAME order, so the floor's input term is "
             "pi(x - mean), the faithful analog of the zero-baseline floor; or 'fixed' for one "
             "shared unshuffled reference, which was MEASURED to reintroduce the abundance "
-            "coupling the donor-mean baseline exists to remove (EXP-249)."
+            "coupling the donor-mean baseline exists to remove: its shuffled attributions stay "
+            "correlated with expression at rho +0.54, against -0.19 for the matched reading, "
+            "although the shuffled input carries no gene identity at all."
         )
     if choice == "matched" and kind != "gene_axis":
         raise SystemExit(
@@ -1223,7 +1227,7 @@ def _matched_shuffle_baselines(
         out.append(torch.from_numpy(np.ascontiguousarray(full[start:start + n])))
         start += n
     logger.info("fold %d: matched floor reference built for %d donor(s) over %d batch(es) "
-                "(D-5 Option A, explicitly requested)", fold, shape[0], len(sizes))
+                "(--shuffle-baseline matched)", fold, shape[0], len(sizes))
     return out
 
 
@@ -1536,7 +1540,7 @@ def _load_gene_names(precomputed_dir: Path, n_genes: int) -> tuple[list[str], bo
 
 
 def stamp_shuffle_baseline(summary: dict, args: argparse.Namespace) -> None:
-    """Stamp the D-5 floor reading, but ONLY when it is the non-default 'matched' arm.
+    """Stamp which floor reading produced this artifact, but ONLY for the non-default 'matched' arm.
 
     Deliberately additive and deliberately silent on every existing arm. Every artifact already
     on disk was produced with a shared reference, and widening a stamp schema that unrelated
@@ -1880,7 +1884,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--seaad-baseline-source", choices=["rosmap", "own"], default=None,
         help="Which donor-mean the SEA-AD path uses as the IG baseline. REQUIRED when --cohort seaad "
-             "is combined with --ig-baseline donor_mean, because that choice is operator decision D-1 "
+             "is combined with --ig-baseline donor_mean, because there is no safe default: this code "
+             "reads the ROSMAP splits and precomputed tree on both cohort paths, so leaving it "
+             "unset would apply ROSMAP's reference to SEA-AD by inheritance rather than by choice. "
              "and would otherwise be inherited from the ROSMAP arguments in scope. 'rosmap' = one "
              "fixed reference across cohorts; 'own' = each cohort's own donor-mean (not yet "
              "implemented).",
@@ -1965,17 +1971,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--shuffle-baseline", choices=["matched", "fixed"], default=None,
-        help="D-5. REQUIRED when --input-shuffle is a shuffle kind AND --ig-baseline is "
+        help="REQUIRED when --input-shuffle is a shuffle kind AND --ig-baseline is "
              "donor_mean; ignored otherwise, because with a zero baseline the two readings "
              "are identical ('x_shuffled - 0' IS the permuted 'x_real - 0'). 'matched' gives "
              "each donor a reference permuted with the SAME gene_axis order as its input, so "
              "the floor's input term is pi(x - mean), the faithful analog of the zero-baseline "
              "floor. 'fixed' keeps one shared unshuffled donor-mean, which was MEASURED to let "
              "gene identity back in through the reference: that arm stays abundance-coupled at "
-             "+0.5398 against +0.3117 for the zero-baseline floor, although its input carries "
-             "no gene identity at all, and it moved the ig/MEC transport margin from +0.1588 to "
-             "-0.0118 (EXP-249). No default: the choice decides whether an arm reads as alive "
-             "or dead, so it is stated rather than inherited.",
+             "+0.54 against -0.19 for the matched reading, although its input carries no gene "
+             "identity at all. No default: the two readings give materially different margins, "
+             "so the choice is stated rather than inherited.",
     )
     p.add_argument(
         "--allow-overwrite", action="store_true",
