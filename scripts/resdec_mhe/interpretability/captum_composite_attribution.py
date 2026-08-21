@@ -1098,6 +1098,33 @@ def _fold_donor_mean_baseline(args: argparse.Namespace, cfg, fold: int,
     ``cached["pseudobulk"]`` verbatim), so this mean is in the same space as the model input and needs
     no normalisation to match.
     """
+    # D-1 IS AN OPEN OPERATOR DECISION AND THIS FUNCTION WOULD OTHERWISE RESOLVE IT SILENTLY.
+    # `args.splits_path` and `cfg.data.precomputed_dir` are the ROSMAP tree on BOTH cohort paths, so
+    # running --cohort seaad with --ig-baseline donor_mean applies ROSMAP's donor-mean to SEA-AD, which
+    # is Option B of D-1. That may well be the right choice - the SEA-AD path already sources ROSMAP
+    # fold-train age statistics for FiLM z-scoring - but it must be CHOSEN, not inherited from which
+    # arguments happened to be in scope. Refuse until it is stated.
+    if str(getattr(args, "cohort", "rosmap")) == "seaad":
+        src = getattr(args, "seaad_baseline_source", None)
+        if not src:
+            raise SystemExit(
+                "--cohort seaad with --ig-baseline donor_mean requires --seaad-baseline-source, "
+                "because the choice of reference IS operator decision D-1 and this code would "
+                "otherwise pick ROSMAP's donor-mean by inheritance. Pass 'rosmap' for one fixed "
+                "reference across cohorts (Option B, consistent with how FiLM age stats already "
+                "cross cohorts), or 'own' for each cohort's own donor-mean (Option A, attribution as "
+                "deviation from a typical brain IN THAT COHORT). They answer different questions and "
+                "give different transport numbers."
+            )
+        if src == "own":
+            raise SystemExit(
+                "--seaad-baseline-source own is not implemented: it needs the SEA-AD region's own "
+                "donor tensors, which this function does not load. Implement it deliberately rather "
+                "than letting 'own' silently fall through to the ROSMAP tree."
+            )
+        logger.info("fold %d: SEA-AD donor-mean baseline sourced from ROSMAP (D-1 Option B, "
+                    "explicitly requested)", fold)
+
     splits = load_splits(str(args.splits_path))
     train_ids = [str(s) for s in splits["folds"][int(fold)]["train"]]
     val_ids = {str(s) for s in splits["folds"][int(fold)]["val"]}
@@ -1733,6 +1760,14 @@ def build_parser() -> argparse.ArgumentParser:
              "historical runs are unchanged. Turn it on whenever the BASELINE changes: a new "
              "reference point changes f(baseline), and an integration path the configured n_steps "
              "cannot resolve still returns numbers that look like attributions.",
+    )
+    p.add_argument(
+        "--seaad-baseline-source", choices=["rosmap", "own"], default=None,
+        help="Which donor-mean the SEA-AD path uses as the IG baseline. REQUIRED when --cohort seaad "
+             "is combined with --ig-baseline donor_mean, because that choice is operator decision D-1 "
+             "and would otherwise be inherited from the ROSMAP arguments in scope. 'rosmap' = one "
+             "fixed reference across cohorts; 'own' = each cohort's own donor-mean (not yet "
+             "implemented).",
     )
     p.add_argument(
         "--ig-baseline", choices=["zeros", "donor_mean"], default="zeros",
