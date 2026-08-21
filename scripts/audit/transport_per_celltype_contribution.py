@@ -40,6 +40,7 @@ pipeline that cannot reproduce the full number is measuring itself, not the biol
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -57,6 +58,12 @@ STORED = ROOT / "outputs/canonical/interpretability/whole_model/gradient_trio_tr
 COV = ROOT / "outputs/canonical/interpretability/coverage_stratified_loco.json"
 OUT = ROOT / "outputs/canonical/interpretability/whole_model/transport_per_celltype_contribution.json"
 
+# The donor-mean arm, whose attributions measure deviation from a typical brain rather than from
+# silence, read against the floor whose reference was permuted along with its input. Only IG has these
+# artifacts, so this arm reports 10 (method, region) cells rather than 30, and says so.
+AUDIT = ROOT / "outputs/audit_ig_baseline"
+OUT_DM = AUDIT / "transport_per_celltype_contribution_donor_mean.json"
+
 METHODS = ("ig", "gradientshap", "smoothgrad")
 REGIONS = ("DFC", "MTG", "MEC", "AnG", "FI", "HIP", "ITG", "LEC", "STG", "V1C")
 RECORDED_EXP219 = {"attribution_vs_abundance": -0.6206, "loco_vs_attribution": +0.4618}
@@ -69,6 +76,22 @@ def summary_path(root: Path, method: str, shuffle: str = "") -> Path:
     return root / f"captum_robustness{sfx}" / f"{method}_attribution_summary.json"
 
 
+def donor_mean_paths(region: str) -> dict[str, Path]:
+    """The four summaries of the donor-mean arm for one region.
+
+    The producer appends its own ``_shuffle_<kind>`` suffix to whatever ``--out-dir`` it was given,
+    which is why the ROSMAP floor directory carries the token twice. That doubled name is the real
+    directory on disk, not a typo.
+    """
+    f = "composite_attribution_summary.json"
+    return {
+        "rosmap_observed": AUDIT / "captum_ig_donormean" / f,
+        "rosmap_floor": AUDIT / "captum_ig_donormean_matchedfloor_shuffle_gene_axis" / f,
+        "region_observed": AUDIT / "seaad_donormean" / region / f,
+        "region_floor": AUDIT / "seaad_donormean_matchedfloor" / f"{region}_shuffle_gene_axis" / f,
+    }
+
+
 def vec(path: Path) -> dict[str, float]:
     return score_captum(json.loads(path.read_text()))
 
@@ -78,6 +101,16 @@ def rho(a, b, keys) -> float:
 
 
 def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument(
+        "--arm", choices=["zero", "donor_mean_matched"], default="zero",
+        help="Which attribution arm to compute contributions on. 'zero' (default) reproduces the "
+             "result on record, from attributions taken against a zero reference. "
+             "'donor_mean_matched' uses attributions taken against the fold's training-donor mean, "
+             "read against a floor whose reference was permuted along with its input. Only IG has "
+             "donor-mean artifacts, so that arm covers 10 (method, region) cells instead of 30.",
+    )
+    args = ap.parse_args()
     stored = json.loads(STORED.read_text())
     cov = {e["cell_type"]: e for e in json.loads(COV.read_text())["per_cell_type"]}
     med = {c: e["median_cells"] for c, e in cov.items()}
@@ -97,10 +130,24 @@ def main() -> int:
     keep = {c for c in med if med[c] >= 1}
     contrib: dict[str, list[float]] = {}
     n_cells = 0
-    for m in METHODS:
-        a_o, a_f = vec(summary_path(RO, m)), vec(summary_path(RO, m, "gene_axis"))
+    methods = METHODS if args.arm == "zero" else ("ig",)
+    skipped: list[str] = []
+    for m in methods:
+        if args.arm == "zero":
+            a_o, a_f = vec(summary_path(RO, m)), vec(summary_path(RO, m, "gene_axis"))
         for r in REGIONS:
-            b_o, b_f = vec(summary_path(SE / r, m)), vec(summary_path(SE / r, m, "gene_axis"))
+            if args.arm == "zero":
+                b_o = vec(summary_path(SE / r, m))
+                b_f = vec(summary_path(SE / r, m, "gene_axis"))
+            else:
+                paths = donor_mean_paths(r)
+                # A region whose donor-mean arm has not been run is SKIPPED and NAMED below. A
+                # silently shortened roster would read as full coverage of the grid.
+                if not all(q.exists() for q in paths.values()):
+                    skipped.append(r)
+                    continue
+                a_o, a_f = vec(paths["rosmap_observed"]), vec(paths["rosmap_floor"])
+                b_o, b_f = vec(paths["region_observed"]), vec(paths["region_floor"])
             ks = [c for c in a_o if c in b_o and c in keep]
             if len(ks) < 6:
                 continue
@@ -110,6 +157,11 @@ def main() -> int:
                 rest = [k for k in ks if k != c]
                 loo = rho(a_o, b_o, rest) - rho(a_f, b_f, rest)
                 contrib.setdefault(c, []).append(full - loo)
+    if skipped:
+        print(f"\n  NOT COVERED ({len(skipped)} of {len(REGIONS)} regions have no donor-mean arm "
+              f"on disk): {', '.join(skipped)}")
+    if n_cells == 0:
+        raise SystemExit(f"no (method, region) cells available for arm {args.arm!r}")
 
     print(f"\nper-cell-type transport contribution over {n_cells} (method, region) cells, "
           f"roster of {len(contrib)} present types")
@@ -164,8 +216,20 @@ def main() -> int:
                       "from the same ~84 donors and three methods are variants of one gradient family. "
                       "The positive count is a consistency measure, not a significance test. Dropping "
                       "one of 16 units moves a Spearman, so no single contribution value is meaningful.")}
-    OUT.write_text(json.dumps(res, indent=2))
-    print(f"\nwrote {OUT}")
+    res["arm"] = args.arm
+    if args.arm != "zero":
+        res["regions_not_covered"] = skipped
+        res["arm_note"] = (
+            "Attributions taken against the fold's TRAINING-donor mean, read against a floor whose "
+            "reference was permuted with the same order as its input. IG only, so these are 10 "
+            "(method, region) cells at full coverage rather than 30, and the ordering here is NOT "
+            "comparable cell-for-cell with the zero-baseline file: it is a different attribution.")
+    # A separate file per arm. Writing both to one path would silently replace the result on record
+    # with a differently-defined quantity that has the same shape.
+    out = OUT if args.arm == "zero" else OUT_DM
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(res, indent=2))
+    print(f"\nwrote {out}")
     return 0
 
 

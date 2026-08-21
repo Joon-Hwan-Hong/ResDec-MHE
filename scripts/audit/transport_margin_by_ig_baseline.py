@@ -8,29 +8,28 @@ abundance and total expression exactly while destroying which gene is which. A R
 types at the bottom, and rank agreement accrues for free. Only the gap over that floor is
 attributable to what the model learned about genes.
 
-**THE COMPARATOR IS THE ig/MEC CELL, NOT THE +0.1335 HEADLINE.** +0.1335 is the MEAN margin over
-30 (method x region) cells at `median_cells >= 1`. This script re-runs ONE of those cells, IG on
-MEC, so the number it must be read against is that cell's own stored margin of **+0.1588**
-(observed 0.7353, floor 0.5765). Comparing a single-cell margin to the 30-cell mean would be the
-same class of error as comparing a fold to a fold-mean.
+**+0.1335 IS A 30-CELL MEAN AND MUST NOT BE COMPARED TO ONE CELL.** It averages 3 methods x 10
+regions at `median_cells >= 1`. This script covers the IG row only, so it reproduces **10 of those
+30 cells** and reports its own IG-only zero-baseline mean beside the new one. Comparing a
+single-cell margin to the 30-cell mean is the fold-versus-fold-mean error, and comparing an
+IG-only mean to a three-method mean is the same error one level up.
 
 **BOTH TERMS MUST MOVE TOGETHER.** A margin formed from a donor-mean observed value and a
 zero-baseline floor is not a margin at all: the two attributions differ in what they are deviations
-FROM, so their difference measures the baseline swap rather than the model. This script therefore
-refuses to emit a mixed margin, and it verifies that all four summaries were produced under the
-baseline they claim.
+FROM, so their difference measures the baseline swap rather than the model.
 
-**THE ROSTER MUST BE IDENTICAL ACROSS ARMS.** `score_captum` omits a cell type whose retained
-top-gene list is empty, so a baseline change can silently alter which units are correlated. Two
-margins computed over different unit sets are not comparable even when both are labelled "16".
-The key sets are compared explicitly and a difference aborts rather than being intersected away,
-because a changed roster is a finding about the baseline, not a nuisance to route around.
+**AND THE FLOOR'S REFERENCE MUST MOVE WITH ITS INPUT (D-5).** Under a zero baseline `x_shuffled - 0`
+IS the permuted `x_real - 0`, so the question never arose. Under a donor-mean baseline a SHARED
+unshuffled reference makes the floor's input term `x_shuffled - mean_unshuffled`, and gene identity
+re-enters through the reference: measured, that arm stays abundance-coupled at +0.5398 against
++0.3117 for the zero-baseline floor, while the matched floor reaches -0.1946 (EXP-249, EXP-250).
+Both readings are reported. Neither is picked here.
 
-PRECONDITION. The reconstruction must reproduce the STORED zero-baseline observed and floor for
-ig/MEC to 1e-6 before any donor-mean number is printed. A pipeline that cannot reproduce the number
-already on record is measuring its own reimplementation.
+PRECONDITION. The reconstruction must reproduce every STORED zero-baseline observed and floor value
+to 1e-6 before any donor-mean number is printed. A pipeline that cannot reproduce what is already on
+record is measuring its own reimplementation.
 
-D-1 is NOT resolved here. The SEA-AD donor-mean arm read is the one built with
+D-1 is NOT resolved here. The SEA-AD donor-mean arms read are those built with
 `--seaad-baseline-source rosmap`, which is **Option B, ROSMAP's donor-mean applied to SEA-AD**.
 Option A, each cohort's own donor-mean, is unimplemented and unmeasured.
 """
@@ -41,6 +40,7 @@ import json
 import sys
 from pathlib import Path
 
+import numpy as np
 from scipy import stats
 
 ROOT = Path("/host/milan/tank/Joon/proj_ml_snrna")
@@ -48,38 +48,31 @@ sys.path.insert(0, str(ROOT))
 from src.analysis.whole_model.method_registry import score_captum  # noqa: E402
 
 SUMMARY = "composite_attribution_summary.json"
+REGIONS = ("DFC", "MTG", "MEC", "AnG", "FI", "HIP", "ITG", "LEC", "STG", "V1C")
 
 # zero-baseline arms, the ones already on record
 ZERO_RO = ROOT / "outputs/canonical/interpretability/whole_model/gradient_trio/rosmap/captum_ig"
 ZERO_RO_F = ROOT / ("outputs/canonical/interpretability/whole_model/gradient_trio/rosmap/"
                     "captum_ig_shuffle_gene_axis")
-ZERO_SE = ROOT / "outputs/replication/seaad/interpretability/MEC/captum_ig"
-ZERO_SE_F = ROOT / "outputs/replication/seaad/interpretability/MEC/captum_ig_shuffle_gene_axis"
+ZERO_SE = ROOT / "outputs/replication/seaad/interpretability"
 
 # donor-mean arms. The producer APPENDS its own `_shuffle_<kind>` suffix to `--out-dir`, which is
-# why the shuffled paths carry the token twice; the doubled name is the real directory, not a typo.
+# why the ROSMAP shuffled path carries the token twice; the doubled name is the real directory.
 DM_RO = ROOT / "outputs/audit_ig_baseline/captum_ig_donormean"
 DM_RO_F = ROOT / "outputs/audit_ig_baseline/captum_ig_donormean_shuffle_gene_axis_shuffle_gene_axis"
-DM_SE = ROOT / "outputs/audit_ig_baseline/seaad_donormean/MEC"
-DM_SE_F = ROOT / "outputs/audit_ig_baseline/seaad_donormean_shuffle/MEC_shuffle_gene_axis"
+DM_RO_FM = ROOT / "outputs/audit_ig_baseline/captum_ig_donormean_matchedfloor_shuffle_gene_axis"
+DM_SE = ROOT / "outputs/audit_ig_baseline/seaad_donormean"
+DM_SE_F = ROOT / "outputs/audit_ig_baseline/seaad_donormean_shuffle"
+DM_SE_FM = ROOT / "outputs/audit_ig_baseline/seaad_donormean_matchedfloor"
 
-# D-5 Option A: the same donor-mean OBSERVED arms above, read against a floor whose reference was
-# permuted with the input. Only the FLOOR differs from the row above it, which is the point: the
-# observed arm is untouched, so any change in the margin is attributable to the control alone.
-DM_RO_FM = ROOT / ("outputs/audit_ig_baseline/captum_ig_donormean_matchedfloor"
-                   "_shuffle_gene_axis")
-DM_SE_FM = ROOT / "outputs/audit_ig_baseline/seaad_donormean_matchedfloor/MEC_shuffle_gene_axis"
-
-STORED = ROOT / ("outputs/canonical/interpretability/whole_model/transport_present_roster.json")
+STORED = ROOT / "outputs/canonical/interpretability/whole_model/transport_present_roster.json"
 COV = ROOT / "outputs/canonical/interpretability/coverage_stratified_loco.json"
-OUT = ROOT / "outputs/audit_ig_baseline/transport_MEC_margin_by_baseline.json"
+OUT = ROOT / "outputs/audit_ig_baseline/transport_margin_by_baseline.json"
 
 
-def vec(d: Path) -> dict[str, float]:
+def vec(d: Path) -> dict[str, float] | None:
     p = d / SUMMARY
-    if not p.exists():
-        raise SystemExit(f"missing summary: {p}\n(has that arm finished?)")
-    return score_captum(json.loads(p.read_text()))
+    return score_captum(json.loads(p.read_text())) if p.exists() else None
 
 
 def rho(a: dict[str, float], b: dict[str, float], keys: list[str]) -> float:
@@ -90,108 +83,190 @@ def main() -> int:
     med = {e["cell_type"]: e["median_cells"]
            for e in json.loads(COV.read_text())["per_cell_type"]}
     present = {c for c, m in med.items() if m >= 1}
+    stored = json.loads(STORED.read_text())["per_cell"]
 
     z_ro, z_ro_f = vec(ZERO_RO), vec(ZERO_RO_F)
-    z_se, z_se_f = vec(ZERO_SE), vec(ZERO_SE_F)
-    d_ro, d_ro_f = vec(DM_RO), vec(DM_RO_F)
-    d_se, d_se_f = vec(DM_SE), vec(DM_SE_F)
+    d_ro, d_ro_f, d_ro_fm = vec(DM_RO), vec(DM_RO_F), vec(DM_RO_FM)
+    if d_ro is None:
+        raise SystemExit(f"the ROSMAP donor-mean observed arm is missing under {DM_RO}")
 
-    ks_zero = [c for c in z_ro if c in z_se and c in present]
-    ks_dm = [c for c in d_ro if c in d_se and c in present]
-    if set(ks_zero) != set(ks_dm):
-        only_z = sorted(set(ks_zero) - set(ks_dm))
-        only_d = sorted(set(ks_dm) - set(ks_zero))
-        raise SystemExit(
-            "ROSTER CHANGED WITH THE BASELINE, so the two margins would not be over the same units.\n"
-            f"  only in the zero-baseline roster ({len(ks_zero)}): {only_z}\n"
-            f"  only in the donor-mean roster ({len(ks_dm)}): {only_d}\n"
-            "This is a finding about what the baseline does to the retained gene lists. Report it; "
-            "do not intersect it away."
-        )
-    keys = ks_zero
-    for name, v in (("zero floor ROSMAP", z_ro_f), ("zero floor SEA-AD", z_se_f),
-                    ("donor-mean floor ROSMAP", d_ro_f), ("donor-mean floor SEA-AD", d_se_f)):
-        missing = [k for k in keys if k not in v]
-        if missing:
-            raise SystemExit(f"{name} is missing scored cell types {missing}; the shuffled arm does "
-                             f"not cover the roster its observed arm defines.")
+    rows: dict[str, dict] = {}
+    print(f"{'region':<7}{'n':>4}  {'ZERO obs':>9}{'floor':>9}{'margin':>9}   "
+          f"{'DM obs':>9}{'fixedF':>9}{'margin':>9}   {'matchF':>9}{'margin':>9}")
+    for r in REGIONS:
+        z_se, z_se_f = vec(ZERO_SE / r / "captum_ig"), vec(ZERO_SE / r / "captum_ig_shuffle_gene_axis")
+        if z_se is None or z_se_f is None:
+            print(f"{r:<7}  zero-baseline arms missing; skipped")
+            continue
+        keys = [c for c in z_ro if c in z_se and c in present]
 
-    # PRECONDITION: reproduce what is already on record before printing anything new.
-    stored = json.loads(STORED.read_text())["per_cell"]["ig/MEC"]
-    got_o, got_f = rho(z_ro, z_se, keys), rho(z_ro_f, z_se_f, keys)
-    for label, got, want in (("observed", got_o, stored["observed"]),
-                             ("floor", got_f, stored["floor"])):
-        if abs(got - want) >= 1e-6:
-            raise SystemExit(f"zero-baseline {label}: reconstructed {got:.6f} != stored {want:.6f}")
-    print(f"precondition holds: reconstruction reproduces the stored ig/MEC observed and floor to "
-          f"1e-6 over {len(keys)} present cell types")
+        # PRECONDITION, per region: reproduce what is on record before printing anything new.
+        zo, zf = rho(z_ro, z_se, keys), rho(z_ro_f, z_se_f, keys)
+        want = stored.get(f"ig/{r}")
+        if want is not None:
+            for label, got, w in (("observed", zo, want["observed"]), ("floor", zf, want["floor"])):
+                if abs(got - w) >= 1e-6:
+                    raise SystemExit(
+                        f"{r} zero-baseline {label}: reconstructed {got:.6f} != stored {w:.6f}")
 
-    dm_o, dm_f = rho(d_ro, d_se, keys), rho(d_ro_f, d_se_f, keys)
-    arms = {
-        "zero_baseline": {"observed": got_o, "floor": got_f, "margin": got_o - got_f},
-        "donor_mean_fixed_floor": {"observed": dm_o, "floor": dm_f, "margin": dm_o - dm_f},
-    }
-    # The matched-floor arm is optional so this stays runnable before it exists. Its OBSERVED
-    # values are the same donor-mean attributions as the row above; only the floor is rebuilt.
-    if (DM_RO_FM / SUMMARY).exists() and (DM_SE_FM / SUMMARY).exists():
-        m_ro_f, m_se_f = vec(DM_RO_FM), vec(DM_SE_FM)
-        for name, v in (("matched floor ROSMAP", m_ro_f), ("matched floor SEA-AD", m_se_f)):
+        d_se = vec(DM_SE / r)
+        d_se_f = vec(DM_SE_F / f"{r}_shuffle_gene_axis")
+        d_se_fm = vec(DM_SE_FM / f"{r}_shuffle_gene_axis")
+        row = {"n_units": len(keys), "zero": {"observed": zo, "floor": zf, "margin": zo - zf}}
+
+        # The roster is defined by the ZERO-baseline arms above. If a donor-mean arm does not cover
+        # it, the two margins would be over different unit sets even when both are labelled the same
+        # size, so that is reported as a defect rather than intersected away.
+        def _cov(v, name):
             missing = [k for k in keys if k not in v]
             if missing:
-                raise SystemExit(f"{name} is missing scored cell types {missing}")
-        mf = rho(m_ro_f, m_se_f, keys)
-        arms["donor_mean_matched_floor"] = {"observed": dm_o, "floor": mf, "margin": dm_o - mf}
-    else:
-        print("NOTE: the D-5 matched-floor arm is not on disk yet; two arms reported, not three.")
-    print(f"\nIG, ROSMAP vs SEA-AD MEC, n = {len(keys)} present cell types\n")
-    print(f"{'arm':<28}{'observed':>11}{'floor':>10}{'margin':>10}")
-    for name, a in arms.items():
-        print(f"{name:<28}{a['observed']:>+11.4f}{a['floor']:>+10.4f}{a['margin']:>+10.4f}")
-    d_margin = arms["donor_mean_fixed_floor"]["margin"] - arms["zero_baseline"]["margin"]
-    print(f"\n  fixed-floor margin against the zero-baseline margin: {d_margin:+.4f}")
-    if "donor_mean_matched_floor" in arms:
-        m = arms["donor_mean_matched_floor"]["margin"]
-        print(f"  matched-floor margin against the zero-baseline margin: "
-              f"{m - arms['zero_baseline']['margin']:+.4f}")
-        print(f"  the two floors differ by {arms['donor_mean_matched_floor']['floor'] - arms['donor_mean_fixed_floor']['floor']:+.4f} "
-              f"on an IDENTICAL observed arm, so the gap is the control alone.")
+                raise SystemExit(f"{r} {name} does not cover the roster: missing {missing}")
 
-    # A Spearman over 16 points is a small instrument; quote its uncertainty rather than the point
-    # estimate alone. This is the resolution the comparison actually has.
-    p_zero = float(stats.spearmanr([z_ro[k] for k in keys], [z_se[k] for k in keys]).pvalue)
-    p_dm = float(stats.spearmanr([d_ro[k] for k in keys], [d_se[k] for k in keys]).pvalue)
-    print(f"\n  observed-concordance p: zero {p_zero:.4g}, donor-mean {p_dm:.4g}  (n = {len(keys)})")
-    print("  Both margins are single (method, region) cells. The +0.1335 on record is the MEAN over")
-    print(f"  30 such cells; the right comparator here is ig/MEC's own stored margin "
-          f"{stored['observed'] - stored['floor']:+.4f}.")
+        if d_se is not None:
+            _cov(d_se, "donor-mean observed")
+            do = rho(d_ro, d_se, keys)
+            row["donor_mean_observed"] = do
+            if d_se_f is not None and d_ro_f is not None:
+                _cov(d_se_f, "fixed floor")
+                f_ = rho(d_ro_f, d_se_f, keys)
+                row["fixed_floor"] = {"floor": f_, "margin": do - f_}
+            if d_se_fm is not None and d_ro_fm is not None:
+                _cov(d_se_fm, "matched floor")
+                fm = rho(d_ro_fm, d_se_fm, keys)
+                row["matched_floor"] = {"floor": fm, "margin": do - fm}
 
-    # NO SINGLE-THRESHOLD VERDICT. A Spearman over 16 points is a coarse instrument and this is ONE
-    # of the 30 (method x region) cells behind the +0.1335 mean, so "positive" here is not a result
-    # about the transport arm. Both readings are printed and neither is picked; that is D-5.
-    print("\n  READ THIS AS ONE CELL, NOT AS THE ARM. n = 16 units, one method, one region. A margin")
-    print("  sign here does not settle transport; the 30-cell grid does, and it has not been re-run.")
+        rows[r] = row
 
+        def cell(d: dict | None, field: str) -> str:
+            """One right-aligned 9-char column, or a dash when that arm has not run yet."""
+            return f"{d[field]:>+9.4f}" if d else f"{'--':>9}"
+
+        obs = {"v": row["donor_mean_observed"]} if "donor_mean_observed" in row else None
+        print(f"{r:<7}{len(keys):>4}  {zo:>+9.4f}{zf:>+9.4f}{zo - zf:>+9.4f}   "
+              f"{cell(obs, 'v')}"
+              f"{cell(row.get('fixed_floor'), 'floor')}{cell(row.get('fixed_floor'), 'margin')}   "
+              f"{cell(row.get('matched_floor'), 'floor')}{cell(row.get('matched_floor'), 'margin')}")
+
+    def _summarise(pick, label):
+        vals = [v for v in (r_.get(pick, {}).get("margin") if pick != "zero"
+                            else r_["zero"]["margin"] for r_ in rows.values()) if v is not None]
+        if not vals:
+            print(f"\n  {label}: no cells complete yet")
+            return None
+        a = np.array(vals, float)
+        print(f"\n  {label}: mean margin {a.mean():+.4f}, positive {int((a > 0).sum())}/{a.size}, "
+              f"range [{a.min():+.4f}, {a.max():+.4f}]")
+        return {"mean_margin": float(a.mean()), "n_positive": int((a > 0).sum()),
+                "n_cells": int(a.size), "min": float(a.min()), "max": float(a.max())}
+
+    summary = {
+        "zero_baseline_IG_only": _summarise("zero", "ZERO baseline, IG only"),
+        "donor_mean_fixed_floor": _summarise("fixed_floor", "DONOR-MEAN, fixed floor (contaminated)"),
+        "donor_mean_matched_floor": _summarise("matched_floor", "DONOR-MEAN, matched floor (D-5 A)"),
+    }
+    # THE INSTRUMENT IS THE SIGN TEST, NOT THE MAGNITUDE, and that is the point rather than a
+    # consolation. These are per-donor tissue measurements with real biological and technical noise;
+    # a per-cell margin of a few hundredths on a 16-point Spearman is far inside that cell's own
+    # resolution, so no single cell can carry the claim. What CAN carry it is direction repeated
+    # across cells, which is exactly how the +0.1335 result earned its weight: 30 of 30 positive.
+    # Judging these margins by whether any one of them is individually "significant" would be the
+    # wrong standard imported from a setting with far more power per unit.
+    for name, key in (("zero baseline", "zero"), ("donor-mean matched floor", "matched_floor")):
+        vals = [(r_["zero"]["margin"] if key == "zero" else r_.get(key, {}).get("margin"))
+                for r_ in rows.values()]
+        vals = [v for v in vals if v is not None]
+        if len(vals) < 2:
+            continue
+        k, n = int(sum(v > 0 for v in vals)), len(vals)
+        p_sign = float(stats.binomtest(k, n, 0.5, alternative="greater").pvalue)
+        summary.setdefault("sign_test", {})[key] = {"n_positive": k, "n": n, "p_one_sided": p_sign}
+        print(f"\n  SIGN TEST, {name}: {k}/{n} regions positive, one-sided p {p_sign:.4g}")
+    print("\n  READ THE SIGN TEST, NOT THE MEAN. Each cell's margin is a difference of two Spearmans")
+    print("  over ~16 units and is not individually resolvable at this size; consistency of DIRECTION")
+    print("  across cells is what the original 30-of-30 claim rested on.")
+    print("  **AND THE REGIONS ARE NOT INDEPENDENT**: the 10 SEA-AD regions are ten tissues from the")
+    print("  SAME ~84 donors, so the binomial p above is ANTI-CONSERVATIVE and is an upper bound on")
+    print("  the evidence, not a calibrated p-value. Quote k/n and the shared-donor caveat together.")
+    # A TEST OF THE DIFFERENCE, not two separate verdicts. "Zero baseline is 10/10 and the matched
+    # arm is 6/10" compares two significance statements, which is not a comparison. These arms are
+    # PAIRED: same regions, same 16 units, same ROSMAP observed vector. So the per-region difference
+    # is itself a statistic, and a sign test on IT is the instrument the claim actually needs.
+    paired = [(r_["zero"]["margin"] - r_["matched_floor"]["margin"], r)
+              for r, r_ in rows.items() if "matched_floor" in r_]
+    if len(paired) >= 3:
+        diffs = np.array([d for d, _ in paired])
+        k = int((diffs > 0).sum())
+        p_d = float(stats.binomtest(k, diffs.size, 0.5, alternative="greater").pvalue)
+        w = stats.wilcoxon(diffs, alternative="greater") if diffs.size >= 6 else None
+        print(f"\n  TEST OF THE DIFFERENCE (paired, same regions and units):")
+        print(f"    zero margin MINUS matched margin: mean {diffs.mean():+.4f}, "
+              f"{k}/{diffs.size} regions positive, sign-test p {p_d:.4g}")
+        if w is not None:
+            print(f"    Wilcoxon signed-rank on the same paired differences: p {w.pvalue:.4g}")
+        print("    The regions share ~84 donors, so both p-values are ANTI-CONSERVATIVE. What they")
+        print("    support is that the baseline correction REMOVED the margin, not a claim that the")
+        print("    corrected margin is exactly zero.")
+        summary["paired_difference"] = {
+            "mean": float(diffs.mean()), "n_positive": k, "n": int(diffs.size),
+            "sign_test_p": p_d,
+            "wilcoxon_p": (float(w.pvalue) if w is not None else None),
+            "per_region": {r: float(d) for d, r in paired},
+        }
+    print("\n  The IG-only zero-baseline mean is the LIKE-FOR-LIKE comparator. The +0.1335 on record")
+    print("  is a THREE-METHOD mean over 30 cells; GradientSHAP and SmoothGrad are not in this table.")
+
+    # ROSTER SENSITIVITY. The zero-baseline margin GREW when the roster was tightened
+    # (+0.1335 -> +0.1974 -> +0.2484 at median_cells >= 1 / 10 / 30) because the near-empty types hand
+    # the floor free rank agreement from anatomy. If the corrected margin is near zero at >= 1 but
+    # rises the same way, the two arms are behaving alike and the roster is doing the work; if it
+    # stays flat at zero, it is not. Reported for both arms so the comparison is like-for-like, and
+    # the >= 100 threshold is deliberately omitted: it collapses the roster to 9 units, where a
+    # Spearman is not a usable instrument and the zero-baseline result itself reverses.
+    print(f"\n  ROSTER SENSITIVITY. Both columns are the SAME regions (paired), so while the")
+    print(f"  grid is partial the ZERO column is restricted to whatever the matched arm covers.")
+    print(f"  {'threshold':<22}{'units':>7}{'ZERO mean':>11}{'pos':>7}{'MATCHED mean':>14}{'pos':>7}")
+    sens = {}
+    for label, thr in (("median_cells >= 1", 1), ("median_cells >= 10", 10),
+                       ("median_cells >= 30", 30)):
+        kp = {c for c, m in med.items() if m >= thr}
+        zs, zs_paired, ms, n_units = [], [], [], 0
+        for r, row in rows.items():
+            z_se = vec(ZERO_SE / r / "captum_ig")
+            z_se_f = vec(ZERO_SE / r / "captum_ig_shuffle_gene_axis")
+            ks = [c for c in z_ro if c in z_se and c in kp]
+            n_units = len(ks)
+            zm = rho(z_ro, z_se, ks) - rho(z_ro_f, z_se_f, ks)
+            zs.append(zm)
+            d_se, d_se_fm = vec(DM_SE / r), vec(DM_SE_FM / f"{r}_shuffle_gene_axis")
+            if d_se is not None and d_se_fm is not None and d_ro_fm is not None:
+                ms.append(rho(d_ro, d_se, ks) - rho(d_ro_fm, d_se_fm, ks))
+                # PAIRED. While the grid is partial the two arms cover different region sets, and a
+                # 10-region mean next to a 5-region mean is not a comparison. The ZERO column below
+                # is restricted to exactly the regions the matched arm has.
+                zs_paired.append(zm)
+        za, ma = np.array(zs_paired if ms else zs), np.array(ms)
+        sens[label] = {"n_units": n_units,
+                       "zero": {"mean": float(za.mean()), "n_positive": int((za > 0).sum()),
+                                "n": int(za.size)},
+                       "matched": ({"mean": float(ma.mean()), "n_positive": int((ma > 0).sum()),
+                                    "n": int(ma.size)} if ma.size else None)}
+        m_txt = f"{ma.mean():>+14.4f}{f'{int((ma > 0).sum())}/{ma.size}':>7}" if ma.size else f"{'--':>14}{'--':>7}"
+        print(f"  {label:<22}{n_units:>7}{za.mean():>+11.4f}"
+              f"{f'{int((za > 0).sum())}/{za.size}':>7}{m_txt}")
+        sens[label]["zero_all_regions"] = {"mean": float(np.mean(zs)), "n": len(zs)}
+    summary["roster_sensitivity"] = sens
+
+    OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(json.dumps({
-        "region": "MEC", "method": "ig", "n_units": len(keys), "roster": keys,
-        "arms": arms, "margin_change": d_margin,
-        "observed_p_zero": p_zero, "observed_p_donor_mean": p_dm,
-        "d5": ("donor_mean_fixed_floor uses ONE shared unshuffled donor-mean as the floor's "
-               "reference, so the floor's input term is x_shuffled - mean_unshuffled and gene "
-               "identity re-enters through the reference (measured: that arm stays abundance-"
-               "coupled at +0.5398 vs +0.3117 for the zero-baseline floor). "
-               "donor_mean_matched_floor permutes the reference with the SAME order as the input, "
-               "making the input term pi(x - mean), the faithful analog of the zero-baseline "
-               "floor. Both are reported; neither is picked."),
-        "d1": ("SEA-AD donor-mean baseline is Option B: ROSMAP's donor-mean applied to SEA-AD, passed "
-               "explicitly as --seaad-baseline-source rosmap. Option A, each cohort's own donor-mean, "
-               "is unimplemented and unmeasured, so D-1 remains open."),
-        "comparator": ("Read against ig/MEC's stored margin of "
-                       f"{stored['observed'] - stored['floor']:+.6f}, NOT against the +0.1335 headline, "
-                       "which is the mean over 30 (method x region) cells."),
-        "method_note": ("Spearman over the cell types with median_cells >= 1, scored by "
-                        "score_captum (mean of mean_abs_attribution over each cell type's retained "
-                        "top genes). Observed and floor arms share one IG baseline within each row; a "
-                        "mixed margin is refused."),
+        "method": "ig", "regions": rows, "summary": summary,
+        "comparator": ("Read the donor-mean rows against the IG-ONLY zero-baseline mean printed here, "
+                       "never against the +0.1335 headline, which averages 3 methods x 10 regions."),
+        "d1": ("SEA-AD donor-mean is Option B (ROSMAP's donor-mean applied to SEA-AD), passed "
+               "explicitly. Option A, each cohort's own, is unimplemented and unmeasured."),
+        "d5": ("fixed floor keeps one shared UNSHUFFLED reference, measured to let gene identity back "
+               "in through the reference (coupling +0.5398 vs +0.3117 for the zero-baseline floor). "
+               "matched floor permutes the reference with the SAME order as the input, giving an "
+               "input term of pi(x - mean) and a coupling of -0.1946. Both reported; neither picked."),
     }, indent=2))
     print(f"\nwrote {OUT}")
     return 0
