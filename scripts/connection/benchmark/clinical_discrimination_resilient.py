@@ -41,6 +41,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from scipy import stats
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import roc_auc_score, roc_curve
 from sklearn.model_selection import StratifiedKFold
@@ -127,6 +128,7 @@ def main() -> int:
     score_serum = np.full(len(y), np.nan)
     score_base = np.full(len(y), np.nan)
     score_both = np.full(len(y), np.nan)
+    base_coefs = []
 
     for tr, te in skf.split(A, y):
         M = A.copy()
@@ -156,6 +158,31 @@ def main() -> int:
             clf = LogisticRegression(penalty="l2", C=C, max_iter=5000, solver="lbfgs")
             clf.fit(X[tr], y[tr])
             out[te] = clf.predict_proba(X[te])[:, 1]
+            if name == "base":
+                base_coefs.append(clf.coef_[0].copy())
+
+    # DOES THE BASELINE CARRY ANY SIGNAL AT ALL? This has to be asked before any increment over it is
+    # quoted. A logistic fit on covariates that carry nothing produces an out-of-fold score whose AUC
+    # scatters around 0.5, and a realised value BELOW 0.5 is a downward fluctuation, not inverse
+    # information. Quoting "increment over baseline" against such a value inflates the increment by
+    # however far the fluctuation fell. So: each covariate's own marginal AUC, and whether the fitted
+    # coefficients even keep their sign across folds.
+    print("\nIS THE BASELINE A REAL BASELINE? marginal AUC of each covariate on its own:")
+    marg = {}
+    for j, cname in enumerate(("age_death", "msex", "educ")):
+        v = base[:, j]
+        a_ = roc_auc_score(y, v)
+        r_ = stats.pointbiserialr(y, v)
+        print(f"  {cname:<12} AUC {a_:.4f}   r {r_.statistic:+.4f}   p {r_.pvalue:.4f}")
+        marg[cname] = {"auc": float(a_), "r": float(r_.statistic), "p": float(r_.pvalue)}
+    signs = np.array(base_coefs)
+    stable = [bool(abs(np.sign(signs[:, j]).sum()) == N_FOLDS) for j in range(signs.shape[1])]
+    print(f"  coefficient sign stable across all {N_FOLDS} folds: "
+          f"{dict(zip(('age_death','msex','educ'), stable))}")
+    no_signal = all(m["p"] > 0.05 for m in marg.values())
+    if no_signal:
+        print("  -> NO covariate reaches p<0.05 on its own. The fitted baseline is a NOISE FIT: its")
+        print("     expected AUC is 0.500, so quote the arm against CHANCE, not against its realised value.")
 
     print(f"\n{'arm':<28}{'AUC':>8}{'95% CI':>20}{'increment over base':>22}")
     res = {}
@@ -166,7 +193,10 @@ def main() -> int:
         a, lo, hi = auc_ci(y, s)
         inc = "" if name.startswith("age") else f"{a - a_b:+.4f}"
         print(f"{name:<28}{a:>8.4f}   [{lo:.4f}, {hi:.4f}]{inc:>22}")
-        res[name] = {"auc": a, "ci95": [lo, hi], "increment_over_baseline": (None if name.startswith("age") else a - a_b)}
+        res[name] = {"auc": a, "ci95": [lo, hi],
+                     "increment_over_baseline": (None if name.startswith("age") else a - a_b),
+                     "excess_over_chance": a - 0.5,
+                     "ci_excludes_chance": bool(lo > 0.5 or hi < 0.5)}
 
     # A bootstrap of the DIFFERENCE, because two overlapping CIs do not test a difference.
     rng = np.random.default_rng(SEED)
@@ -215,6 +245,9 @@ def main() -> int:
              "fraction_flagged": flagged, "ppv": ppv, "ppv_lift_over_prevalence": float(lift),
              "nns": nns, "baseline_prevalence": float(y.mean())})
 
+    res["baseline_is_a_noise_fit"] = bool(no_signal)
+    res["baseline_marginals"] = marg
+    res["baseline_coef_sign_stable"] = dict(zip(("age_death", "msex", "educ"), stable))
     res.update({"n_resilient": int(y.sum()), "n_vulnerable": int((1 - y).sum()),
                 "braak_min": BRAAK_MIN, "prevalence": float(y.mean()),
                 "n_mci_excluded": int((high & cogdx.isin([2, 3])).sum()),
