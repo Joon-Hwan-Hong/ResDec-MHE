@@ -290,10 +290,19 @@ from scripts.resdec_mhe.interpretability.captum_composite_attribution import (  
     RunTiming,
     SeaadRegionBatches,
     _ResDecCompositeWrapper,
+    # IMPORTED, NEVER REIMPLEMENTED. The goal spec's line on this is "Change both or
+    # neither", and the IG producer's own note says two copies of five lines is how the
+    # two arms of a comparison drift apart one flag at a time. The donor-mean reference,
+    # its train-only assertion, the D-1 guard and the D-5 matched-floor construction are
+    # therefore the SAME objects on both producers, not parallel implementations.
+    _fold_donor_mean_baseline,
     _load_gene_names,
+    _matched_shuffle_baselines,
+    _require_shuffle_baseline_choice,
     apply_input_shuffle,
     rosmap_val_loader,
     shuffle_arm_out_dir,
+    stamp_shuffle_baseline,
     shuffle_stamps,
     summarize,
 )
@@ -731,15 +740,28 @@ def _gradient_shap_attribute(
 
 def _make_gradient_shap_baselines(
     pseudobulk: torch.Tensor, n_baselines: int, stdev_scale: float,
-    rng: torch.Generator,
+    rng: torch.Generator, anchor: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Stack of [zeros] + ``n_baselines`` gaussian baselines.
+    """Stack of [anchor] + ``n_baselines`` gaussian baselines drawn AROUND the anchor.
 
-    GradientSHAP samples baselines from this stack. We anchor with one true
-    zero baseline (matching the IG reference point) and add ``n_baselines``
-    random gaussians scaled to the input's stdev.
+    GradientSHAP samples baselines from this stack. ``anchor`` is the reference point the
+    stack is centred on, matching whatever single-point reference IG is using so the three
+    methods stay comparable: ``None`` keeps the historical true-zero anchor with gaussians
+    around zero, and a donor-mean tensor recentres BOTH the anchor and the cloud on it.
+
+    THE SPEC FIXES THIS AND IT IS NOT A FREE CHOICE. `2026-08-21-next-goal-spec.md` lines
+    68-70: "takes a baseline DISTRIBUTION, currently a stack of `[zeros, 5 gaussian
+    baselines]`. **Replace the zeros anchor with the donor-mean and keep 5 gaussians drawn
+    around it.**" Recentring the cloud is what "around it" requires; leaving the gaussians at
+    zero while moving only the anchor would make the stack straddle two different reference
+    points and is NOT what was specified.
+
+    The gaussian SCALE is deliberately unchanged, still ``pseudobulk.std() * stdev_scale``.
+    The spec moves where the cloud sits, not how wide it is, and widening it here would be an
+    unrequested second change riding along with the first.
     """
-    zeros = torch.zeros_like(pseudobulk[:1])  # [1, C, G]
+    zeros = (torch.zeros_like(pseudobulk[:1]) if anchor is None
+             else anchor.to(pseudobulk.dtype).to(pseudobulk.device)[:1])  # [1, C, G]
     if n_baselines <= 0:
         return zeros
     # The gaussian baseline scale is a single global std over the input. That
@@ -761,6 +783,12 @@ def _make_gradient_shap_baselines(
         (n_baselines,) + tuple(pseudobulk.shape[1:]),
         generator=rng, device=pseudobulk.device, dtype=pseudobulk.dtype,
     ) * base_std
+    # Drawn around the anchor. Guarded on `anchor is not None` rather than relying on
+    # "+ zeros is a no-op": it is a no-op for every value this can hold, but skipping the
+    # add entirely makes the historical arm bit-identical by construction instead of by
+    # an argument about floating point, and the generator is consumed identically either way.
+    if anchor is not None:
+        rand = rand + zeros
     return torch.cat([zeros, rand], dim=0)  # [1 + n_baselines, C, G]
 
 
@@ -855,6 +883,12 @@ def attribute_one_fold(
     # std, which is only well-defined per subject.
     cfg.data.dataloader.batch_size = int(getattr(args, "attribution_batch_size", 1))
 
+    # ONCE per fold, before the loop, exactly as the IG producer does it and through the SAME
+    # function, so "the donor-mean" means one thing across all three methods.
+    shuffle_baseline_mode = _require_shuffle_baseline_choice(args)
+    ig_baseline = (None if getattr(args, "ig_baseline", "zeros") == "zeros"
+                   else _fold_donor_mean_baseline(args, cfg, fold, device))
+
     fold_dir = Path(args.pred_root) / f"fold{fold}"
     ckpt_path = pick_max_r2_ckpt(fold_dir / "checkpoints")
     logger.info("fold %d: loading %s", fold, ckpt_path.name)
@@ -909,6 +943,15 @@ def attribute_one_fold(
     # pass-through. GradientSHAP and SmoothGrad are attributed inside the same loop,
     # so they necessarily share this one shuffled draw.
     val_loader = apply_input_shuffle(val_loader, args.input_shuffle, fold=fold)
+    # D-5, as on the IG producer: on the matched reading the floor's reference is permuted
+    # with the SAME order as its input, so the input term is pi(x - mean) rather than the
+    # mismatched x_shuffled - mean_unshuffled. Built here because it needs the shuffled
+    # roster's batch sizes. Batches are single-donor on this producer, so each element of
+    # this list is one donor's own permuted reference.
+    matched_baselines = None
+    if shuffle_baseline_mode == "matched":
+        val_loader = list(val_loader)
+        matched_baselines = _matched_shuffle_baselines(val_loader, ig_baseline, fold=fold)
     # The fork spans the whole loop because the noise is drawn inside the attribute
     # calls; the loader iteration it also covers draws from no global stream of its own
     # (val is ``shuffle=False``, ``src/data/datamodule.py:485``, and CellSampler owns a
@@ -930,11 +973,18 @@ def attribute_one_fold(
             # Drawn from the DEDICATED per-fold generator, so the baseline stack is
             # untouched by the process-wide reseeds below and by either method's
             # consumption of them.
+            # The single-point reference this batch is attributed against. On the matched
+            # floor arm it is THIS donor's own permuted donor-mean, which is why the list
+            # is indexed rather than shared: batches here are single-donor and each carries
+            # its own permutation.
+            batch_anchor = (ig_baseline if matched_baselines is None
+                            else matched_baselines[batch_index])
             baselines = _make_gradient_shap_baselines(
                 pseudobulk,
                 n_baselines=int(args.gs_n_baselines),
                 stdev_scale=float(args.gs_stdevs),
                 rng=rng,
+                anchor=batch_anchor,
             )
             _seed_noise_streams(
                 _method_noise_seed(
@@ -963,8 +1013,13 @@ def attribute_one_fold(
                 nt_samples=int(args.sg_n_samples),
                 nt_samples_batch_size=int(args.sg_nt_batch_size) or None,
                 stdevs=float(args.sg_stdevs),
-                # IG kwargs forwarded via **kwargs:
-                baselines=torch.zeros_like(pseudobulk),
+                # IG kwargs forwarded via **kwargs. THE SPEC EXPECTED SMOOTHGRAD TO INHERIT
+                # THE NEW BASELINE AUTOMATICALLY BECAUSE IT WRAPS IG, AND ASKED FOR THAT TO BE
+                # CONFIRMED RATHER THAN ASSUMED. It does not: this explicit kwarg overrode the
+                # wrapper's reference, so a "donor-mean" SmoothGrad arm would silently have
+                # remained a zero-baseline arm. Passing it here is the fix.
+                baselines=(torch.zeros_like(pseudobulk) if batch_anchor is None
+                           else batch_anchor.to(pseudobulk.dtype).to(pseudobulk.device)),
                 n_steps=int(args.n_steps),
                 internal_batch_size=int(args.internal_batch_size),
             )
@@ -1293,6 +1348,7 @@ def main(args: argparse.Namespace) -> int:
                          region=args.region, smoke=smoke,
                          estimand=PER_FOLD_ESTIMAND,
                          **shuffle_stamps(args.input_shuffle))
+        stamp_shuffle_baseline(per_fold_provenance, args)
         per_fold_provenance.update(sampling_arm_stamps(args))
         per_fold_provenance["timing"] = timing.summary_block()
         stamp_resumed_folds(per_fold_provenance, resumed_folds)
@@ -1377,6 +1433,7 @@ def main(args: argparse.Namespace) -> int:
         stamp_provenance(summary, cohort=args.cohort, region=args.region,
                          smoke=smoke, estimand=PRIMARY_ESTIMAND,
                          **shuffle_stamps(args.input_shuffle))
+        stamp_shuffle_baseline(summary, args)
         # WHICH sampling path produced these numbers. Both arms of every knob here stay
         # runnable and they disagree, so without this the artifact cannot be placed.
         summary.update(sampling_arm_stamps(args))
@@ -1409,6 +1466,7 @@ def main(args: argparse.Namespace) -> int:
         stamp_provenance(summary, cohort=args.cohort, region=args.region,
                          smoke=smoke, estimand=ABSFIRST_ESTIMAND,
                          **shuffle_stamps(args.input_shuffle))
+        stamp_shuffle_baseline(summary, args)
         summary.update(sampling_arm_stamps(args))
         summary["timing"] = timing.summary_block()
         stamp_resumed_folds(summary, resumed_folds)
@@ -1685,6 +1743,35 @@ def build_parser() -> argparse.ArgumentParser:
              "(donor, cell type) row; 'marginal_matched' redraws every (cell type, "
              "gene) feature at its own mean and variance), seeded with the FOLD "
              "INDEX, and writes to the sibling <out-dir>_shuffle_<kind>.",
+    )
+    p.add_argument(
+        "--ig-baseline", choices=["zeros", "donor_mean"], default="zeros",
+        help="The single-point reference BOTH methods are attributed against. 'zeros' "
+             "(default) preserves every artifact on record. 'donor_mean' uses the fold's "
+             "TRAINING donors' mean pseudobulk, so attribution measures deviation from a "
+             "typical brain rather than from silence; with a zero baseline and non-negative "
+             "expression the input term IS the expression, which is why attribution magnitude "
+             "ranks by abundance at rho about +0.94. Computed by the SAME function the IG "
+             "producer uses, so the three methods share one definition of the reference. For "
+             "GradientSHAP it replaces the zeros ANCHOR and the gaussians are drawn around it; "
+             "for SmoothGrad it replaces the baselines kwarg forwarded into IG, which does NOT "
+             "inherit it automatically despite wrapping IG.",
+    )
+    p.add_argument(
+        "--seaad-baseline-source", choices=["rosmap", "own"], default=None,
+        help="D-1. REQUIRED with --cohort seaad and --ig-baseline donor_mean. 'rosmap' applies "
+             "ROSMAP's donor-mean to SEA-AD (Option B, consistent with how FiLM age stats "
+             "already cross cohorts); 'own' would use each cohort's own donor-mean (Option A) "
+             "and is not implemented. No default, because this code would otherwise pick "
+             "ROSMAP's by inheritance from which arguments happen to be in scope.",
+    )
+    p.add_argument(
+        "--shuffle-baseline", choices=["matched", "fixed"], default=None,
+        help="D-5. REQUIRED when --input-shuffle is a shuffle kind AND --ig-baseline is "
+             "donor_mean. 'matched' permutes each donor's reference with the SAME gene_axis "
+             "order as its input, so the floor's input term is pi(x - mean); 'fixed' keeps one "
+             "shared unshuffled reference, MEASURED to let gene identity back in through the "
+             "reference. Irrelevant under a zero baseline, where the two readings coincide.",
     )
     p.add_argument(
         "--allow-overwrite", action="store_true",

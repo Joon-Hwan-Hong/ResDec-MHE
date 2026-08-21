@@ -211,6 +211,7 @@ from src.analysis.whole_model.inputs import (
 )
 from src.analysis.whole_model.structural_floor import (
     SHUFFLE_KINDS,
+    gene_axis_order_for_roster,
     shuffle_chunk_batches,
 )
 from src.data.cohorts.seaad import SeaadCohort
@@ -1156,6 +1157,76 @@ def _fold_donor_mean_baseline(args: argparse.Namespace, cfg, fold: int,
     return (total / float(n)).unsqueeze(0).to(device)
 
 
+def _require_shuffle_baseline_choice(args: argparse.Namespace) -> str:
+    """D-5: with a MOVED baseline, is the floor's reference permuted along with the input?
+
+    Under a ZERO baseline the question does not exist. ``x_shuffled - 0`` IS the permuted
+    ``x_real - 0``, so the two readings coincide and the pinned P-floor never had to answer it.
+
+    Once the baseline is a donor-mean they diverge, and MEASURABLY so (EXP-249): with one shared
+    unshuffled reference the floor's input term becomes ``x_shuffled - mean_unshuffled``, a
+    mismatched difference through which gene identity re-enters via the reference. That arm stays
+    abundance-coupled at +0.5398, against +0.3117 for the zero-baseline shuffled arm, although its
+    input carries no gene identity at all. It also drove the ig/MEC transport margin from +0.1588
+    to -0.0118, so which reading is used decides whether an arm looks alive or dead.
+
+    Refuse to pick. Returns the stated choice.
+    """
+    kind = str(getattr(args, "input_shuffle", INPUT_SHUFFLE_NONE))
+    if getattr(args, "ig_baseline", "zeros") == "zeros" or kind == INPUT_SHUFFLE_NONE:
+        return "fixed"          # no moved baseline, or no shuffle: the readings coincide
+    choice = getattr(args, "shuffle_baseline", None)
+    if not choice:
+        raise SystemExit(
+            f"--input-shuffle {kind} with --ig-baseline donor_mean requires --shuffle-baseline, "
+            "because whether the floor's REFERENCE is permuted along with its input is operator "
+            "decision D-5 and the two readings give different margins. Pass 'matched' for a "
+            "per-donor reference permuted with the SAME order, so the floor's input term is "
+            "pi(x - mean), the faithful analog of the zero-baseline floor; or 'fixed' for one "
+            "shared unshuffled reference, which was MEASURED to reintroduce the abundance "
+            "coupling the donor-mean baseline exists to remove (EXP-249)."
+        )
+    if choice == "matched" and kind != "gene_axis":
+        raise SystemExit(
+            f"--shuffle-baseline matched is only defined for --input-shuffle gene_axis, not "
+            f"{kind!r}. gene_axis MOVES values between gene slots, which is what desynchronises "
+            "them from a fixed reference. marginal_matched instead redraws each (cell type, gene) "
+            "feature from its OWN marginal, so every value stays in its own slot and a fixed "
+            "donor-mean reference is already gene-matched; there is nothing to permute. Use "
+            "'fixed' there rather than inventing a permutation that has no counterpart."
+        )
+    return choice
+
+
+def _matched_shuffle_baselines(
+    val_batches: list, ig_baseline: torch.Tensor, *, fold: int,
+) -> list[torch.Tensor]:
+    """Per-donor donor-mean references permuted with the SAME order the input shuffle used.
+
+    Returns one ``[n_i, n_ct, n_genes]`` tensor per batch, aligned with ``val_batches`` in order,
+    so the ROSMAP per-batch loop and the SEA-AD whole-roster concatenation both line up.
+
+    The order is drawn over the CONCATENATED roster shape, exactly as ``shuffle_chunk_batches``
+    does, because that function concatenates the chunks and draws once so the chunking cannot
+    reach the floor. Slicing that single draw back by batch size is the only way to recover the
+    per-donor permutations; re-drawing per batch would consume a different number of random values
+    and misalign every batch after the first (pinned by
+    ``test_gene_axis_matched_baseline.py::test_per_batch_shape_gives_a_DIFFERENT_order_than_the_roster``).
+    """
+    sizes = [int(b["pseudobulk"].shape[0]) for b in val_batches]
+    mean = ig_baseline.detach().cpu().numpy()                       # [1, n_ct, n_genes]
+    shape = (sum(sizes), int(mean.shape[1]), int(mean.shape[2]))
+    order = gene_axis_order_for_roster(shape, seed=fold)
+    full = np.take_along_axis(np.broadcast_to(mean, shape), order, axis=2)
+    out, start = [], 0
+    for n in sizes:
+        out.append(torch.from_numpy(np.ascontiguousarray(full[start:start + n])))
+        start += n
+    logger.info("fold %d: matched floor reference built for %d donor(s) over %d batch(es) "
+                "(D-5 Option A, explicitly requested)", fold, shape[0], len(sizes))
+    return out
+
+
 def _ig_attribute_and_predict(
     ig, wrapper, pseudobulk: torch.Tensor, args: argparse.Namespace,
     baseline: torch.Tensor | None = None,
@@ -1174,9 +1245,17 @@ def _ig_attribute_and_predict(
     is either wrapper class.
     """
     # ``baseline`` is None on the historical zero-baseline path, which keeps that arm bit-identical.
-    # A supplied baseline is [1, n_ct, n_genes] and broadcasts over the example axis.
+    # A supplied baseline is either [1, n_ct, n_genes], which broadcasts over the example axis (the
+    # shared donor-mean), or the full [n, n_ct, n_genes], which does not (the D-5 matched floor
+    # reference, where each donor carries its OWN permutation of that mean). Captum accepts both.
     baselines = (torch.zeros_like(pseudobulk) if baseline is None
                  else baseline.to(pseudobulk.dtype).to(pseudobulk.device))
+    if baselines.shape[0] not in (1, pseudobulk.shape[0]) or baselines.shape[1:] != pseudobulk.shape[1:]:
+        raise SystemExit(
+            f"baseline shape {tuple(baselines.shape)} matches neither the broadcast form "
+            f"(1, {tuple(pseudobulk.shape[1:])}) nor the per-example form {tuple(pseudobulk.shape)}. "
+            "A silently-broadcasting mismatch would attribute against the wrong reference."
+        )
 
     # COMPLETENESS. Integrated Gradients only means anything if the attributions SUM to the change in
     # the function between the baseline and the input: sum(attr) == f(x) - f(baseline). Captum returns
@@ -1239,6 +1318,7 @@ def attribute_one_fold(args: argparse.Namespace, fold: int,
 
     # ONCE per fold, before either attribution branch, so the ROSMAP per-batch loop and the SEA-AD
     # whole-roster call receive the SAME reference. See _fold_donor_mean_baseline.
+    shuffle_baseline_mode = _require_shuffle_baseline_choice(args)
     ig_baseline = (None if getattr(args, "ig_baseline", "zeros") == "zeros"
                    else _fold_donor_mean_baseline(args, cfg, fold, device))
 
@@ -1294,6 +1374,16 @@ def attribute_one_fold(args: argparse.Namespace, fold: int,
     # (structural_floor.py:277-297, pinned by test_gradient_run_efficiency).
     val_loader = apply_input_shuffle(val_loader, args.input_shuffle, fold=fold)
 
+    # D-5. On the matched reading the floor's reference is permuted with the SAME order as its
+    # input, so the attribution's input term is pi(x - mean) rather than the mismatched
+    # x_shuffled - mean_unshuffled. Built HERE because it needs the shuffled roster's batch sizes,
+    # which are only known after the loader is materialised; the shared [1, n_ct, n_genes] mean was
+    # already computed once per fold above and is what gets permuted.
+    matched_baselines = None
+    if shuffle_baseline_mode == "matched":
+        val_loader = list(val_loader)
+        matched_baselines = _matched_shuffle_baselines(val_loader, ig_baseline, fold=fold)
+
     if chunk_size is not None:
         # SEA-AD: ONE Captum call over the concatenated roster, so the NPT head still
         # attends over every donor, with the ENCODER run per donor-chunk under gradient
@@ -1319,20 +1409,26 @@ def attribute_one_fold(args: argparse.Namespace, fold: int,
         # and it is dead from here.
         del chunks
 
-        attr, pred = _ig_attribute_and_predict(ig, wrapper, pseudobulk, args, ig_baseline)
+        # The chunks were concatenated in loader order just above, and the matched references were
+        # sliced from a single roster-wide draw in that same order, so this cat lines them up.
+        fold_baseline = (ig_baseline if matched_baselines is None
+                         else torch.cat(matched_baselines, dim=0))
+        attr, pred = _ig_attribute_and_predict(ig, wrapper, pseudobulk, args, fold_baseline)
         sids_all.extend(sids)
         attrs_all.append(attr)
         preds_all.append(pred)
     else:
         wrapper = _ResDecCompositeWrapper(model).to(device)
         ig = IntegratedGradients(wrapper)
-        for batch in tqdm(val_loader, desc=f"fold {fold} IG", unit="batch"):
+        for bi, batch in enumerate(tqdm(val_loader, desc=f"fold {fold} IG", unit="batch")):
             sids = list(batch["subject_ids"])
             batch_d = move_batch_to_device(batch, device, cast_float=True)
             wrapper.set_fixed_inputs(batch_d)
 
+            batch_baseline = (ig_baseline if matched_baselines is None
+                              else matched_baselines[bi])
             attr, pred = _ig_attribute_and_predict(
-                ig, wrapper, batch_d["pseudobulk"], args, ig_baseline,
+                ig, wrapper, batch_d["pseudobulk"], args, batch_baseline,
             )
             sids_all.extend(sids)
             attrs_all.append(attr)
@@ -1437,6 +1533,23 @@ def _load_gene_names(precomputed_dir: Path, n_genes: int) -> tuple[list[str], bo
     ``gradient_shap_smoothgrad_attribution`` (which imports this name).
     """
     return _load_gene_names_util(precomputed_dir, n_genes)
+
+
+def stamp_shuffle_baseline(summary: dict, args: argparse.Namespace) -> None:
+    """Stamp the D-5 floor reading, but ONLY when it is the non-default 'matched' arm.
+
+    Deliberately additive and deliberately silent on every existing arm. Every artifact already
+    on disk was produced with a shared reference, and widening a stamp schema that unrelated
+    consumers read is how a figure-builder change once broke a test in a directory nobody had
+    reason to run. A key that appears only on a brand-new arm cannot do that: no consumer reads
+    that arm yet.
+
+    It is worth a key at all because the choice is not recoverable from the numbers. Two floor
+    arms with the same shuffle kind, same seed, same fold and same donor-mean differ only in
+    whether the reference was permuted, and that difference moved a transport margin by 0.17.
+    """
+    if getattr(args, "shuffle_baseline", None) == "matched":
+        summary["shuffle_baseline"] = "matched"
 
 
 def stamp_encoder_chunk(summary: dict, args: argparse.Namespace) -> None:
@@ -1627,6 +1740,7 @@ def main(args: argparse.Namespace) -> int:
                          region=args.region, smoke=smoke,
                          estimand=PER_FOLD_ESTIMAND,
                          **shuffle_stamps(args.input_shuffle))
+        stamp_shuffle_baseline(per_fold_provenance, args)
         per_fold_provenance["timing"] = timing.summary_block()
         stamp_resumed_folds(per_fold_provenance, resumed_folds)
         stamp_fold_ensemble(per_fold_provenance, rows)
@@ -1691,6 +1805,7 @@ def main(args: argparse.Namespace) -> int:
     stamp_provenance(summary, cohort=args.cohort, region=args.region,
                      smoke=smoke, estimand=PRIMARY_ESTIMAND,
                      **shuffle_stamps(args.input_shuffle))
+    stamp_shuffle_baseline(summary, args)
     # Cost, on BOTH cohorts (see RunTiming): the Task-3 gate reads the load share off
     # the artifact rather than off 99 scattered logs. Cohort-symmetric on purpose, so
     # the seaad-only fold-ensemble stamps stay the cohort discriminator.
@@ -1715,6 +1830,7 @@ def main(args: argparse.Namespace) -> int:
         stamp_provenance(absfirst, cohort=args.cohort, region=args.region,
                          smoke=smoke, estimand=ABSFIRST_ESTIMAND,
                          **shuffle_stamps(args.input_shuffle))
+        stamp_shuffle_baseline(absfirst, args)
         absfirst["timing"] = timing.summary_block()
         stamp_resumed_folds(absfirst, resumed_folds)
         stamp_fold_ensemble(absfirst, rows)
@@ -1846,6 +1962,20 @@ def build_parser() -> argparse.ArgumentParser:
              "(donor, cell type) row; 'marginal_matched' redraws every (cell type, "
              "gene) feature at its own mean and variance), seeded with the FOLD "
              "INDEX, and writes to the sibling <out-dir>_shuffle_<kind>.",
+    )
+    p.add_argument(
+        "--shuffle-baseline", choices=["matched", "fixed"], default=None,
+        help="D-5. REQUIRED when --input-shuffle is a shuffle kind AND --ig-baseline is "
+             "donor_mean; ignored otherwise, because with a zero baseline the two readings "
+             "are identical ('x_shuffled - 0' IS the permuted 'x_real - 0'). 'matched' gives "
+             "each donor a reference permuted with the SAME gene_axis order as its input, so "
+             "the floor's input term is pi(x - mean), the faithful analog of the zero-baseline "
+             "floor. 'fixed' keeps one shared unshuffled donor-mean, which was MEASURED to let "
+             "gene identity back in through the reference: that arm stays abundance-coupled at "
+             "+0.5398 against +0.3117 for the zero-baseline floor, although its input carries "
+             "no gene identity at all, and it moved the ig/MEC transport margin from +0.1588 to "
+             "-0.0118 (EXP-249). No default: the choice decides whether an arm reads as alive "
+             "or dead, so it is stated rather than inherited.",
     )
     p.add_argument(
         "--allow-overwrite", action="store_true",

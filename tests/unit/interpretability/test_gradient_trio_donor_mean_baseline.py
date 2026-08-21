@@ -1,0 +1,126 @@
+"""GradientSHAP's baseline STACK must move to the donor-mean as a whole, not just its anchor.
+
+The spec (`docs/plans/2026-08-21-next-goal-spec.md` lines 68-70) says GradientSHAP "takes a baseline
+DISTRIBUTION, currently a stack of `[zeros, 5 gaussian baselines]`. Replace the zeros anchor with the
+donor-mean and keep 5 gaussians drawn AROUND it."
+
+Each test names the wrong implementation it fails on. The one that matters most is the half-move:
+replacing the anchor while leaving the gaussians centred on zero passes any test that only inspects
+`stack[0]`, and produces a stack straddling two different reference points.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+import torch
+
+ROOT = Path(__file__).resolve().parents[3]
+SCRIPT = ROOT / "scripts/resdec_mhe/interpretability/gradient_shap_smoothgrad_attribution.py"
+
+N_CT, N_GENES, N_BASE = 3, 40, 5
+
+
+@pytest.fixture(scope="module")
+def mod():
+    sys.path.insert(0, str(ROOT))
+    spec = importlib.util.spec_from_file_location("_gsg_under_test", SCRIPT)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def _inputs():
+    torch.manual_seed(0)
+    x = torch.rand(1, N_CT, N_GENES) * 4.0
+    anchor = torch.rand(1, N_CT, N_GENES) * 2.0 + 6.0    # far from zero, so a half-move shows
+    return x, anchor
+
+
+def _stack(m, x, anchor):
+    return m._make_gradient_shap_baselines(
+        x, n_baselines=N_BASE, stdev_scale=0.1,
+        rng=torch.Generator().manual_seed(7), anchor=anchor,
+    )
+
+
+def test_zero_anchor_path_is_unchanged(mod):
+    """DEFECT: the new anchor argument perturbing the historical arm.
+
+    Every artifact on record was produced with `anchor=None`. That path must be identical, and the
+    generator must be consumed identically so the gaussians are the same draw.
+    """
+    x, _ = _inputs()
+    a = _stack(mod, x, None)
+    b = mod._make_gradient_shap_baselines(
+        x, n_baselines=N_BASE, stdev_scale=0.1, rng=torch.Generator().manual_seed(7), anchor=None,
+    )
+    assert a.shape == (1 + N_BASE, N_CT, N_GENES)
+    torch.testing.assert_close(a[0], torch.zeros_like(x[0]), rtol=0, atol=0)
+    torch.testing.assert_close(a, b, rtol=0, atol=0)
+
+
+def test_the_whole_stack_moves_not_only_the_anchor(mod):
+    """DEFECT: replacing the anchor but leaving the gaussians drawn around ZERO.
+
+    That half-move satisfies `stack[0] == anchor` and still leaves the cloud at the old reference,
+    so the stack spans two of them. The cloud's own centre is what this checks.
+    """
+    x, anchor = _inputs()
+    stack = _stack(mod, x, anchor)
+
+    torch.testing.assert_close(stack[0], anchor[0], rtol=0, atol=0)
+    cloud_centre = stack[1:].mean(dim=0)
+    # the gaussians are small (stdev_scale 0.1 of the input std) next to an anchor at ~6-8, so the
+    # cloud must sit on the anchor and nowhere near zero
+    assert (cloud_centre - anchor[0]).abs().max() < (anchor[0] - 0.0).abs().min(), (
+        "the gaussian cloud is not centred on the anchor; it looks centred on zero, which is the "
+        "half-move defect"
+    )
+
+
+def test_moving_the_anchor_shifts_the_cloud_by_exactly_the_anchor(mod):
+    """DEFECT: recentring by something other than the anchor (e.g. the anchor's scalar mean).
+
+    With the same generator seed, the only difference between the zero-anchor and donor-mean stacks
+    must be the anchor itself, added elementwise.
+    """
+    x, anchor = _inputs()
+    zero_stack = _stack(mod, x, None)
+    moved_stack = _stack(mod, x, anchor)
+    torch.testing.assert_close(moved_stack[1:] - zero_stack[1:],
+                               anchor.expand_as(zero_stack[1:]), rtol=1e-6, atol=1e-6)
+
+
+def test_cloud_width_still_comes_from_the_INPUT_not_the_anchor(mod):
+    """DEFECT: an unrequested second change riding along, scaling the cloud by the ANCHOR's std.
+
+    The spec moves where the cloud sits, not how wide it is, and the width is defined as
+    `pseudobulk.std() * stdev_scale`. The anchor here is deliberately far from zero and much
+    tighter than the input, so scaling by it instead would be plainly visible.
+
+    Measured against the anchor rather than against the zero-anchor stack: that comparison is
+    already pinned exactly by `test_moving_the_anchor_shifts_the_cloud_by_exactly_the_anchor`, so
+    repeating it would assert nothing new. Tolerance is loose because 5 x 3 x 40 draws give a
+    sample std, not the population one.
+    """
+    x, anchor = _inputs()
+    moved = _stack(mod, x, anchor)
+    got = float((moved[1:] - anchor).std())
+    want_from_input = float(x.std()) * 0.1
+    want_from_anchor = float(anchor.std()) * 0.1
+    assert abs(got - want_from_input) / want_from_input < 0.15, (
+        f"cloud width {got:.5f} does not track the INPUT std ({want_from_input:.5f}); "
+        f"the anchor std would give {want_from_anchor:.5f}"
+    )
+
+
+def test_producer_exposes_the_same_baseline_flags_as_the_ig_producer(mod):
+    """DEFECT: the trio producer silently lacking a flag the IG producer has, so a grid run would
+    produce a 'donor-mean' IG arm beside two zero-baseline arms and average them together."""
+    dests = {a.dest for a in mod.build_parser()._actions}
+    for flag in ("ig_baseline", "seaad_baseline_source", "shuffle_baseline"):
+        assert flag in dests, f"--{flag.replace('_', '-')} missing from the trio producer"

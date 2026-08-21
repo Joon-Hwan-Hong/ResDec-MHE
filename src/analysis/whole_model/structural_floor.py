@@ -86,6 +86,7 @@ REGION_SHUFFLE_SCHEMES = ("shared", "independent")
 __all__ = [
     "REGION_SHUFFLE_SCHEMES",
     "SHUFFLE_KINDS",
+    "gene_axis_order_for_roster",
     "label_permutation_null",
     "loco_delta_r2_per_ct",
     "region_multi_slot_consistent",
@@ -156,10 +157,55 @@ def shuffle_gene_axis_within_donor_ct(pseudobulk, rng: np.random.Generator):
     row stays with its own donor (no donor-axis permutation).
     """
     arr = _as_f64(pseudobulk)
-    # An independent random key per entry; argsort along the gene axis gives one
-    # independent permutation per (donor, CT) row.
-    order = np.argsort(rng.random(arr.shape), axis=2)
+    order = _gene_axis_order(arr.shape, rng)
     return _like(np.take_along_axis(arr, order, axis=2), pseudobulk)
+
+
+def _gene_axis_order(shape, rng: np.random.Generator) -> np.ndarray:
+    """The permutation matrix behind :func:`shuffle_gene_axis_within_donor_ct`.
+
+    An independent random key per entry; argsort along the gene axis gives one
+    independent permutation per (donor, CT) row. ``order[i, c, j]`` is the index of
+    the gene that ends up in slot ``j``.
+
+    Factored out so the shuffle and :func:`gene_axis_order_for_roster` cannot drift
+    apart: they draw from the SAME generator call on the SAME shape and sort the same
+    way, so a matched reference is guaranteed to line up with the shuffled data rather
+    than merely be same-seeded. Pure code motion out of the shuffle, no arithmetic
+    reordered, so the single-slot floor arm stays behaviourally identical.
+    """
+    return np.argsort(rng.random(shape), axis=2)
+
+
+def gene_axis_order_for_roster(shape, *, seed: int) -> np.ndarray:
+    """The exact permutation ``shuffle_chunk_batches(kind="gene_axis", seed=seed)`` applies.
+
+    WHY THIS IS PUBLIC. Under a ZERO IG baseline the ``gene_axis`` floor needs nothing
+    but the shuffled input: ``x_shuffled - 0`` IS the permuted ``x_real - 0``, so the
+    attribution's input term is the real one with its gene labels moved. **Once the
+    baseline moves off zero that identity breaks.** A shared unshuffled donor-mean
+    reference turns the floor's input term into ``x_shuffled - mean_unshuffled``, a
+    mismatched difference through which gene identity re-enters via the reference. That
+    was MEASURED, not feared: the shuffled donor-mean arm stays abundance-coupled at
+    +0.5398 against the zero-baseline shuffled arm's +0.3117, although its input carries
+    no gene identity at all (EXP-249).
+
+    Handing the caller the order lets a reference be permuted the same way, so the
+    floor's input term becomes ``pi(x - mean)`` and the control means again what it meant.
+
+    ``shape`` must be the CONCATENATED roster shape ``[n_roster, n_cell_types, n_genes]``
+    that :func:`shuffle_chunk_batches` builds, not one batch's: the draw is made once over
+    the whole roster so the chunking cannot reach it, and a per-batch shape would consume
+    a different number of random values and yield a different permutation.
+
+    ``seed`` is the FOLD INDEX (P-floor), matching the shuffle.
+    """
+    shape = tuple(int(s) for s in shape)
+    if len(shape) != 3:
+        raise ValueError(
+            f"roster shape must be 3-D [n, n_cell_types, n_genes]; got {shape}"
+        )
+    return _gene_axis_order(shape, np.random.default_rng(seed))
 
 
 # --------------------------------------------------------------------------- #
