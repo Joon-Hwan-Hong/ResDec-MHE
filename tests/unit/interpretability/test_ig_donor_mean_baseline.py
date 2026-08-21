@@ -58,7 +58,9 @@ def _make_cohort(tmp_path, train, val, *, write=None, n_ct=3, n_genes=5):
         # donor i is the constant tensor i, so the training mean is exactly mean(train indices)
         idx = [*train, *val].index(sid)
         torch.save({"pseudobulk": torch.full((n_ct, n_genes), float(idx))}, pre / f"{sid}.pt")
-    splits = {"folds": [{"train": list(train), "val": list(val)}]}
+    # load_splits requires {"holdout_test", "folds"}; a fixture without holdout_test fails in the
+    # LOADER before reaching any guard, which is a fixture defect and not an implementation one.
+    splits = {"holdout_test": [], "folds": [{"train": list(train), "val": list(val)}]}
     sp = tmp_path / "splits.json"
     sp.write_text(json.dumps(splits))
     cfg = _Cfg()

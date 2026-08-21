@@ -68,6 +68,42 @@ def r2(y, p) -> float:
     return float(1.0 - ((y - p) ** 2).sum() / ((y - y.mean()) ** 2).sum())
 
 
+BATCH_CACHE = ROOT / "outputs/canonical/interpretability/_snrna_library_batch.csv"
+
+
+def snrna_library_batch() -> pd.Series:
+    """Per-donor snRNA libraryBatch, derived from the demultiplexed per-CELL mapping.
+
+    WHY NOT THE RIN COLUMN THE SEARCH FINDS. `ROSMAP_assay_rnaSeq_metadata.csv` does carry RIN,
+    rnaBatch, libraryBatch and sequencingBatch, but it is keyed on `specimenID` with
+    `libraryPrep = polyAselection`: that is the BULK DLPFC RNA-seq assay, not the single-nucleus
+    libraries this model is built on. Joining its RIN would attach one assay's quality metric to
+    another assay's donors, which is worse than having no RIN at all.
+
+    The snRNA technical variable that DOES apply is `libraryBatch` in
+    `ROSMAP_snRNAseq_demultiplexed_ID_mapping.csv`, which is per CELL BARCODE across 968 MB. Only the
+    two columns needed are read, and the result is cached, because a donor's batch does not change.
+
+    A donor can span several library batches, so the MODAL batch is taken and the number of distinct
+    batches is returned alongside as its own nuisance column: spanning many batches is itself a
+    technical property worth carrying.
+    """
+    if BATCH_CACHE.exists():
+        c = pd.read_csv(BATCH_CACHE)
+        return c.set_index("individualID")[["libraryBatch", "n_batches"]]
+    f = B / "metadata/synapse_canonical/ROSMAP_snRNAseq_demultiplexed_ID_mapping.csv"
+    print(f"  deriving per-donor snRNA libraryBatch from {f.name} (968 MB, two columns)...",
+          flush=True)
+    m = pd.read_csv(f, usecols=["individualID", "libraryBatch"], low_memory=False)
+    g = m.groupby("individualID")["libraryBatch"]
+    out = pd.DataFrame({"libraryBatch": g.agg(lambda s: s.mode().iat[0] if len(s.mode()) else None),
+                        "n_batches": g.nunique()})
+    BATCH_CACHE.parent.mkdir(parents=True, exist_ok=True)
+    out.reset_index().to_csv(BATCH_CACHE, index=False)
+    print(f"  cached {len(out)} donors to {BATCH_CACHE.name}", flush=True)
+    return out
+
+
 def find_rin_and_batch() -> dict:
     """Look for RIN and sequencing batch rather than assuming they are absent."""
     found = {}
@@ -101,7 +137,8 @@ def main() -> int:
     rb = find_rin_and_batch()
     if rb:
         print(f"\nRIN/batch candidate columns FOUND: {json.dumps(rb)}")
-        print("  -> they exist; this run does NOT yet fold them in, and that is stated as a gap")
+        print("  -> the snRNA libraryBatch IS folded in below. The RIN columns are NOT: they belong")
+        print("     to the BULK polyA RNA-seq assay (keyed on specimenID), not to these libraries.")
     else:
         print("\nRIN/batch: no candidate column found in the ROSMAP synapse_canonical tables.")
         print("  -> genuinely unavailable here; the block runs without them and says so")
@@ -134,15 +171,30 @@ def main() -> int:
     n_pmi = int(pv.notna().sum())
     pv = pv.fillna(pv.median()).to_numpy(float).reshape(-1, 1)
     N = np.column_stack([N, pv])
+
+    # snRNA library batch: modal batch one-hot, plus the number of distinct batches a donor spans.
+    bt = snrna_library_batch()
+    modal = pd.Series([bt["libraryBatch"].get(s, None) for s in keep])
+    nbat = pd.to_numeric(pd.Series([bt["n_batches"].get(s, np.nan) for s in keep]), errors="coerce")
+    n_batch_known = int(modal.notna().sum())
+    dummies = pd.get_dummies(modal.fillna("__missing__"), prefix="batch", dtype=float)
+    # drop near-constant columns: a batch with one donor is an indicator for that donor
+    keep_cols = [c for c in dummies.columns if dummies[c].sum() >= 5]
+    D = dummies[keep_cols].to_numpy(float) if keep_cols else np.zeros((len(keep), 0))
+    N = np.column_stack([N, nbat.fillna(nbat.median()).to_numpy(float).reshape(-1, 1), D])
     print(f"\nnuisance block: {N.shape[1]} columns over {N.shape[0]} donors "
-          f"(pmi present for {n_pmi})")
-    print("  columns = total nuclei, log1p(total nuclei), library size, 31 composition fractions, pmi")
+          f"(pmi present for {n_pmi}, snRNA libraryBatch for {n_batch_known})")
+    print(f"  columns = total nuclei, log1p(total nuclei), library size, 31 composition fractions, "
+          f"pmi, n_batches, {len(keep_cols)} batch indicators (batches with >= 5 donors)")
+    print("  RIN is NOT included: the only RIN on disk belongs to the BULK polyA RNA-seq assay, "
+          "keyed on specimenID, not to these single-nucleus libraries.")
 
     N = (N - N.mean(0)) / np.where(N.std(0) == 0, 1.0, N.std(0))
     cv = KFold(5, shuffle=True, random_state=SEED)
 
     res = {"n_donors": int(N.shape[0]), "n_nuisance_columns": int(N.shape[1]),
            "n_pmi_present": n_pmi, "rin_batch_candidates": rb,
+           "n_snrna_batch_known": None,
            "model_r2_on_target": r2(targ, pred)}
     print(f"\n{'regression':<28}{'CV R2':>9}{'in-sample R2':>15}{'perm 95th':>12}")
     rng = np.random.default_rng(SEED)

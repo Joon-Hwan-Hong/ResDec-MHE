@@ -94,12 +94,61 @@ def main() -> int:
     print("  coupling below this value; it is not expected to raise it materially, because rank order")
     print("  in the product is dominated by the factor spanning more orders of magnitude.")
 
+    # WHICH REMEDY COULD WORK? The donor-mean baseline only shifts the input term; it does not rescale
+    # it, and for sparse non-negative count-like data the mean absolute deviation is itself almost
+    # perfectly rank-correlated with the mean (the mean-variance relationship). So candidates that
+    # RESCALE are swept here on the same pairs. This measures the input term only, exactly as above,
+    # and is offered to inform a decision, NOT to substitute a method.
+    eps = 1e-8
+    sd = X.std(0)
+    cands = {
+        "|x - xbar| (donor-mean baseline, as specified)": dmean_term,
+        "|x - xbar| / (xbar + eps)  relative deviation": np.abs(X - mean_expr[None]).mean(0) / (mean_expr + eps),
+        "|x - xbar| / (sd + eps)    z-scored deviation": np.abs(X - mean_expr[None]).mean(0) / (sd + eps),
+        "|log1p(x) - log1p(xbar)|   log-space deviation": np.abs(np.log1p(X) - np.log1p(mean_expr)[None]).mean(0),
+    }
+    # NOTE ON A ROW THAT WAS REMOVED. An earlier version listed "|attr| / x, normalise by input" with a
+    # placeholder of ones, which printed a coupling of exactly 0.0 and the label CLEARS. That was NOT a
+    # measurement: dividing the FULL attribution by the input cannot be evaluated from the input term
+    # alone, because what remains is the gradient, which this script never computes. Reporting it as a
+    # cleared candidate would have been an artifact of the placeholder. It is dropped rather than
+    # relabelled so it cannot be misread from the artifact later.
+
+    # THE SWEET SPOT, since the two ends of the sweep BRACKET the gate: no normalisation leaves the
+    # coupling at +0.95 and full division by the mean OVERCORRECTS to -0.76, meaning rare genes would
+    # then dominate the ranking. So the exponent is swept to find where the coupling actually crosses.
+    # This maps the landscape for the operator's method decision; it does not choose a method.
+    print(f"\n{'|x - xbar| / (xbar + eps)^alpha':<40}{'Spearman vs mean expression':>30}")
+    alpha_sweep = {}
+    dev = np.abs(X - mean_expr[None]).mean(0)
+    for alpha in (0.0, 0.25, 0.4, 0.5, 0.6, 0.75, 1.0):
+        v = (dev / np.power(mean_expr + eps, alpha)).ravel()[nz]
+        r = float(stats.spearmanr(v, a).statistic)
+        alpha_sweep[f"alpha={alpha:.2f}"] = r
+        flag = "CLEARS" if abs(r) < GATE else ("partial" if abs(r) < 0.70 else "insufficient")
+        print(f"  alpha = {alpha:<32.2f}{r:>+20.4f}   {flag}")
+    print(f"\n{'candidate input term':<48}{'Spearman vs mean expression':>30}")
+    sweep = {}
+    for name, v in cands.items():
+        vv = v.ravel()[nz]
+        if np.allclose(vv, vv[0]):
+            r = 0.0
+            note = " (constant by construction)"
+        else:
+            r = float(stats.spearmanr(vv, a).statistic)
+            note = ""
+        sweep[name] = r
+        flag = "CLEARS" if abs(r) < GATE else ("partial" if abs(r) < 0.70 else "insufficient")
+        print(f"{name:<48}{r:>+20.4f}   {flag}{note}")
+    print(f"\n  gate is |rho| < {GATE}. Anything at 'insufficient' cannot be rescued by the gradient term.")
+
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(json.dumps({
         "n_donors": len(files), "n_pairs": int(nz.sum()), "n_pairs_total": int(mean_expr.size),
         "spearman_zero_baseline_input_term": r_zero,
         "spearman_donor_mean_baseline_input_term": r_dmean,
-        "pre_declared_gate": GATE, "verdict": verdict,
+        "pre_declared_gate": GATE, "verdict": verdict, "remedy_sweep": sweep,
+        "alpha_sweep": alpha_sweep,
         "bound": ("Input term only. IG magnitude is |x - baseline| times the integrated gradient; only "
                   "the first factor depends on the baseline. The gradient term can lower the full "
                   "coupling below this figure but is not expected to raise it materially."),
