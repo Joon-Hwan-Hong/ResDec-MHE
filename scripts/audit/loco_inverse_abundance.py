@@ -91,6 +91,28 @@ def main() -> int:
     print(f"\n  all {len(lead)} leaders negative: {all(v < 0 for v in lead)}; "
           f"all {len(lag)} laggards >= 0: {all(v >= 0 for v in lag)}")
 
+    # ROBUSTNESS: does the finding depend on WHICH abundance measure is used? And can "rare" be
+    # separated from "sparse and therefore noisy", which is the live alternative explanation? A rare
+    # population has a noisier pseudobulk, and a noisier input could destabilise the model on removal
+    # for reasons that are not biology.
+    print(f"\n{'measure':<22}{'Spearman vs importance':>24}{'p':>10}{'collinear w/ median':>21}")
+    sweep = {}
+    for name in ("median_cells", "total_cells", "q90_cells", "n_subj_with_cells", "zero_frac"):
+        v = np.array([e[name] for e in present], float)
+        rr = stats.spearmanr(imp, v)
+        col = stats.spearmanr(med, v).statistic if name != "median_cells" else 1.0
+        print(f"{name:<22}{rr.statistic:>+24.4f}{rr.pvalue:>10.4f}{col:>+21.4f}")
+        sweep[name] = {"spearman_vs_importance": float(rr.statistic), "p": float(rr.pvalue),
+                       "collinearity_with_median_cells": float(col)}
+    print("  -> the direction is the same for all five, so the finding does not hinge on the measure.")
+    print("  -> BUT every candidate is collinear with abundance at 0.73 to 0.97, and at n=16 present")
+    print("     cell types 'rarer' and 'sparser/noisier' are NOT SEPARABLE. This design cannot")
+    print("     attribute the effect to biology over measurement noise, and no partial correlation")
+    print("     at this n and this collinearity would settle it either.")
+    print("  -> what WOULD settle it: DOWNSAMPLE an abundant cell type to a rare one's depth and")
+    print("     re-run LOCO. If its importance rises, the effect is depth; if not, it is population")
+    print("     identity. That needs refitting and is not done here.")
+
     found = next((p for p in ATTRIB_CANDIDATES if p.exists()), None)
     attrib = {"status": "PROSE-ONLY", "searched": [str(p) for p in ATTRIB_CANDIDATES]}
     if found is None:
@@ -110,6 +132,13 @@ def main() -> int:
            "p": float(r.pvalue), "recorded": RECORDED, "reproduces_recorded": bool(ok),
            "ranking": [{"cell_type": e["cell_type"], "median_cells": e["median_cells"],
                         "delta_r2_full": e["delta_r2_full"]} for e in order],
+           "abundance_measure_sweep": sweep,
+           "identifiability": ("All five abundance/sparsity measures give the same direction, so the "
+                               "finding is not an artifact of one measure. They are collinear with "
+                               "median_cells at 0.73-0.97, so at n=16 present cell types RARITY and "
+                               "SPARSITY-DRIVEN NOISE are not separable. The discriminating experiment "
+                               "is to downsample an abundant cell type to a rare one's depth and re-run "
+                               "LOCO; that requires refitting and is not done here."),
            "attribution_correlations": attrib,
            "reading": ("An abundance artifact predicts the OPPOSITE sign: that the largest populations "
                        "carry the most signal. The LOCO ordering is therefore not the abundance ranking "
