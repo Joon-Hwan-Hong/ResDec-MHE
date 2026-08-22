@@ -124,3 +124,60 @@ def test_producer_exposes_the_same_baseline_flags_as_the_ig_producer(mod):
     dests = {a.dest for a in mod.build_parser()._actions}
     for flag in ("ig_baseline", "seaad_baseline_source", "shuffle_baseline"):
         assert flag in dests, f"--{flag.replace('_', '-')} missing from the trio producer"
+
+
+class TestRefusesAMismatchedReferencePoint:
+    """The IG comparison axis must refuse an npz taken against a DIFFERENT reference point.
+
+    THE DEFECT THIS NAMES. Until 2026-08-21 the arm guard checked cohort, region and
+    `input_shuffle` but NOT the baseline. A donor-mean run pointed at a zero-baseline IG npz matches
+    on every one of those and sails through, so a REFERENCE-POINT difference would be reported as a
+    method-robustness Spearman. It surfaces as a plausible number rather than an error, which is
+    exactly the failure mode the region and shuffle checks exist to prevent.
+
+    Absent means legacy: every artifact written before the flag existed used the hardwired zero
+    reference, so a missing key must read as "zeros" rather than as "matches anything".
+    """
+
+    @staticmethod
+    def _artifact(tmp_path, **summary):
+        import numpy as np
+        np.savez(tmp_path / "composite_attributions.npz", attributions=np.zeros((2, 3, 4)))
+        base = {"region": None, "input_shuffle": "none"}
+        (tmp_path / "composite_attribution_summary.json").write_text(
+            __import__("json").dumps({**base, **summary}))
+        return tmp_path / "composite_attributions.npz"
+
+    def _call(self, mod, npz, run_baseline):
+        return mod._refuse_mismatched_ig_arm(
+            npz, require_fold_ensembled=False, require_input_shuffle="none",
+            require_region=None, require_ig_baseline=run_baseline,
+        )
+
+    def test_legacy_artifact_is_allowed_for_a_zero_baseline_run(self, mod, tmp_path):
+        assert self._call(mod, self._artifact(tmp_path), "zeros") is True
+
+    def test_legacy_artifact_is_REFUSED_for_a_donor_mean_run(self, mod, tmp_path):
+        """The headline defect: a legacy zero-baseline npz silently compared against donor-mean."""
+        with pytest.raises(ValueError, match="reference"):
+            self._call(mod, self._artifact(tmp_path), "donor_mean")
+
+    def test_matching_donor_mean_artifact_is_allowed(self, mod, tmp_path):
+        npz = self._artifact(tmp_path, ig_baseline="donor_mean")
+        assert self._call(mod, npz, "donor_mean") is True
+
+    def test_donor_mean_artifact_is_REFUSED_for_a_zero_baseline_run(self, mod, tmp_path):
+        """The mismatch must be refused in BOTH directions, not only the one I happened to hit."""
+        npz = self._artifact(tmp_path, ig_baseline="donor_mean")
+        with pytest.raises(ValueError, match="reference"):
+            self._call(mod, npz, "zeros")
+
+    def test_the_refusal_names_the_reference_points_rather_than_a_decision_id(self, mod, tmp_path):
+        """Operator-facing text must stand alone: no D-numbers or EXP ids a reader cannot resolve."""
+        with pytest.raises(ValueError) as e:
+            self._call(mod, self._artifact(tmp_path), "donor_mean")
+        msg = str(e.value)
+        assert "donor_mean" in msg and "zeros" in msg
+        assert "--ig-baseline" in msg, "the message must name the flag that fixes it"
+        for token in ("D-1", "D-5", "EXP-2", "D65"):
+            assert token not in msg, f"operator-facing text carries an unresolvable id: {token}"

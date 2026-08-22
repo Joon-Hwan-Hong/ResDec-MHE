@@ -302,6 +302,7 @@ from scripts.resdec_mhe.interpretability.captum_composite_attribution import (  
     apply_input_shuffle,
     rosmap_val_loader,
     shuffle_arm_out_dir,
+    stamp_ig_baseline,
     stamp_shuffle_baseline,
     shuffle_stamps,
     summarize,
@@ -1130,9 +1131,9 @@ def _required_ig_region(args: argparse.Namespace) -> str | None:
 
 def _refuse_mismatched_ig_arm(
     ig_npz_path: Path, *, require_fold_ensembled: bool, require_input_shuffle: str,
-    require_region: str | None,
+    require_region: str | None, require_ig_baseline: str = "zeros",
 ) -> bool:
-    """Refuse an IG npz that belongs to another cohort, region or floor arm.
+    """Refuse an IG npz that belongs to another cohort, region, floor arm or REFERENCE POINT.
 
     Returns whether the file is present at all: a missing one is a skipped comparison
     axis rather than an error.
@@ -1206,6 +1207,25 @@ def _refuse_mismatched_ig_arm(
             "rho. Point --ig-npz-path at THIS region's IG output, or pass "
             "--ig-npz-path '' to run the 2-way GS x SG comparison."
         )
+    # THE REFERENCE POINT IS AN ARM TOO, and until 2026-08-21 nothing checked it. A donor-mean run
+    # pointed at a zero-baseline IG npz matches on cohort, region and shuffle and would sail past every
+    # check below, reporting a BASELINE difference as a method-robustness rho. That is the same error
+    # class the region and shuffle checks above exist to prevent. Absent means the artifact predates
+    # the flag, and every such artifact used the hardwired zero reference, so absent reads as "zeros".
+    run_baseline = str(require_ig_baseline or "zeros")
+    ig_baseline_arm = str(ig_summary.get("ig_baseline") or "zeros")
+    if ig_baseline_arm != run_baseline:
+        raise ValueError(
+            f"this run attributes against the {run_baseline!r} reference but --ig-npz-path "
+            f"{ig_npz_path} was produced against {ig_baseline_arm!r} (from {summary_path}"
+            + ("; the summary carries no ig_baseline key at all, which means it predates the flag "
+               "and therefore used the zero reference" if "ig_baseline" not in ig_summary else "")
+            + "). Attributions taken against different reference points are not comparable: the "
+            "per-cell-type vectors agree at about +0.97 while the gene level differs completely, so "
+            "the mismatch would surface as a plausible number rather than an error. Point "
+            "--ig-npz-path at an IG output built with the SAME --ig-baseline, or pass "
+            "--ig-npz-path '' to run the 2-way GS x SG comparison."
+        )
     ig_shuffle = ig_summary.get("input_shuffle")
     if ig_shuffle != require_input_shuffle:
         raise ValueError(
@@ -1223,7 +1243,7 @@ def _refuse_mismatched_ig_arm(
 
 def _load_ig_attribution(
     ig_npz_path: Path, *, require_fold_ensembled: bool, require_input_shuffle: str,
-    require_region: str | None,
+    require_region: str | None, require_ig_baseline: str = "zeros",
 ) -> np.ndarray | None:
     """IG attributions for the cross-method Spearman comparison, or ``None``.
 
@@ -1231,7 +1251,8 @@ def _load_ig_attribution(
     floor-arm identity are :func:`_refuse_mismatched_ig_arm`.
     """
     if not _refuse_mismatched_ig_arm(
-        ig_npz_path, require_fold_ensembled=require_fold_ensembled,
+        ig_npz_path, require_ig_baseline=require_ig_baseline,
+        require_fold_ensembled=require_fold_ensembled,
         require_input_shuffle=require_input_shuffle,
         require_region=require_region,
     ):
@@ -1263,6 +1284,7 @@ def main(args: argparse.Namespace) -> int:
             require_fold_ensembled=args.cohort == "seaad",
             require_input_shuffle=args.input_shuffle,
             require_region=_required_ig_region(args),
+            require_ig_baseline=getattr(args, "ig_baseline", "zeros"),
         )
     out_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -1349,6 +1371,7 @@ def main(args: argparse.Namespace) -> int:
                          estimand=PER_FOLD_ESTIMAND,
                          **shuffle_stamps(args.input_shuffle))
         stamp_shuffle_baseline(per_fold_provenance, args)
+        stamp_ig_baseline(per_fold_provenance, args)
         per_fold_provenance.update(sampling_arm_stamps(args))
         per_fold_provenance["timing"] = timing.summary_block()
         stamp_resumed_folds(per_fold_provenance, resumed_folds)
@@ -1434,6 +1457,7 @@ def main(args: argparse.Namespace) -> int:
                          smoke=smoke, estimand=PRIMARY_ESTIMAND,
                          **shuffle_stamps(args.input_shuffle))
         stamp_shuffle_baseline(summary, args)
+        stamp_ig_baseline(summary, args)
         # WHICH sampling path produced these numbers. Both arms of every knob here stay
         # runnable and they disagree, so without this the artifact cannot be placed.
         summary.update(sampling_arm_stamps(args))
@@ -1467,6 +1491,7 @@ def main(args: argparse.Namespace) -> int:
                          smoke=smoke, estimand=ABSFIRST_ESTIMAND,
                          **shuffle_stamps(args.input_shuffle))
         stamp_shuffle_baseline(summary, args)
+        stamp_ig_baseline(summary, args)
         summary.update(sampling_arm_stamps(args))
         summary["timing"] = timing.summary_block()
         stamp_resumed_folds(summary, resumed_folds)
@@ -1488,6 +1513,7 @@ def main(args: argparse.Namespace) -> int:
             Path(args.ig_npz_path), require_fold_ensembled=ensemble,
             require_input_shuffle=args.input_shuffle,
             require_region=_required_ig_region(args),
+            require_ig_baseline=getattr(args, "ig_baseline", "zeros"),
         )
         if ig_arr is None:
             ig_skip_reason = f"file_missing: {args.ig_npz_path}"

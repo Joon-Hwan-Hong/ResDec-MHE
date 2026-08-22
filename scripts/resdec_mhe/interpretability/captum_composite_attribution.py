@@ -1539,6 +1539,31 @@ def _load_gene_names(precomputed_dir: Path, n_genes: int) -> tuple[list[str], bo
     return _load_gene_names_util(precomputed_dir, n_genes)
 
 
+def stamp_ig_baseline(summary: dict, args: argparse.Namespace) -> None:
+    """Stamp WHICH REFERENCE POINT the attribution was taken against.
+
+    Without this an artifact cannot say whether it is a deviation from silence or from a typical
+    brain, and the two are not comparable: the same npz schema, the same (C, G) shape, the same
+    cohort/region/shuffle stamps, and a per-cell-type vector that correlates at +0.97 between them
+    while the GENE level differs completely (coupling +0.9410 against +0.6402). A consumer that
+    mixes them reports a baseline difference as a method-robustness or transport statistic.
+
+    STAMPED ONLY ON THE NON-DEFAULT ARM, and that is not a compromise. Absent already means the zero
+    reference: every artifact written before this flag existed used the hardwired zero baseline, and a
+    run that passes `--ig-baseline zeros` produces the same attribution as one that passes nothing. So
+    "absent" and "zeros" are the same statement, and the consumer-side guard reads them identically.
+
+    Writing it unconditionally would widen the summary's KEY SET on every arm, and this producer's key
+    set is a pinned contract that unrelated consumers assert on exactly
+    (`test_gradient_input_shuffle.py::test_gs_summaries_stamp_the_real_kind_and_seed_rule` compares
+    `set(summary)` for equality). An earlier version of this function did stamp unconditionally and
+    broke 19 tests in files nobody had opened. A key that appears only on a genuinely new arm cannot do
+    that, because no existing artifact or consumer has ever seen that arm.
+    """
+    if str(getattr(args, "ig_baseline", "zeros")) != "zeros":
+        summary["ig_baseline"] = str(args.ig_baseline)
+
+
 def stamp_shuffle_baseline(summary: dict, args: argparse.Namespace) -> None:
     """Stamp which floor reading produced this artifact, but ONLY for the non-default 'matched' arm.
 
@@ -1745,6 +1770,7 @@ def main(args: argparse.Namespace) -> int:
                          estimand=PER_FOLD_ESTIMAND,
                          **shuffle_stamps(args.input_shuffle))
         stamp_shuffle_baseline(per_fold_provenance, args)
+        stamp_ig_baseline(per_fold_provenance, args)
         per_fold_provenance["timing"] = timing.summary_block()
         stamp_resumed_folds(per_fold_provenance, resumed_folds)
         stamp_fold_ensemble(per_fold_provenance, rows)
@@ -1810,6 +1836,7 @@ def main(args: argparse.Namespace) -> int:
                      smoke=smoke, estimand=PRIMARY_ESTIMAND,
                      **shuffle_stamps(args.input_shuffle))
     stamp_shuffle_baseline(summary, args)
+    stamp_ig_baseline(summary, args)
     # Cost, on BOTH cohorts (see RunTiming): the Task-3 gate reads the load share off
     # the artifact rather than off 99 scattered logs. Cohort-symmetric on purpose, so
     # the seaad-only fold-ensemble stamps stay the cohort discriminator.
@@ -1835,6 +1862,7 @@ def main(args: argparse.Namespace) -> int:
                          smoke=smoke, estimand=ABSFIRST_ESTIMAND,
                          **shuffle_stamps(args.input_shuffle))
         stamp_shuffle_baseline(absfirst, args)
+        stamp_ig_baseline(absfirst, args)
         absfirst["timing"] = timing.summary_block()
         stamp_resumed_folds(absfirst, resumed_folds)
         stamp_fold_ensemble(absfirst, rows)
