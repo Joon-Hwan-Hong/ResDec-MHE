@@ -8,7 +8,7 @@ Hybrid graph-tabular model for predicting cognitive resilience from single-nucle
 
 - **Task.** Continuous regression of `cogn_global` from per-subject snRNA-seq features, ROSMAP cohort, N=516.
 - **Architecture.** Heterogeneous graph transformer + set transformer + fusion encoder, with a multi-head residual head over a frozen TabPFN-2.6 prediction. Composite output: `ŷ = ŷ_TabPFN + f_residual`.
-- **Headline.** 5-fold mean R² = 0.4550 ± 0.0996 (per-fold std, ddof=1). Pooled R² = 0.4601. (Efficacy headline on tabpfn v8, adopted 2026-06-26, MINIMAL scope; deep-model-derived analyses below remain on the 7.1.1 base.)
+- **Headline.** Oracle-epoch ceiling R² = 0.4550 ± 0.0996 (per-fold std, ddof=1); **nested deployable R² = +0.4266** (pooled out-of-fold, both seeds). Quote both, each labelled: 0.4550 selects the epoch on the fold it scores, 0.4266 selects on an inner split (D607/EXP-217). Pooled R² = 0.4601. (Efficacy headline on tabpfn v8, adopted 2026-06-26, MINIMAL scope; deep-model-derived analyses below remain on the 7.1.1 base.)
 - **Permutation null.** N=50 full-pipeline label-shuffle re-trains. z = 9.30, one-sided p = 0.0196 (= 1/51).
 
 Manuscript in preparation.
@@ -17,7 +17,7 @@ Manuscript in preparation.
 
 ![Figure 1 — predicted vs actual cognition (left) and 50-permutation null collapse (right)](figures/fig2_result.png)
 
-Left: 5-fold cross-validation predictions vs actual `cogn_global`, all 516 subjects pooled. Color = per-subject residual. Right: 50 label-shuffled permutation-null R² values (small dots, KDE underlay) vs canonical R² = 0.4436 (large dot). Null mean = -0.32, std = 0.082.
+Left: 5-fold cross-validation predictions vs actual `cogn_global`, all 516 subjects pooled. Color = per-subject residual. Right: 50 label-shuffled permutation-null R² values (small dots, KDE underlay) vs canonical R² = 0.4436 (large dot). Null mean = -0.32, std = 0.082. **The figure is rendered on the 7.1.1 base, so its 0.4436 is not the v8 headline above; the permutation-null conclusion is unaffected (0 of 50 null draws reach canonical either way).**
 
 ### Baselines
 
@@ -38,12 +38,12 @@ One row per method family. R² is mean ± std across the same 5 folds. Full 22-b
 
 ### Statistical tests
 
-- **Stouffer-combined paired Wilcoxon vs TabPFN-2.6** across 5 seeds {21, 42, 67, 426, 2000}: combined z = 4.02, p = 2.93 × 10⁻⁵. Per-seed: 4/5 at p = 0.0312 (W = 15, 5/5 fold wins); seed 2000 at p = 0.0625 (W = 14, 4/5 wins, fold-0 Δ = -0.002). Source: [`seed_variation_wilcoxon.json`](outputs/canonical/interpretability/seed_variation_wilcoxon.json).
-- **vs 22 baselines**: 22/22 pass BH-FDR at α = 0.05 (worst q = 0.014); 20/22 pass Bonferroni at α/22 = 0.00227. Source: [`baseline_fdr_correction.json`](outputs/canonical/interpretability/baseline_fdr_correction.json).
+- **vs TabPFN-2.6: report a TIE, not a margin (D607/EXP-217).** Under nested epoch selection the difference is **+0.0026, p 0.80**. The older "combined z = 4.02, p = 2.93 × 10⁻⁵" is on the RETIRED 7.1.1 base (that artifact's `tabpfn_mean_r2` is 0.3994, not the v8 0.4189) AND on oracle-epoch selection, which inflates every arm by ~+0.0461. Quote the R² and the external transfer, never a margin over TabPFN.
+- **vs 22 baselines**: all 22 clear when seeds are combined, Stouffer one-sided p **1.56 × 10⁻⁵ to 1.60 × 10⁻³**. Per seed, **101 of 110** comparisons reach p ≤ 0.0625 and **nine sit at 0.09375**, all from the two XGBoost variants at 4 folds won of 5 (EXP-303). Do NOT write "all 22 at p ≤ 0.0625 per seed". With n=5 folds the per-seed p is floored at 0.03125. 22/22 pass BH-FDR at α = 0.05 (worst q = 0.014). Source: [`baseline_fdr_correction.json`](outputs/canonical/interpretability/baseline_fdr_correction.json).
 - **vs clinical-only baseline** (age, sex, education, Braak stage, APOE-ε4 dosage): ΔR² = +0.234 per-fold, 5/5 fold wins, paired Wilcoxon p = 0.03125. Source: [`clinical_baseline_summary.json`](outputs/canonical/clinical_baseline/clinical_baseline_summary.json).
 - **Cross-seed stability**: 5 seeds yield mean R² = 0.4347 ± 0.0075, vs within-seed cross-fold std ≈ 0.10 — train/val split drives variance, not seed.
 
-> **Caveat on validation.** All numbers are 5-fold cross-validation on N=516 ROSMAP subjects. No held-out 20% test set. External-cohort validation (SEA-AD, MAYO, MSBB) is the next step.
+> **Caveat on validation.** All numbers above are 5-fold cross-validation on N=516 ROSMAP subjects with no held-out 20% test set. **External replication EXISTS and has since 2026-07-13 (EXP-074):** the ROSMAP-trained predictor rank-transfers to SEA-AD DFC, n=77, Spearman **0.441** base / **0.460** full, permutation p **0.0005**, with a clean negative control (label-shuffled fit gives 0.019, CI spanning zero). **Report RANK, not R²** — zero-shot R² is negative in both brackets because the assay scale does not transfer.
 
 ## Architecture
 
