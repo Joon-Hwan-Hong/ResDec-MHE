@@ -64,6 +64,16 @@ def main():
              "Use this to point to a preprocessed AnnData.",
     )
     parser.add_argument(
+        "--cell-type-order", type=str, default=None,
+        help="Path to a JSON list of cell-type names defining the roster and its ORDER. Required "
+             "whenever --cell-type-column names a column other than the default, because the "
+             "dataset otherwise falls back to CELL_TYPE_ORDER and every row would be empty.",
+    )
+    parser.add_argument(
+        "--cell-type-column", type=str, default=None,
+        help="obs column holding the cell-type label (default: the config's cell_type_column).",
+    )
+    parser.add_argument(
         "--overwrite", action="store_true",
         help="Overwrite existing .pt files (default: skip existing)",
     )
@@ -165,6 +175,23 @@ def main():
     seed = config.experiment.get("seed", 42)
     set_seed(seed, deterministic=False, benchmark=False)
 
+    # ROSTER AND COLUMN TRAVEL TOGETHER OR NOT AT ALL. The dataset falls back to the 31-name
+    # CELL_TYPE_ORDER when no roster is passed, so pointing --cell-type-column at another vocabulary
+    # without a matching roster produces a file per subject with every row empty and no error.
+    ct_column = args.cell_type_column or data_cfg.get("cell_type_column", "supercluster_name")
+    ct_order = None
+    if args.cell_type_order:
+        ct_order = json.loads(Path(args.cell_type_order).read_text())
+        if not isinstance(ct_order, list) or not all(isinstance(x, str) for x in ct_order):
+            raise SystemExit(f"{args.cell_type_order} must hold a JSON list of cell-type names")
+        logger.info("cell-type roster: %d names from %s", len(ct_order), args.cell_type_order)
+    default_column = data_cfg.get("cell_type_column", "supercluster_name")
+    if ct_column != default_column and ct_order is None:
+        raise SystemExit(
+            f"--cell-type-column is {ct_column!r}, not the configured {default_column!r}, but no "
+            f"--cell-type-order was given. The dataset would fall back to the 31-name default "
+            f"roster, match nothing, and write empty rows without failing. Pass a roster.")
+
     # Create dataset
     from src.data.datasets import CognitiveResilienceDataset, save_precomputed_features
 
@@ -173,7 +200,8 @@ def main():
         metadata=metadata,
         subject_ids=subject_ids,
         subject_column=subject_col,
-        cell_type_column=data_cfg.get("cell_type_column", "supercluster_name"),
+        cell_type_column=ct_column,
+        cell_type_order=ct_order,
         target_column=data_cfg.get("target_column", "cogn_global"),
         pathology_columns=list(data_cfg.get("pathology_columns", [])),
         max_cells_per_type=data_cfg.cell_sampling.max_cells_per_type,

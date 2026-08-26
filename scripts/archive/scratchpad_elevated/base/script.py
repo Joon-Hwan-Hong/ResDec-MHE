@@ -1,0 +1,1170 @@
+"""GradientSHAP + SmoothGrad attribution-method robustness companion to
+``captum_composite_attribution.py``.
+
+For each fold, loads the same max-R² ``best-*.ckpt`` and reuses the
+``_ResDecCompositeWrapper`` (encoder + ResDec-MHE head as pseudobulk → scalar
+``f̂_1``). Runs **two** Captum methods on the val pseudobulk:
+
+  * **GradientSHAP** (``captum.attr.GradientShap``) — n_samples gaussian-noise
+    samples, baselines = stack of [zeros, 5 random gaussian baselines drawn from
+    a stdev-matched per-fold distribution]. SmoothGrad-flavored sampling around
+    the input combined with a baseline-distribution expectation.
+  * **SmoothGrad** (``captum.attr.NoiseTunnel(IntegratedGradients)`` with
+    ``nt_type="smoothgrad"``, ``nt_samples=10``, ``stdevs=0.1``) — averages IG
+    over noisy copies of the input. Tests whether the IG ranking is stable to
+    input-space noise.
+
+Goal: confirm that the Splatter-dominant + LAMP5-LHX6 / Chandelier secondary
+findings from IG are **robust to attribution-method choice**.
+
+Cohort seam (``--cohort`` / ``--region``): on ``--cohort rosmap`` (default, byte
+unchanged) the 5 folds PARTITION the ROSMAP cohort, so concatenating them gives each
+npz one out-of-fold row per subject. On ``--cohort seaad`` every fold model attributes
+the FULL SEA-AD region roster (one single-donor batch per donor, matching this script's
+``batch_size=1`` single-subject baseline contract), so the per-fold rows are collapsed
+to one per-donor MEAN row by ``fold_ensemble.collapse_or_concat``, ordered by sorted
+donor id rather than by fold.
+
+Reproducibility (``--baseline-seed``): both methods draw noise from PROCESS-WIDE
+generators inside Captum, which this script used to leave ungoverned, so two identical
+invocations did not agree (measured on ROSMAP: per-cell-type Spearman 0.997 between two
+5-fold runs at identical settings, versus 1.000 for SmoothGrad). ``attribute_one_fold``
+now seeds those streams per fold, derived from ``--baseline-seed`` plus the fold index
+and offset off the dedicated baseline generator's own seed. See ``_forked_noise_rng``
+for which streams and why the seeding is scoped. This buys a reproducible RNG STREAM,
+NOT bit-exact GPU arithmetic: ``torch.use_deterministic_algorithms`` is deliberately not
+enabled here and must not be.
+
+Structural floor (``--input-shuffle``): the same two attributions recomputed on an
+input whose biological structure has been destroyed but whose stated marginal is
+preserved, so a downstream concordance can be read as ``observed - floor``. ``none``
+(default) is the observed arm and leaves the ROSMAP source path untouched;
+``gene_axis`` / ``marginal_matched`` each write to a SIBLING output directory suffixed
+``_shuffle_<kind>``. Because one run of this script writes BOTH methods, GradientSHAP
+and SmoothGrad necessarily share the identical shuffled input draw on a given arm, so
+their floor family members are strongly dependent. That is disclosed downstream, not
+fixed here.
+
+Output (default ``outputs/canonical/interpretability/captum_robustness/``):
+  - gradientshap_attributions.npz       — keys: subject_ids [N], attributions
+                                          [N, C, G] (float32),
+                                          predictions_residual [N], fold [N]. On the
+                                          fold-ensembled seaad path ``fold`` is the
+                                          sentinel -1 (no single fold owns a collapsed
+                                          row) and both ``n_folds_ensembled`` (0-d)
+                                          and ``folds_ensembled`` [n_folds] are added:
+                                          the count alone cannot say WHICH folds ran.
+  - smoothgrad_attributions.npz         — same schema
+  - {gradientshap,smoothgrad}_attribution_summary_absfirst.json
+                                        — seaad only. The SENSITIVITY estimand,
+                                          mean_f |attr|, beside the PRIMARY
+                                          |mean_f attr| summaries. The two agree only
+                                          where folds agree in sign; each file stamps
+                                          its own ``estimand``.
+  - {gradientshap,smoothgrad}_attribution_summary.json
+                                        — per-method top-K lists, each carrying a
+                                          ``timing`` block (checkpoint-and-datamodule
+                                          load versus attribute, summed over folds) so
+                                          the run's load share is readable from the
+                                          artifact.
+  - attribution_methods_comparison.json — per-method top-K lists +
+                                          Spearman ρ matrix between IG /
+                                          GradientSHAP / SmoothGrad rankings
+                                          (over the C × G mean-|attribution|
+                                          vector). Includes a provenance block
+                                          (git_sha, args, captum version).
+
+Usage
+-----
+    PYTHONPATH=<worktree-root> \\
+    CUDA_VISIBLE_DEVICES=0 \\
+    uv run python scripts/resdec_mhe/interpretability/gradient_shap_smoothgrad_attribution.py \\
+        --pred-root outputs/canonical/p5_canonical_seed42 \\
+        --out-dir outputs/canonical/interpretability/captum_robustness \\
+        --n-steps 50 --internal-batch-size 4
+
+Smoke-test mode (single fold, tiny budget)::
+
+    uv run python scripts/resdec_mhe/interpretability/gradient_shap_smoothgrad_attribution.py \\
+        --smoke --gs-n-samples 2 --sg-n-samples 2 --n-steps 8
+
+The smoke run aborts (sys.exit 2) if wall time exceeds ``--smoke-max-min``
+(default 10).
+
+Arguments mirror ``captum_composite_attribution.py`` plus a few method-specific
+knobs (``--gs-n-samples``, ``--gs-n-baselines``, ``--gs-stdevs``,
+``--sg-n-samples``, ``--sg-stdevs``, ``--ig-vs-path``).
+
+Write guards, also mirroring the IG producer: ``--allow-overwrite`` is required to write
+into a resolved out-dir that already holds either method's npz or summary, and
+``--allow-canonical-overwrite`` to write into a direct child of
+``outputs/canonical/interpretability/``. The second means the ``--out-dir`` DEFAULT
+below is refused without the flag, deliberately: it is the deployed v8 artifact that the
+G1 anchor, the supplementary tables and the consensus figure read.
+
+``--ig-npz-path`` is NOT redirected by the ``_shuffle_<kind>`` derivation, so on a floor
+arm it still points at whatever it was given. The IG npz's ARM is read from the summary
+beside it and must match this run's, for the same reason its COHORT must: the npz schema
+is identical across arms, so a mismatch is reported as a method-robustness rho rather
+than caught.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import logging
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+from captum.attr import GradientShap, IntegratedGradients, NoiseTunnel
+from omegaconf import OmegaConf
+from scipy.stats import spearmanr
+from tqdm import tqdm
+
+_WORKTREE_ROOT = Path(__file__).resolve().parents[3]
+if not (_WORKTREE_ROOT / "src").is_dir():
+    raise RuntimeError(
+        f"sys.path bootstrap failed: {_WORKTREE_ROOT}/src not found; "
+        "set PYTHONPATH=<worktree-root>."
+    )
+sys.path.insert(0, str(_WORKTREE_ROOT))
+
+import captum  # noqa: E402  - for provenance version stamp
+from src.analysis.whole_model.batch_provider import (  # noqa: E402
+    build_seaad_region_batch,
+    seaad_region_roster,
+)
+from src.analysis.whole_model.fold_ensemble import (  # noqa: E402
+    ABSFIRST_ESTIMAND,
+    N_FOLDS,
+    PRIMARY_ESTIMAND,
+    average_rows_over_folds,
+    collapse_or_concat,
+    stamp_fold_ensemble,
+)
+from src.analysis.whole_model.inputs import (  # noqa: E402
+    INPUT_SHUFFLE_NONE,
+    refuse_canonical_interpretability_write,
+    refuse_existing_outputs,
+    stamp_provenance,
+)
+from src.analysis.whole_model.structural_floor import SHUFFLE_KINDS  # noqa: E402
+from src.data.cohorts.seaad import SeaadCohort  # noqa: E402
+from src.data.constants import CELL_TYPE_ORDER  # noqa: E402
+from src.data.feature_loaders import compute_age_stats_from_training  # noqa: E402
+from src.data.splits import load_splits  # noqa: E402
+from src.utils.cell_types import pad_cell_type_names  # noqa: E402
+from src.utils.provenance import git_sha, pick_max_r2_ckpt  # noqa: E402
+
+from scripts.resdec_mhe.interpretability._fold_loader import (  # noqa: E402
+    load_fold_model_and_val_batches,
+    move_batch_to_device,
+)
+
+# Reuse the wrapper + summary helpers from the canonical IG orchestrator —
+# same input contract (pseudobulk [B, C, G] → residual scalar) so the only
+# axis that varies is the attribution method itself. The structural-floor arm
+# helpers come from there too, so the two producers cannot drift on where an arm
+# writes, on how its input is shuffled, or on what it stamps.
+from scripts.resdec_mhe.interpretability.captum_composite_attribution import (  # noqa: E402
+    RunTiming,
+    SeaadRegionBatches,
+    _ResDecCompositeWrapper,
+    _load_gene_names,
+    apply_input_shuffle,
+    shuffle_arm_out_dir,
+    shuffle_stamps,
+    summarize,
+)
+
+# SEA-AD cohort config (relative to the repo-root cwd, matching this script's
+# existing OmegaConf.load("configs/default.yaml") convention). Only read on the
+# ``--cohort seaad`` path; the default ``rosmap`` path never touches it.
+_SEAAD_COHORT_CONFIG = "configs/cohorts/seaad.yaml"
+
+# The artifacts THIS producer writes, and therefore the ones whose presence in a
+# resolved out-dir means a previous run is about to be clobbered (contract section 9).
+# One run writes BOTH methods, so a half-written attempt that produced only the
+# GradientSHAP pair must block a resume in place just as a complete one does.
+# ``attribution_methods_comparison.json`` and the seaad-only ``_absfirst`` summaries are
+# derived from these and never exist without them.
+GS_OUTPUT_FILENAMES = (
+    "gradientshap_attributions.npz",
+    "gradientshap_attribution_summary.json",
+    "smoothgrad_attributions.npz",
+    "smoothgrad_attribution_summary.json",
+)
+
+logger = logging.getLogger(__name__)
+
+# Offset that keeps the GLOBAL noise seed off the dedicated baseline generator's seed.
+# Two torch generators handed the SAME seed emit the SAME sequence, so seeding the
+# process-wide stream with the baseline generator's own ``baseline_seed + fold`` would
+# make NoiseTunnel's input noise a replica of the gaussian baselines instead of an
+# independent draw, correlating the two by construction.
+_NOISE_SEED_OFFSET = 1_000_003
+
+
+def _noise_seed(baseline_seed: int, fold: int) -> int:
+    """Per-fold seed for the GLOBAL noise streams, derived from ``--baseline-seed``.
+
+    Same ``baseline_seed + fold`` convention as the dedicated baseline generator, plus
+    :data:`_NOISE_SEED_OFFSET` so the two streams cannot coincide. The modulus keeps the
+    result inside numpy's legal seed range ``[0, 2**32)`` for ANY ``--baseline-seed``,
+    including a negative or 64-bit one that ``torch.Generator.manual_seed`` would accept
+    but ``np.random.seed`` would reject.
+    """
+    return (int(baseline_seed) + int(fold) + _NOISE_SEED_OFFSET) % 2**32
+
+
+@contextlib.contextmanager
+def _forked_noise_rng(seed: int, device: torch.device):
+    """Seed the GLOBAL RNG streams Captum's noise draws read, then restore them.
+
+    WHICH streams, read off captum 0.8.0 and then confirmed by running it rather than
+    inferred:
+
+      * **torch, on the INPUT'S DEVICE.** ``NoiseTunnel._add_noise_to_input`` draws
+        ``torch.normal(0, stdev_expanded)`` with ``stdev_expanded`` built on
+        ``input.device`` (``captum/attr/_core/noise_tunnel.py:349-357``), so on a CUDA
+        run the noise comes from that device's default generator, not the CPU one.
+        Both methods consume it: GradientShap runs NoiseTunnel internally
+        (``captum/attr/_core/gradient_shap.py:269-283``).
+      * **numpy, global.** GradientShap ALSO reads the numpy global stream twice, for
+        the interpolation coefficient (``gradient_shap.py:370-371``,
+        ``np.random.uniform``) and for which baseline each sample draws
+        (``captum/_utils/common.py:400-402``, ``np.random.choice``). Seeding torch
+        alone therefore leaves GradientSHAP irreproducible while SmoothGrad, which
+        keeps a fixed zero baseline and wraps a deterministic IG, becomes reproducible.
+        Measured on a nonlinear CPU stand-in: torch-only and numpy-only seeding each
+        left GradientSHAP differing between two calls, both together made it agree
+        exactly.
+
+    Seeding a process-wide generator is a side effect on everything downstream, so the
+    torch streams are seeded inside ``torch.random.fork_rng`` and the numpy state is
+    saved and restored, following ``run_structural_floor._untrained_model``.
+    ``torch.manual_seed`` is deliberately NOT used: it seeds EVERY visible CUDA device
+    through ``cuda.manual_seed_all``, which would reset generators this contextmanager
+    does not fork and so cannot restore. Seeding exactly the forked set keeps the scope
+    honest. The dedicated baseline generator is a user-owned ``torch.Generator`` and is
+    neither forked nor seeded here, so its draws are untouched.
+
+    This buys a reproducible RNG STREAM, not bit-exact GPU arithmetic.
+    ``torch.use_deterministic_algorithms`` (``src/utils/reproducibility.py``) is
+    deliberately NOT enabled and must not be: it can hard-error on ops with no
+    deterministic kernel, and it would shift these numbers relative to the cached v8
+    artifacts the G1 anchor compares against, buying a property the spec never asked
+    for at the cost of the one it did.
+    """
+    devices = [device] if device.type == "cuda" else []
+    numpy_state = np.random.get_state()
+    try:
+        with torch.random.fork_rng(devices=devices):
+            torch.default_generator.manual_seed(seed)
+            for d in devices:
+                with torch.cuda.device(d):
+                    torch.cuda.manual_seed(seed)
+            np.random.seed(seed)
+            yield
+    finally:
+        np.random.set_state(numpy_state)
+
+
+class _BatchTilingWrapper(torch.nn.Module):
+    """Wraps ``_ResDecCompositeWrapper`` and auto-tiles fixed inputs.
+
+    Captum's GradientSHAP / NoiseTunnel internally replicate the input along
+    the batch dimension (n_samples copies). The encoder strictly validates
+    that ``cell_type_mask``, ``cell_offsets``, ``pathology`` etc. all share
+    the **same** batch size as ``pseudobulk``. This wrapper detects the size
+    mismatch in ``forward()`` and tiles the cached fixed inputs along dim 0
+    to match.
+
+    For the ragged ``cell_data`` / ``cell_offsets`` pair: ``cell_offsets``
+    is replicated K times (each copy still points into the same flat
+    ``cell_data``), giving K identical cell-context replicas. This is the
+    correct semantics for IG/GS/SG since only ``pseudobulk`` is being noised.
+    """
+
+    def __init__(self, base: "_ResDecCompositeWrapper"):
+        super().__init__()
+        self.base = base
+        self._original_fixed: dict = {}
+
+    def set_fixed_inputs(self, batch: dict) -> None:
+        # Capture both sides: forward to the inner wrapper, and keep our own
+        # copy for tiling logic.
+        self.base.set_fixed_inputs(batch)
+        self._original_fixed = dict(self.base._fixed_kwargs)
+        self._B0 = int(batch["pseudobulk"].shape[0])
+
+    def _tile_fixed(self, tile_factor: int) -> dict:
+        """Tile each cached fixed kwarg along dim 0 by ``tile_factor``.
+
+        Strategy
+        --------
+        Goal: lay out tiled ``cell_data`` and ``cell_offsets`` so that the
+        cell_transformer's linear traversal ``arange(cell_data.shape[0])``
+        consistently lands in the right (sample, replica, type) group when
+        the batch dim is expanded by Captum to ``B*K``.
+
+        The cell_transformer expects:
+          * ``cell_data``: flat ``[total_cells_internal, n_genes]``.
+          * ``cell_offsets``: ``[B*K, n_types+1]`` with absolute pointers
+            into ``cell_data``.
+          * ``counts_flat.sum() == total_cells_internal``.
+
+        Our layout (per-sample K-tile so that ``arange`` traversal is
+        consistent):
+          * ``cell_data_tiled``: for each sample i, repeat its slice
+            ``cell_data[orig_offsets[i, 0] : orig_offsets[i, n_types]]`` K
+            times consecutively. Sample 0's K replicas occupy
+            ``[0, K * count_0)``; sample 1's K replicas occupy
+            ``[K * count_0, K * count_0 + K * count_1)``; etc.
+          * ``cell_offsets_tiled``: for row ``i*K + k``, type t,
+            ``offset = sample_starts_tiled[i] + k * count_i + within_sample[i, t]``,
+            where ``within_sample[i, t] = orig_offsets[i, t] - orig_offsets[i, 0]``
+            and ``sample_starts_tiled[i] = K * sum_{j<i} count_j``.
+
+        Other fixed kwargs (``cell_type_mask``, ``pathology``) tile via
+        standard ``repeat_interleave`` along dim 0. ``ccc_*`` graph edges
+        are batch-invariant and pass through unchanged.
+        """
+        if tile_factor <= 1:
+            return dict(self._original_fixed)
+
+        tiled: dict = {}
+        cell_offsets = self._original_fixed.get("cell_offsets")
+        cell_data = self._original_fixed.get("cell_data")
+
+        if cell_offsets is None or cell_data is None:
+            cd_tiled = None
+            co_tiled = None
+        else:
+            B0 = int(cell_offsets.shape[0])
+            K = tile_factor
+            device = cell_offsets.device
+
+            # Per-sample counts: [B0]. orig_offsets[i, n_types] - orig_offsets[i, 0]
+            sample_counts = (cell_offsets[:, -1] - cell_offsets[:, 0]).to(
+                device=device, dtype=cell_offsets.dtype,
+            )
+            # Cumulative starts after tiling: [B0]. K * cumsum_excl(sample_counts).
+            cum = torch.cumsum(sample_counts, dim=0)  # [B0]
+            sample_starts_tiled = torch.cat(
+                [torch.zeros(1, dtype=cum.dtype, device=device), K * cum[:-1]],
+            )  # [B0]
+
+            # Per-sample slice + K-repeat to build tiled flat cell_data.
+            # Done sample-by-sample to keep memory tight and the layout
+            # exactly matching cell_offsets_tiled.
+            sample_blocks = []
+            for i in range(B0):
+                s = int(cell_offsets[i, 0].item())
+                e = int(cell_offsets[i, -1].item())
+                if e > s:
+                    block = cell_data[s:e]  # [count_i, F]
+                    sample_blocks.append(block.repeat(K, *([1] * (block.dim() - 1))))
+                # else: empty sample — skipped (count = 0 contributes nothing).
+            cd_tiled = torch.cat(sample_blocks, dim=0) if sample_blocks else cell_data
+
+            # Tiled cell_offsets:
+            i_idx = torch.arange(B0, device=device).repeat_interleave(K)  # [B0*K]
+            k_idx = torch.arange(K, device=device).repeat(B0)  # [B0*K]
+            # within_sample[i, t] = orig_offsets[i, t] - orig_offsets[i, 0]
+            within_sample = cell_offsets - cell_offsets[:, :1]  # [B0, n_types+1]
+            within_sample_tiled = within_sample[i_idx]  # [B0*K, n_types+1]
+            shift = (
+                sample_starts_tiled[i_idx]
+                + k_idx.to(sample_counts.dtype) * sample_counts[i_idx]
+            )  # [B0*K]
+            co_tiled = within_sample_tiled + shift.unsqueeze(1)
+
+        for k, v in self._original_fixed.items():
+            if v is None or not torch.is_tensor(v):
+                tiled[k] = v
+                continue
+            if k.startswith("ccc_"):
+                # Graph-level edge tensors — not batch-indexed.
+                tiled[k] = v
+                continue
+            if k == "cell_data":
+                tiled[k] = cd_tiled if cd_tiled is not None else v
+                continue
+            if k == "cell_offsets":
+                tiled[k] = co_tiled if co_tiled is not None else v
+                continue
+            # Default: tile dim-0 by tile_factor.
+            tiled[k] = v.repeat_interleave(tile_factor, dim=0)
+        return tiled
+
+    def forward(self, pseudobulk: torch.Tensor) -> torch.Tensor:
+        B_in = int(pseudobulk.shape[0])
+        if B_in == self._B0:
+            return self.base(pseudobulk)
+        if B_in % self._B0 != 0:
+            raise ValueError(
+                f"BatchTilingWrapper: pseudobulk batch {B_in} is not a "
+                f"multiple of cached fixed batch {self._B0}; cannot tile."
+            )
+        tile_factor = B_in // self._B0
+        # Temporarily swap in tiled fixed kwargs. ``_active_slot_per_row`` (D28: the
+        # per-donor-row active region slot the base wrapper derived from
+        # region_mask) is NOT part of _fixed_kwargs, so it needs its own tile/restore
+        # here -- otherwise a tiled pseudobulk (B0*K rows) would be indexed against
+        # an untiled B0-length slot vector and either shape-mismatch or silently
+        # misroute rows K..2K-1 etc. into donor 0's slot. repeat_interleave matches
+        # the same per-sample K-tile layout _tile_fixed uses for the other kwargs.
+        saved = self.base._fixed_kwargs
+        saved_slots = self.base._active_slot_per_row
+        self.base._fixed_kwargs = self._tile_fixed(tile_factor)
+        if saved_slots is not None:
+            self.base._active_slot_per_row = saved_slots.repeat_interleave(tile_factor)
+        try:
+            out = self.base(pseudobulk)
+        finally:
+            self.base._fixed_kwargs = saved
+            self.base._active_slot_per_row = saved_slots
+        return out
+
+
+def _make_gradient_shap_baselines(
+    pseudobulk: torch.Tensor, n_baselines: int, stdev_scale: float,
+    rng: torch.Generator,
+) -> torch.Tensor:
+    """Stack of [zeros] + ``n_baselines`` gaussian baselines.
+
+    GradientSHAP samples baselines from this stack. We anchor with one true
+    zero baseline (matching the IG reference point) and add ``n_baselines``
+    random gaussians scaled to the input's stdev.
+    """
+    zeros = torch.zeros_like(pseudobulk[:1])  # [1, C, G]
+    if n_baselines <= 0:
+        return zeros
+    # The gaussian baseline scale is a single global std over the input. That
+    # is only well-defined per subject; with a multi-subject batch the std
+    # mixes subjects and makes the baseline distribution batch-composition
+    # dependent. Pin the single-subject regime (the canonical attribution
+    # batch size) so the scale is per-subject by construction.
+    if pseudobulk.shape[0] != 1:
+        raise ValueError(
+            "_make_gradient_shap_baselines assumes a single-subject batch "
+            f"(got batch size {pseudobulk.shape[0]}); the global input std "
+            "would otherwise mix subjects. Run with attribution_batch_size=1 "
+            "or compute the baseline std per subject."
+        )
+    base_std = pseudobulk.std().item() * stdev_scale
+    if base_std == 0.0:
+        base_std = 1e-3
+    rand = torch.randn(
+        (n_baselines,) + tuple(pseudobulk.shape[1:]),
+        generator=rng, device=pseudobulk.device, dtype=pseudobulk.dtype,
+    ) * base_std
+    return torch.cat([zeros, rand], dim=0)  # [1 + n_baselines, C, G]
+
+
+def _seaad_val_batches(
+    args: argparse.Namespace, cfg, fold: int,
+    cache: dict[str, SeaadRegionBatches] | None = None,
+) -> list[dict]:
+    """SEA-AD per-donor batches that replace ``dm.val_dataloader()`` on the seaad path.
+
+    Sources the ROSMAP fold-train ``age_mean`` / ``age_std`` for faithful FiLM
+    metadata z-scoring exactly as ``run_fullstack_transport`` does (its
+    ``fold_age_stats`` -> ``compute_age_stats_from_training`` on
+    ``splits["folds"][fold]["train"]``), reads the ROSMAP ``metadata.csv`` from the
+    same ``cfg.data.metadata_path`` the shared model-load used, then returns ONE
+    single-donor batch PER donor in the region roster.
+
+    Per-donor (not one full-roster) batches: this script forces
+    ``cfg.data.dataloader.batch_size = 1`` and ``_make_gradient_shap_baselines``
+    asserts a single-subject batch (the input-stdev gaussian baseline scale is only
+    well-defined per subject), so the seaad path must also yield one subject per
+    batch. The roster is ``seaad_region_roster`` (== the sorted pseudobulk ``.pt``
+    stems, the same donors ``build_seaad_region_batch`` batches when ``donors=None``);
+    each donor's batch is built with ``donors=[donor]``, so the fold GS+SG loop below is
+    unchanged.
+
+    Returns the FULL region roster for THIS fold (all donors, one batch each);
+    ``main`` collapses the resulting per-(fold, donor) rows to one per-donor mean,
+    and derives the abs-first sensitivity arm from the same signed rows.
+
+    ``cache`` is the fold loop's region cache (``main`` owns one per run, keyed by
+    region), so the region's per-donor batches are built once and only their FiLM
+    metadata is recomputed per fold; see :class:`SeaadRegionBatches`. With
+    ``cache=None`` the region is rebuilt from disk for this fold, which is the behaviour
+    every fold used to get. The ROSMAP ``splits`` / ``metadata.csv`` are re-read on
+    EVERY fold either way (a small JSON plus the same CSV the model-load already used)
+    so the age stats are guaranteed identical to the loaded fold model's.
+    """
+    splits = load_splits(str(args.splits_path))
+    train_ids = splits["folds"][int(fold)]["train"]
+    metadata_csv = Path(cfg.data.metadata_path) / "metadata.csv"
+    age_mean, age_std = compute_age_stats_from_training(metadata_csv, train_ids)
+
+    region = str(args.region)
+    batches = None if cache is None else cache.get(region)
+    if batches is None:
+        cohort = SeaadCohort.from_config(_SEAAD_COHORT_CONFIG, region=region)
+        batches = SeaadRegionBatches.build(
+            region, cohort,
+            donor_chunks=[[donor] for donor in seaad_region_roster(cohort)],
+            batch_builder=build_seaad_region_batch,
+            age_mean=age_mean, age_std=age_std,
+        )
+        if cache is not None:
+            cache[region] = batches
+    return batches.for_fold(age_mean=age_mean, age_std=age_std)
+
+
+def attribute_one_fold(
+    args: argparse.Namespace, fold: int, device: torch.device, *,
+    seaad_cache: dict[str, SeaadRegionBatches] | None = None,
+    timing: RunTiming | None = None,
+) -> dict:
+    """Run GradientSHAP + SmoothGrad on the val loader of ``fold``.
+
+    Returns
+    -------
+    dict with keys ``subject_ids``, ``gradientshap``, ``smoothgrad``,
+    ``predictions_residual``, ``fold``.
+    """
+    if args.cohort == "seaad" and args.region is None:
+        raise ValueError(
+            "--region is required when --cohort=seaad (the SEA-AD region to "
+            "attribute, e.g. DFC/MTG/MEC); got --region=None."
+        )
+    load_start = time.perf_counter()
+    cfg = OmegaConf.merge(
+        OmegaConf.load("configs/default.yaml"),
+        OmegaConf.load(args.config),
+    )
+    OmegaConf.set_struct(cfg, False)
+    cfg.model.head.type = "deterministic"
+    cfg.data.fold = int(fold)
+    if getattr(args, "metadata_path", None) is not None:
+        cfg.data.metadata_path = str(args.metadata_path)
+    if getattr(args, "precomputed_dir", None) is not None:
+        cfg.data.precomputed_dir = str(args.precomputed_dir)
+    # Force per-subject attribution batch — GS+SG noise tunneling tiles each
+    # subject by tile_factor=gs_n_samples*gs_n_baselines (default 100), so the
+    # effective in-flight batch is val_batch * tile_factor; with canonical
+    # batch_size=24 this OOMs on a 47 GB GPU. Single-subject batches keep
+    # peak memory linear in tile_factor only.
+    cfg.data.dataloader.batch_size = int(getattr(args, "attribution_batch_size", 1))
+
+    fold_dir = Path(args.pred_root) / f"fold{fold}"
+    ckpt_path = pick_max_r2_ckpt(fold_dir / "checkpoints")
+    logger.info("fold %d: loading %s", fold, ckpt_path.name)
+
+    # Captum requires fp32 for stable gradients (bf16 mantissa too short).
+    model, dm, _ = load_fold_model_and_val_batches(
+        cfg, ckpt_path, args.splits_path, fold, device,
+        to_float=True, collect_val_batches=False,
+    )
+    load_seconds = time.perf_counter() - load_start
+    attribute_start = time.perf_counter()
+
+    base_wrapper = _ResDecCompositeWrapper(model).to(device)
+    wrapper = _BatchTilingWrapper(base_wrapper).to(device)
+    gshap = GradientShap(wrapper)
+    smoothgrad = NoiseTunnel(IntegratedGradients(wrapper))
+
+    # Per-fold deterministic generator for the gradient-SHAP baseline draws.
+    rng = torch.Generator(device=device).manual_seed(int(args.baseline_seed) + fold)
+
+    sids_all: list[str] = []
+    gs_all: list[np.ndarray] = []
+    sg_all: list[np.ndarray] = []
+    preds_all: list[np.ndarray] = []
+
+    if args.cohort == "seaad":
+        # Only the batch SOURCE changes: each SEA-AD single-donor batch is
+        # structurally identical to a ROSMAP val batch (which this script already
+        # forces to batch_size=1), so the attributed function (f̂_1), the
+        # GradientSHAP / SmoothGrad params, the baselines, the tiling wrapper, and
+        # the loop below are all unchanged.
+        # ROSMAP folds PARTITION the cohort (one out-of-fold attribution per donor),
+        # but every ROSMAP-trained fold model attributes the FULL SEA-AD roster here,
+        # so this function returns one row per (fold, donor). The across-fold collapse
+        # to a per-donor mean is main()'s job (fold_ensemble.collapse_or_concat),
+        # deliberately NOT done inside this seam: a fold's rows must stay separable
+        # until every fold has been attributed, and the abs-first sensitivity arm
+        # needs those same signed per-fold rows.
+        val_loader = _seaad_val_batches(args, cfg, fold, cache=seaad_cache)
+    else:
+        val_loader = dm.val_dataloader()
+    # STRUCTURAL FLOOR arm, applied AFTER the cohort's batch source is chosen and
+    # BEFORE the per-batch loop: the shuffle must see the fold's whole roster, which
+    # here spans the per-donor batches this script runs. On the observed arm this is a
+    # pass-through. GradientSHAP and SmoothGrad are attributed inside the same loop,
+    # so they necessarily share this one shuffled draw.
+    val_loader = apply_input_shuffle(val_loader, args.input_shuffle, fold=fold)
+    # Seed the GLOBAL generators Captum's noise is drawn from, ONCE for the fold, so a
+    # rerun at identical settings reproduces this fold's attributions. Seeding once
+    # rather than per batch keeps the fold a single stream: a per-batch reseed would
+    # hand every batch the SAME noise, which is a worse defect than the one being fixed.
+    # The fork spans the whole loop because the noise is drawn inside the attribute
+    # calls; the loader iteration it also covers draws from no global stream of its own
+    # (val is ``shuffle=False``, ``src/data/datamodule.py:485``, and CellSampler owns a
+    # dedicated ``default_rng``, ``src/data/cell_sampling.py:67``).
+    with _forked_noise_rng(_noise_seed(args.baseline_seed, fold), device):
+        for batch in tqdm(val_loader, desc=f"fold {fold} GS+SG", unit="batch"):
+            sids = list(batch["subject_ids"])
+            batch_d = move_batch_to_device(batch, device, cast_float=True)
+            wrapper.set_fixed_inputs(batch_d)
+            pseudobulk = batch_d["pseudobulk"]  # [B, C, G]
+
+            baselines = _make_gradient_shap_baselines(
+                pseudobulk,
+                n_baselines=int(args.gs_n_baselines),
+                stdev_scale=float(args.gs_stdevs),
+                rng=rng,
+            )
+            gs_attr = gshap.attribute(
+                pseudobulk,
+                baselines=baselines,
+                n_samples=int(args.gs_n_samples),
+                stdevs=float(args.gs_stdevs),
+            )
+
+            sg_attr = smoothgrad.attribute(
+                pseudobulk,
+                nt_type="smoothgrad",
+                nt_samples=int(args.sg_n_samples),
+                nt_samples_batch_size=int(args.sg_nt_batch_size) or None,
+                stdevs=float(args.sg_stdevs),
+                # IG kwargs forwarded via **kwargs:
+                baselines=torch.zeros_like(pseudobulk),
+                n_steps=int(args.n_steps),
+                internal_batch_size=int(args.internal_batch_size),
+            )
+
+            with torch.no_grad():
+                pred = wrapper(pseudobulk)
+
+            sids_all.extend(sids)
+            gs_all.append(gs_attr.detach().cpu().numpy())
+            sg_all.append(sg_attr.detach().cpu().numpy())
+            preds_all.append(pred.detach().cpu().numpy())
+
+    if timing is not None:
+        timing.record(
+            fold, load_seconds=load_seconds,
+            attribute_seconds=time.perf_counter() - attribute_start,
+        )
+    return {
+        "subject_ids": np.array(sids_all, dtype=object),
+        "gradientshap": np.concatenate(gs_all, axis=0).astype(np.float32),
+        "smoothgrad": np.concatenate(sg_all, axis=0).astype(np.float32),
+        "predictions_residual": np.concatenate(preds_all, axis=0).astype(np.float32),
+        "fold": np.full(len(sids_all), fold, dtype=np.int32),
+    }
+
+
+def _spearman_rank_corr(a: np.ndarray, b: np.ndarray) -> float:
+    """Spearman ρ between two flattened mean-|attribution| vectors."""
+    if a.shape != b.shape:
+        raise ValueError(f"shape mismatch: {a.shape} vs {b.shape}")
+    rho, _ = spearmanr(a.flatten(), b.flatten())
+    return float(rho)
+
+
+def _build_comparison(
+    method_arrays: dict[str, np.ndarray],
+    ct_names: list[str],
+    gene_names: list[str],
+    top_k: int,
+) -> dict:
+    """Per-method top-K + cross-method Spearman ρ matrix.
+
+    ``method_arrays``: {method_name: [N, C, G] attribution array}.
+    Comparison metric: mean |attribution| over the N axis → [C, G] flattened
+    to a length-CG ranking vector. Spearman over those.
+    """
+    summaries: dict[str, dict] = {}
+    flat_means: dict[str, np.ndarray] = {}
+    for name, arr in method_arrays.items():
+        per_ct = np.abs(arr).mean(axis=0)  # [C, G]
+        flat_means[name] = per_ct.flatten()
+        # Top-K (ct, gene) pairs. kind="stable" so ties break by original
+        # index (matches captum_composite_attribution.summarize convention).
+        flat_idx = np.argsort(-per_ct.flatten(), kind="stable")[:top_k]
+        top_pairs = []
+        for k in flat_idx:
+            c, g = divmod(int(k), per_ct.shape[1])
+            top_pairs.append({
+                "cell_type": ct_names[c] if c < len(ct_names) else f"ct_{c}",
+                "gene": gene_names[g] if g < len(gene_names) else f"gene_{g}",
+                "mean_abs_attribution": float(per_ct[c, g]),
+            })
+        summaries[name] = {
+            "n_subjects": int(arr.shape[0]),
+            "n_cell_types": int(arr.shape[1]),
+            "n_genes": int(arr.shape[2]),
+            "top_pairs": top_pairs,
+        }
+
+    # Pairwise Spearman over flattened C × G means.
+    # Upper-triangular only (and diagonal) — full matrix is redundant since
+    # ρ(a, b) == ρ(b, a). Consumer can mirror if symmetric access is needed.
+    method_names = list(method_arrays.keys())
+    rho_matrix: dict[str, dict[str, float]] = {m: {} for m in method_names}
+    for i, mi in enumerate(method_names):
+        rho_matrix[mi][mi] = 1.0
+        for j in range(i + 1, len(method_names)):
+            mj = method_names[j]
+            rho_matrix[mi][mj] = _spearman_rank_corr(
+                flat_means[mi], flat_means[mj],
+            )
+    return {
+        "per_method_top_pairs": summaries,
+        # Upper triangle (i<=j) only — mirror at the consumer if needed.
+        "spearman_rho_over_celltype_x_gene_means": rho_matrix,
+    }
+
+
+def _load_ig_attribution(
+    ig_npz_path: Path, *, require_fold_ensembled: bool, require_input_shuffle: str,
+) -> np.ndarray | None:
+    """Load IG attributions for cross-method Spearman comparison.
+
+    Returns ``None`` if the file is missing — comparison just skips IG.
+
+    ``require_fold_ensembled`` refuses a ROSMAP IG npz on a seaad run. The
+    default ``--ig-npz-path`` points at the ROSMAP IG tree, and the caller's
+    shape check compares only ``(C, G)``, which matches across cohorts, so the
+    comparison would otherwise correlate SEA-AD GradientSHAP/SmoothGrad against
+    ROSMAP IG and stamp ``ig_loaded: true``. A cross-cohort rho reported as a
+    method-robustness rho is a wrong conclusion rather than a missing one, so
+    this raises rather than skipping: the attribution npzs are already on disk
+    at this point, so no GPU work is lost by re-running with the right path.
+
+    ``require_input_shuffle`` is the same guard one axis over, and it is needed
+    for the same reason: the ARM is not encoded in the npz at all, only in the
+    sibling summary, and ``--ig-npz-path`` is NOT redirected by this run's
+    ``_shuffle_<kind>`` derivation. So on a floor arm at the default path the
+    file exists, the ``(C, G)`` check passes, and the reported rho is
+    floor-GradientSHAP against OBSERVED IG, stamped ``ig_loaded: true``. The
+    arm is read from the summary beside the npz, which is where the producers
+    stamp it; a summary that is absent, or that predates the provenance seam and
+    carries no ``input_shuffle``, is refused rather than assumed observed
+    (contract section 4 is explicit that the deployed unstamped summaries are
+    correctly refused and that this guard must not be softened for them).
+    """
+    if not ig_npz_path.exists():
+        logger.warning("IG comparison file not found: %s — skipping IG axis.",
+                       ig_npz_path)
+        return None
+    d = np.load(ig_npz_path, allow_pickle=True)
+    if require_fold_ensembled and "n_folds_ensembled" not in d.files:
+        raise ValueError(
+            f"--cohort seaad but --ig-npz-path {ig_npz_path} carries no "
+            "n_folds_ensembled key, so it is not a fold-ensembled SEA-AD IG "
+            "artifact (the default path is the ROSMAP IG tree). Comparing "
+            "across cohorts would report a cohort difference as a "
+            "method-robustness rho. Point --ig-npz-path at this region's IG "
+            "output, or pass --ig-npz-path '' to run the 2-way GS x SG "
+            "comparison."
+        )
+    summary_path = ig_npz_path.parent / "composite_attribution_summary.json"
+    if not summary_path.is_file():
+        raise FileNotFoundError(
+            f"--ig-npz-path {ig_npz_path} has no {summary_path.name} beside it, so "
+            "the structural-floor ARM it belongs to cannot be identified. The arm "
+            "lives only in that summary; the npz schema is identical across arms."
+        )
+    ig_shuffle = json.loads(summary_path.read_text()).get("input_shuffle")
+    if ig_shuffle != require_input_shuffle:
+        raise ValueError(
+            f"--input-shuffle {require_input_shuffle!r} but --ig-npz-path "
+            f"{ig_npz_path} belongs to arm {ig_shuffle!r} (from {summary_path}; "
+            "the DEPLOYED summaries predate the provenance seam and carry no "
+            "input_shuffle at all, which reads as None here). The npz schema is "
+            "identical across arms, so comparing them would report an arm "
+            "difference as a method-robustness rho. Point --ig-npz-path at THIS "
+            "arm's IG output, or pass --ig-npz-path '' to run the 2-way GS x SG "
+            "comparison."
+        )
+    return d["attributions"]
+
+
+def main(args: argparse.Namespace) -> int:
+    logging.basicConfig(level=logging.INFO,
+                        format="%(asctime)s [%(levelname)s] %(message)s")
+    out_dir = shuffle_arm_out_dir(Path(args.out_dir), args.input_shuffle)
+    # Both guards run on the RESOLVED arm directory, and BEFORE mkdir: an arm derived
+    # from a deployed --out-dir is a sibling of the deployed artifacts, so a check on
+    # the un-derived path would miss it, and a directory created before the refusal
+    # would leave a stray empty arm dir behind on every refused run.
+    refuse_canonical_interpretability_write(
+        out_dir, allow_canonical_overwrite=args.allow_canonical_overwrite,
+    )
+    refuse_existing_outputs(
+        out_dir, GS_OUTPUT_FILENAMES, allow_overwrite=args.allow_overwrite,
+    )
+    out_dir.mkdir(parents=True, exist_ok=True)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    logger.info("Device: %s (input_shuffle=%s)", device, args.input_shuffle)
+
+    # Smoke mode: one fold, abort if wall too long.
+    folds = [0] if args.smoke else list(range(N_FOLDS))
+    logger.info("Running folds: %s (smoke=%s)", folds, args.smoke)
+
+    t0 = time.time()
+    per_fold: dict[int, dict] = {}
+    # One region batch cache and one timer for the WHOLE fold loop: the region is
+    # fold-invariant apart from its FiLM metadata (SeaadRegionBatches), and the
+    # load-versus-attribute split is a per-run measurement (RunTiming). Both are
+    # defined in the IG producer and imported, so the two cannot drift.
+    seaad_cache: dict[str, SeaadRegionBatches] = {}
+    timing = RunTiming()
+    for f in folds:
+        d = attribute_one_fold(args, f, device, seaad_cache=seaad_cache, timing=timing)
+        per_fold[f] = d
+        elapsed_min = (time.time() - t0) / 60.0
+        logger.info("fold %d done — %s GS / %s SG / elapsed %.2f min",
+                    f, d["gradientshap"].shape, d["smoothgrad"].shape, elapsed_min)
+        if args.smoke and elapsed_min > float(args.smoke_max_min):
+            logger.error(
+                "SMOKE ABORT: elapsed %.1f min > --smoke-max-min %.1f. "
+                "Likely cause: too-large n_samples or n_steps for a smoke run; "
+                "try --gs-n-samples 2 --sg-n-samples 2 --n-steps 8.",
+                elapsed_min, float(args.smoke_max_min),
+            )
+            return 2
+    timing.log_totals()
+
+    ensemble = args.cohort == "seaad"
+    context = f"cohort={args.cohort} region={args.region} out_dir={out_dir}"
+    rows = collapse_or_concat(
+        per_fold, folds, ("gradientshap", "smoothgrad", "predictions_residual"),
+        ensemble=ensemble, context=context,
+    )
+    sids = rows.arrays["subject_ids"]
+    gs = rows.arrays["gradientshap"]
+    sg = rows.arrays["smoothgrad"]
+    preds = rows.arrays["predictions_residual"]
+    fold_arr = rows.arrays["fold"]
+
+    # SENSITIVITY arm (seaad only): summarize() takes |.| AFTER the collapse, so
+    # the primary per-cell-type score is |mean_f attr| while a single-fold ROSMAP
+    # row gives |attr|. Where folds disagree in sign the collapsed magnitude
+    # shrinks, cell-type-dependently, and Spearman is not invariant to that. The
+    # per-fold rows are gone once written, so the alternative estimand has to be
+    # computed here or re-run on the whole GPU grid.
+    absfirst: dict[str, np.ndarray] = {}
+    if ensemble:
+        logger.info("Ensembled folds %s -> %d donor(s)",
+                    [int(f) for f in rows.require_stamps()[1]], len(sids))
+        absfirst = average_rows_over_folds(
+            per_fold, ("gradientshap", "smoothgrad"), expected_n_folds=len(folds),
+            context=context, per_fold_transform=np.abs,
+        )
+    # per_fold pins the full per-(fold, donor) stack for BOTH methods, and
+    # everything below (two summaries, the config reload, the Spearman matrix)
+    # allocates on top of it.
+    del per_fold
+
+    n_subj, n_ct, n_genes = gs.shape
+    logger.info(
+        "Total: %d subjects × %d cell types × %d genes  "
+        "(%.1f MB GS, %.1f MB SG)",
+        n_subj, n_ct, n_genes, gs.nbytes / 1e6, sg.nbytes / 1e6,
+    )
+
+    gs_npz = out_dir / "gradientshap_attributions.npz"
+    sg_npz = out_dir / "smoothgrad_attributions.npz"
+
+    def _write_attributions(path: Path, attributions: np.ndarray) -> None:
+        """Write one method's npz, adding the ensemble stamps only when collapsed."""
+        if rows.n_folds_ensembled is None:
+            np.savez(path, subject_ids=sids, attributions=attributions,
+                     predictions_residual=preds, fold=fold_arr)
+        else:
+            n_folds_arr, fold_ids_arr = rows.require_stamps()
+            np.savez(path, subject_ids=sids, attributions=attributions,
+                     predictions_residual=preds, fold=fold_arr,
+                     n_folds_ensembled=n_folds_arr, folds_ensembled=fold_ids_arr)
+
+    _write_attributions(gs_npz, gs)
+    _write_attributions(sg_npz, sg)
+    logger.info("Wrote %s", gs_npz)
+    logger.info("Wrote %s", sg_npz)
+
+    # Cell-type + gene names for summaries.
+    ct_names = pad_cell_type_names(CELL_TYPE_ORDER, n_ct)
+
+    cfg = OmegaConf.merge(
+        OmegaConf.load("configs/default.yaml"),
+        OmegaConf.load(args.config),
+    )
+    # Apply the --precomputed-dir override before resolving gene names, matching
+    # captum_composite_attribution.main. Without this, the sanitized
+    # configs/default.yaml placeholder path is used and the summary falls back
+    # to gene_<i> placeholders even though a real sidecar exists.
+    if getattr(args, "precomputed_dir", None) is not None:
+        OmegaConf.set_struct(cfg, False)
+        cfg.data.precomputed_dir = str(args.precomputed_dir)
+    gene_names, used_real_gene_names = _load_gene_names(
+        Path(cfg.data.precomputed_dir), n_genes
+    )
+
+    # Per-method summaries reuse the same logic as captum_composite_attribution.
+    # Pass the live in-memory gs/sg arrays via attr= so summarize skips the
+    # redundant re-read of the just-written .npz.
+    gs_summary = summarize(gs_npz, ct_names, gene_names, top_k=int(args.top_k), attr=gs)
+    sg_summary = summarize(sg_npz, ct_names, gene_names, top_k=int(args.top_k), attr=sg)
+    # Stamp gene-name provenance so consumers can detect placeholder use.
+    gs_summary["_no_gene_names"] = not used_real_gene_names
+    sg_summary["_no_gene_names"] = not used_real_gene_names
+    # Stamp the fold ensemble so a consumer can tell a collapsed per-donor row
+    # from a raw per-(fold, donor) one without inspecting the fold sentinel.
+    smoke = bool(getattr(args, "smoke", False))
+    for summary in (gs_summary, sg_summary):
+        # Run provenance goes on BOTH cohorts: a consumer must be able to
+        # identify the arm without first knowing the cohort.
+        stamp_provenance(summary, cohort=args.cohort, region=args.region,
+                         smoke=smoke, estimand=PRIMARY_ESTIMAND,
+                         **shuffle_stamps(args.input_shuffle))
+        # Cost, on BOTH cohorts (see RunTiming): the Task-3 gate reads the load
+        # share off the artifact rather than off 99 scattered logs. One run writes
+        # both methods, so both summaries carry the same run's split.
+        summary["timing"] = timing.summary_block()
+        # The fold-ensemble stamps are SEA-AD ONLY, deliberately. The presence
+        # of ``fold_ensembled`` is the content-derived cohort discriminator
+        # downstream, so tidying these into both branches would kill that guard.
+        if rows.n_folds_ensembled is not None:
+            stamp_fold_ensemble(summary, rows)
+    (out_dir / "gradientshap_attribution_summary.json").write_text(
+        json.dumps(gs_summary, indent=2),
+    )
+    (out_dir / "smoothgrad_attribution_summary.json").write_text(
+        json.dumps(sg_summary, indent=2),
+    )
+
+    # SENSITIVITY summaries: same summarize() over the abs-first arrays.
+    for method, npz_path in (("gradientshap", gs_npz), ("smoothgrad", sg_npz)):
+        if method not in absfirst:
+            continue
+        summary = summarize(npz_path, ct_names, gene_names,
+                            top_k=int(args.top_k), attr=absfirst[method])
+        summary["_no_gene_names"] = not used_real_gene_names
+        stamp_provenance(summary, cohort=args.cohort, region=args.region,
+                         smoke=smoke, estimand=ABSFIRST_ESTIMAND,
+                         **shuffle_stamps(args.input_shuffle))
+        summary["timing"] = timing.summary_block()
+        stamp_fold_ensemble(summary, rows)
+        absfirst_path = out_dir / f"{method}_attribution_summary_absfirst.json"
+        absfirst_path.write_text(json.dumps(summary, indent=2))
+        logger.info("Wrote %s", absfirst_path)
+
+    # Cross-method comparison — load IG if available so we get a 3-method
+    # rho matrix instead of just GradientSHAP × SmoothGrad.
+    method_arrays: dict[str, np.ndarray] = {
+        "gradientshap": gs,
+        "smoothgrad": sg,
+    }
+    ig_loaded = False
+    ig_skip_reason: str | None = None
+    if args.ig_npz_path:
+        ig_arr = _load_ig_attribution(
+            Path(args.ig_npz_path), require_fold_ensembled=ensemble,
+            require_input_shuffle=args.input_shuffle,
+        )
+        if ig_arr is None:
+            ig_skip_reason = f"file_missing: {args.ig_npz_path}"
+        else:
+            # Spearman is computed on the [C, G] mean-|attr| vector — IG can
+            # have a different N as long as it covers the same (C, G).
+            if ig_arr.shape[1:] == gs.shape[1:]:
+                method_arrays["integrated_gradients"] = ig_arr
+                ig_loaded = True
+            else:
+                ig_skip_reason = (
+                    f"shape_mismatch: IG (C,G)={ig_arr.shape[1:]} vs "
+                    f"GS (C,G)={gs.shape[1:]}"
+                )
+                logger.warning(
+                    "IG (C, G)=%s != GS (C, G)=%s — skipping IG axis.",
+                    ig_arr.shape[1:], gs.shape[1:],
+                )
+    else:
+        ig_skip_reason = "no_ig_npz_path_passed"
+
+    comparison = _build_comparison(method_arrays, ct_names, gene_names,
+                                   top_k=int(args.top_k))
+    # Stamp ig_loaded explicitly so a consumer notices when the comparison
+    # is 2-way (GS × SG only) rather than the canonical 3-way (with IG).
+    comparison["ig_loaded"] = bool(ig_loaded)
+    comparison["ig_skip_reason"] = ig_skip_reason
+    # Which cohort/region these rho values describe, and whether the rows behind
+    # them are per-donor means or per-(fold, donor). Without this the JSON is
+    # indistinguishable across the 11 region roots.
+    comparison["cohort"] = args.cohort
+    comparison["region"] = args.region
+    comparison["fold_ensembled"] = rows.n_folds_ensembled is not None
+    # And which structural-floor ARM. Without it the three arms' rho matrices are
+    # indistinguishable by content, and the IG axis in particular is only meaningful
+    # once it is known to have come from the same arm (see _load_ig_attribution).
+    comparison["input_shuffle"] = args.input_shuffle
+    # GradientSHAP draws an input-stdev gaussian baseline distribution while
+    # IG and SmoothGrad both use a fixed zero baseline. A low GS-vs-IG (or
+    # GS-vs-SG) Spearman can therefore reflect this baseline difference rather
+    # than method instability; the SG-vs-IG comparison shares the zero baseline.
+    comparison["baseline_note"] = (
+        "GradientSHAP uses an input-stdev gaussian baseline distribution; "
+        "IntegratedGradients and SmoothGrad use a fixed zero baseline. "
+        "GS-vs-IG and GS-vs-SG rho conflate method and baseline choice; "
+        "SG-vs-IG shares the zero baseline."
+    )
+
+    def _provenance_arg_serializer(v: object) -> object:
+        """Best-effort JSON-safe serializer for argparse Namespace values.
+
+        Path → str; primitives pass through; other types fall back to
+        ``str(v)`` so the JSON write always succeeds.
+        """
+        if isinstance(v, Path):
+            return str(v)
+        if isinstance(v, (str, int, float, bool, type(None))):
+            return v
+        return str(v)
+
+    comparison["provenance"] = {
+        "git_sha": git_sha(_WORKTREE_ROOT),
+        "captum_version": captum.__version__,
+        "args": {k: _provenance_arg_serializer(v) for k, v in vars(args).items()},
+        "folds_run": folds,
+        "wall_time_minutes": round((time.time() - t0) / 60.0, 3),
+    }
+    cmp_path = out_dir / "attribution_methods_comparison.json"
+    cmp_path.write_text(json.dumps(comparison, indent=2))
+    logger.info("Wrote %s", cmp_path)
+
+    print()
+    print("=== GradientSHAP top-5 (cell_type, gene) ===")
+    for i, p in enumerate(gs_summary["top_cell_type_gene_pairs"][:5], 1):
+        print(f"  {i}. {p['cell_type']:<40s}  {p['gene']:<20s}  "
+              f"{p['mean_abs_attribution']:.6f}")
+    print()
+    print("=== SmoothGrad top-5 (cell_type, gene) ===")
+    for i, p in enumerate(sg_summary["top_cell_type_gene_pairs"][:5], 1):
+        print(f"  {i}. {p['cell_type']:<40s}  {p['gene']:<20s}  "
+              f"{p['mean_abs_attribution']:.6f}")
+    print()
+    print("=== Spearman ρ (over [C, G] mean-|attr| vector) ===")
+    # rho_matrix is now upper-triangular (i<=j); skip mi == mj (always 1.0).
+    for mi, row in comparison["spearman_rho_over_celltype_x_gene_means"].items():
+        for mj, rho in row.items():
+            if mi != mj:
+                print(f"  {mi:<22s} vs {mj:<22s}  ρ={rho:.4f}")
+
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        description="Captum GradientSHAP + SmoothGrad robustness companion.",
+    )
+    # Same canonical flags as captum_composite_attribution.py:
+    p.add_argument("--config", default="configs/resdec_mhe/canonical.yaml")
+    p.add_argument("--pred-root", default="outputs/canonical/p5_canonical_seed42")
+    p.add_argument("--splits-path", default="outputs/splits.json")
+    p.add_argument("--out-dir",
+                   default="outputs/canonical/interpretability/captum_robustness")
+    p.add_argument("--n-steps", type=int, default=50,
+                   help="IG interpolation steps (used by SmoothGrad's wrapped IG).")
+    p.add_argument("--internal-batch-size", type=int, default=4)
+    p.add_argument("--top-k", type=int, default=50)
+
+    # GradientSHAP knobs:
+    p.add_argument("--gs-n-samples", type=int, default=20,
+                   help="GradientSHAP n_samples (gaussian draws around input).")
+    p.add_argument("--gs-n-baselines", type=int, default=5,
+                   help="Number of random gaussian baselines (in addition to zero).")
+    p.add_argument("--gs-stdevs", type=float, default=0.1,
+                   help="GradientSHAP stdev scale (relative to input stdev).")
+
+    # SmoothGrad (NoiseTunnel + IG) knobs:
+    p.add_argument("--sg-n-samples", type=int, default=10,
+                   help="SmoothGrad nt_samples (noisy input copies).")
+    p.add_argument("--sg-stdevs", type=float, default=0.1,
+                   help="SmoothGrad input-noise stdev.")
+    p.add_argument("--sg-nt-batch-size", type=int, default=0,
+                   help="NoiseTunnel batch size for noisy samples (0 = None).")
+
+    # Cross-method comparison:
+    p.add_argument(
+        "--ig-npz-path",
+        default="outputs/canonical/interpretability/captum_ig/composite_attributions.npz",
+        help=("Path to existing IG composite_attributions.npz for 3-way "
+              "Spearman comparison. Pass empty string to skip."),
+    )
+    p.add_argument("--baseline-seed", type=int, default=42,
+                   help="Seed for GradientSHAP baseline gaussian draws.")
+
+    # Smoke-test mode:
+    p.add_argument("--smoke", action="store_true",
+                   help="Run only fold 0; abort if wall > --smoke-max-min.")
+    p.add_argument("--smoke-max-min", type=float, default=10.0,
+                   help="Smoke-test wall-time cap (minutes).")
+    p.add_argument("--metadata-path", type=Path, default=None,
+                   help="Override cfg.data.metadata_path (variant pipelines).")
+    p.add_argument("--precomputed-dir", type=Path, default=None,
+                   help="Override cfg.data.precomputed_dir.")
+    p.add_argument("--attribution-batch-size", type=int, default=1,
+                   help="Val DataLoader batch size during attribution. Default 1 "
+                        "to keep peak memory linear in tile_factor only "
+                        "(GS+SG tiles by gs_n_samples*gs_n_baselines per subject).")
+    p.add_argument(
+        "--cohort", choices=["rosmap", "seaad"], default="rosmap",
+        help="Cohort to attribute. 'rosmap' (default) is the deployed ROSMAP val "
+             "path, byte-unchanged. 'seaad' attributes SEA-AD region batches from "
+             "build_seaad_region_batch instead of dm.val_dataloader() (requires "
+             "--region), one single-donor batch per donor to keep the batch_size=1 "
+             "single-subject baseline contract; the attributed function and methods "
+             "are identical. NOTE: on seaad every fold attributes the full roster, so "
+             "the per-fold rows are collapsed to ONE per-donor mean row, sorted by "
+             "donor id, with fold=-1 and an added n_folds_ensembled scalar.",
+    )
+    p.add_argument(
+        "--region", default=None,
+        help="SEA-AD region to attribute (e.g. DFC/MTG/MEC). Required when "
+             "--cohort=seaad; ignored for --cohort=rosmap.",
+    )
+    p.add_argument(
+        "--input-shuffle", choices=[INPUT_SHUFFLE_NONE, *SHUFFLE_KINDS],
+        default=INPUT_SHUFFLE_NONE,
+        help="Structural-floor arm. 'none' (default) is the observed arm and writes "
+             "to --out-dir unchanged. A shuffle kind recomputes BOTH attributions on "
+             "an input whose biological structure is destroyed but whose stated "
+             "marginal is preserved ('gene_axis' permutes the gene axis within each "
+             "(donor, cell type) row; 'marginal_matched' redraws every (cell type, "
+             "gene) feature at its own mean and variance), seeded with the FOLD "
+             "INDEX, and writes to the sibling <out-dir>_shuffle_<kind>.",
+    )
+    p.add_argument(
+        "--allow-overwrite", action="store_true",
+        help="Permit writing into a resolved out-dir that already holds either "
+             "method's npz or summary. Off by default: a retry writes to a NEW "
+             "suffixed directory, so a rerun cannot silently replace an artifact a "
+             "consumer has already read.",
+    )
+    p.add_argument(
+        "--allow-canonical-overwrite", action="store_true",
+        help="Permit writing into a DIRECT CHILD of "
+             "outputs/canonical/interpretability/, the deployed v8 attribution tree "
+             "read by run_fidelity_anchor (the G1 gate), the supplementary-table "
+             "builders and the consensus figure. Off by default: regenerating those "
+             "artifacts is legitimate but must be intentional.",
+    )
+    return p
+
+
+if __name__ == "__main__":
+    sys.exit(main(build_parser().parse_args()))

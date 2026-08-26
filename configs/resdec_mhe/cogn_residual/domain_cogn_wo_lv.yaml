@@ -1,0 +1,74 @@
+# ResDec-MHE variant: co-pathology-corrected resilience for ONE COGNITIVE DOMAIN, working memory.
+#
+# WHY THIS ARM EXISTS. Track 3 measured that resilience is NOT domain-general: the disattenuated
+# correlation between domains has median 0.582, while global cognition and episodic memory are the
+# same construct once measurement error is removed (disattenuated 0.989). Every trained arm in this
+# project so far targets global cognition or MMSE, so the model has only ever been asked about one
+# of at least five distinct constructs. This arm asks it about working memory (short-term maintenance and manipulation).
+#
+# THE ARM x VARIABLE TABLE. This config is byte-identical to copath_all.yaml except for the outcome
+# and the three paths below. Same architecture, same 15 residualisation axes in the same order, same
+# folds, same seed, same n = 516. So a difference in R2 against copath_all is attributable to the
+# COGNITIVE DOMAIN and to nothing else.
+#
+# The residual target cache was already built (variant_name domain_cogn_wo_lv_copath) and is reused
+# unchanged; only training and the permutation null are new.
+#
+# WHAT A RESULT WOULD MEAN, written before the run.
+#   All five domains near copath_all's R2  -> the transcriptomic signal is domain-general after all,
+#                                             and the 0.582 disattenuated separation is not visible
+#                                             to the model. That is a real negative and is reportable
+#                                             as an interval, not as an absence.
+#   Domains differ                          -> the brain's molecular state protects some cognitive
+#                                             functions more than others, which is a biological claim
+#                                             this project cannot currently make.
+#   cogn_ep_lv far from copath_all          -> a BUG, not biology. Episodic memory and global
+#                                             cognition are the same construct at 0.989, so this arm
+#                                             is the built-in positive control.
+#
+# Every arm needs its own permutation null and its own structural floor before any per-cell-type
+# ordering is quoted; the floors closed that layer on all ten existing arms.
+
+experiment:
+  run_name: "cogn_residual_domain_cogn_wo_lv_seed42"
+
+model:
+  n_genes: 4785
+  n_cell_types: 31
+  resdec_head:
+    d_metadata: 8
+    n_heads: 4
+    n_stages: 1
+    aux_lambdas: [1.0]
+    use_diff_attn: false
+
+training:
+  lr: 0.0015
+  weight_decay: 5.6e-6
+  max_epochs: 20
+  early_stopping:
+    patience: 5
+    min_epochs: 3
+    min_delta: 0.0
+    monitor: "val/r2"
+    mode: "max"
+
+data:
+  dataloader:
+    batch_size: 24
+  use_cached_embeddings: false
+  residualize_against:
+    # Order matches the build command above. The two sparse axes enter as present/absent
+    # (dlbdx 19% prevalence, hspath_typ 8%): fitting a stage slope through a variable that is zero
+    # for 92% of subjects estimates a stage effect from almost no staged cases.
+    # The six *_missing columns model "unmeasured" as its own level rather than as no pathology,
+    # which keeps all 516 subjects. Measured: subjects whose dlbdx was never recorded have median
+    # cognition -1.656 against -0.474 for those genuinely staged zero (n = 19 against 402,
+    # Mann-Whitney p = 0.000), so coding unmeasured as absent is not neutral on this cohort.
+    axes: ["gpath", "cvda_4gp2", "caa_4gp", "arteriol_scler", "tdp_st4",
+           "ci_num2_gct", "ci_num2_mct", "dlbdx_bin", "hspath_typ_bin",
+           "cvda_4gp2_missing", "caa_4gp_missing", "arteriol_scler_missing",
+           "tdp_st4_missing", "dlbdx_bin_missing", "hspath_typ_bin_missing"]
+    cache_dir: "outputs/canonical/cogn_residual/domain_cogn_wo_lv/cache"
+  tabpfn_oof_dir: outputs/canonical/cogn_residual/domain_cogn_wo_lv/stacked_cache
+  tabpfn_outer_dir: outputs/canonical/cogn_residual/domain_cogn_wo_lv/stacked_cache

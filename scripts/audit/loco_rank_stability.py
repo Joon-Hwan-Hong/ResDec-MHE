@@ -58,6 +58,7 @@ REC = ROOT / "outputs/canonical/interpretability/loco_zero_out/loco_per_celltype
 COV = ROOT / "outputs/canonical/interpretability/coverage_stratified_loco.json"
 OUT = ROOT / "outputs/canonical/interpretability/loco_rank_stability.json"
 PRED = ROOT / "outputs/canonical/interpretability/loco_rank_stability_predictions.npz"
+DEFAULT_TAG = "p5_canonical_seed42"   # --pred-root basename that writes the unsuffixed artifacts
 
 
 def r2(y, p) -> float:
@@ -149,14 +150,44 @@ def main() -> int:
     names = {int(e["cell_type_index"]): e["cell_type"] for e in cov}
     present = [int(e["cell_type_index"]) for e in cov if e["median_cells"] >= 1]
 
-    if PRED.exists():
-        z = np.load(PRED, allow_pickle=True)
-        folds = {int(k): z[k].item() for k in z.files}
-        print(f"reusing stored per-donor predictions from {PRED}", flush=True)
-    else:
-        print("collecting per-donor predictions (canonical + 31 occlusions x folds)", flush=True)
+    # PATHS ARE DERIVED FROM --pred-root, and the cache carries the root it was built from.
+    #
+    # Both were module constants until 2026-08-24. That made `--pred-root` a flag that SILENTLY DID
+    # NOTHING once a cache existed: a run pointed at a different seed reused the first seed's stored
+    # predictions and reported them under the new seed's name, with rc=0 and no warning. The stamp
+    # below turns that into a refusal.
+    tag = Path(a.pred_root).name
+    pred_cache = (PRED if tag == DEFAULT_TAG
+                  else PRED.with_name(f"loco_rank_stability_predictions__{tag}.npz"))
+    out_path = (OUT if tag == DEFAULT_TAG
+                else OUT.with_name(f"loco_rank_stability__{tag}.json"))
+
+    folds = None
+    if pred_cache.exists():
+        z = np.load(pred_cache, allow_pickle=True)
+        stamped = str(z["pred_root"].item()) if "pred_root" in z.files else None
+        if stamped is not None and stamped != str(a.pred_root):
+            raise SystemExit(
+                f"{pred_cache} was built from pred_root {stamped!r} but this run asks for "
+                f"{a.pred_root!r}. Refusing to reuse it. Delete the cache or pass a different "
+                f"--pred-root.")
+        if stamped is None:
+            if tag != DEFAULT_TAG:
+                raise SystemExit(
+                    f"{pred_cache} carries no pred_root stamp and this run is not the default "
+                    f"root. Refusing to guess which model produced it. Delete it and re-run.")
+            print(f"NOTE: {pred_cache} predates the pred_root stamp. Reusing it because this run "
+                  f"asks for the default root it was built from.", flush=True)
+        folds = {int(k): z[k].item() for k in z.files if k != "pred_root"}
+        print(f"reusing stored per-donor predictions from {pred_cache}", flush=True)
+    if folds is None:
+        print(f"collecting per-donor predictions from {a.pred_root} "
+              f"(canonical + 31 occlusions x folds)", flush=True)
         folds = collect(a, device)
-        np.savez_compressed(PRED, **{str(k): np.array(v, dtype=object) for k, v in folds.items()})
+        payload = {str(k): np.array(v, dtype=object) for k, v in folds.items()}
+        payload["pred_root"] = np.array(str(a.pred_root), dtype=object)
+        np.savez_compressed(pred_cache, **payload)
+    print(f"writing to {out_path}", flush=True)
 
     full = deltas(folds)
     rec = {int(e["cell_type_index"]): float(e["delta_r2_vs_canonical"])
@@ -173,8 +204,21 @@ def main() -> int:
     sign = "opposite (stored = occluded - canonical)" if rho_rec < 0 else "same"
     print(f"\nprecondition: recomputed vs recorded per-cell-type deltas, Spearman {rho_rec:+.4f} "
           f"over {len(common)} cell types; sign convention {sign}")
-    if abs(rho_rec) < 0.95:
-        raise SystemExit("recomputed deltas do not reproduce the record; stability is not trustworthy")
+    # THE RECORD BELONGS TO ONE MODEL, so this precondition is only meaningful for that model.
+    #
+    # `loco_zero_out/loco_per_celltype.json` was produced from the seed-42 checkpoints. Asserting that
+    # a DIFFERENT seed reproduces it is asserting that retraining does not move the ordering, which is
+    # the question a cross-seed run exists to ASK. On 2026-08-24 four seeds aborted here at |rho| 0.09
+    # to 0.39 with the message "stability is not trustworthy", when what they had actually measured was
+    # that the ordering is only weakly stable to retraining. The guard fired correctly and its verdict
+    # was wrong, because it was comparing against the wrong record.
+    if tag == DEFAULT_TAG:
+        if abs(rho_rec) < 0.95:
+            raise SystemExit(
+                "recomputed deltas do not reproduce the record; stability is not trustworthy")
+    else:
+        print(f"  NOT a precondition for this root: the record is {DEFAULT_TAG}'s. The value above is "
+              f"a MEASUREMENT of cross-seed ordering agreement, not a reproduction check.")
 
     # RESTRICT TO THE PRESENT ROSTER: 15 of 31 have a median of zero cells and sit tied at the bottom of
     # every ordering, which manufactures rank agreement from anatomy rather than from the model.
@@ -229,7 +273,7 @@ def main() -> int:
         "stands, now on the instrument the claim actually needed.")
     print(f"\n  VERDICT: {verdict}")
 
-    OUT.write_text(json.dumps({
+    out_path.write_text(json.dumps({
         "n_boot": a.n_boot, "n_present": len(P), "precondition_spearman_vs_record": rho_rec,
         "sign_note": ("stored artifact uses occluded-minus-canonical (negative = important); this "
                       "script uses canonical-minus-occluded (positive = important). |rho| = 1 between "
@@ -252,7 +296,7 @@ def main() -> int:
                    "threshold. Restricted to the 16 present cell types because 15 of 31 have a median "
                    "of zero cells and would manufacture rank agreement from anatomy."),
     }, indent=2))
-    print(f"\nwrote {OUT}")
+    print(f"\nwrote {out_path}")
     return 0
 
 

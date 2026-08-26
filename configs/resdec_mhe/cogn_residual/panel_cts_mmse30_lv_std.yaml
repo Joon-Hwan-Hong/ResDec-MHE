@@ -1,0 +1,91 @@
+# SENSITIVITY ARM for panel_cts_mmse30_lv: the SAME target, standardised.
+#
+# WHY THIS EXISTS. D468 found this arm's per-cell-type ordering far less floor-reproduced than
+# the other eight (+0.53 against a +0.82 to +0.94 band). D469 then showed most of that is churn
+# in the uninformative tail, and that the real oddity is this arm's FLOORS, which disagree with
+# every other arm's floors (+0.303 against +0.69 to +0.82). The leading explanation is the
+# target scale: the shipped MMSE residual has sd 7.2024 against T1's 0.9345, a 7.7x scale on an
+# unchanged MSE loss, so the effective gradient scale is about 59x at an lr tuned for sd ~0.93.
+#
+# THIS ARM CHANGES EXACTLY ONE THING. The cache under panel_cts_mmse30_lv_std/ was built by
+# .scratchpad/copath/build_mmse_std_cache.py, which divides each fold's target by that fold's
+# TRAIN-subject sd and copies the design, coefficients, subject order and fold assignment
+# through unchanged. It does NOT re-residualise. Whole-cohort sd is now about 1.0 per fold.
+#
+# IT DOES NOT REPLACE THE SHIPPED ARM. panel_cts_mmse30_lv stays exactly as run and registered
+# (EXP-132, R2 +0.1813, z 7.73). Standardising the target IS a method change, so it is carried
+# as a separate comparable arm rather than applied in place.
+#
+# READING IT. If the floor correlation returns to the +0.82 to +0.94 band, the D468 anomaly was
+# training dynamics. If it stays near +0.53, the anomaly belongs to the MMSE phenotype.
+# Resilience target PANEL member: MMSE resilience.
+#
+# `cts_mmse30_lv` (last-visit MMSE, 0 to 30) residualized on the SAME 15-column co-pathology
+# design as T1, so any difference from T1 is a difference in the COGNITIVE MEASURE and not in
+# what was removed. n = 516, zero NaN. Panel rationale and the non-redundancy measurement are in
+# `docs/plans/2026-08-13-resilience-target-panel.md`: MMSE-vs-global Spearman is +0.767, so 41%
+# of the rank variance is distinct, and MMSE is the only target in the panel a clinician reads
+# directly.
+#
+# ONE CAVEAT THAT IS NOT COSMETIC, and it is why this config is not simply "T1 with a new cache".
+# The MMSE residual has **sd 7.2024**. Every target trained so far is on the `cogn_global` scale:
+# T1's residual sd is **0.9345**. That is 7.7x, so with an unchanged MSE loss the loss is about
+# 59x larger and the gradients about 7.7x larger, against an `lr` and a near-identity head init
+# that were tuned at sd ~0.93.
+#
+# THIS CONFIG DELIBERATELY DOES NOT STANDARDIZE THE TARGET. Standardizing would be a method
+# change to the deployed pipeline and is not authorized here. R2 is scale-invariant, so the
+# REPORTED metric stays comparable to the other arms either way; what is not guaranteed to be
+# comparable is the OPTIMIZATION. Run one fold first and read `val/r2` against the TabPFN
+# baseline in `best_vs_tabpfn_summary.json` before spending a full chain: if the fold trains
+# sanely the scale is not biting, and if it does not, the fix is a decision (standardize the
+# target, or retune `lr`) and not something to patch mid-run.
+#
+# Build provenance: the cache was produced by the target-panel build on 2026-08-13 as
+# `panel_cts_mmse30_lv` and copied here from
+# `outputs/canonical/cogn_residual/target_panel/cts_mmse30_lv/cache` so the existing
+# `_launch_variant_chain.sh` finds it at its expected `<variant>/cache` path without the
+# launcher needing a special case. The two copies are identical; the target_panel one is the
+# original.
+#
+# The axes list below is checked against the cache's summary.json at load time
+# (src/data/feature_loaders.load_residualized_targets), so it is a contract, not a comment.
+
+experiment:
+  run_name: "cogn_residual_panel_cts_mmse30_lv_seed42"
+
+model:
+  n_genes: 4785
+  n_cell_types: 31
+  resdec_head:
+    d_metadata: 8
+    n_heads: 4
+    n_stages: 1
+    aux_lambdas: [1.0]
+    use_diff_attn: false
+
+training:
+  lr: 0.0015
+  weight_decay: 5.6e-6
+  max_epochs: 20
+  early_stopping:
+    patience: 5
+    min_epochs: 3
+    min_delta: 0.0
+    monitor: "val/r2"
+    mode: "max"
+
+data:
+  dataloader:
+    batch_size: 24
+  use_cached_embeddings: false
+  residualize_against:
+    # 15 columns, identical to T1's design so the two are comparable.
+    axes: ["gpath", "cvda_4gp2", "caa_4gp", "arteriol_scler",
+           "tdp_st4", "ci_num2_gct", "ci_num2_mct",
+           "dlbdx_bin", "hspath_typ_bin",
+           "cvda_4gp2_missing", "caa_4gp_missing", "arteriol_scler_missing",
+           "tdp_st4_missing", "dlbdx_bin_missing", "hspath_typ_bin_missing"]
+    cache_dir: "outputs/canonical/cogn_residual/panel_cts_mmse30_lv_std/cache"
+  tabpfn_oof_dir: outputs/canonical/cogn_residual/panel_cts_mmse30_lv_std/stacked_cache
+  tabpfn_outer_dir: outputs/canonical/cogn_residual/panel_cts_mmse30_lv_std/stacked_cache

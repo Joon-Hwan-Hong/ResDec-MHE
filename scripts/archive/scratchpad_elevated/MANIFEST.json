@@ -1,0 +1,659 @@
+{
+  "n_scripts": 77,
+  "elevated": "2026-08-25",
+  "exp": "EXP-291",
+  "note": "Copies of .scratchpad producers cited in the record. Originals untouched. Preserved as they ran, including their .scratchpad output paths.",
+  "scripts": [
+    {
+      "path": "acquisition/fetch_pending_rosmap.py",
+      "origin": ".scratchpad/acquisition/fetch_pending_rosmap.py",
+      "bytes": 16474,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "attn_chunk/compare.py",
+      "origin": ".scratchpad/attn_chunk/compare.py",
+      "bytes": 2587,
+      "cited_in": [
+        "docs/MASTER-INFO.md",
+        "docs/results/2026-06-26-tabpfn3-ab-verdict.md"
+      ]
+    },
+    {
+      "path": "attn_family_task3/probe.py",
+      "origin": ".scratchpad/attn_family_task3/probe.py",
+      "bytes": 8315,
+      "cited_in": [
+        "docs/MASTER-INFO.md",
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "attn_inert/compare.py",
+      "origin": ".scratchpad/attn_inert/compare.py",
+      "bytes": 832,
+      "cited_in": [
+        "docs/MASTER-INFO.md",
+        "docs/results/2026-06-26-tabpfn3-ab-verdict.md"
+      ]
+    },
+    {
+      "path": "base/script.py",
+      "origin": ".scratchpad/base/script.py",
+      "bytes": 58562,
+      "cited_in": [
+        "docs/MASTER-INFO.md",
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "base/test.py",
+      "origin": ".scratchpad/base/test.py",
+      "bytes": 17644,
+      "cited_in": [
+        "docs/MASTER-INFO.md",
+        "docs/handoffs/whole-model-goal-decisions.md",
+        "docs/results/2026-04-24-permutation-and-distributional-results.md",
+        "docs/results/EXPERIMENT-INDEX.md",
+        "docs/results/2026-08-24-results-provenance-index.md",
+        "docs/results/2026-06-23-code-review-findings.md"
+      ]
+    },
+    {
+      "path": "ccc_channel_collinearity.py",
+      "origin": ".scratchpad/ccc_channel_collinearity.py",
+      "bytes": 5548,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "ccc_gpath2/compare.py",
+      "origin": ".scratchpad/ccc_gpath2/compare.py",
+      "bytes": 4515,
+      "cited_in": [
+        "docs/MASTER-INFO.md",
+        "docs/results/2026-06-26-tabpfn3-ab-verdict.md"
+      ]
+    },
+    {
+      "path": "ccc_gpath2/parametric_calibration.py",
+      "origin": ".scratchpad/ccc_gpath2/parametric_calibration.py",
+      "bytes": 4760,
+      "cited_in": [
+        "docs/MASTER-INFO.md"
+      ]
+    },
+    {
+      "path": "ccc_manifest/effective_independence.py",
+      "origin": ".scratchpad/ccc_manifest/effective_independence.py",
+      "bytes": 5650,
+      "cited_in": [
+        "docs/MASTER-INFO.md"
+      ]
+    },
+    {
+      "path": "ccc_manifest/small_n_power.py",
+      "origin": ".scratchpad/ccc_manifest/small_n_power.py",
+      "bytes": 4408,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "ccc_manifest/tested_denominator_audit.py",
+      "origin": ".scratchpad/ccc_manifest/tested_denominator_audit.py",
+      "bytes": 4246,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "ccc_null_calibration.py",
+      "origin": ".scratchpad/ccc_null_calibration.py",
+      "bytes": 5642,
+      "cited_in": [
+        "docs/MASTER-INFO.md",
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "ccc_nullreps/analyse.py",
+      "origin": ".scratchpad/ccc_nullreps/analyse.py",
+      "bytes": 4773,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "cf_estimand/cross_reduction_agreement.py",
+      "origin": ".scratchpad/cf_estimand/cross_reduction_agreement.py",
+      "bytes": 6387,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "cf_estimand/four_reduction_comparison.py",
+      "origin": ".scratchpad/cf_estimand/four_reduction_comparison.py",
+      "bytes": 6271,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "cf_estimand/pretest_seaad_concentration.py",
+      "origin": ".scratchpad/cf_estimand/pretest_seaad_concentration.py",
+      "bytes": 4258,
+      "cited_in": [
+        "docs/MASTER-INFO.md"
+      ]
+    },
+    {
+      "path": "cf_estimand/reduction_identifiability.py",
+      "origin": ".scratchpad/cf_estimand/reduction_identifiability.py",
+      "bytes": 7647,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "cf_estimand/score_madl1_pretest.py",
+      "origin": ".scratchpad/cf_estimand/score_madl1_pretest.py",
+      "bytes": 20808,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "cf_reduction_diagnostic.py",
+      "origin": ".scratchpad/cf_reduction_diagnostic.py",
+      "bytes": 6948,
+      "cited_in": [
+        "docs/MASTER-INFO.md"
+      ]
+    },
+    {
+      "path": "cf_sweep/argmax_stability.py",
+      "origin": ".scratchpad/cf_sweep/argmax_stability.py",
+      "bytes": 5009,
+      "cited_in": [
+        "docs/MASTER-INFO.md",
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "cf_sweep/score_floor.py",
+      "origin": ".scratchpad/cf_sweep/score_floor.py",
+      "bytes": 9185,
+      "cited_in": [
+        "docs/MASTER-INFO.md",
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "cf_topk/compare.py",
+      "origin": ".scratchpad/cf_topk/compare.py",
+      "bytes": 4972,
+      "cited_in": [
+        "docs/MASTER-INFO.md",
+        "docs/results/2026-06-26-tabpfn3-ab-verdict.md"
+      ]
+    },
+    {
+      "path": "check_loco_d28_concordance.py",
+      "origin": ".scratchpad/check_loco_d28_concordance.py",
+      "bytes": 14853,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "cmi_inert/probe.py",
+      "origin": ".scratchpad/cmi_inert/probe.py",
+      "bytes": 2765,
+      "cited_in": [
+        "docs/MASTER-INFO.md",
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "cmi_resid/analyse.py",
+      "origin": ".scratchpad/cmi_resid/analyse.py",
+      "bytes": 9292,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "cohort_seam/probe.py",
+      "origin": ".scratchpad/cohort_seam/probe.py",
+      "bytes": 962,
+      "cited_in": [
+        "docs/MASTER-INFO.md",
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "consensus_covariate_check.py",
+      "origin": ".scratchpad/consensus_covariate_check.py",
+      "bytes": 4585,
+      "cited_in": [
+        "docs/MASTER-INFO.md"
+      ]
+    },
+    {
+      "path": "consensus_floor/analyse.py",
+      "origin": ".scratchpad/consensus_floor/analyse.py",
+      "bytes": 10183,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "consensus_rebuild/verify.py",
+      "origin": ".scratchpad/consensus_rebuild/verify.py",
+      "bytes": 5117,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md",
+        "docs/results/2026-08-10-settled-outcomes-enumeration.md"
+      ]
+    },
+    {
+      "path": "copath/build_mmse_std_cache.py",
+      "origin": ".scratchpad/copath/build_mmse_std_cache.py",
+      "bytes": 2571,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "copath/ccc_non_storey.py",
+      "origin": ".scratchpad/copath/ccc_non_storey.py",
+      "bytes": 3693,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "copath/derive_domain_splits.py",
+      "origin": ".scratchpad/copath/derive_domain_splits.py",
+      "bytes": 4165,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "copath/mmse_ordering_probe.py",
+      "origin": ".scratchpad/copath/mmse_ordering_probe.py",
+      "bytes": 6446,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "copath/seaad_copath_target.py",
+      "origin": ".scratchpad/copath/seaad_copath_target.py",
+      "bytes": 10423,
+      "cited_in": [
+        "docs/MASTER-INFO.md",
+        "docs/handoffs/whole-model-goal-decisions.md",
+        "docs/results/2026-08-19-state-of-the-evidence.md"
+      ]
+    },
+    {
+      "path": "deconv/build_signature_and_deconvolve.py",
+      "origin": ".scratchpad/deconv/build_signature_and_deconvolve.py",
+      "bytes": 8488,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "delta_invariance.py",
+      "origin": ".scratchpad/delta_invariance.py",
+      "bytes": 3764,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "draft_numbers/verify.py",
+      "origin": ".scratchpad/draft_numbers/verify.py",
+      "bytes": 15083,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md",
+        "docs/results/2026-08-10-settled-outcomes-enumeration.md"
+      ]
+    },
+    {
+      "path": "draft_numbers/verify_base_vs_residual.py",
+      "origin": ".scratchpad/draft_numbers/verify_base_vs_residual.py",
+      "bytes": 5655,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "draft_numbers/verify_note_s8.py",
+      "origin": ".scratchpad/draft_numbers/verify_note_s8.py",
+      "bytes": 6387,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md",
+        "docs/results/2026-08-10-settled-outcomes-enumeration.md"
+      ]
+    },
+    {
+      "path": "encoder_independence.py",
+      "origin": ".scratchpad/encoder_independence.py",
+      "bytes": 3588,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "floor_admissibility_test.py",
+      "origin": ".scratchpad/floor_admissibility_test.py",
+      "bytes": 5078,
+      "cited_in": [
+        "docs/MASTER-INFO.md"
+      ]
+    },
+    {
+      "path": "floor_persubj/analyse.py",
+      "origin": ".scratchpad/floor_persubj/analyse.py",
+      "bytes": 6286,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "floor_persubj/compare.py",
+      "origin": ".scratchpad/floor_persubj/compare.py",
+      "bytes": 3663,
+      "cited_in": [
+        "docs/MASTER-INFO.md",
+        "docs/results/2026-06-26-tabpfn3-ab-verdict.md"
+      ]
+    },
+    {
+      "path": "gate/project_gate.py",
+      "origin": ".scratchpad/gate/project_gate.py",
+      "bytes": 5714,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "grid/dryparse_grid.py",
+      "origin": ".scratchpad/grid/dryparse_grid.py",
+      "bytes": 27232,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "grid/grid_manifest.py",
+      "origin": ".scratchpad/grid/grid_manifest.py",
+      "bytes": 25806,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "grid/sum_costs.py",
+      "origin": ".scratchpad/grid/sum_costs.py",
+      "bytes": 9161,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "grid/verify_post_run.py",
+      "origin": ".scratchpad/grid/verify_post_run.py",
+      "bytes": 16749,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "instrument_mec_segfault.py",
+      "origin": ".scratchpad/instrument_mec_segfault.py",
+      "bytes": 4535,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "label_gate/probe.py",
+      "origin": ".scratchpad/label_gate/probe.py",
+      "bytes": 8594,
+      "cited_in": [
+        "docs/MASTER-INFO.md",
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "longitudinal/antemortem_baseline.py",
+      "origin": ".scratchpad/longitudinal/antemortem_baseline.py",
+      "bytes": 7279,
+      "cited_in": [
+        "docs/MASTER-INFO.md",
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "longitudinal/clinical_panel_vs_transcriptome.py",
+      "origin": ".scratchpad/longitudinal/clinical_panel_vs_transcriptome.py",
+      "bytes": 10018,
+      "cited_in": [
+        "docs/MASTER-INFO.md",
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "longitudinal/complementary_variables.py",
+      "origin": ".scratchpad/longitudinal/complementary_variables.py",
+      "bytes": 4078,
+      "cited_in": [
+        "docs/MASTER-INFO.md",
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "matched_deg/analyse.py",
+      "origin": ".scratchpad/matched_deg/analyse.py",
+      "bytes": 13767,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "modalities/baker_lipid_classes.py",
+      "origin": ".scratchpad/modalities/baker_lipid_classes.py",
+      "bytes": 7905,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "modalities/blood_brain_correspondence.py",
+      "origin": ".scratchpad/modalities/blood_brain_correspondence.py",
+      "bytes": 10460,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "modalities/blood_modality_overlap.py",
+      "origin": ".scratchpad/modalities/blood_modality_overlap.py",
+      "bytes": 9072,
+      "cited_in": [
+        "docs/MASTER-INFO.md",
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "modalities/genotype_overlap.py",
+      "origin": ".scratchpad/modalities/genotype_overlap.py",
+      "bytes": 5045,
+      "cited_in": [
+        "docs/MASTER-INFO.md",
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "modalities/metabolome_adds_to_brain.py",
+      "origin": ".scratchpad/modalities/metabolome_adds_to_brain.py",
+      "bytes": 7809,
+      "cited_in": [
+        "docs/MASTER-INFO.md"
+      ]
+    },
+    {
+      "path": "modalities/metabolon_final.py",
+      "origin": ".scratchpad/modalities/metabolon_final.py",
+      "bytes": 8109,
+      "cited_in": [
+        "docs/MASTER-INFO.md"
+      ]
+    },
+    {
+      "path": "modalities/metabolon_logged.py",
+      "origin": ".scratchpad/modalities/metabolon_logged.py",
+      "bytes": 8169,
+      "cited_in": [
+        "docs/MASTER-INFO.md"
+      ]
+    },
+    {
+      "path": "modalities/metabolon_pathways.py",
+      "origin": ".scratchpad/modalities/metabolon_pathways.py",
+      "bytes": 8216,
+      "cited_in": [
+        "docs/MASTER-INFO.md",
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "modalities/pathway_prognostic.py",
+      "origin": ".scratchpad/modalities/pathway_prognostic.py",
+      "bytes": 9249,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "modalities/prognostic_pathways_pooled.py",
+      "origin": ".scratchpad/modalities/prognostic_pathways_pooled.py",
+      "bytes": 9886,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "modalities/srm_vs_cognitive_test.py",
+      "origin": ".scratchpad/modalities/srm_vs_cognitive_test.py",
+      "bytes": 9465,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "occ_persubj/compare.py",
+      "origin": ".scratchpad/occ_persubj/compare.py",
+      "bytes": 4309,
+      "cited_in": [
+        "docs/MASTER-INFO.md",
+        "docs/results/2026-06-26-tabpfn3-ab-verdict.md"
+      ]
+    },
+    {
+      "path": "pinfix/compare.py",
+      "origin": ".scratchpad/pinfix/compare.py",
+      "bytes": 1573,
+      "cited_in": [
+        "docs/MASTER-INFO.md",
+        "docs/results/2026-06-26-tabpfn3-ab-verdict.md"
+      ]
+    },
+    {
+      "path": "resid_identif/consensus_bootstrap.py",
+      "origin": ".scratchpad/resid_identif/consensus_bootstrap.py",
+      "bytes": 12082,
+      "cited_in": [
+        "docs/MASTER-INFO.md",
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "rosmap_pfc_only_bracket.py",
+      "origin": ".scratchpad/rosmap_pfc_only_bracket.py",
+      "bytes": 8175,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "seaad_occ_perfold/analyse.py",
+      "origin": ".scratchpad/seaad_occ_perfold/analyse.py",
+      "bytes": 12946,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "tabfm_ab/compare.py",
+      "origin": ".scratchpad/tabfm_ab/compare.py",
+      "bytes": 2799,
+      "cited_in": [
+        "docs/MASTER-INFO.md",
+        "docs/results/2026-06-26-tabpfn3-ab-verdict.md"
+      ]
+    },
+    {
+      "path": "tabfm_repo/conftest.py",
+      "origin": ".scratchpad/tabfm_repo/conftest.py",
+      "bytes": 2060,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md",
+        "docs/results/2026-06-23-code-review-findings.md"
+      ]
+    },
+    {
+      "path": "tabpfn_batch/verify_per_gene_seam.py",
+      "origin": ".scratchpad/tabpfn_batch/verify_per_gene_seam.py",
+      "bytes": 6802,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "verify_strips_runtime.py",
+      "origin": ".scratchpad/verify_strips_runtime.py",
+      "bytes": 5457,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "verify_subbatch_equiv.py",
+      "origin": ".scratchpad/verify_subbatch_equiv.py",
+      "bytes": 3901,
+      "cited_in": [
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    },
+    {
+      "path": "wass_probe/probe.py",
+      "origin": ".scratchpad/wass_probe/probe.py",
+      "bytes": 2433,
+      "cited_in": [
+        "docs/MASTER-INFO.md",
+        "docs/handoffs/whole-model-goal-decisions.md"
+      ]
+    }
+  ]
+}

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -132,12 +133,30 @@ def test_script_runs_end_to_end(tmp_path):
         "--out-fig-dir", str(out_fig),
         "--top-hits-confound-n", "10",
     ]
-    result = subprocess.run(
-        cmd, capture_output=True, text=True, cwd=str(_WORKTREE_ROOT),
-        timeout=600,
-    )
+    # A timeout raises rather than returning, so the assertion below never sees it and the captured
+    # output is lost on the one path where it is most needed. The script reads an 11 GB tree twice;
+    # it costs about 39 s against a warm page cache, so 600 s is roughly 15x headroom.
+    started = time.monotonic()
+    try:
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, cwd=str(_WORKTREE_ROOT),
+            timeout=600,
+        )
+    except subprocess.TimeoutExpired as exc:
+        def _text(stream):
+            # TimeoutExpired carries BYTES even under text=True: decoding happens after
+            # communicate() returns, which a timeout skips.
+            if stream is None:
+                return "(none captured)"
+            return stream.decode(errors="replace") if isinstance(stream, bytes) else stream
+        pytest.fail(
+            f"Script exceeded its {exc.timeout} s timeout after "
+            f"{time.monotonic() - started:.1f} s of wall clock.\n"
+            f"stdout: {_text(exc.stdout)}\nstderr: {_text(exc.stderr)}"
+        )
     assert result.returncode == 0, (
-        f"Script failed.\nstdout: {result.stdout}\nstderr: {result.stderr}"
+        f"Script failed after {time.monotonic() - started:.1f} s.\n"
+        f"stdout: {result.stdout}\nstderr: {result.stderr}"
     )
     assert out_json.is_file() and out_json.stat().st_size > 100
     assert out_md.is_file() and out_md.stat().st_size > 100

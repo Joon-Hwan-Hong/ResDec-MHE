@@ -74,3 +74,27 @@ for f,fd in enumerate(folds):
     print(f"fold{f}: n_train_cog {len(trc):3d} n_val_cog {len(tec):3d} n_val_all {len(teA):3d} | "
           f"R2 cog {r2_cog[-1]:+.4f}  R2 composite(all val) {r2_comp[-1]:+.4f}  R2 composite(same donors) {r2_comp_sub[-1]:+.4f}")
 print(f"\nMEAN-OF-FOLDS  cognitive score {np.mean(r2_cog):+.5f} | composite all-val {np.mean(r2_comp):+.5f} | composite donor-matched {np.mean(r2_comp_sub):+.5f}")
+# The numbers above backed a headline claim and were stored NOWHERE: this script printed them and
+# exited, so the only copy lived in one terminal. Written 2026-08-25 after the provenance sweep
+# (EXP-288) found the row pointing at a directory because there was no file to point at.
+_OUT = ROOT / "outputs/canonical/cogn_residual/matched_clinical_vs_composite.json"
+_OUT.parent.mkdir(parents=True, exist_ok=True)
+_OUT.write_text(json.dumps({
+    "gap_years": GAP,
+    "per_fold": {"n_train_cog": [int(a) for a, _, _ in ns],
+                 "n_val_cog": [int(b) for _, b, _ in ns],
+                 "n_val_all": [int(c) for _, _, c in ns],
+                 "r2_cognitive_score": [float(x) for x in r2_cog],
+                 "r2_composite_all_val": [float(x) for x in r2_comp],
+                 "r2_composite_donor_matched": [float(x) for x in r2_comp_sub]},
+    "mean_of_folds": {"cognitive_score": float(np.mean(r2_cog)),
+                      "composite_all_val": float(np.mean(r2_comp)),
+                      "composite_donor_matched": float(np.mean(r2_comp_sub))},
+    "estimand": ("Mean-of-per-fold R2 against the SAME canonical per-fold residual target, on the "
+                 "same 516 donors and the same 5-fold scheme the composite figure uses. The "
+                 "cognitive score is taken at least GAP years before death."),
+    "bounds": ("Donor-matched and all-val differ because not every donor has a cognitive score at "
+               "the required lead time; quote the donor-matched column against the composite, since "
+               "comparing different donor sets is what the matching exists to avoid."),
+}, indent=2))
+print(f"wrote {_OUT}")
