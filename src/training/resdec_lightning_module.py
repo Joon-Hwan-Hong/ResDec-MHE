@@ -45,6 +45,7 @@ from src.models.resdec_head.resdec_mhe_head import (
     DEFAULT_N_STAGES,
     ResDecMHEHead,
 )
+from src.training.blood_auxiliary import BloodAuxiliaryHead, masked_signature_loss
 from src.training.losses import mse_loss
 from src.training.utils import build_cosine_warmup_scheduler
 
@@ -250,6 +251,79 @@ class ResDecLightningModule(pl.LightningModule):
                 "%d outer-val subjects",
                 int(fold), len(self.tabpfn_train_map), len(self.tabpfn_val_map),
             )
+
+        # ------------------------------------------------------------------ #
+        # Ante-mortem blood, as an AUXILIARY target only                      #
+        # ------------------------------------------------------------------ #
+        # Optional. When cfg.data.blood_signature_npz is set, a small head reads the same
+        # `attended` representation and is supervised on the donor's serum signature. It exists to
+        # shape the representation and is NEVER used to predict anything: it is owned here rather
+        # than by the encoder, so it does not enter a checkpoint and inference cannot reach it.
+        # SEA-AD and PsychAD have no blood and are scored by exactly the model that exists today.
+        #
+        # 253 of 516 donors carry a serum metabolome, so the loss SELECTS on a mask rather than
+        # weighting by it; a donor without a draw contributes exactly zero gradient. See
+        # src/training/blood_auxiliary.py and its test.
+        self.blood_head = None
+        self._blood_sig: dict[str, "torch.Tensor"] = {}
+        self._blood_weight = float(data_cfg.get("blood_aux_weight", 0.0) or 0.0)
+        self._blood_permuted = bool(data_cfg.get("blood_aux_permute", False))
+        blood_npz = data_cfg.get("blood_signature_npz", None)
+        if blood_npz is not None and self._blood_weight > 0.0:
+            if fold is None:
+                raise ValueError(
+                    "the blood auxiliary head requires cfg.data.fold to be set so the correct "
+                    "fold's signature is used; the components are fitted per fold on training "
+                    "donors only and using another fold's would leak."
+                )
+            self._load_blood_signature(Path(str(blood_npz)), int(fold))
+            logger.info(
+                "blood auxiliary head enabled (fold=%d, weight=%.4g, permuted=%s): "
+                "%d of %d donors carry a signature",
+                int(fold), self._blood_weight, self._blood_permuted,
+                len(self._blood_sig), len(self._blood_all_ids),
+            )
+
+    def _load_blood_signature(self, npz_path: Path, fold: int) -> None:
+        """Per-fold serum signature, keyed by subject id, with the missing donors simply absent.
+
+        `blood_aux_permute` shuffles WHICH donor carries WHICH signature and is the control arm.
+        It leaves the head's capacity, the gradient traffic and the number of supervised donors
+        identical while destroying the correspondence, which is what separates "blood helped" from
+        "a second head regularised the encoder".
+        """
+        import numpy as np
+
+        z = np.load(npz_path, allow_pickle=True)
+        ids = [str(v) for v in z["subject_ids"]]
+        sig, has = z["signature"][fold], z["has_serum"][fold]
+        self._blood_all_ids = ids
+        rows = [i for i, ok in enumerate(has) if ok]
+        order = list(rows)
+        if self._blood_permuted:
+            order = list(np.random.default_rng(20260904 + fold).permutation(rows))
+        for target_row, source_row in zip(rows, order):
+            self._blood_sig[ids[target_row]] = torch.as_tensor(
+                sig[source_row], dtype=torch.float32)
+        self.blood_head = BloodAuxiliaryHead(
+            d_subject=int(self.config.resdec_head.d_subject),
+            d_signature=int(sig.shape[1]),
+        )
+
+    def _blood_auxiliary_loss(self, attended: "torch.Tensor", subject_ids) -> "torch.Tensor":
+        """The masked auxiliary term for this batch, or a differentiable zero when disabled."""
+        if self.blood_head is None:
+            return attended.sum() * 0.0
+        rows, mask = [], []
+        width = self.blood_head.net[-1].out_features if isinstance(
+            self.blood_head.net, torch.nn.Sequential) else self.blood_head.net.out_features
+        for sid in subject_ids:
+            v = self._blood_sig.get(str(sid))
+            mask.append(v is not None)
+            rows.append(v if v is not None else torch.zeros(width))
+        target = torch.stack(rows).to(attended.device, attended.dtype)
+        m = torch.tensor(mask, dtype=torch.bool, device=attended.device)
+        return masked_signature_loss(self.blood_head(attended), target, m)
 
     # ------------------------------------------------------------------ #
     # TabPFN cache loading                                                #
@@ -510,6 +584,13 @@ class ResDecLightningModule(pl.LightningModule):
             # Fallback path: plain MSE against cognition (no TabPFN cache).
             loss = torch.nn.functional.mse_loss(pred, cognition)
             self.log("train/mse", loss, prog_bar=True, batch_size=bs, sync_dist=True)
+
+        # The auxiliary blood term, added last so it cannot change anything above it. When the head
+        # is absent this is a differentiable zero and the arm is bit-for-bit the deployed one.
+        if self.blood_head is not None:
+            L_blood = self._blood_auxiliary_loss(out["attended"], batch["subject_ids"])
+            loss = loss + self._blood_weight * L_blood
+            self.log("train/L_blood", L_blood, prog_bar=False, batch_size=bs, sync_dist=True)
 
         return loss
 
