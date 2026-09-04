@@ -83,6 +83,16 @@ def main(args: argparse.Namespace) -> None:
         cfg.data.tabpfn_oof_dir = args.tabpfn_oof_dir
     if args.tabpfn_outer_dir is not None:
         cfg.data.tabpfn_outer_dir = args.tabpfn_outer_dir
+    if args.blood_signature_npz is not None:
+        if not args.blood_aux_weight:
+            raise ValueError(
+                "--blood-signature-npz was given without a non-zero --blood-aux-weight, which "
+                "would load the signature and then ignore it. Set the weight or drop the path.")
+        cfg.data.blood_signature_npz = args.blood_signature_npz
+        cfg.data.blood_aux_weight = float(args.blood_aux_weight)
+        cfg.data.blood_aux_permute = bool(args.blood_aux_permute)
+    elif args.blood_aux_weight:
+        raise ValueError("--blood-aux-weight needs --blood-signature-npz to supervise against.")
     if args.reg_weight is not None:
         if "attention_regularization" not in cfg.training:
             raise ValueError(
@@ -293,6 +303,17 @@ if __name__ == "__main__":
                    help="Override cfg.data.tabpfn_oof_dir (per-fold OOF cache).")
     p.add_argument("--tabpfn-outer-dir", default=None,
                    help="Override cfg.data.tabpfn_outer_dir (per-fold outer cache).")
+    p.add_argument("--blood-signature-npz", default=None,
+                   help="per-fold serum signature from build_serum_signature.py. Enables the "
+                        "auxiliary blood head, which is TRAINING ONLY: it never enters a "
+                        "checkpoint and inference cannot reach it.")
+    p.add_argument("--blood-aux-weight", type=float, default=None,
+                   help="weight on the auxiliary blood loss. 0 or unset leaves the arm identical "
+                        "to the deployed one.")
+    p.add_argument("--blood-aux-permute", action="store_true",
+                   help="the CONTROL arm: shuffle which donor carries which signature, keeping the "
+                        "head's capacity and gradient traffic identical while destroying the "
+                        "correspondence. Separates 'blood helped' from 'a second head regularised'.")
     p.add_argument("--reg-weight", type=float, default=None,
                    help="Override cfg.training.attention_regularization.weight "
                         "(λ knob for the entropy-bonus sweep). Only effective "

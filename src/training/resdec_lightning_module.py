@@ -306,7 +306,7 @@ class ResDecLightningModule(pl.LightningModule):
             self._blood_sig[ids[target_row]] = torch.as_tensor(
                 sig[source_row], dtype=torch.float32)
         self.blood_head = BloodAuxiliaryHead(
-            d_subject=int(self.config.resdec_head.d_subject),
+            d_subject=int(self.config.model.d_fused),
             d_signature=int(sig.shape[1]),
         )
 
