@@ -31,7 +31,7 @@ set -uo pipefail
 cd /host/milan/tank/Joon/proj_ml_snrna
 
 IDX="${IDX:-.scratchpad/monocyte/bench/idx/salmon_k31}"
-MANIFEST="${MANIFEST:-.scratchpad/monocyte/sample_manifest.csv}"
+MANIFEST="${MANIFEST:-outputs/canonical/monocyte/sample_manifest.csv}"
 FQ=/host/milan/tank/Joon/__datasets/ROSMAP/blood_monocyte_rnaseq/dejager_cd14_fastq
 OUT="${OUT:-outputs/monocyte_quant}"
 SALMON=/host/milan/tank/Joon/__external_programs/rnaseq_quant/salmon-latest_linux_x86_64/bin/salmon

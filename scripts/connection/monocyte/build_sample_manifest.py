@@ -48,7 +48,7 @@ ROOT = Path("/host/milan/tank/Joon/proj_ml_snrna")
 B = Path("/host/milan/tank/Joon/__datasets/ROSMAP")
 FQ = B / "blood_monocyte_rnaseq/dejager_cd14_fastq"
 CACHE = ROOT / "outputs/canonical/cogn_residual/copath_all/cache"
-OUT = ROOT / ".scratchpad/monocyte/sample_manifest.csv"
+OUT = ROOT / "outputs/canonical/monocyte/sample_manifest.csv"
 CONTROL_SAMPLES = {"Sample_615"}          # BC15_Control, per the Synapse wiki
 LONGITUDINAL = (B / "metadata/from_proj_molecular_determinants/dataset_810_long_10-30-2023.csv")
 

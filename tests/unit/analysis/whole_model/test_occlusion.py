@@ -33,6 +33,8 @@ from src.analysis.whole_model.occlusion import (
     ensemble_mean_over_folds,
     occlude_ct_for_one_subject,
     occlude_ct_in_batch,
+    occlude_region_in_batch,
+    shuffle_region_across_donors,
     per_ct_importance_from_deltas,
     residual_ct_deltas,
     residual_ct_deltas_chunked,
@@ -302,6 +304,96 @@ def test_occlude_ct_in_batch_zeros_only_pseudobulk_and_region_no_mutation():
     # input batch not mutated
     assert torch.equal(batch["pseudobulk"], pb_orig)
     assert torch.equal(batch["region_pseudobulk"], rpb_orig)
+
+
+# --------------------------------------------------------------------------- #
+# REGION occlusion: the region analogue, and its identity control
+# --------------------------------------------------------------------------- #
+def _region_batch(n=3, C=3, G=4, R=6):
+    batch = _residual_batch(n=n, C=C, G=G, R=R)
+    mask = torch.zeros(n, R, dtype=torch.bool)
+    mask[0, [0, 1, 2]] = True      # three regions
+    mask[1, [0, 3]] = True         # two regions
+    mask[2, 0] = True              # PFC only
+    batch["region_mask"] = mask
+    return batch
+
+
+def test_occlude_region_in_batch_zeros_one_region_and_clears_its_mask_bit():
+    batch = _region_batch()
+    rpb_orig = batch["region_pseudobulk"].clone()
+    mask_orig = batch["region_mask"].clone()
+
+    occ = occlude_region_in_batch(batch, 1, drop_from_mask=True)
+
+    assert torch.all(occ["region_pseudobulk"][:, 1] == 0)
+    assert torch.equal(occ["region_pseudobulk"][:, 0], rpb_orig[:, 0])
+    assert torch.equal(occ["region_pseudobulk"][:, 2], rpb_orig[:, 2])
+    assert not occ["region_mask"][:, 1].any()
+    assert torch.equal(occ["region_mask"][:, [0, 2, 3, 4, 5]],
+                       mask_orig[:, [0, 2, 3, 4, 5]])
+    # the flat pseudobulk and the cell branch are a different axis and stay untouched
+    assert occ["pseudobulk"] is batch["pseudobulk"]
+    assert occ["cell_data"] is batch["cell_data"]
+    assert torch.equal(batch["region_pseudobulk"], rpb_orig)
+    assert torch.equal(batch["region_mask"], mask_orig)
+
+
+def test_occlude_region_zero_only_keeps_the_mask_bit():
+    """drop_from_mask=False is the other counterfactual: the region was sampled and
+    carries nothing, so RegionHandler averages a zero block in rather than excluding it."""
+    batch = _region_batch()
+    occ = occlude_region_in_batch(batch, 1, drop_from_mask=False)
+
+    assert torch.all(occ["region_pseudobulk"][:, 1] == 0)
+    assert occ["region_mask"] is batch["region_mask"]
+
+
+def test_occlude_region_rejects_an_out_of_range_slot():
+    with pytest.raises(ValueError, match="outside"):
+        occlude_region_in_batch(_region_batch(), 6)
+
+
+def test_shuffle_region_across_donors_swaps_blocks_and_leaves_the_mask():
+    """The null holds the region, the input magnitude and the mask fixed, and moves only
+    which donor's block each donor receives."""
+    batch = _region_batch()
+    rpb_orig = batch["region_pseudobulk"].clone()
+
+    occ = shuffle_region_across_donors(batch, 0, rows=[0, 1], perm=[1, 0])
+
+    assert torch.equal(occ["region_pseudobulk"][0, 0], rpb_orig[1, 0])
+    assert torch.equal(occ["region_pseudobulk"][1, 0], rpb_orig[0, 0])
+    # a row outside `rows` keeps its own block, and no other region moves
+    assert torch.equal(occ["region_pseudobulk"][2, 0], rpb_orig[2, 0])
+    assert torch.equal(occ["region_pseudobulk"][:, 1:], rpb_orig[:, 1:])
+    # the mask is the same object: every participating donor still carries the region
+    assert occ["region_mask"] is batch["region_mask"]
+    assert torch.equal(batch["region_pseudobulk"], rpb_orig)
+
+
+def test_shuffle_region_across_donors_preserves_the_multiset_of_blocks():
+    """The permuted cohort holds exactly the blocks the real one held, which is what makes
+    it a null for donor-specific content rather than for input magnitude."""
+    batch = _region_batch(n=3)
+    before = batch["region_pseudobulk"][:, 0].sum(dim=(1, 2)).sort().values
+
+    occ = shuffle_region_across_donors(batch, 0, rows=[0, 1, 2], perm=[2, 0, 1])
+
+    after = occ["region_pseudobulk"][:, 0].sum(dim=(1, 2)).sort().values
+    assert torch.equal(before, after)
+
+
+def test_shuffle_region_across_donors_rejects_a_perm_over_a_different_donor_set():
+    """The laziest wrong version draws the donor set independently of `rows`, which would
+    hand a block to a donor that was never in the scored subset."""
+    with pytest.raises(ValueError, match="reordering of rows"):
+        shuffle_region_across_donors(_region_batch(), 0, rows=[0, 1], perm=[1, 2])
+
+
+def test_shuffle_region_across_donors_rejects_an_out_of_range_slot():
+    with pytest.raises(ValueError, match="outside"):
+        shuffle_region_across_donors(_region_batch(), 6, rows=[0], perm=[0])
 
 
 # --------------------------------------------------------------------------- #

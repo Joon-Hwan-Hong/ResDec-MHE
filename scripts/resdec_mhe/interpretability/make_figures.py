@@ -47,7 +47,6 @@ import numpy as np
 import pandas as pd
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
-from sklearn.metrics import r2_score
 
 
 # Ensure worktree root on sys.path for standalone invocation.
@@ -55,6 +54,10 @@ _WORKTREE_ROOT = Path(__file__).resolve().parents[3]
 if (_WORKTREE_ROOT / "src").is_dir() and str(_WORKTREE_ROOT) not in sys.path:
     sys.path.insert(0, str(_WORKTREE_ROOT))
 
+# Pooled R2 comes from the shared definition, not from a local sklearn call: a figure
+# that derives the number it prints in its own title can disagree with the canonical
+# one and nothing would catch it (moved 2026-08-10).
+from src.analysis.calibration import pooled_r2 as compute_pooled_r2
 from src.analysis.resdec_io import load_all_folds, load_fold_predictions
 from src.visualization.theme import apply_theme
 
@@ -469,7 +472,7 @@ def make_fig2_resilience_scatter(df: pd.DataFrame | None) -> plt.Figure:
     cbar = fig.colorbar(sc, ax=ax, shrink=0.85)
     cbar.set_label("Residual (y_true − y_pred)")
 
-    pooled_r2 = r2_score(y_true, y_pred)
+    pooled_r2 = compute_pooled_r2(y_true, y_pred)
     ax.set_xlabel("y_true (cognition score)")
     ax.set_ylabel("y_pred (composite prediction)")
     # M9: explicitly "pooled R²" to distinguish from mean-per-fold R².

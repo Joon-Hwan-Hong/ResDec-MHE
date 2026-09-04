@@ -476,7 +476,7 @@ def collect_dl_baseline_rows(baselines_root: Path) -> list[dict]:
         "cloudpred_pertype": "CloudPred (per-type)",
         "gpio": "GPIO",
         "perceiver_io": "Perceiver-IO",
-        "scphase": "scPhase (Berson et al. 2025)",
+        "scphase": "scPhase (Wu et al. 2026)",
         "mixmil": "MixMIL (Engelmann et al. 2024)",
     }
     rows: list[dict] = []
@@ -593,7 +593,7 @@ def collect_nonresult_rows(baselines_root: Path) -> list[dict]:
     if not (scphase_dir / "results.csv").exists():
         rows.append({
             "model": "scphase",
-            "display_name": "scPhase (Berson et al. 2025)",
+            "display_name": "scPhase (Wu et al. 2026)",
             "n_folds": 0,
             **{f"{k}_mean": float("nan") for k in _METRIC_KEYS},
             **{f"{k}_std": float("nan") for k in _METRIC_KEYS},

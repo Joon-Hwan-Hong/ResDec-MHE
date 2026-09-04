@@ -59,7 +59,37 @@ tally(lambda r: r['family']=='occlusion' and r['target']=='base', 'occlusion bas
 tally(lambda r: r['family']=='occlusion' and r['target']=='residual', 'occlusion residual only')
 tally(lambda r: r['family']=='gradient', 'gradient trio (3 x 10)')
 tally(lambda r: r['family']=='attention', 'attention family (5 x 10)')
-json.dump(rows, open('/host/milan/tank/Joon/proj_ml_snrna/.scratchpad/floor_audit/seaad_rows.json','w'), indent=1)
+# The tallies above were printed and thrown away, so a claim about them had no key to cite and
+# the rows themselves sat in a gitignored scratchpad. Both are written to outputs/ now.
+def _tally(sel):
+    s = [r for r in rows if sel(r)]
+    return {"n": len(s),
+            "marginal_matched_argmax": sum(r['marginal_matched_top'] == r['top_obs'] for r in s),
+            "gene_axis_argmax": sum(r['gene_axis_top'] == r['top_obs'] for r in s),
+            "both_argmax": sum((r['marginal_matched_top'] == r['top_obs'])
+                               and (r['gene_axis_top'] == r['top_obs']) for r in s),
+            "gene_axis_rho_min": min(r['gene_axis_rho'] for r in s),
+            "gene_axis_rho_max": max(r['gene_axis_rho'] for r in s),
+            "marginal_matched_rho_min": min(r['marginal_matched_rho'] for r in s),
+            "marginal_matched_rho_max": max(r['marginal_matched_rho'] for r in s)}
+
+OUT = pathlib.Path('/host/milan/tank/Joon/proj_ml_snrna/outputs/replication/seaad/whole_model/'
+                   'floor_audit_by_method.json')
+OUT.parent.mkdir(parents=True, exist_ok=True)
+OUT.write_text(json.dumps({
+    "_what": "argmax recovery and rank correlation of each method's per-cell-type ordering "
+             "against its own structural floor, per SEA-AD region",
+    "n_regions": len(REG),
+    "families": {
+        "all": _tally(lambda r: True),
+        "attribution": _tally(lambda r: r['family'] in ('gradient', 'attention')),
+        "gradient": _tally(lambda r: r['family'] == 'gradient'),
+        "attention": _tally(lambda r: r['family'] == 'attention'),
+        "occlusion": _tally(lambda r: r['family'] == 'occlusion'),
+    },
+    "rows": rows,
+}, indent=1) + "\n")
+print(f"\nwrote {OUT}")
 print()
 print('NON-reproduced by marginal_matched:')
 for r in rows:

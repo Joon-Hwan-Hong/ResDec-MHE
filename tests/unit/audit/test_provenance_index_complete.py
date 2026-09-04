@@ -163,34 +163,69 @@ def test_the_corrected_v1_claim_text_does_not_carry_the_retired_forms():
     (the retired 0.00364, which reproduced from no artifact) and the universal `p<=0.0625 per seed`
     (false for the two XGBoost variants).
     """
-    doc = (ROOT / "docs/results/2026-08-25-v1-claims-corrected.md").read_text()
-    # The block is WRAPPED prose. Testing literals against it made the guard fail when a number
-    # moved across a line break, which is a formatting change and not a content one.
-    block = " ".join(doc.split("```")[1].split())
-    assert "chance P 0.00370" in block, "the corrected chance probability is missing"
-    assert "chance P 0.0036 " not in block and "chance P 0.0036\n" not in block
+    import re as _re
+
+    path = ROOT / "docs/results/2026-08-25-v1-claims-corrected.md"
+    # Scope is the WHOLE document. It was one fenced block while V1's claims were one quotable
+    # paragraph. The seven-arm rewrite spread the same claims across seven sections and a
+    # verification table, and a guard reading only the first fence passes while every bound it
+    # exists to protect moves out of its range.
+    #
+    # Whitespace is flattened because the prose is WRAPPED: testing a literal against the raw text
+    # fails when a number moves across a line break, which is a formatting change and not a
+    # content one. Each assertion pairs a protected NUMBER with one word of its context, so
+    # rewording is free and dropping the number is not.
+    doc = " ".join(path.read_text().split())
+
+    # --- arm 1, the baseline sweep ---------------------------------------------------------
+    assert "1.56e-05" in doc and "0.00160" in doc, "the Stouffer-combined range must carry the claim"
+    assert "101 of 110" in doc and "0.09375" in doc, "the per-seed split must be stated"
     # The corrected text FORBIDS the universal by quoting it, so a bare substring test flags the
     # prohibition as if it were the claim. Every occurrence must sit inside a "Do NOT write" clause.
-    import re as _re
-    for m in _re.finditer(r"p<=0\.0625 per seed", block):
-        window = block[max(0, m.start() - 90):m.start()]
+    for m in _re.finditer(r"p<=0\.0625 per seed", doc):
+        window = doc[max(0, m.start() - 95):m.start()]
         assert "Do NOT write" in window or "do not write" in window, (
             "the false universal is ASSERTED, not forbidden, near: "
-            + block[max(0, m.start() - 90):m.end() + 10])
-    assert "1.56e-05" in block and "0.00160" in block, "the combined result must carry the claim"
-    assert "101 of 110" in block and "0.09375" in block, "the per-seed split must be stated"
-    for retired in ("0.00364", "+0.0361 advantage", "0.399"):
-        assert retired not in block, f"retired figure {retired!r} reappeared"
-    # The planted control has THREE Splatter arms and the two that worked are the quotable ones.
-    # Quoting only those makes a non-monotonic control read as a dose-response, which is what the
-    # artifact's own `bounds` field warns against and what the first version of this document did.
-    assert "rank 3 of 16" in block and "1.4" in block, "the a0.2 anomaly must be stated"
-    assert "Astrocyte" in block, "the abundant-cell-type failure must be stated"
-    assert "NOT monotonic in alpha" in block
-    # H2 is a RESIDUAL-arm statement and the arms are anti-correlated on the like-for-like roster,
-    # so an arm-free "LOCO importance" invites a reviewer to compute the other one and disagree.
-    assert "RESIDUAL-ARM" in block, "H2 must name which LOCO arm it rests on"
-    assert "-0.5500" in block, "the arm disagreement must carry its number"
+            + doc[max(0, m.start() - 95):m.end() + 10])
+    # A margin over TabPFN is a tie against a detectable difference of 0.0760.
+    assert "+0.0026" in doc and "0.80" in doc, "the TabPFN tie must carry both of its numbers"
+
+    # --- arm 2, the planted control --------------------------------------------------------
+    # It has THREE Splatter arms and the two that worked are the quotable ones. Quoting only
+    # those makes a non-monotonic control read as a dose-response, which is what the artifact's
+    # own `bounds` field warns against and what the first version of this document did.
+    assert "rank 3 of 16" in doc and "1.4" in doc, "the a0.2 anomaly must be stated"
+    assert "Astrocyte" in doc, "the abundant-cell-type failure must be stated"
+    assert "NOT monotonic in alpha" in doc
+
+    # --- arm 3, the identity and every bound that travels with it --------------------------
+    assert "0.00370" in doc, "the corrected chance figure is missing"
+    # Document-wide presence of the label is too weak: the figure appears in the prose and again
+    # in the verification table, so stripping the label from ONE of them left the guard green in
+    # a mutation sweep. Require the label beside EVERY occurrence, and forbid the p-value form.
+    for m in _re.finditer(r"0\.00370", doc):
+        near = doc[max(0, m.start() - 80):m.end() + 80]
+        assert "lower bound" in near, (
+            "0.00370 is written without its bound label, so it reads as a p value, near: " + near)
+    assert not _re.search(r"\bp\s*[=<>]?\s*0\.00370\b", doc), (
+        "0.00370 is written as a p value; the five orderings share donors, so it bounds surprise")
+    assert "327" in doc and "6.25" in doc, "the identity's donor stratum and its chance rate"
+    assert "weighted mix" in doc, "the pooled 437-donor figure must be labelled a mix of strata"
+    assert "no refitting" in doc, "our LOCO is zero-out ablation at inference and must say so"
+    assert "-0.1080" in doc, "the ORDERING does not transport, and that number must stay"
+    assert "-0.0292" in doc, "the purity rescue is R2-field-only; quote the rank field beside it"
+    # The two LOCO arms are anti-correlated, so an arm-free "LOCO importance" invites a reviewer
+    # to compute the other one and disagree.
+    assert "residual-arm" in doc.lower(), "the claim must name which LOCO arm it rests on"
+    assert "-0.5500" in doc, "the arm disagreement must carry its number"
+
+    # --- forms retired by measurement ------------------------------------------------------
+    # Bounded so a longer number that merely starts with these digits is not a false alarm.
+    for retired in ("0.00364", "0.399"):
+        assert not _re.search(rf"(?<![\d.]){_re.escape(retired)}(?!\d)", doc), (
+            f"retired figure {retired!r} reappeared")
+    for retired in ("+0.0361 advantage", "chance P 0.0036 "):
+        assert retired not in doc, f"retired figure {retired!r} reappeared"
 
 
 def test_the_tolerance_rule_does_not_swallow_measured_values(mod):

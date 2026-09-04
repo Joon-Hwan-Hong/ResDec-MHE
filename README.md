@@ -34,7 +34,7 @@ One row per method family. R² is mean ± std across the same 5 folds. Full 22-b
 | MixMIL (Engelmann '24)        | 0.1572 ± 0.08      |
 | GPIO                          | 0.1529 ± 0.07      |
 | Perceiver-IO                  | 0.1246 ± 0.05      |
-| scPhase (Berson '25)          | -0.0742 ± 0.05     |
+| scPhase (Wu et al. '26)          | -0.0742 ± 0.05     |
 
 ### Statistical tests
 
@@ -484,7 +484,7 @@ tests/
 ```
 baselines/
 ├── mixmil/                # MixMIL (Engelmann et al. 2024) — adapted for the 516-split
-├── scPhase/               # scPhase (Berson et al. 2025) — adapted
+├── scPhase/               # scPhase (Wu et al. 2026) — adapted
 ├── gpio/                  # GPIO baseline
 ├── cloudpred/             # CloudPred (Daum et al. 2024)
 ├── perceiver_io/          # Perceiver-IO baseline
@@ -548,4 +548,4 @@ GPL-3.0. See [LICENSE](LICENSE).
 
 ## Acknowledgments
 
-PyTorch, PyTorch Lightning, Pyro, OmegaConf, scanpy, anndata, statsmodels, Captum. Baselines: TabPFN-2.6 (Hollmann et al. 2025), XGBoost, MixMIL (Engelmann et al. 2024), scPhase (Berson et al. 2025), GPIO, CloudPred, Perceiver-IO. SAE methodology: Cunningham et al. 2024, Bussmann 2024, Gao 2024, Paulo & Belrose 2025, Heap et al. 2026. ROSMAP cohort: Religious Orders Study and Memory and Aging Project, Rush Alzheimer's Disease Center.
+PyTorch, PyTorch Lightning, Pyro, OmegaConf, scanpy, anndata, statsmodels, Captum. Baselines: TabPFN-2.6 (Hollmann et al. 2025), XGBoost, MixMIL (Engelmann et al. 2024), scPhase (Wu et al. 2026), GPIO, CloudPred, Perceiver-IO. SAE methodology: Cunningham et al. 2024, Bussmann 2024, Gao 2024, Paulo & Belrose 2025, Heap et al. 2026. ROSMAP cohort: Religious Orders Study and Memory and Aging Project, Rush Alzheimer's Disease Center.

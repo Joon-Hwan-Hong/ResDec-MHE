@@ -111,6 +111,78 @@ def occlude_ct_in_batch(batch: dict, ct: int) -> dict:
     return occ
 
 
+def occlude_region_in_batch(batch: dict, region: int, *, drop_from_mask: bool = True) -> dict:
+    """Return a batch with brain region ``region`` removed from the pseudobulk paths.
+
+    THE REGION ANALOGUE OF :func:`occlude_ct_in_batch`, and the two differ in one way that
+    matters. A cell type is zeroed while its mask entry STAYS, because the cells are still in
+    the donor's tissue and only their pseudobulk contribution is removed. A region is a separate
+    piece of tissue: the counterfactual a reader means by "without this region" is the one where
+    the region was never dissected, which is exactly how the 452 single-region donors are already
+    represented. So ``drop_from_mask`` defaults True and clears ``region_mask[:, region]``, which
+    makes ``RegionHandler`` exclude it from the weighted mean rather than average a block of
+    zeros in.
+
+    Pass ``drop_from_mask=False`` for the other question, "this region was sampled and carries
+    nothing", which is the convention the cell-type instrument uses. Both are reported, because
+    they are different interventions and the difference between them is itself informative.
+
+    Shallow-copies ``batch``; clones only the tensors it changes. The input is not mutated.
+    """
+    occ = dict(batch)
+    rpb = batch.get("region_pseudobulk")
+    if not torch.is_tensor(rpb):
+        raise ValueError("batch carries no region_pseudobulk, so a region cannot be occluded; "
+                         "single-region batches are auto-expanded upstream and reach here as "
+                         "[B, n_regions, n_cell_types, n_genes]")
+    if not 0 <= region < rpb.shape[1]:
+        raise ValueError(f"region {region} outside 0..{rpb.shape[1] - 1}")
+    rpb_mod = rpb.clone()
+    rpb_mod[:, region, :, :] = 0.0
+    occ["region_pseudobulk"] = rpb_mod
+
+    if drop_from_mask:
+        rm = batch.get("region_mask")
+        if torch.is_tensor(rm):
+            rm_mod = rm.clone()
+            rm_mod[:, region] = False if rm_mod.dtype == torch.bool else 0
+            occ["region_mask"] = rm_mod
+    return occ
+
+
+def shuffle_region_across_donors(batch: dict, region: int, rows, perm) -> dict:
+    """Give each donor another donor's block for the SAME region.
+
+    THE NULL that makes a region-occlusion shift readable. Zeroing a region removes both the
+    donor-specific content and one region's worth of input magnitude at once, so a shift alone
+    does not say the model read anything about THIS donor. Permuting the region-``region`` block
+    among the donors who carry it holds the region, the amount of input and its marginal
+    distribution exactly fixed, and destroys only the donor-specific content a real signal needs.
+    The mask is untouched: every participating donor still carries the region.
+
+    ``rows`` are the participating row indices and ``perm`` is their reordering, so row
+    ``rows[i]`` receives the block of row ``perm[i]``. Rows outside ``rows`` pass through.
+    Shallow-copies ``batch`` and clones only ``region_pseudobulk``; the input is not mutated.
+    """
+    occ = dict(batch)
+    rpb = batch.get("region_pseudobulk")
+    if not torch.is_tensor(rpb):
+        raise ValueError("batch carries no region_pseudobulk, so a region cannot be shuffled")
+    if not 0 <= region < rpb.shape[1]:
+        raise ValueError(f"region {region} outside 0..{rpb.shape[1] - 1}")
+    r_idx = torch.as_tensor(rows, dtype=torch.long, device=rpb.device).reshape(-1)
+    p_idx = torch.as_tensor(perm, dtype=torch.long, device=rpb.device).reshape(-1)
+    if r_idx.numel() != p_idx.numel():
+        raise ValueError(f"{r_idx.numel()} rows against {p_idx.numel()} permuted positions")
+    if r_idx.numel() and sorted(r_idx.tolist()) != sorted(p_idx.tolist()):
+        raise ValueError("perm must be a reordering of rows, not a different donor set")
+
+    rpb_mod = rpb.clone()
+    rpb_mod[r_idx, region] = rpb[p_idx, region]
+    occ["region_pseudobulk"] = rpb_mod
+    return occ
+
+
 # --------------------------------------------------------------------------- #
 # BASE occlusion (P4): fit-once, predict-many
 # --------------------------------------------------------------------------- #

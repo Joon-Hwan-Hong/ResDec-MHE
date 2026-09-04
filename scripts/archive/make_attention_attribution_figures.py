@@ -36,12 +36,22 @@ matplotlib.use("Agg")  # must precede pyplot import
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from scipy.stats import spearmanr
 
 _WORKTREE_ROOT = Path(__file__).resolve().parents[3]
 if str(_WORKTREE_ROOT) not in sys.path:
     sys.path.insert(0, str(_WORKTREE_ROOT))
 
+# COMPUTATION LIVES IN src/analysis/attention_attribution.py, NOT HERE (moved
+# 2026-08-10). This script renders panels; it derives nothing. METHODS is the
+# estimand (which five variants are summarised) and is owned there too, which is
+# why scipy is no longer imported here: nothing in this file computes a statistic.
+from src.analysis.attention_attribution import (
+    ATTENTION_METHODS,
+    pairwise_method_spearman,
+    rank_per_method,
+    top5_consensus_count,
+    z_score_per_method,
+)
 from src.data.constants import CELL_TYPE_ORDER
 from src.utils.cell_types import pad_cell_type_names
 from src.visualization.composite import auto_letter, make_panel
@@ -49,7 +59,10 @@ from src.visualization.theme import apply_theme, fmt_axes, save_fig
 
 logger = logging.getLogger(__name__)
 
-METHODS = ["attnlrp", "gmar", "gaf_af", "gaf_gf", "gaf_agf"]
+# Local name kept so the rendering code below reads unchanged. The list itself is
+# owned by src/analysis/attention_attribution.py because it defines the estimand.
+METHODS = ATTENTION_METHODS
+
 METHOD_LABELS = {
     "attnlrp": "AttnLRP",
     "gmar": "GMAR",
@@ -86,39 +99,10 @@ def _load_inputs(npz_path: Path) -> tuple[dict[str, np.ndarray], int, list[str]]
     return per_method_per_ct, int(d[METHODS[0]].shape[0]), ct_names
 
 
-def _z_score_per_method(per_method_per_ct: dict[str, np.ndarray]) -> np.ndarray:
-    """Build [C, M] z-scored matrix with z-score along each column (method)."""
-    M = len(METHODS)
-    C = next(iter(per_method_per_ct.values())).shape[0]
-    Z = np.zeros((C, M))
-    for j, m in enumerate(METHODS):
-        v = per_method_per_ct[m].astype(np.float64)
-        mu = v.mean()
-        sd = v.std(ddof=1) if v.std() > 0 else 1.0
-        Z[:, j] = (v - mu) / sd
-    return Z
-
-
-def _rank_per_method(per_method_per_ct: dict[str, np.ndarray]) -> np.ndarray:
-    """[C, M] rank within each method (1 = highest importance)."""
-    M = len(METHODS)
-    C = next(iter(per_method_per_ct.values())).shape[0]
-    R = np.zeros((C, M), dtype=np.int64)
-    for j, m in enumerate(METHODS):
-        order = np.argsort(-per_method_per_ct[m])
-        R[order, j] = np.arange(1, C + 1)
-    return R
-
-
-def _top5_consensus_count(rank_matrix: np.ndarray) -> np.ndarray:
-    """For each CT, count of methods where it lands in top-5."""
-    return ((rank_matrix >= 1) & (rank_matrix <= 5)).sum(axis=1)
-
-
 def _draw_heatmap(ax: plt.Axes, Z: np.ndarray, rank: np.ndarray,
                   ct_names: list[str], top_k: int = 16) -> None:
     """Panel A: heatmap CT × method (z-scored), annotated with rank."""
-    consensus = _top5_consensus_count(rank)
+    consensus = top5_consensus_count(rank)
     order = np.argsort(-consensus)[:top_k]
     Z_sub = Z[order]
     rank_sub = rank[order]
@@ -178,9 +162,9 @@ def _draw_per_method_top10(ax: plt.Axes, per_method_per_ct: dict[str, np.ndarray
             ct = ct_names[i]
             union.setdefault(ct, {})[m] = float(v[i])
     # Sort CTs by sum of normalized importance (z-scored)
-    Z_full = _z_score_per_method(per_method_per_ct)
-    rank_full = _rank_per_method(per_method_per_ct)
-    consensus = _top5_consensus_count(rank_full)
+    Z_full = z_score_per_method(per_method_per_ct)
+    rank_full = rank_per_method(per_method_per_ct)
+    consensus = top5_consensus_count(rank_full)
     cts_sorted = sorted(
         union.keys(),
         key=lambda c: -consensus[ct_names.index(c)],
@@ -209,11 +193,7 @@ def _draw_method_correlation(ax: plt.Axes,
                              per_method_per_ct: dict[str, np.ndarray]) -> None:
     """Panel D: pairwise Spearman ρ between method rankings."""
     M = len(METHODS)
-    rho = np.zeros((M, M))
-    for i, mi in enumerate(METHODS):
-        for j, mj in enumerate(METHODS):
-            r, _ = spearmanr(per_method_per_ct[mi], per_method_per_ct[mj])
-            rho[i, j] = r
+    rho = pairwise_method_spearman(per_method_per_ct)
     im = ax.imshow(rho, cmap="RdBu_r", vmin=-1, vmax=1, interpolation="nearest")
     ax.grid(False)
     ax.minorticks_off()
@@ -232,9 +212,9 @@ def _draw_method_correlation(ax: plt.Axes,
 def make_4panel_figure(per_method_per_ct: dict[str, np.ndarray],
                        ct_names: list[str]) -> plt.Figure:
     """Hand-crafted 2×2 layout via composite.make_panel."""
-    Z = _z_score_per_method(per_method_per_ct)
-    rank = _rank_per_method(per_method_per_ct)
-    consensus = _top5_consensus_count(rank)
+    Z = z_score_per_method(per_method_per_ct)
+    rank = rank_per_method(per_method_per_ct)
+    consensus = top5_consensus_count(rank)
 
     panels = [
         {

@@ -40,6 +40,23 @@ _EXPECTED_SHARED_ARG_HELPERS: dict[tuple[str, str], frozenset[str]] = {
     ("captum_composite_attribution.py", "stamp_encoder_chunk"): frozenset(
         {"ccc_composite_attribution.py", "run_attention_attribution.py"}
     ),
+    # Added by c5e728d, which gave attribution a reference-point stamp, and pinned here
+    # 2026-09-03 when a full-suite run caught the drift. Checked before pinning, which is what
+    # this list is for: the two helpers that read a field read `args.splits_path` and
+    # `args.ig_baseline`, and `gradient_shap_smoothgrad_attribution.py`'s parser declares both,
+    # so no caller can reach them with a namespace that lacks one.
+    ("captum_composite_attribution.py", "_fold_donor_mean_baseline"): frozenset(
+        {"gradient_shap_smoothgrad_attribution.py"}
+    ),
+    ("captum_composite_attribution.py", "_require_shuffle_baseline_choice"): frozenset(
+        {"gradient_shap_smoothgrad_attribution.py"}
+    ),
+    ("captum_composite_attribution.py", "stamp_ig_baseline"): frozenset(
+        {"gradient_shap_smoothgrad_attribution.py"}
+    ),
+    ("captum_composite_attribution.py", "stamp_shuffle_baseline"): frozenset(
+        {"gradient_shap_smoothgrad_attribution.py"}
+    ),
     ("compute_oof.py", "process_oof_fold"): frozenset(
         {"build_tabpfn_cache_cogn_residual.py"}
     ),

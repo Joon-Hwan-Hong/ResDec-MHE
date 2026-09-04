@@ -55,8 +55,8 @@ def main() -> int:
     out = Path(a.run_dir) / "attribution_coupling_measured.json"
     out.write_text(json.dumps({"run_dir": str(a.run_dir), "label": a.label,
                                "n_pairs": int(keep.sum()), "spearman": float(r.statistic),
-                               "p": float(r.pvalue), "gate": GATE, "band": band,
-                               "reference_zero_baseline": [0.9410, 0.9242, 0.9576]}, indent=2))
+                               "p": float(r.pvalue), "gate": GATE,
+                               "band": band}, indent=2))
     print(f"  wrote {out}")
     return 0
 

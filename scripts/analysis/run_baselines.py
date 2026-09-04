@@ -83,7 +83,11 @@ def extract_features_c(pt_data: dict) -> np.ndarray:
 
 
 def extract_features_a(pt_data: dict) -> np.ndarray:
-    """Flattened pseudobulk [31 * 4797 = 148_607]."""
+    """Flattened pseudobulk, 31 cell types by the deployed gene panel.
+
+    The stored tensors are (31, 4785), so this is 148,335 long. An earlier comment here said
+    4797 and 148,607, which no tensor on disk has ever matched.
+    """
     return pt_data["pseudobulk"].numpy().flatten()
 
 

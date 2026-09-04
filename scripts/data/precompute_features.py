@@ -74,6 +74,13 @@ def main():
         help="obs column holding the cell-type label (default: the config's cell_type_column).",
     )
     parser.add_argument(
+        "--cell-type-labels", type=str, default=None,
+        help="Path to a .npy of one cell-type label per cell, positionally aligned to the "
+             "AnnData, which replaces --cell-type-column's values in memory. Use this when the "
+             "partition is derived from a source file rather than stored in the merged object. "
+             "Its length must equal the number of cells.",
+    )
+    parser.add_argument(
         "--overwrite", action="store_true",
         help="Overwrite existing .pt files (default: skip existing)",
     )
@@ -185,6 +192,21 @@ def main():
         if not isinstance(ct_order, list) or not all(isinstance(x, str) for x in ct_order):
             raise SystemExit(f"{args.cell_type_order} must hold a JSON list of cell-type names")
         logger.info("cell-type roster: %d names from %s", len(ct_order), args.cell_type_order)
+    # A partition can be derived rather than stored. The merged object carries five obs columns and
+    # each component's own annotation lives in its source file, so a native roster reaches the
+    # dataset as a positionally aligned label vector instead of a column. The length guard is what
+    # makes the alignment checkable, since a vector of the wrong length is the only way this can be
+    # wrong and it would otherwise relabel every cell by an offset.
+    if args.cell_type_labels:
+        labels = np.load(args.cell_type_labels, allow_pickle=True)
+        if labels.shape[0] != adata.n_obs:
+            raise SystemExit(
+                f"--cell-type-labels holds {labels.shape[0]} labels and the AnnData has "
+                f"{adata.n_obs} cells; a positional label vector must match cell for cell")
+        adata.obs[ct_column] = pd.Categorical([str(x) for x in labels])
+        logger.info("cell-type labels: %d positional labels from %s, %d distinct",
+                    labels.shape[0], args.cell_type_labels, len(set(map(str, labels))))
+
     default_column = data_cfg.get("cell_type_column", "supercluster_name")
     if ct_column != default_column and ct_order is None:
         raise SystemExit(

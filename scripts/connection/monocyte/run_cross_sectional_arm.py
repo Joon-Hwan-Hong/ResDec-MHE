@@ -39,7 +39,7 @@ from sklearn.model_selection import GroupKFold, KFold
 
 ROOT = Path("/host/milan/tank/Joon/proj_ml_snrna")
 B = Path("/host/milan/tank/Joon/__datasets/ROSMAP")
-MANIFEST = ROOT / ".scratchpad/monocyte/sample_manifest.csv"
+MANIFEST = ROOT / "outputs/canonical/monocyte/sample_manifest.csv"
 DEFAULT_MATRIX = ROOT / "outputs/monocyte_quant/_matrix"
 OUT = ROOT / "outputs/monocyte_quant/cross_sectional_arm.json"
 

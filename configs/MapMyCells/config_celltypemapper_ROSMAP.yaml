@@ -1,4 +1,4 @@
-query_path: /host/milan/tank/Joon/__datasets/ROSMAP-DLPFC/ROSMAP_DLPFC.h5ad
+query_path: /host/milan/tank/Joon/__datasets/ROSMAP/DLPFC/ROSMAP_DLPFC.h5ad
 extended_result_path: /host/milan/tank/Joon/proj_ml_snrna/data/mapmycells/results/output.json
 csv_result_path: /host/milan/tank/Joon/proj_ml_snrna/data/mapmycells/results/output.csv
 cloud_safe: False

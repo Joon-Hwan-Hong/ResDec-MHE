@@ -40,7 +40,7 @@ from sklearn.linear_model import Ridge
 from sklearn.model_selection import GroupKFold, KFold
 
 ROOT = Path("/host/milan/tank/Joon/proj_ml_snrna")
-MANIFEST = ROOT / ".scratchpad/monocyte/sample_manifest.csv"
+MANIFEST = ROOT / "outputs/canonical/monocyte/sample_manifest.csv"
 DEFAULT_MATRIX = ROOT / "outputs/monocyte_quant/_matrix"
 OUT = ROOT / "outputs/monocyte_quant/prognostic_arm.json"
 

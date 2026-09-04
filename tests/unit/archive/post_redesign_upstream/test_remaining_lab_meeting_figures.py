@@ -98,7 +98,7 @@ def _write_synthetic_baseline_table(path: Path) -> None:
         "xgboost_A,XGBoost [A],5,0.352,0.05",
         "randomforest_A,RandomForest [A],5,0.308,0.07",
         "mixmil,MixMIL (Engelmann),5,0.157,0.07",
-        "scphase,scPhase (Berson),5,-0.074,0.05",
+        "scphase,scPhase (Wu),5,-0.074,0.05",
         "p5_canonical_seed42,ResDec-MHE (canonical),5,0.4436,0.0996",
     ]
     path.write_text("\n".join(rows) + "\n")
