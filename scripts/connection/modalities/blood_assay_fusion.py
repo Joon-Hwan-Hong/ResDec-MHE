@@ -133,11 +133,13 @@ def load_monocyte() -> tuple[pd.DataFrame, list[str], bool]:
 
 
 def prepared(frame: pd.DataFrame, feat: list[str], dolog: bool,
-             tr: list[str], te: list[str]) -> tuple[np.ndarray, np.ndarray]:
+             tr: list[str], te: list[str]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """The EXP-151 pipeline: below-detection to half-min from TRAINING donors, log, training QC.
 
-    Returns the training and held-out blocks with the same columns kept, so a caller can
-    concatenate blocks from several assays without re-deriving which columns survived.
+    Returns the training block, the held-out block, and the BOOLEAN MASK over `feat` saying which
+    columns survived. The mask is returned rather than left for the caller to re-derive: a caller
+    that needs to know which features a column is (to group them by pathway, say) would otherwise
+    reimplement the detection, half-min and variance thresholds, and the two copies would drift.
     """
     RAWtr = frame.loc[tr, feat].to_numpy(float)
     RAWte = frame.loc[te, feat].to_numpy(float)
@@ -158,7 +160,7 @@ def prepared(frame: pd.DataFrame, feat: list[str], dolog: bool,
 
     Ltr, Lte = prep(RAWtr), prep(RAWte)
     mask = np.isfinite(Ltr).all(0) & (detect >= MIN_DETECT) & (Ltr.std(0) >= MIN_SD)
-    return Ltr[:, mask], Lte[:, mask]
+    return Ltr[:, mask], Lte[:, mask], mask
 
 
 def zblock(tr: np.ndarray, te: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -334,7 +336,7 @@ def main() -> None:
         blocks = {}
         for a in combo:
             f = frames[a]
-            btr, bte = prepared(f["frame"], f["feat"], f["log"], tr, te)
+            btr, bte, _ = prepared(f["frame"], f["feat"], f["log"], tr, te)
             blocks[a] = zblock(btr, bte)
 
         arm = {"n_shared": len(shared), "n_train": len(tr), "n_heldout": len(te), "run": True,
@@ -409,7 +411,8 @@ def main() -> None:
         # direction, so a weak result here is the population and not the estimator.
         rev = {}
         for a in combo:
-            btr_r, bte_r = prepared(frames[a]["frame"], frames[a]["feat"], frames[a]["log"], te, tr)
+            btr_r, bte_r, _ = prepared(frames[a]["frame"], frames[a]["feat"],
+                                       frames[a]["log"], te, tr)
             ztr_r, zte_r = zblock(btr_r, bte_r)
             p_r, _ = fitpred(ztr_r, yte, zte_r)
             rev[a] = score(ytr, p_r, f"{tag}|reversed|{a}")
