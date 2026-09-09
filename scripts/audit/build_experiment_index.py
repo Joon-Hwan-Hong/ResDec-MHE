@@ -52,7 +52,9 @@ OUT_JSON = ROOT / "outputs/canonical/experiment_index.json"
 HEAD = re.compile(r"^(#{2,3})\s+(EXP-[0-9][0-9A-Za-z_-]*)(.*)$")
 ANY_HEAD = re.compile(r"^#{1,6}\s")
 EXP_ID = re.compile(r"EXP-(\d+)")
-PATH = re.compile(r"(?:outputs|data|scripts)/[A-Za-z0-9_./{}*<>-]+")
+# A comma is allowed only INSIDE a balanced brace group, so `table.{csv,md}` survives intact while
+# the comma separating two cited paths in prose still ends the match.
+PATH = re.compile(r"(?:outputs|data|scripts)/(?:\{[^{}]*\}|[A-Za-z0-9_./*<>-])+")
 
 # Verbs that make one entry supersede another. Paired with an id inside WINDOW characters.
 AMEND_VERB = re.compile(
@@ -97,8 +99,11 @@ def parse(text: str) -> list[dict]:
             cur["n_lines"] += 1
             cur["body"].append(ln)
             for p in PATH.findall(ln):
-                if p not in cur["paths"]:
-                    cur["paths"].append(p)
+                # `scripts/.../train.py` is prose eliding a directory, not a path on disk. Emitting
+                # it puts a path in the index that nothing can ever resolve.
+                if "..." in p or p in cur["paths"]:
+                    continue
+                cur["paths"].append(p)
     return entries
 
 
