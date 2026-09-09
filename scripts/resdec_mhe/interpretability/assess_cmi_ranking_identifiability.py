@@ -109,6 +109,21 @@ def _standard_errors(bootstrap: dict) -> tuple[list[str], np.ndarray, np.ndarray
             f"n_subsample={n_sub!r}, n_subjects={n_subj!r}"
         )
     scale = float(np.sqrt(n_sub / n_subj))
+    # THE FIELD NAME IS A TRAP AND IT HAS ALREADY CAUGHT ONE PRODUCER. The artifact stores
+    # `scale_m_over_n`, which despite its name holds sqrt(m/n), while the un-rooted ratio sits
+    # beside it as `m_over_n`. `scripts/archive/scratchpad_elevated/cmi_resid/analyse.py` read the
+    # first as m/n and square-rooted it again, scaling by (m/n)^(1/4); that is where EXP-126's
+    # implied variance of -2.446e-05 comes from, against +4.030e-06 under this scaling. Pinning the
+    # meaning here means a future artifact that stores the ratio under that name refuses rather than
+    # silently producing a fourth root.
+    stored = bootstrap.get("scale_m_over_n")
+    if stored is not None and abs(float(stored) - scale) > 1e-6:
+        raise ValueError(
+            f"the artifact's 'scale_m_over_n' is {float(stored):.7f} where sqrt(n_subsample/"
+            f"n_subjects) is {scale:.7f}. That field holds a SQUARE ROOT despite its name, and the "
+            f"un-rooted ratio is stored separately as 'm_over_n'. A mismatch means the field's "
+            f"meaning has changed, so refusing rather than guessing which one this is."
+        )
     cell_types = [
         ct for ct in per_ct if per_ct[ct].get("subsample_std") is not None
     ]
