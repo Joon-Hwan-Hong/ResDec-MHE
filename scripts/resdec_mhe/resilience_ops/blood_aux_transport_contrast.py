@@ -18,10 +18,14 @@ COMPOSITE into it. Reading it as the base makes every arm look like it has its o
 the composite reproduce the "base" exactly. The base is loaded here from the Phase-2 base transport,
 `base/raw/tabpfn_outer_fold{f}.npz`, gathered by donor id, exactly as the driver loads it.
 
-THE CONTROL FOR "IS THIS DIFFERENCE JUST TRAINING NOISE" IS THE SECOND SEED. Two seeds per arm give
-a within-arm, between-seed difference produced by identical code on identical data. That is the size
-of gap a rerun manufactures on its own, and an arm difference smaller than it is not evidence of
-anything. Reporting the arm gap without it would be the "significant here, not there" error.
+THE SECOND SEED IS A REFERENCE, AND IT IS ONE DRAW OF ONE. Two seeds per arm give exactly one
+within-arm difference per arm, produced by identical code on identical data. That is a sample of
+size one from the distribution of training noise, so it bounds nothing: the bootstrap wrapped around
+it resamples DONORS and prices donor sampling only, saying nothing about how that gap would move
+under a third seed. It is reported because an arm gap smaller than a single rerun's gap is plainly
+not evidence, which is a one-directional read and all this design supports. Calling it a floor would
+be the "a single null draw is not a null" error; deciding the arm gap is real would need seeds, not
+donors.
 
 THE BASE DILUTES THE ARM DIFFERENCE, so three readouts are reported rather than one. The deployed
 composite is `base + encoder_residual` and the base carries most of the rank agreement, so a change
@@ -203,8 +207,13 @@ def main() -> None:
                            "arm holds both fixed and removes only the donor-to-blood correspondence",
         "why_paired": "both arms score the same 77 donors against the same outcome and compose onto "
                       "the same per-fold TabPFN base, asserted before scoring",
-        "noise_floor": "the within-arm between-seed difference is what identical code on identical "
-                       "data produces on its own; an arm gap smaller than it is not evidence",
+        "noise_floor": "the within-arm between-seed difference, ONE draw per arm, not a "
+                       "distribution: it supports the one-directional read that an arm gap smaller "
+                       "than a single rerun's gap is not evidence, and supports nothing in the "
+                       "other direction. The bootstrap beside it resamples DONORS and prices donor "
+                       "sampling, not training noise",
+        "multiplicity": "the four contrasts and four within-arm references are eight uncorrected "
+                        "intervals; read `excludes_zero` with that in mind",
         "n_donors": int(len(ref["donor_ids"])),
         "arms": {k: readouts(v) for k, v in runs.items()},
         "deployed_reference": None,

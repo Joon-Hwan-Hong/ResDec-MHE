@@ -162,3 +162,43 @@ def test_resuming_a_blood_run_keeps_the_auxiliary_weights(cfg):
         "the auxiliary keys were stripped from a module that HAS the head; a resume would lose them")
     resumed.load_state_dict(ckpt["state_dict"], strict=True)
     assert torch.equal(resumed.blood_head.net.weight, trained.blood_head.net.weight)
+
+
+def test_the_hook_strips_the_head_the_real_producer_builds(cfg, tmp_path):
+    """THE GAP THE OTHER TWO LEAVE: they assign `blood_head` by hand.
+
+    `on_load_checkpoint` strips keys by the literal prefix `blood_head.`. The tests above build the
+    head with `mod.blood_head = BloodAuxiliaryHead(...)`, so they construct the very state-dict keys
+    they then check, and renaming the attribute on the module would break every transport driver
+    while leaving them green. This one goes through `_load_blood_signature`, the only code that
+    creates the head in a real run, so the prefix is tied to what the producer actually registers.
+    """
+    import numpy as np
+
+    from src.training.resdec_lightning_module import ResDecLightningModule
+
+    npz = tmp_path / "signature.npz"
+    n_folds, n_donors, k = 2, 6, 3
+    np.savez(npz,
+             signature=np.arange(n_folds * n_donors * k, dtype=np.float32).reshape(
+                 n_folds, n_donors, k),
+             has_serum=np.ones((n_folds, n_donors), dtype=bool),
+             subject_ids=np.array([f"R{i}" for i in range(n_donors)], dtype=object), k=k)
+    cfg.data.blood_signature_npz = str(npz)
+    cfg.data.blood_aux_weight = 0.1
+    cfg.data.blood_aux_permute = False
+    cfg.data.fold = 0
+
+    trained = ResDecLightningModule(cfg)
+    assert trained.blood_head is not None, "the producer built no head, so this test is vacuous"
+    ckpt = {"state_dict": trained.state_dict()}
+    aux = [k_ for k_ in ckpt["state_dict"] if "blood" in k_.lower()]
+    assert aux, "the producer's head is absent from the state dict; this test is vacuous"
+
+    cfg.data.blood_signature_npz = None
+    deployed = ResDecLightningModule(cfg)
+    assert deployed.blood_head is None
+    deployed.on_load_checkpoint(ckpt)
+    assert not [k_ for k_ in ckpt["state_dict"] if "blood" in k_.lower()], (
+        f"the hook left {aux} behind; its prefix no longer matches what the producer registers")
+    deployed.load_state_dict(ckpt["state_dict"], strict=True)

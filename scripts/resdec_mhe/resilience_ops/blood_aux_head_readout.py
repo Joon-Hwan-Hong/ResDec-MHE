@@ -26,6 +26,14 @@ tighter than the truth and would make a chance result read as a weak one.
 THE PREDICTIONS AND TARGETS ARE SAVED BESIDE THE REPORT, because the expensive part of this is the
 forward pass and every later question about these arms would otherwise have to repeat it.
 
+WHICH CHECKPOINT IS READ IS A REAL CHOICE, not a detail. `best-*.ckpt` is selected on the MAIN task's
+validation coefficient of determination, which peaks early: across these twenty runs the selected
+epoch runs 0 to 12 of a 20-epoch budget with a median of 4, and the head's distance from its
+initialisation tracks that epoch at Spearman +0.9290. So reading the head from `best` reads it at
+whatever point the main task happened to peak, and a head that looks untrained there may simply have
+been stopped early. `--checkpoint last` reads the end of the run instead, at no training cost, and
+answers whether the chance-level result survives a head that trained for the full budget.
+
 THE CONTROL ARM'S HEAD IS SCORED AGAINST THE TRUE SIGNATURE, not against the permuted one it was
 trained on. Scoring each arm against its own training target would ask two different questions and
 answer neither, and the control would look as good as the blood arm by construction.
@@ -101,8 +109,18 @@ def seeded(label: str) -> np.random.Generator:
 
 
 def _mean_abs_r(P: np.ndarray, T: np.ndarray) -> float:
-    return float(np.mean([abs(float(stats.pearsonr(P[:, k], T[:, k]).statistic))
-                          for k in range(P.shape[1])]))
+    """Mean absolute correlation over the components, refusing a degenerate one.
+
+    A constant column makes `pearsonr` return NaN, and a NaN statistic silently reads as the MOST
+    significant possible result: `(draws >= nan).sum()` is 0, so the add-one p lands on its floor,
+    and `fisher_z_mean` drops the same NaN so it never appears in the aggregate. The fold would be
+    counted as clearing its null while contributing nothing to the number beside it.
+    """
+    rs = [float(stats.pearsonr(P[:, k], T[:, k]).statistic) for k in range(P.shape[1])]
+    if not all(np.isfinite(rs)):
+        raise ValueError(f"a component correlation is not finite ({rs}); a constant predicted or "
+                         f"target column cannot be scored and must not be counted as significant")
+    return float(np.mean(np.abs(rs)))
 
 
 def permutation_null(P: np.ndarray, T: np.ndarray, label: str) -> dict:
@@ -128,7 +146,8 @@ def permutation_null(P: np.ndarray, T: np.ndarray, label: str) -> dict:
     }
 
 
-def score_fold(arm: str, seed: int, fold: int, device: str) -> tuple[dict, np.ndarray, np.ndarray]:
+def score_fold(arm: str, seed: int, fold: int, device: str,
+               which: str = "best") -> tuple[dict, np.ndarray, np.ndarray]:
     """Held-out correlation between the head's prediction and the true signature, per component.
 
     Returns the scored row plus the raw prediction and target matrices, so the caller can keep them
@@ -140,7 +159,10 @@ def score_fold(arm: str, seed: int, fold: int, device: str) -> tuple[dict, np.nd
     row_of = {d: i for i, d in enumerate(ids)}
 
     cfg = build_cfg(fold, permuted=(arm == "control"))
-    ckpt = pick_max_r2_ckpt(RUN_ROOT / arm / f"seed{seed}" / f"fold{fold}" / "checkpoints")
+    ckdir = RUN_ROOT / arm / f"seed{seed}" / f"fold{fold}" / "checkpoints"
+    ckpt = pick_max_r2_ckpt(ckdir) if which == "best" else ckdir / "last.ckpt"
+    if not ckpt.exists():
+        raise FileNotFoundError(f"{ckpt} is missing")
     model, _dm, val_batches = load_fold_model_and_val_batches(
         cfg, ckpt, SPLITS, fold, torch.device(device), to_float=True,
     )
@@ -168,7 +190,7 @@ def score_fold(arm: str, seed: int, fold: int, device: str) -> tuple[dict, np.nd
         raise RuntimeError(f"{arm} seed{seed} fold{fold}: only {P.shape[0]} held-out donors carry a "
                            f"signature; a per-component correlation is not estimable")
     per_component = [float(stats.pearsonr(P[:, k], T[:, k]).statistic) for k in range(P.shape[1])]
-    # Variance explained on the target's own scale, so a head that predicts the mean reads 0.
+    # Variance explained against the held-out set's own mean.
     ss_res = float(((P - T) ** 2).sum())
     ss_tot = float(((T - T.mean(axis=0)) ** 2).sum())
     return {
@@ -176,6 +198,11 @@ def score_fold(arm: str, seed: int, fold: int, device: str) -> tuple[dict, np.nd
         "per_component_r": [round(v, 4) for v in per_component],
         "mean_abs_r": round(float(np.mean(np.abs(per_component))), 4),
         "r2_against_target_mean": round(1.0 - ss_res / ss_tot, 4),
+        # Chance is NOT zero here. `ss_tot` centres on the held-out set's own mean, so a head that
+        # learned only the TRAINING mean scores about -(1 + n/n_train)/n, which is near -0.02 at
+        # these donor counts. A small negative value is what a mean-predictor gives, not evidence of
+        # anything worse, and the permutation null above is what the reading rests on.
+        "r2_chance_for_a_training_mean_predictor": round(-1.0 / P.shape[0], 4),
         "null": permutation_null(P, T, f"{arm}|seed{seed}|fold{fold}"),
     }, P, T
 
@@ -183,8 +210,17 @@ def score_fold(arm: str, seed: int, fold: int, device: str) -> tuple[dict, np.nd
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    ap.add_argument("--checkpoint", choices=["best", "last"], default="best",
+                    help="best selects on the MAIN task's val R2 and stops the head wherever that "
+                         "peaked; last reads the end of the 20-epoch budget")
     ap.add_argument("--out", type=Path, default=OUT)
     args = ap.parse_args()
+    # A `last` run must not overwrite the `best` artifact; the two answer different questions
+    # and the comparison between them is the point.
+    out = args.out if args.checkpoint == "best" else args.out.with_name(
+        args.out.stem + "_last" + args.out.suffix)
+    pred = PRED if args.checkpoint == "best" else PRED.with_name(
+        PRED.stem + "_last" + PRED.suffix)
 
     report = {
         "question": "Did the auxiliary head learn a donor's serum signature from the encoder's "
@@ -201,6 +237,7 @@ def main() -> None:
         "null": f"{N_PERM} draws permuting which donor carries which prediction, per fold, which "
                 f"keeps the dependence among the eight predicted components that a closed-form "
                 f"expectation at this n would ignore",
+        "checkpoint": args.checkpoint,
         "arms": {},
     }
     saved: dict[str, np.ndarray] = {}
@@ -208,7 +245,7 @@ def main() -> None:
         for seed in SEEDS:
             folds = {}
             for fold in FOLDS:
-                row, P, T = score_fold(arm, seed, fold, args.device)
+                row, P, T = score_fold(arm, seed, fold, args.device, args.checkpoint)
                 folds[f"fold{fold}"] = row
                 saved[f"{arm}_seed{seed}_fold{fold}_pred"] = P
                 saved[f"{arm}_seed{seed}_fold{fold}_true"] = T
@@ -225,11 +262,11 @@ def main() -> None:
                     f["null"]["p_add_one"] <= 0.05 for f in folds.values()),
             }
 
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(json.dumps(report, indent=1) + "\n")
-    np.savez(PRED, **saved)
-    print(f"\n[WROTE] {args.out.relative_to(_ROOT)}")
-    print(f"[WROTE] {PRED.relative_to(_ROOT)}")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(report, indent=1) + "\n")
+    np.savez(pred, **saved)
+    print(f"\n[WROTE] {out.relative_to(_ROOT)}")
+    print(f"[WROTE] {pred.relative_to(_ROOT)}")
 
 
 if __name__ == "__main__":
