@@ -19,38 +19,56 @@
 # than three dated visits, preserving every other donor's fold. Running this against the parent
 # splits would score the wrong cohort.
 #
-# READ THE RESIDUAL ARM. Of the three targets it writes, residual-LOCO is the deployed behaviour and
-# the arm behind every ordering claim in the Results; base-LOCO runs the other way across the roster
-# by construction (EXP-122 lineage). Compare like with like against the deployed arm's residual LOCO.
+# ONLY THE RESIDUAL TARGET IS DEFINED FOR THIS ARM. Its deployed base is the stacked
+# (y_tabpfn + y_rf) / 2 cache the config names, and the producer's base-side targets recompute TabPFN
+# alone, which is a different estimator: the recomputed base reproduces the cached one at Spearman
+# 0.8339 against a 0.999 self-check. Residual-LOCO composes against the cached base by donor id and
+# is unaffected, and it is the deployed behaviour and the arm behind every ordering claim in the
+# Results. Compare like with like against the deployed arm's residual LOCO.
 #
-# RUN: bash scripts/resdec_mhe/resilience_ops/run_slope_arm_loco.sh
+# THE MODEL SEED IS AN ARGUMENT, THE OCCLUSION SEED IS NOT. `--seed` inside the producer feeds the
+# TabPFN occlusion call, not the encoder, so it stays at the deployed 42 for every model seed. Only
+# the checkpoint directory and the output directory move, which is what isolates training variance:
+# the level arm's own across-seed ordering agreement is +0.3415 over 16 present cell types (EXP-269),
+# and that is the floor a decline-versus-level agreement has to be read against.
+#
+# RUN: bash scripts/resdec_mhe/resilience_ops/run_slope_arm_loco.sh            # seed 42, the default
+#      MODEL_SEED=21 bash scripts/resdec_mhe/resilience_ops/run_slope_arm_loco.sh
 set -uo pipefail
 cd /host/milan/tank/Joon/proj_ml_snrna
 
+MODEL_SEED="${MODEL_SEED:-42}"
+GPU="${GPU:-0}"
 ARM=outputs/canonical/cogn_residual/panel_slope_cogn_global
-OUT=$ARM/interpretability/loco
-LOG=outputs/logs/slope_loco
+CKPT_DIR="$ARM/p5_seed${MODEL_SEED}"
+# seed 42 keeps the deployed unsuffixed path so the artifact EXP-364 reads does not move.
+# OUT_SUFFIX writes beside it instead, which is how a re-run is compared against the record
+# before it is allowed to replace it.
+if [ "$MODEL_SEED" = "42" ]; then OUT=$ARM/interpretability/loco; else OUT=$ARM/interpretability/loco_seed${MODEL_SEED}; fi
+OUT="${OUT}${OUT_SUFFIX:-}"
+LOG=outputs/logs/slope_loco_seed${MODEL_SEED}
 mkdir -p "$LOG" "$OUT"
 
-for f in "$ARM/p5_seed42/fold0" "$ARM/stacked_cache/tabpfn_outer_fold0.npz" outputs/splits_slope468.json; do
+for f in "$CKPT_DIR/fold0" "$ARM/stacked_cache/tabpfn_outer_fold0.npz" outputs/splits_slope468.json; do
   [ -e "$f" ] || { echo "FATAL: $f missing"; exit 1; }
 done
 
-echo "[$(date -Is)] LOCO over 31 cell types x 5 folds on the decline-resilience arm"
-CUDA_VISIBLE_DEVICES=0 PYTHONPATH=. \
+echo "[$(date -Is)] LOCO over 31 cell types x 5 folds, decline arm, model seed $MODEL_SEED -> $OUT"
+CUDA_VISIBLE_DEVICES="$GPU" PYTHONPATH=. \
 TABPFN_MODEL_CACHE_DIR=/host/milan/tank/Joon/__external_programs/tabpfn \
 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
 .venv/bin/python -u scripts/resdec_mhe/interpretability/run_loco_zero_out.py \
   --config configs/resdec_mhe/cogn_residual/panel_slope_cogn_global.yaml \
-  --canonical-dir "$ARM/p5_seed42" \
+  --canonical-dir "$CKPT_DIR" \
   --tabpfn-dir "$ARM/stacked_cache" \
   --splits-path outputs/splits_slope468.json \
   --metadata-path data/metadata_ROSMAP \
   --precomputed-dir data/precomputed \
   --out-dir "$OUT" \
+  --targets residual \
   --device cuda:0 \
   > "$LOG/loco.log" 2>&1
 rc=$?
 echo "[$(date -Is)] rc=$rc"
 [ "$rc" -eq 0 ] || { echo "LOCO FAILED; see $LOG/loco.log"; tail -20 "$LOG/loco.log"; exit 1; }
-echo "SLOPE LOCO COMPLETE"
+echo "SLOPE LOCO COMPLETE (model seed $MODEL_SEED)"

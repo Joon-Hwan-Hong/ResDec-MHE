@@ -45,6 +45,8 @@ This path is gitignored (outputs/), which is expected.
 """
 from __future__ import annotations
 
+import argparse
+
 import json
 import sys
 from datetime import datetime, timezone
@@ -514,6 +516,9 @@ def _focal_localization(
 
 def main() -> int:
     """Build the moderation-only consensus + null and write the outputs."""
+    # Parse before doing anything. Without this the whole analysis ran on `--help` and
+    # rewrote its canonical artifacts, because argv was never read.
+    argparse.ArgumentParser(description=__doc__.strip().splitlines()[0]).parse_args()
     out_dir = _DEFAULT_OUT_DIR
     out_dir.mkdir(parents=True, exist_ok=True)
 

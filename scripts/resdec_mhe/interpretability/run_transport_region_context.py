@@ -37,6 +37,8 @@ same inflation.
 
 from __future__ import annotations
 
+import argparse
+
 import json
 from pathlib import Path
 
@@ -63,6 +65,9 @@ def off_diagonal(matrix: np.ndarray) -> np.ndarray:
 
 
 def main() -> int:
+    # Parse before doing anything. Without this the whole analysis ran on `--help` and
+    # rewrote its canonical artifacts, because argv was never read.
+    argparse.ArgumentParser(description=__doc__.strip().splitlines()[0]).parse_args()
     report: dict = {"note": __doc__.strip().splitlines()[0], "families": {}}
 
     for family, path in ARTIFACTS.items():
