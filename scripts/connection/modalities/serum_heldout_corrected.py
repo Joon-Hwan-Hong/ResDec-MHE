@@ -58,7 +58,10 @@ def load(name):
         d["ID"]=d["specimenID"].astype(str).str.extract(r"(R\d+)")[0]; log=True
     elif name=="leiden":
         d=pd.read_csv(B/"serum_oxylipins_leiden/ROSMAP_Leiden_Serum450_DATA_20260422_1133.csv",low_memory=False)
-        d["ID"]=d["individualID"].astype(str); log=True
+        # NOT astype(str) here: 20 of these rows carry no individualID, and str(NaN) is the truthy
+        # string 'nan', which the notna() filter below cannot see. It manufactured one donor named
+        # 'nan' out of them. The conversion happens once, on the index, after the filter.
+        d["ID"]=d["individualID"]; log=True
     elif name=="metabolon":
         d=pd.read_csv(B/"serum_metabolomics_metabolon/SERUM DUKE-0308-19ML+ Data Tables_RECURATED Aug2025 PEAK AREA DATA.csv",low_memory=False)
         bs=pd.read_csv(B/"serum_metabolomics_metabolon/ROSMAP_Metabolon_Serum450_biospecimen_metadata_20260312_1626.csv",low_memory=False)
@@ -67,11 +70,17 @@ def load(name):
     else:
         d=pd.read_csv(B/"plasma_proteomics_somascan/OhNM2025_ROSMAP_plasma_Soma7k_protein_level_ANML_log10.csv",low_memory=False)
         sm=pd.read_csv(B/"plasma_proteomics_somascan/OhNM2025_ROSMAP_plasma_Soma7k_sample_metadata.csv",low_memory=False)
-        d=d.merge(sm[["projid_visit","projid"]],on="projid_visit",how="inner"); d["ID"]=d["projid"].astype(str)
+        d=d.merge(sm[["projid_visit","projid"]],on="projid_visit",how="inner")
+        d["ID"]=d["projid"]   # left unconverted for the same reason as leiden, see above
         log=False   # already log10; a second log would be a silent method change
     d=d[d["ID"].notna()].drop_duplicates("ID")
-    feat=[c for c in d.select_dtypes(include=[np.number]).columns if c not in ("visit","Batch","projid_visit")]
-    return d.set_index(d["ID"].astype(str)), feat, log
+    feat=[c for c in d.select_dtypes(include=[np.number]).columns if c not in ("visit","Batch","projid_visit","ID")]
+    out=d.set_index(d["ID"].astype(str))
+    bad=[i for i in out.index if i in ("nan","NaN","None","<NA>","NaT","")]
+    if bad:
+        raise ValueError(f"{name}: {len(bad)} donor id(s) are a stringified missing value; a "
+                         f"missing join key must be dropped, never converted into a donor")
+    return out, feat, log
 
 def main():
     rng=np.random.default_rng(SEED)

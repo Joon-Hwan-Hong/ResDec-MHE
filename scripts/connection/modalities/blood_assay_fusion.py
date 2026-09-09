@@ -104,13 +104,19 @@ MONO_MATRIX = ROOT / "outputs/monocyte_quant/_matrix"
 MONO_MIN_TPM, MONO_MIN_FRAC = 1.0, 0.25
 
 
-def load_monocyte() -> tuple[pd.DataFrame, list[str], bool]:
+def load_monocyte(batches: tuple[str, ...] | None = ("B_hiseq_76bp",),
+                  ) -> tuple[pd.DataFrame, list[str], bool]:
     """The monocyte transcriptome on the same (frame, features, log) contract as `load`.
 
-    BATCH B ONLY, which is the deployed arm's own restriction and not a narrowing made here.
+    BATCH B BY DEFAULT, which is the deployed arm's own restriction and not a narrowing made here.
     Sequencing batch is confounded with model-cohort membership at Fisher p < 1e-16, so a
     mixed-batch split would train on 76 bp HiSeq and score on 50 bp NovaSeq. Depth-flagged samples
     are dropped and a donor with several libraries keeps the deepest, matching the deployed arm.
+
+    `batches=None` keeps every sequencing batch. That confound is a property of the split this
+    producer uses, training inside the model cohort and scoring outside it, so a caller whose split
+    lies entirely inside the cohort does not inherit it and should not inherit the restriction
+    either. The default is unchanged, so this arm's numbers are unaffected.
 
     Returns TPM on its raw scale with `log=False`, because the caller's below-detection step would
     otherwise impute a half-min into values that are already zero-inflated by design; the deployed
@@ -119,7 +125,9 @@ def load_monocyte() -> tuple[pd.DataFrame, list[str], bool]:
     man = pd.read_csv(MONO_MANIFEST)
     tpm = pd.read_parquet(MONO_MATRIX / "gene_tpm.parquet")
     qc = pd.read_csv(MONO_MATRIX / "sample_qc.csv", index_col=0)
-    arm = man[(man["batch"] == "B_hiseq_76bp") & man["sample"].isin(tpm.columns)].copy()
+    in_batch = (pd.Series(True, index=man.index) if batches is None
+                else man["batch"].isin(list(batches)))
+    arm = man[in_batch & man["sample"].isin(tpm.columns)].copy()
     if "depth_flag" in qc.columns:
         arm = arm[~arm["sample"].isin(set(qc.index[qc["depth_flag"].astype(bool)]))]
     arm = arm.join(qc[["num_processed"]], on="sample")
