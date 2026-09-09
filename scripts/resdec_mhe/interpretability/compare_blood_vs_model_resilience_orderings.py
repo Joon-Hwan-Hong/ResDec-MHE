@@ -30,6 +30,7 @@ RUN: .venv/bin/python -u scripts/resdec_mhe/interpretability/compare_blood_vs_mo
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import sys
@@ -109,6 +110,95 @@ def ct_gene_rank_biserial(res: np.ndarray, vul: np.ndarray) -> np.ndarray:
     return np.vstack([
         _vectorized_rank_biserial(_PB[res, ct, :], _PB[vul, ct, :])[None, :] for ct in range(n_ct)
     ])
+
+
+def ct_gene_score_spearman(score: np.ndarray, panel: tuple | None = None) -> np.ndarray:
+    """Per-(cell type, gene) Spearman of expression against the CONTINUOUS score, all donors.
+
+    THE ESTIMAND THIS CHANGES. The quartile statistic asks how differently the top and bottom quarter
+    express a gene, which spends half the donors to buy a clean contrast. This asks how a gene tracks
+    the score across everyone, so all 253 enter and the answer is a monotone association rather than a
+    group difference. The two are different questions about the same donors, which is why this runs
+    beside the split arm instead of replacing it.
+
+    A gene with no variation inside a cell type gets 0.0 rather than a NaN: its rank vector is
+    constant, so it carries no association, and propagating a NaN would remove that gene from every
+    downstream median instead of counting it as the null association it is.
+
+    ``panel`` is the panel's centred ranks and their norms, which depend on the expression only. Six
+    arms share one panel and a null draw leaves it untouched, so a caller in a loop computes it once
+    and hands it in; ranking 37 million elements per arm per draw is the whole cost otherwise.
+    """
+    rs = stats.rankdata(score).astype(np.float64)
+    rs -= rs.mean()
+    rs_norm = np.sqrt((rs ** 2).sum())
+    ranks, norms = panel_ranks() if panel is None else panel
+    out = np.einsum("d,dcg->cg", rs, ranks)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        out = out / (rs_norm * norms)
+    return np.nan_to_num(out, nan=0.0, posinf=0.0, neginf=0.0)
+
+
+_NULL_PANEL: tuple[np.ndarray, np.ndarray] | None = None
+
+
+def panel_ranks() -> tuple[np.ndarray, np.ndarray]:
+    """The pseudobulk's donor-axis ranks, centred, with their norms."""
+    ranks = stats.rankdata(_PB, axis=0).astype(np.float64)
+    ranks -= ranks.mean(axis=0, keepdims=True)
+    return ranks, np.sqrt((ranks ** 2).sum(axis=0))
+
+
+def continuous_agreement(rho: dict[str, np.ndarray], keep_ct: np.ndarray) -> dict:
+    """Cell-type and gene-level rank agreement between arms, from the continuous per-gene rho."""
+    strength = {a: np.abs(v).mean(axis=1) for a, v in rho.items()}
+    out = {}
+    for a, b in PAIRS:
+        gene = [spearman(rho[a][ct], rho[b][ct]) for ct in np.flatnonzero(keep_ct)]
+        out[f"{a}_vs_{b}"] = {
+            "celltype_spearman_present": spearman(strength[a][keep_ct], strength[b][keep_ct]),
+            "celltype_spearman_all": spearman(strength[a], strength[b]),
+            "gene_spearman_median_present": float(np.nanmedian(gene)),
+            "gene_spearman_per_present_ct": [float(g) for g in gene],
+        }
+    return out
+
+
+def _continuous_boot_draw(i: int, scores: dict[str, np.ndarray], keep_ct: np.ndarray) -> dict:
+    """One donor resample, all arms drawn on the SAME donors so the pairing is preserved."""
+    rng = np.random.default_rng(SEED + i)
+    n = len(next(iter(scores.values())))
+    idx = rng.integers(0, n, size=n)
+    global _PB
+    full = _PB
+    try:
+        _PB = full[idx]
+        panel = panel_ranks()
+        return continuous_agreement(
+            {a: ct_gene_score_spearman(v[idx], panel) for a, v in scores.items()}, keep_ct,
+        )
+    finally:
+        _PB = full
+
+
+def _continuous_null_draw(i: int, scores: dict[str, np.ndarray], keep_ct: np.ndarray) -> dict:
+    """The floor: each arm's score is permuted INDEPENDENTLY across donors.
+
+    This holds the expression panel, every arm's own score marginal and the roster, and destroys the
+    donor-to-score pairing in both arms at once. Two arms whose per-gene orderings agree only because
+    the panel has its own structure will agree here too, which is what makes it a floor rather than a
+    significance test.
+    """
+    global _NULL_PANEL
+    rng = np.random.default_rng(SEED + 100_000 + i)
+    if _NULL_PANEL is None:
+        # A null draw permutes the SCORE and leaves the panel alone, so every draw in this worker
+        # shares one ranking. The bootstrap path cannot use this because it resamples the panel.
+        _NULL_PANEL = panel_ranks()
+    panel = _NULL_PANEL
+    return continuous_agreement(
+        {a: ct_gene_score_spearman(rng.permutation(v), panel) for a, v in scores.items()}, keep_ct,
+    )
 
 
 def spearman(a: np.ndarray, b: np.ndarray) -> float:
@@ -197,7 +287,7 @@ def _interval(values: list[float]) -> dict:
             "ci_hi_97p5": round(float(np.quantile(v, 0.975)), 4)}
 
 
-def main() -> None:
+def main(args: argparse.Namespace) -> None:
     global _PB
     frames = {a: pd.read_csv(BASE / f) for a, f in ARMS.items()}
     ids = frames["blood"]["ROSMAP_IndividualID"].astype(str).tolist()
@@ -217,6 +307,10 @@ def main() -> None:
           f"median cell count across these donors, {int((~keep_ct).sum())} sit at median zero")
     if not np.isfinite(_PB).all():
         raise RuntimeError("the vectorized statistics assume a finite panel; this one is not")
+
+    if args.arm == "continuous":
+        run_continuous(scores, keep_ct, n_ct, median_cells, ids, args.workers)
+        return
 
     splits = {a: quartile_split(scores[a]) for a in ARMS}
     for a, (res, vul) in splits.items():
@@ -352,6 +446,147 @@ def main() -> None:
     OUT.write_text(json.dumps(payload, indent=2) + "\n")
     print(f"\n[WROTE] {OUT.relative_to(ROOT)}")
 
+    if args.arm == "both":
+        run_continuous(scores, keep_ct, n_ct, median_cells, ids, args.workers)
+
+
+def run_continuous(scores: dict[str, np.ndarray], keep_ct: np.ndarray, n_ct: int,
+                   median_cells: np.ndarray, ids: list[str], workers: int) -> None:
+    """The same comparison on the CONTINUOUS score, spending every donor instead of half.
+
+    Written beside the quartile arm rather than in place of it: a group difference and a monotone
+    association are different questions, and the split arm is the one the deployed producers
+    compute. What this buys is power, since the quartile arm discards 127 of 253 donors and its
+    positive control sits at z +1.14.
+    """
+    n = len(ids)
+    rho = {a: ct_gene_score_spearman(v) for a, v in scores.items()}
+    observed = continuous_agreement(rho, keep_ct)
+    strength = {a: np.abs(v).mean(axis=1) for a, v in rho.items()}
+    print(f"\ncontinuous arm: per-(cell type, gene) Spearman against the score over all {n} donors")
+    for a in ARMS:
+        present = strength[a][keep_ct]
+        print(f"  {a:9s}: mean |rho| over present cell types {present.mean():.5f}, "
+              f"strongest {CELL_TYPE_ORDER[int(np.flatnonzero(keep_ct)[present.argmax()])]}")
+
+    with Pool(workers) as pool:
+        boots = pool.map(partial(_continuous_boot_draw, scores=scores, keep_ct=keep_ct),
+                         range(N_BOOT))
+        nulls = pool.map(partial(_continuous_null_draw, scores=scores, keep_ct=keep_ct),
+                         range(N_NULL))
+
+    payload = {
+        "what": "the same blood-versus-model ordering agreement, taken against the CONTINUOUS "
+                "resilience score over every donor rather than a quartile split",
+        "estimand": "per-(cell type, gene) Spearman of pseudobulk expression against the arm's "
+                    "score; arms are compared by the rank agreement of those per-gene vectors "
+                    "inside each present cell type, and at the cell-type level by each type's "
+                    "mean |rho|",
+        "why_beside_the_split_arm": "a group difference and a monotone association are different "
+                                    "questions about the same donors; the split arm discards 127 "
+                                    "of 253 and its positive control sits at z +1.14",
+        "floor": "each arm's score permuted INDEPENDENTLY across donors, which holds the expression "
+                 "panel, every score's own marginal and the roster, and destroys only the "
+                 "donor-to-score pairing",
+        "n_donors": n, "n_cell_types": int(n_ct), "n_cell_types_present": int(keep_ct.sum()),
+        "n_genes": int(_PB.shape[2]), "n_boot": N_BOOT, "n_null": N_NULL, "seed": SEED,
+        "celltype_strength_per_arm": {
+            CELL_TYPE_ORDER[i]: {
+                "present": bool(keep_ct[i]), "median_cells": float(median_cells[i]),
+                **{a: round(float(strength[a][i]), 5) for a in ARMS},
+            } for i in range(n_ct)
+        },
+        "pairs": {},
+        "git_commit": git_sha(ROOT),
+    }
+    for key, v in observed.items():
+        ct_null = [d[key]["celltype_spearman_present"] for d in nulls]
+        gene_null = [d[key]["gene_spearman_median_present"] for d in nulls]
+        ct_i, gene_i = _interval(ct_null), _interval(gene_null)
+        payload["pairs"][key] = {
+            "celltype_spearman_present": round(v["celltype_spearman_present"], 4),
+            "celltype_spearman_all_31": round(v["celltype_spearman_all"], 4),
+            "celltype_bootstrap": _interval(
+                [d[key]["celltype_spearman_present"] for d in boots]),
+            "celltype_permuted_score_floor": ct_i,
+            "celltype_gap_over_floor": round(v["celltype_spearman_present"] - ct_i["mean"], 4),
+            "celltype_floor_exceedances": int(
+                sum(x >= v["celltype_spearman_present"] for x in ct_null)),
+            "gene_spearman_median_present": round(v["gene_spearman_median_present"], 4),
+            "gene_spearman_per_present_ct": [
+                round(g, 4) for g in v["gene_spearman_per_present_ct"]],
+            "gene_bootstrap": _interval(
+                [d[key]["gene_spearman_median_present"] for d in boots]),
+            "gene_permuted_score_floor": gene_i,
+            "gene_gap_over_floor": round(v["gene_spearman_median_present"] - gene_i["mean"], 4),
+            "gene_floor_exceedances": int(
+                sum(x >= v["gene_spearman_median_present"] for x in gene_null)),
+        }
+        q = payload["pairs"][key]
+        print(f"\n{key}")
+        print(f"  cell types  rho {q['celltype_spearman_present']:+.4f}  bootstrap "
+              f"[{q['celltype_bootstrap']['ci_lo_2p5']:+.4f}, "
+              f"{q['celltype_bootstrap']['ci_hi_97p5']:+.4f}]  permuted-score floor "
+              f"{ct_i['mean']:+.4f} [{ct_i['ci_lo_2p5']:+.4f}, {ct_i['ci_hi_97p5']:+.4f}]  gap "
+              f"{q['celltype_gap_over_floor']:+.4f}  floor draws at or above "
+              f"{q['celltype_floor_exceedances']}/{N_NULL}")
+        print(f"  genes       rho {q['gene_spearman_median_present']:+.4f}  bootstrap "
+              f"[{q['gene_bootstrap']['ci_lo_2p5']:+.4f}, "
+              f"{q['gene_bootstrap']['ci_hi_97p5']:+.4f}]  permuted-score floor "
+              f"{gene_i['mean']:+.4f} [{gene_i['ci_lo_2p5']:+.4f}, {gene_i['ci_hi_97p5']:+.4f}]  "
+              f"gap {q['gene_gap_over_floor']:+.4f}  floor draws at or above "
+              f"{q['gene_floor_exceedances']}/{N_NULL}")
+
+    # ONE ROUTE OR TWO, at the gene layer and paired inside each draw. If blood and the model are two
+    # noisy readings of the SAME thing, and the observed residual is that thing, then blood-versus-
+    # model is the PRODUCT of the two agreements that pass through it. The three terms come from ONE
+    # resample, so the donors' own sampling variance cancels in the difference; reading three
+    # separately drawn intervals against each other would not.
+    payload["one_route_through_observed"] = {}
+    for a, mid, b in (("blood", "observed", "model"),
+                      ("blood_adj", "observed_adj", "model_adj")):
+        direct, via = f"{a}_vs_{b}", (f"{a}_vs_{mid}", f"{mid}_vs_{b}")
+        g = "gene_spearman_median_present"
+        obs = observed[direct][g]
+        pred = observed[via[0]][g] * observed[via[1]][g]
+        gaps = np.array([d[direct][g] - d[via[0]][g] * d[via[1]][g] for d in boots])
+        gaps = gaps[np.isfinite(gaps)]
+        payload["one_route_through_observed"][direct] = {
+            "observed": round(float(obs), 4),
+            "one_route_prediction": round(float(pred), 4),
+            "components": {via[0]: round(float(observed[via[0]][g]), 4),
+                           via[1]: round(float(observed[via[1]][g]), 4)},
+            "gap": round(float(obs - pred), 4),
+            "gap_ci95": [round(float(np.percentile(gaps, 2.5)), 4),
+                         round(float(np.percentile(gaps, 97.5)), 4)],
+            "n_boot_usable": int(gaps.size),
+            "reading": ("a gap whose interval covers zero means the gene layer cannot separate one "
+                        "shared route from two at this n; it does not affirm one route"),
+        }
+        q = payload["one_route_through_observed"][direct]
+        print(f"\nONE ROUTE OR TWO, {direct}: observed {q['observed']:+.4f}, one route through "
+              f"{mid} predicts {q['one_route_prediction']:+.4f}, gap {q['gap']:+.4f} "
+              f"CI {q['gap_ci95']} over {q['n_boot_usable']} draws")
+
+    out = BASE / "ordering_agreement_continuous.json"
+    out.write_text(json.dumps(payload, indent=2) + "\n")
+    print(f"\n[WROTE] {out.relative_to(ROOT)}")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument(
+        "--arm", choices=("split", "continuous", "both"), default="split",
+        help=(
+            "Which estimand to run. 'split' is the deployed quartile contrast and the default, so "
+            "a bare invocation reproduces the existing artifact. 'continuous' takes a per-gene "
+            "Spearman against the score over every donor and writes its own file."
+        ),
+    )
+    p.add_argument("--workers", type=int, default=8,
+                   help="Pool size for the bootstrap and floor draws.")
+    return p
+
 
 if __name__ == "__main__":
-    main()
+    main(build_parser().parse_args())
