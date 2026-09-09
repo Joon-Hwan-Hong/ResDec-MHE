@@ -202,15 +202,24 @@ def main(args: argparse.Namespace) -> None:
     # ------------------------------------------------------------------ #
     # Trainer — minimal checkpointing (last + best-by-val/r2)             #
     # ------------------------------------------------------------------ #
+    # `save_last` copies the most recent SAVE, and with save_top_k=1 monitored on val/r2 a save
+    # happens only when the MAIN task improves. So `last.ckpt` tracks the best checkpoint and no
+    # artifact of a run holds a head later than that peak, whatever the epoch budget or the early
+    # stopping patience. An auxiliary head keeps training past that point and cannot be read there.
+    # `--save-every-epoch` keeps every epoch so it can be.
     checkpoint_cb = ModelCheckpoint(
         dirpath=str(out_dir / "checkpoints"),
         save_last=True,
-        save_top_k=1,
-        monitor="val/r2",
+        save_top_k=(-1 if args.save_every_epoch else 1),
+        every_n_epochs=(1 if args.save_every_epoch else None),
+        monitor=(None if args.save_every_epoch else "val/r2"),
         mode="max",
-        filename="best-{epoch}-{val/r2:.4f}",
+        filename=("epoch-{epoch}" if args.save_every_epoch else "best-{epoch}-{val/r2:.4f}"),
         auto_insert_metric_name=False,
     )
+    if args.save_every_epoch:
+        logger.info("Keeping every epoch's checkpoint; 'best-*.ckpt' will NOT be written, so any "
+                    "consumer using pick_max_r2_ckpt must be pointed elsewhere.")
 
     # Early stopping: active iff cfg.training.early_stopping is present. The
     # existing resdec_mhe runs showed every fold overfits past epoch ~8 on the
@@ -329,6 +338,10 @@ if __name__ == "__main__":
                    help="the CONTROL arm: shuffle which donor carries which signature, keeping the "
                         "head's capacity and gradient traffic identical while destroying the "
                         "correspondence. Separates 'blood helped' from 'a second head regularised'.")
+    p.add_argument("--save-every-epoch", action="store_true",
+                   help="Keep a checkpoint for every epoch instead of only the best by val/r2. "
+                        "Needed to read an auxiliary head past the main task's peak, since "
+                        "'last.ckpt' otherwise tracks that peak.")
     p.add_argument("--es-patience", type=int, default=None,
                    help="Override cfg.training.early_stopping.patience. 0 removes early stopping "
                         "so the full epoch budget runs, which is what an auxiliary head needs when "
