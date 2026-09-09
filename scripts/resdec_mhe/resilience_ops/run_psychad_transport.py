@@ -65,7 +65,8 @@ from src.data.splits import load_splits  # noqa: E402
 
 PSYCHAD_PB = _ROOT / "outputs/canonical/psychad_pseudobulk.npz"
 META = Path("/host/milan/tank/Joon/__datasets/PsychAD/metadata")
-ROSMAP_RESID = _ROOT / "outputs/canonical/cogn_residual/copath_all/cache/residual_target_fold0.npz"
+RESID_DIR = _ROOT / "outputs/canonical/cogn_residual/copath_all/cache"
+ROSMAP_RESID = RESID_DIR / "residual_target_fold0.npz"  # fold 0, the deployed default
 OUT = _ROOT / "outputs/canonical/psychad_transport.json"
 
 FEATURE_SET, TOP_K, FOLD = "A", 2000, 0
@@ -212,11 +213,17 @@ def difference_null(pred: np.ndarray, y: np.ndarray, is_a: np.ndarray,
             "n_perm": n_perm}
 
 
-def build_inputs() -> dict:
+def build_inputs(fold: int = FOLD) -> dict:
     """The PsychAD query, the ROSMAP context and the deployed feature masks.
 
     Factored out so the context-scramble null runs against the same arrays the point estimates
     were taken on, rather than a second copy of this loading that is free to drift from it.
+
+    `fold` selects which ROSMAP fold supplies the residual target and the top-k feature list. It
+    defaults to the deployed fold 0, so both existing callers behave exactly as before; the argument
+    exists because a FULL-STACK composite pairs each fold's encoder residual with that fold's base,
+    and every per-fold input is already on disk (residual caches and top-2000 lists for folds 0 to
+    4). Two module constants were the only thing standing between here and five folds.
     """
     # --- PsychAD query ---
     z = np.load(PSYCHAD_PB, allow_pickle=True)
@@ -236,14 +243,17 @@ def build_inputs() -> dict:
     kept, _a, _b = filter_usable_subjects(all_ids, feats, targs)
     Xr = np.stack([feats[s] for s in kept]).astype(np.float32)
     cog = np.array([targs[s] for s in kept], dtype=np.float32)
-    rz = np.load(ROSMAP_RESID, allow_pickle=True)
+    resid_path = RESID_DIR / f"residual_target_fold{int(fold)}.npz"
+    if not resid_path.exists():
+        raise FileNotFoundError(f"{resid_path} is missing; fold {fold} has no residual cache")
+    rz = np.load(resid_path, allow_pickle=True)
     rmap = {str(s): float(v) for s, v in zip(rz["subject_ids"], rz["target"])}
     has_res = np.array([s in rmap and np.isfinite(rmap[s]) for s in kept])
     res = np.array([rmap.get(s, np.nan) for s in kept], dtype=np.float32)
     log.info("ROSMAP context: %d donors, %d with a finite residual", len(kept), int(has_res.sum()))
 
     idx = np.asarray(load_validated_top_k(
-        top_k_filename(_ROOT / "data" / "canonical", TOP_K, FOLD, FEATURE_SET),
+        top_k_filename(_ROOT / "data" / "canonical", TOP_K, int(fold), FEATURE_SET),
         Xr.shape[1], FEATURE_SET))
     m = feature_masks(pb, ct_mask, idx)
     Xq_full = pb.reshape(len(pids), N_CT * N_PANEL)
