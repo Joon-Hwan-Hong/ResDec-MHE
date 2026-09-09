@@ -168,11 +168,126 @@ def _rpr_key(t) -> str:
     return ""
 
 
-def replace_span(p, old: str, new: str) -> bool:
-    """Write `new` over `old` across whichever <w:t> nodes the match spans.
+def field_result_nodes(p) -> set:
+    """Every `w:t` sitting in a field's CACHED RESULT, which Word regenerates on refresh.
 
-    Lifted verbatim in behaviour from apply_claim_verbs.py. New text lands in the
-    first affected node; tails are trimmed from the rest.
+    A Word field is five runs: `fldChar begin`, the `instrText` instruction, `fldChar
+    separate`, the cached result, `fldChar end`. The result is Word's rendering of the
+    instruction and is not text an author wrote. Anything written into it is DELETED the next
+    time the field refreshes, and anything taken out of it comes back when it does.
+
+    WHY THIS EXISTS. `replace_span` used to write the replacement into the first `w:t` the
+    match touched, whichever element that node belonged to. A span beginning inside a
+    citation's rendering therefore pulled the new prose INTO the field, and a span covering a
+    whole citation moved its rendering out into the preceding run and left the field empty.
+    Measured on the manuscript of 2026-09-09: four of sixty-two fields, one of them carrying 78
+    words of Discussion that a field refresh in Word would have deleted. The extracted text was
+    correct in every case, so every text-level check and the package validator passed.
+
+    Detection is STRUCTURAL, by walking `fldChar` in document order, so it covers a field that
+    is not wrapped in an `sdt` as well as one that is. `w:fldSimple` carries its result as its
+    own content and is covered too.
+    """
+    out, showing = set(), []
+    for node in p.iter():
+        if node.tag == W + "fldChar":
+            kind = node.get(W + "fldCharType")
+            if kind == "begin":
+                showing.append(False)
+            elif kind == "separate" and showing:
+                showing[-1] = True
+            elif kind == "end" and showing:
+                showing.pop()
+        elif node.tag == W + "t" and showing and showing[-1]:
+            out.add(node)
+    for simple in p.iter(W + "fldSimple"):
+        out.update(simple.iter(W + "t"))
+    return out
+
+
+def trim_to_the_difference(old: str, new: str) -> tuple[int, int, str]:
+    """Shrink an edit to the characters that actually differ.
+
+    Returns how many characters at the front of `old` are also at the front of `new`, how many
+    at the back likewise, and what `new` says in between.
+
+    A minimal write is not tidiness here, it is the fix. The span an author writes almost
+    always carries a citation's rendering as CONTEXT, identical on both sides of the edit, and
+    trimming that context off is what keeps the write out of the field. Every one of the four
+    corrupting edits measured on 2026-09-09 trims clean: the changed characters lie wholly in
+    ordinary runs and the field is never touched.
+    """
+    lead = 0
+    while lead < len(old) and lead < len(new) and old[lead] == new[lead]:
+        lead += 1
+    tail = 0
+    while (tail < len(old) - lead and tail < len(new) - lead
+           and old[len(old) - 1 - tail] == new[len(new) - 1 - tail]):
+        tail += 1
+    return lead, tail, new[lead:len(new) - tail]
+
+
+def _insertion_target(nodes, spans, protected, at):
+    """Which `w:t` receives text inserted at offset `at`, and at what offset inside it.
+
+    An insertion has no node to overwrite, and a node BOUNDARY has two neighbours or none. The
+    node ENDING at `at` is preferred, so inserted text joins the prose before it rather than
+    the prose after. Returns (node, offset) or (None, None) when both neighbours are field
+    results and a new run has to be built instead.
+
+    THIS IS NOT A NEW EDGE CASE, IT IS ONE THE TRIM MAKES COMMON. The old loop skipped a node
+    when `b <= at` and when `a >= at`, so an insertion landing exactly on a boundary touched
+    nothing and was silently dropped. Trimming an edit down to its difference puts many more
+    writes on a boundary, so the case has to be handled rather than avoided.
+    """
+    ending = [(t, at - a) for t, (a, b) in zip(nodes, spans)
+              if b == at and t not in protected]
+    if ending:
+        return ending[-1]
+    inside = [(t, at - a) for t, (a, b) in zip(nodes, spans)
+              if a < at < b and t not in protected]
+    if inside:
+        return inside[0]
+    starting = [(t, 0) for t, (a, b) in zip(nodes, spans) if a == at and t not in protected]
+    if starting:
+        return starting[0]
+    return None, None
+
+
+def _new_run_beside(p, nodes, spans, at, text):
+    """Insert `text` as a fresh run at offset `at`, when no ordinary run is adjacent to it.
+
+    Reached only when the text on both sides of `at` belongs to field results, so there is
+    nothing to append to. The run is placed beside the paragraph-level element carrying the
+    neighbour, which is the `w:sdt` for a citation.
+    """
+    from copy import deepcopy
+
+    before = [t for t, (a, b) in zip(nodes, spans) if b <= at]
+    after = [t for t, (a, b) in zip(nodes, spans) if a >= at]
+    anchor = before[-1] if before else (after[0] if after else None)
+    if anchor is None:
+        run = etree.SubElement(p, W + "r")
+    else:
+        donor = next(a for a in anchor.iterancestors() if a.tag == W + "r")
+        top = next(a for a in anchor.iterancestors() if a.getparent() is p)
+        run = deepcopy(donor)
+        for stale in list(run.iter(W + "t")):
+            stale.getparent().remove(stale)
+        for stale in list(run.iter(W + "fldChar")) + list(run.iter(W + "instrText")):
+            stale.getparent().remove(stale)
+        top.addnext(run) if before else top.addprevious(run)
+    node = etree.SubElement(run, W + "t")
+    node.text = text
+    node.set(SP, "preserve")
+
+
+def replace_span(p, old: str, new: str) -> bool:
+    """Write `new` over `old` across whichever <w:t> nodes the difference spans.
+
+    The write is narrowed to the characters that differ and is refused outright if any of them
+    fall inside a field's cached result. See `field_result_nodes` for what that protects and
+    what it cost when nothing did.
     """
     nodes, spans, pos = [], [], 0
     for t in p.iter(W + "t"):
@@ -181,26 +296,58 @@ def replace_span(p, old: str, new: str) -> bool:
         spans.append((pos, pos + len(s)))
         pos += len(s)
     whole = "".join(n.text or "" for n in nodes)
-    i = whole.find(old)
-    if i < 0:
+    start = whole.find(old)
+    if start < 0:
         return False
-    j, first = i + len(old), True
+    lead, tail, middle = trim_to_the_difference(old, new)
+    i, j = start + lead, start + len(old) - tail
+    if i == j and not middle:
+        return True                                  # old and new are the same string
+
+    protected = field_result_nodes(p)
+    blocked = [t for t, (a, b) in zip(nodes, spans)
+               if t in protected and a < b and not (b <= i or a >= j)]
+    if blocked:
+        rendered = "".join((t.text or "") for t in blocked)
+        raise EditRefused(
+            f"the edit would write into the cached result of a field, {rendered[:60]!r}. That "
+            f"text is Word's own rendering and is regenerated whenever the field refreshes, so "
+            f"anything written there is deleted the next time a reader updates fields. Narrow "
+            f"the span so the characters that CHANGE lie outside it.")
+
+    if i == j:
+        target, offset = _insertion_target(nodes, spans, protected, i)
+        if target is None:
+            _new_run_beside(p, nodes, spans, i, middle)
+        else:
+            s = target.text or ""
+            target.text = s[:offset] + middle + s[offset:]
+            target.set(SP, "preserve")
+        return True
+
+    first = True
     for t, (a, b) in zip(nodes, spans):
         if b <= i or a >= j:
             continue
         head = (t.text or "")[:max(0, i - a)]
-        tail = (t.text or "")[max(0, j - a):] if b > j else ""
-        t.text = head + (new if first else "") + tail
+        rest = (t.text or "")[max(0, j - a):] if b > j else ""
+        t.text = head + (middle if first else "") + rest
         t.set(SP, "preserve")
         first = False
     return True
 
 
-def spanned_runs(p, old: str):
-    """Formatting signatures of the text nodes a match crosses.
+def spanned_runs(p, old: str, new: str | None = None):
+    """Formatting signatures of the text nodes the WRITE crosses.
 
-    More than one distinct signature means collapsing the match into the first run
-    would silently restyle it, which is the case the tool refuses rather than guess.
+    More than one distinct signature means collapsing the write into the first run would
+    silently restyle it, which is the case the tool refuses rather than guess.
+
+    `new` narrows the report to the characters that differ, which is what `replace_span`
+    actually writes. Reading the whole matched span instead reported a restyle for context an
+    edit merely quotes, and a span quoting a citation almost always crosses a run boundary, so
+    the check refused edits that touch nothing formatted. A guard that refuses what is safe
+    gets worked around, which is how `allow_restyle` ends up set on edits that do not need it.
     """
     nodes, spans, pos = [], [], 0
     for t in p.iter(W + "t"):
@@ -209,10 +356,11 @@ def spanned_runs(p, old: str):
         spans.append((pos, pos + len(s)))
         pos += len(s)
     whole = "".join(n.text or "" for n in nodes)
-    i = whole.find(old)
-    if i < 0:
+    start = whole.find(old)
+    if start < 0:
         return None
-    j = i + len(old)
+    lead, tail = (0, 0) if new is None else trim_to_the_difference(old, new)[:2]
+    i, j = start + lead, start + len(old) - tail
     touched = [t for t, (a, b) in zip(nodes, spans) if not (b <= i or a >= j)]
     return touched, {_rpr_key(t) for t in touched}
 
@@ -555,6 +703,124 @@ class Docx:
                     out[tag] = (src.findtext(B + "DOI") or "").strip() or tag
         return out
 
+    def repair_field_result(self, para_index: int, tag: str, rendering: str) -> str:
+        """Put one citation field's cached result back to exactly `rendering`, moving no prose.
+
+        This is run surgery, not an edit. `replace_span` now refuses to write inside a field
+        result, which is right for an author's edit and useless for repairing one that is
+        already wrong, so the repair has its own path and its own post-condition: THE
+        PARAGRAPH'S EXTRACTED TEXT MUST BE CHARACTER-IDENTICAL AFTERWARDS. A repair that moves
+        a single character of prose is a worse problem than the one it fixes, so the check is
+        an assertion here rather than a note for the caller.
+
+        Two shapes, because the damage has two shapes.
+
+        The result carries the rendering AND prose after it, which is what an edit beginning
+        inside the field produced. The prose moves out into a new run placed immediately after
+        the field, cloned from the result's own run so it carries the same formatting.
+
+        The result is EMPTY and the rendering is sitting in an ordinary run, which is what an
+        edit covering the whole field produced. The run is split at the rendering, the field is
+        moved between the halves, and the rendering goes back inside it. The field MOVES rather
+        than the text, because the rendering is not where the field is.
+        """
+        from copy import deepcopy
+
+        p = self.paras[para_index]
+        was = _text(p)
+        sdt = next((s for s in p.iter(W + "sdt")
+                    if any(re.search(rf"\bCITATION\s+{re.escape(tag)}\b", x.text or "")
+                           for x in s.iter(W + "instrText"))), None)
+        if sdt is None:
+            raise EditRefused(f"no citation field for {tag!r} in paragraph {para_index}")
+        result = next(iter(sdt.iter(W + "t")), None)
+        if result is None:
+            raise EditRefused(f"the {tag!r} field in paragraph {para_index} has no result node")
+        current = "".join(t.text or "" for t in sdt.iter(W + "t"))
+
+        def clone(donor, text):
+            run = deepcopy(donor)
+            for stale in list(run.iter(W + "t")) + list(run.iter(W + "fldChar")) \
+                    + list(run.iter(W + "instrText")):
+                stale.getparent().remove(stale)
+            node = etree.SubElement(run, W + "t")
+            node.text = text
+            node.set(SP, "preserve")
+            return run
+
+        if current.strip():
+            if not current.startswith(rendering):
+                raise EditRefused(
+                    f"the {tag!r} field in paragraph {para_index} holds {current[:60]!r}, which "
+                    f"does not begin with the rendering {rendering!r} it is being repaired to; "
+                    f"repairing it would change what the field says")
+            extra = current[len(rendering):]
+            result.text = rendering
+            result.set(SP, "preserve")
+            for other in list(sdt.iter(W + "t"))[1:]:
+                other.text = ""
+            owner = next(a for a in result.iterancestors() if a.tag == W + "r")
+            sdt.addnext(clone(owner, extra))
+            moved = f"{len(extra.split())} word(s) moved out of the field"
+        else:
+            hits = [(t, (t.text or "").index(rendering)) for t in p.iter(W + "t")
+                    if rendering in (t.text or "")]
+            if len(hits) != 1:
+                raise EditRefused(
+                    f"the rendering {rendering!r} occurs {len(hits)} times as ordinary text in "
+                    f"paragraph {para_index}; the repair needs exactly one to move the field to")
+            node, at = hits[0]
+            if node in field_result_nodes(p):
+                raise EditRefused(f"the rendering {rendering!r} in paragraph {para_index} is "
+                                  f"already inside a field result")
+            owner = next(a for a in node.iterancestors() if a.tag == W + "r")
+            if owner.getparent() is not p:
+                raise EditRefused(
+                    f"the rendering {rendering!r} in paragraph {para_index} sits inside a "
+                    f"{etree.QName(owner.getparent()).localname!r}, and splitting that container "
+                    f"to move a field into it is not something this repair will guess at")
+            s = node.text or ""
+            head, tail = s[:at], s[at + len(rendering):]
+            # The sdt comes out FIRST, then the insertion point is read, because removing an
+            # element that sits earlier in the paragraph shifts every index after it.
+            sdt.getparent().remove(sdt)
+            place = list(p).index(owner)
+            pieces = ([clone(owner, head)] if head else []) + [sdt] \
+                + ([clone(owner, tail)] if tail else [])
+            p.remove(owner)
+            for k, piece in enumerate(pieces):
+                p.insert(place + k, piece)
+            result.text = rendering
+            result.set(SP, "preserve")
+            moved = "the field moved to where its rendering was sitting"
+
+        self.paras = list(self.doc.iter(W + "p"))
+        now = _text(self.paras[para_index])
+        if now != was:
+            raise EditRefused(
+                f"repairing {tag!r} changed the text of paragraph {para_index}, which a field "
+                f"repair must never do:\n  was {was[:120]!r}\n  now {now[:120]!r}")
+        return moved
+
+    def citation_field_results(self) -> list[tuple[int, str, str]]:
+        """(paragraph, tag, cached result) for every Word CITATION field, in document order.
+
+        The cached result is what CIT-4 holds to the field's own rendering. Reading it needs the
+        XML, so it is gathered here and judged in `checks.py`, the way `field_keys` and
+        `citation_tags` already are.
+        """
+        out = []
+        for index, p in enumerate(self.paras):
+            for sdt in p.iter(W + "sdt"):
+                pr = sdt.find(W + "sdtPr")
+                if pr is None or pr.find(W + "citation") is None:
+                    continue
+                tag = next((m.group(1) for x in sdt.iter(W + "instrText")
+                            for m in re.finditer(r"\bCITATION\s+(\S+)", x.text or "")), "?")
+                out.append((index, tag,
+                            "".join(t.text or "" for t in sdt.iter(W + "t"))))
+        return out
+
     def citation_tags(self) -> list[str]:
         """Every tag named by a Word CITATION field, unresolved, in document order."""
         tags = []
@@ -613,7 +879,7 @@ class Docx:
             raise EditRefused(f"{old!r} does not occur in paragraph {para_index}")
         if n > 1:
             raise EditRefused(f"{old!r} occurs {n} times in paragraph {para_index}; narrow the match")
-        touched, sigs = spanned_runs(p, old)
+        touched, sigs = spanned_runs(p, old, new)
         if len(sigs) > 1 and not allow_restyle:
             raise EditRefused(
                 f"{old!r} spans {len(touched)} text nodes with {len(sigs)} different formats in "

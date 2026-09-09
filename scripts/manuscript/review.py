@@ -29,7 +29,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from checks import REFUSE, WARN, Finding, _masked, _NUMBER, _norm     # noqa: E402
+from checks import (REFUSE, WARN, Finding, _masked, _NUMBER, _norm,  # noqa: E402
+                    check_field_results)
 from docx_lib import CHECKED_STYLES, Docx                            # noqa: E402
 
 ROOT = Path("/host/milan/tank/Joon/proj_ml_snrna")
@@ -366,9 +367,15 @@ def review(docx: Path) -> list[Finding]:
     if head is not None:
         sections.append((head, "\n".join(buf)))
 
+    # CIT-4 LIVES HERE RATHER THAN BESIDE CIT-0/1/2/3 IN `save`, and that placement is the
+    # rule. `save` and the standalone `docx_guard` hook are two write paths, and the hook calls
+    # `review` while it does not call the citation checks. A field-integrity rule wired into
+    # `save` alone would leave the backstop blind to exactly the damage it exists to catch,
+    # which is the shape a duplicated rule always fails in.
     return (check_heading_promises(sections) + check_headings(headings)
             + check_tense(results_paragraphs) + check_paragraph_size(paragraphs)
             + check_terms(text) + check_coverage(text)
+            + check_field_results(d.citation_field_results())
             + check_allowlist_orphans(text) + lit)
 
 

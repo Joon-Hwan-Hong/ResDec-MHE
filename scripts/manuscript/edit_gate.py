@@ -73,7 +73,10 @@ def preview(doc, edits, ledger: Path, root: Path) -> bool:
         deletion = bool(len(edit) > 4 and edit[4])
         whole = _text(doc.paras[index])
         here = whole.count(old)
-        nodes, sigs = (spanned_runs(doc.paras[index], old) if here == 1 else ([], set()))
+        # `new` is passed so the report names the formats the WRITE crosses, which is what
+        # `replace_span` narrows to. Without it the gate reported a restyle for a citation an
+        # edit merely quotes as context and never changes.
+        nodes, sigs = (spanned_runs(doc.paras[index], old, new) if here == 1 else ([], set()))
         print(f"  [{index:4d}] {label}")
         print(f"        matches {here} in paragraph {index}, {len(nodes)} node(s), "
               f"{len(sigs)} run format(s)"
