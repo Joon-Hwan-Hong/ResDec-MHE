@@ -10,7 +10,8 @@ import numpy as np
 import pytest
 
 from scripts.resdec_mhe.resilience_ops.score_serum_fused_arms import (
-    CONTRASTS,
+    BASE_CONTRASTS,
+    contrasts_for,
     aggregate,
     contrast_block,
     difference_of_differences,
@@ -44,7 +45,7 @@ def test_one_resample_serves_every_arm_so_an_identical_arm_contrasts_to_exactly_
     y, preds = _preds()
     preds["shuffled"] = preds["fused"].copy()
     draws = paired_draws(y, preds, n_boot=100, seed=1)
-    block = contrast_block(y, preds, draws)
+    block = contrast_block(y, preds, draws, BASE_CONTRASTS)
 
     assert block["fused_minus_shuffled"]["d_r2"] == 0.0
     assert block["fused_minus_shuffled"]["dz_spearman"] == 0.0
@@ -61,7 +62,7 @@ def test_a_genuinely_better_arm_shows_a_positive_contrast():
         "shuffled": y + rng.normal(scale=2.0, size=200),
     }
     draws = paired_draws(y, preds, n_boot=300, seed=1)
-    block = contrast_block(y, preds, draws)
+    block = contrast_block(y, preds, draws, BASE_CONTRASTS)
 
     assert block["fused_minus_shuffled"]["d_r2"] > 0
     assert block["fused_minus_shuffled"]["d_r2_ci95"][0] > 0
@@ -75,7 +76,7 @@ def test_correlations_are_combined_through_fisher_z_and_not_averaged_raw():
         for rho in (0.30, 0.90)
     ]
     draws = [paired_draws(*_preds(seed=s), n_boot=40, seed=s) for s in (1, 2)]
-    agg = aggregate(draws, per_fold)
+    agg = aggregate(draws, per_fold, ("deployed", "fused", "shuffled"), BASE_CONTRASTS)
 
     combined = agg["arms"]["fused"]["spearman_fisher_z_combined"]
     assert combined == round(float(np.tanh(np.mean(np.arctanh([0.30, 0.90])))), 4)
@@ -94,7 +95,7 @@ def test_the_aggregate_reports_directional_consistency_per_fold():
          "shuffled": {"n": 50, "spearman": 0.52, "r2": 0.33}},
     ]
     draws = [paired_draws(*_preds(seed=s), n_boot=40, seed=s) for s in (1, 2)]
-    agg = aggregate(draws, per_fold)
+    agg = aggregate(draws, per_fold, ("deployed", "fused", "shuffled"), BASE_CONTRASTS)
 
     assert agg["contrasts"]["fused_minus_deployed"]["folds_positive_d_r2"] == "1/2"
     assert agg["contrasts"]["fused_minus_deployed"]["folds_positive_dz"] == "1/2"
@@ -102,7 +103,21 @@ def test_the_aggregate_reports_directional_consistency_per_fold():
 
 
 def test_every_contrast_is_oriented_first_minus_second():
-    assert CONTRASTS == (("fused", "deployed"), ("shuffled", "deployed"), ("fused", "shuffled"))
+    assert BASE_CONTRASTS == (
+        ("fused", "deployed"), ("shuffled", "deployed"), ("fused", "shuffled"),
+    )
+
+
+def test_the_coverage_scramble_contrasts_appear_only_when_that_arm_is_scored():
+    three = contrasts_for(("deployed", "fused", "shuffled"))
+    four = contrasts_for(("deployed", "fused", "shuffled", "scrambled"))
+
+    assert three == BASE_CONTRASTS
+    assert four[: len(BASE_CONTRASTS)] == BASE_CONTRASTS
+    assert ("scrambled", "deployed") in four and ("scrambled", "deployed") not in three
+    assert all(
+        "scrambled" not in pair for pair in three
+    ), "a report without the scrambled arm must not name a contrast it cannot compute"
 
 
 def test_a_subset_too_small_to_score_reports_null_rather_than_nan():

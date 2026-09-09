@@ -252,6 +252,51 @@ def main() -> int:
         "spearman_between_scores": float(stats.spearmanr(mvec, sc["serum"]).statistic),
         "note": ("Both columns are out-of-fold. The combined AUC is in-sample and deliberately not "
                  "quoted; the coefficient and LR tests are the reportable quantities.")}
+    # IS THIS ONE ROUTE MEASURED TWICE? The likelihood-ratio result above says the serum score
+    # improves a fit that already has the model score. That is often read as the serum carrying
+    # information of a different KIND, and the step does not follow. Two noisy measurements of ONE
+    # underlying quantity, with independent errors, agree with each other at the PRODUCT of their
+    # separate agreements with the outcome, which is low by construction; each then carries error
+    # the other lacks, so adding the second improves the fit. Both halves are what one route
+    # predicts, so the observed cross-correlation has to be read against that prediction rather
+    # than against zero.
+    #
+    # The prediction and the observation are bootstrapped TOGETHER on the same resampled donors, so
+    # the interval is on their DIFFERENCE and the donors' own sampling variance cancels.
+    rng = np.random.default_rng(SEED)
+    obs_r = float(stats.spearmanr(mvec, sc["serum"]).statistic)
+    pred_r = float(stats.spearmanr(mvec, y).statistic * stats.spearmanr(sc["serum"], y).statistic)
+    gaps = []
+    for _ in range(N_BOOT):
+        idx = rng.integers(0, len(y), len(y))
+        if len(np.unique(y[idx])) < 2:
+            continue
+        o = stats.spearmanr(mvec[idx], sc["serum"][idx]).statistic
+        e = (stats.spearmanr(mvec[idx], y[idx]).statistic
+             * stats.spearmanr(sc["serum"][idx], y[idx]).statistic)
+        if np.isfinite(o) and np.isfinite(e):
+            gaps.append(o - e)
+    gaps = np.asarray(gaps)
+    gap_ci = [round(float(np.percentile(gaps, 2.5)), 4),
+              round(float(np.percentile(gaps, 97.5)), 4)]
+    print(f"\n  ONE ROUTE OR TWO? observed cross-correlation {obs_r:+.4f}, "
+          f"one shared route predicts {pred_r:+.4f}")
+    print(f"    gap {obs_r - pred_r:+.4f}, 95% CI {gap_ci} over {gaps.size} usable draws")
+    res["one_route_or_two"] = {
+        "n": int(len(y)),
+        "observed_spearman_between_scores": round(obs_r, 4),
+        "one_route_prediction": round(pred_r, 4),
+        "components": {
+            "model_vs_outcome": round(float(stats.spearmanr(mvec, y).statistic), 4),
+            "serum_vs_outcome": round(float(stats.spearmanr(sc["serum"], y).statistic), 4),
+        },
+        "gap": round(obs_r - pred_r, 4),
+        "gap_ci95": gap_ci,
+        "n_boot_usable": int(gaps.size),
+        "reading": ("A gap whose interval covers zero means these donors cannot separate one "
+                    "shared route from two. It does not affirm one route; it says the "
+                    "likelihood-ratio result is not evidence for two."),
+    }
     res["baseline_marginals"] = marg
     res["demographics_is_a_noise_fit"] = bool(noise_fit)
 

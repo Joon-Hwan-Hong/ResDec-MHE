@@ -55,11 +55,23 @@ from scripts.resdec_mhe.resilience_ops.build_serum_fused_base import (  # noqa: 
 from src.data.splits import load_splits  # noqa: E402
 
 ARMS = ("deployed", "fused", "shuffled")
+# The coverage-scrambled arm is optional because it needs its own base tree, which only the
+# multi-assay signature has. It moves WHICH donors carry an assay while holding the content, so it
+# separates a gain from the panel from a gain from who was sampled.
+OPTIONAL_ARM = "scrambled"
 # Every contrast is `minus`-oriented so a positive value always means the first arm scored higher.
-CONTRASTS = (
+BASE_CONTRASTS = (
     ("fused", "deployed"),
     ("shuffled", "deployed"),
     ("fused", "shuffled"),
+)
+SCRAMBLED_CONTRASTS = (
+    ("scrambled", "deployed"),
+    ("fused", "scrambled"),
+    # Both of these arms have the donor-to-content pairing destroyed, the first within each
+    # platform's covered donors and the second by moving whole rows, so what separates them is
+    # where the coverage pattern sits.
+    ("shuffled", "scrambled"),
 )
 SERUM_CONTENT_CONTRAST = "fused_minus_shuffled"
 _MIN_SCORABLE = 3
@@ -67,6 +79,13 @@ _MIN_SCORABLE = 3
 
 def _name(a: str, b: str) -> str:
     return f"{a}_minus_{b}"
+
+
+def contrasts_for(arms: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
+    """The contrast list for the arms actually present."""
+    if OPTIONAL_ARM in arms:
+        return BASE_CONTRASTS + SCRAMBLED_CONTRASTS
+    return BASE_CONTRASTS
 
 
 def load_arm(
@@ -151,17 +170,20 @@ def _ci95(draws: np.ndarray) -> list[float] | None:
 
 
 def contrast_block(
-    y: np.ndarray, preds: dict[str, np.ndarray], draws: dict[str, np.ndarray]
+    y: np.ndarray,
+    preds: dict[str, np.ndarray],
+    draws: dict[str, np.ndarray],
+    contrasts: tuple[tuple[str, str], ...],
 ) -> dict:
     """Every pairwise contrast, on the raw scale for R2 and the Fisher-z scale for correlation."""
     if not _scorable(y):
         return {_name(a, b): {"n": int(len(y)), "d_spearman": None, "dz_spearman": None,
                              "dz_spearman_ci95": None, "d_r2": None, "d_r2_ci95": None,
                              "n_boot_used": 0}
-                for a, b in CONTRASTS}
+                for a, b in contrasts}
     point = {a: _rho_r2(y, p) for a, p in preds.items()}
     out = {}
-    for a, b in CONTRASTS:
+    for a, b in contrasts:
         dz = draws[f"{a}_z"] - draws[f"{b}_z"]
         dr2 = draws[f"{a}_r2"] - draws[f"{b}_r2"]
         za = float(np.arctanh(np.clip(point[a][0], -0.999999, 0.999999)))
@@ -204,7 +226,12 @@ def difference_of_differences(y: np.ndarray, draws: dict[str, np.ndarray]) -> di
     }
 
 
-def aggregate(per_fold_draws: list[dict[str, np.ndarray]], point_by_fold: list[dict]) -> dict:
+def aggregate(
+    per_fold_draws: list[dict[str, np.ndarray]],
+    point_by_fold: list[dict],
+    arms: tuple[str, ...],
+    contrasts: tuple[tuple[str, str], ...],
+) -> dict:
     """Combine folds: correlations on the Fisher-z scale, R2 as the fold mean.
 
     A draw is aggregated ACROSS folds before any contrast is read, so the interval describes the
@@ -219,12 +246,12 @@ def aggregate(per_fold_draws: list[dict[str, np.ndarray]], point_by_fold: list[d
         f"{arm}_{stat}": np.mean(
             np.stack([d[f"{arm}_{stat}"][:width] for d in usable]), axis=0
         )
-        for arm in ARMS for stat in ("z", "r2")
+        for arm in arms for stat in ("z", "r2")
     }
     point_z = {arm: float(np.mean([
         np.arctanh(np.clip(p[arm]["spearman"], -0.999999, 0.999999)) for p in point_by_fold
-    ])) for arm in ARMS}
-    point_r2 = {arm: float(np.mean([p[arm]["r2"] for p in point_by_fold])) for arm in ARMS}
+    ])) for arm in arms}
+    point_r2 = {arm: float(np.mean([p[arm]["r2"] for p in point_by_fold])) for arm in arms}
 
     out = {
         "n_folds": len(point_by_fold),
@@ -239,11 +266,11 @@ def aggregate(per_fold_draws: list[dict[str, np.ndarray]], point_by_fold: list[d
                 "per_fold_spearman": [p[arm]["spearman"] for p in point_by_fold],
                 "per_fold_r2": [p[arm]["r2"] for p in point_by_fold],
             }
-            for arm in ARMS
+            for arm in arms
         },
         "contrasts": {},
     }
-    for a, b in CONTRASTS:
+    for a, b in contrasts:
         dz = agg_draws[f"{a}_z"] - agg_draws[f"{b}_z"]
         dr2 = agg_draws[f"{a}_r2"] - agg_draws[f"{b}_r2"]
         per_fold_dz = [
@@ -289,6 +316,10 @@ def main(args) -> None:
         "fused": Path(args.fused_dir),
         "shuffled": Path(args.shuffled_dir),
     }
+    if args.scrambled_dir:
+        dirs[OPTIONAL_ARM] = Path(args.scrambled_dir)
+    arms = tuple(dirs)
+    contrasts = contrasts_for(arms)
     folds = args.folds
     per_fold_rows, by_subset = [], {}
     for subset in ("all_donors", "covered_donors", "uncovered_donors"):
@@ -317,20 +348,28 @@ def main(args) -> None:
             draws = paired_draws(ys, ps, args.n_boot, args.seed + fold)
             row[subset] = {
                 "arms": point,
-                "contrasts": contrast_block(ys, ps, draws),
+                "contrasts": contrast_block(ys, ps, draws, contrasts),
                 "difference_of_differences": difference_of_differences(ys, draws),
             }
             by_subset[subset]["draws"].append(draws)
             by_subset[subset]["points"].append(point)
         per_fold_rows.append(row)
-        print(f"  fold {fold}: n={len(val_ids)} ({int(val_has.sum())} covered) "
-              f"deployed rho {row['all_donors']['arms']['deployed']['spearman']:+.4f}, "
-              f"fused {row['all_donors']['arms']['fused']['spearman']:+.4f}, "
-              f"shuffled {row['all_donors']['arms']['shuffled']['spearman']:+.4f}", flush=True)
+        rhos = ", ".join(
+            f"{a} {row['all_donors']['arms'][a]['spearman']:+.4f}" for a in arms
+        )
+        print(f"  fold {fold}: n={len(val_ids)} ({int(val_has.sum())} covered) rho {rhos}",
+              flush=True)
 
     report = {
-        "what": "the deployed tissue-only base, the serum-fused base and the shuffled-serum control, "
-                "scored on the same donors and the same target across every fold",
+        "what": "the deployed tissue-only base, the serum-fused base and its controls, scored on "
+                "the same donors and the same target across every fold",
+        "arms_scored": list(arms),
+        "coverage_scramble_control": (
+            "whole donor rows permuted across every donor, so the content and the number covered "
+            "are held and only WHICH donors carry an assay is destroyed; it separates a gain from "
+            "the ante-mortem panel from a gain from who was sampled"
+            if OPTIONAL_ARM in arms else "not run in this report"
+        ),
         "serum_content_effect": "the difference of differences, which reduces exactly to "
                                 f"{SERUM_CONTENT_CONTRAST}: the shuffled arm holds the columns, the "
                                 "missingness pattern and every column's marginal and destroys only "
@@ -352,7 +391,8 @@ def main(args) -> None:
         "n_boot_per_fold": args.n_boot,
         "per_fold": per_fold_rows,
         "aggregate": {
-            subset: aggregate(v["draws"], v["points"]) for subset, v in by_subset.items()
+            subset: aggregate(v["draws"], v["points"], arms, contrasts)
+            for subset, v in by_subset.items()
         },
     }
     out = Path(args.report)
@@ -365,10 +405,9 @@ def main(args) -> None:
         if not agg.get("n_folds"):
             continue
         dod = agg["difference_of_differences"]
-        print(f"\n{subset}: fold-mean R2 deployed {agg['arms']['deployed']['mean_r2']:+.4f}, "
-              f"fused {agg['arms']['fused']['mean_r2']:+.4f}, "
-              f"shuffled {agg['arms']['shuffled']['mean_r2']:+.4f}")
-        for a, b in CONTRASTS:
+        r2s = ", ".join(f"{a} {agg['arms'][a]['mean_r2']:+.4f}" for a in arms)
+        print(f"\n{subset}: fold-mean R2 {r2s}")
+        for a, b in contrasts:
             c = agg["contrasts"][_name(a, b)]
             print(f"  {_name(a, b):26s} dR2 {c['mean_d_r2']:+.4f} {c['mean_d_r2_ci95']} "
                   f"({c['folds_positive_d_r2']} folds up)  "
@@ -392,6 +431,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--shuffled-dir",
         default=str(_ROOT / "outputs/canonical/serum_fused_base_shuffled/raw"),
+    )
+    p.add_argument(
+        "--scrambled-dir", default=None,
+        help=(
+            "Optional fourth arm: the coverage-scrambled base, whose donor rows were permuted "
+            "across every donor so the ante-mortem coverage pattern lands on different people. "
+            "Scored on the same bootstrap as the others."
+        ),
     )
     p.add_argument(
         "--report", default=str(_ROOT / "outputs/canonical/serum_fused_arms_scores.json"),

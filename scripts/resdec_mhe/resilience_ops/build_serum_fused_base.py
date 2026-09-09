@@ -93,6 +93,8 @@ DEFAULT_REPORT = _ROOT / "outputs/canonical/serum_fused_base.json"
 # run silently overwrite the arm it exists to be compared against.
 DEFAULT_SHUFFLED_OUT_DIR = _ROOT / "outputs/canonical/serum_fused_base_shuffled/raw"
 DEFAULT_SHUFFLED_REPORT = _ROOT / "outputs/canonical/serum_fused_base_shuffled.json"
+DEFAULT_SCRAMBLED_OUT_DIR = _ROOT / "outputs/canonical/serum_fused_base_scrambled/raw"
+DEFAULT_SCRAMBLED_REPORT = _ROOT / "outputs/canonical/serum_fused_base_scrambled.json"
 SHUFFLE_SEED_RULE = (
     "numpy default_rng(seed XOR int.from_bytes(sha256('shuffle-serum|fold{f}|{block}')[:4]))"
 )
@@ -269,6 +271,58 @@ def shuffle_block(
     return out, float(np.mean(perm != np.arange(idx.size)))
 
 
+def scramble_coverage_block(
+    block: np.ndarray,
+    has: np.ndarray,
+    label: str,
+    seed: int,
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """Permute WHOLE DONOR ROWS across every donor, so coverage lands on different people.
+
+    This is the complement of ``shuffle_signature_block``. That one holds which donors are covered
+    and destroys the content; this one holds the content, each donor's within-row cross-platform
+    coherence and the number of donors covered, and destroys only WHICH donors carry an assay. The
+    missingness bits and the NaN pattern travel with the row rather than staying behind, which is
+    the whole point: a donor who had no blood draw can now receive one.
+
+    The two together separate the two things a fused design changes at once. Coverage is not
+    incidental here: donors carrying SomaScan sit 0.53 sd lower in cognition than those without, so
+    a bit encoding coverage is itself a predictor, and a control that holds it cannot say whether
+    the model is reading blood or reading who got sampled.
+
+    Returns the permuted block, the permuted coverage mask, the permutation itself so a caller can
+    move a per-platform mask the same way, and the fraction of rows that moved.
+    """
+    n = block.shape[0]
+    if n < 2:
+        return block.copy(), has.copy(), np.arange(n), 0.0
+    perm = seeded(label, seed).permutation(n)
+    return block[perm].copy(), has[perm].copy(), perm, float(np.mean(perm != np.arange(n)))
+
+
+def per_platform_gaps(
+    covered: np.ndarray, y: np.ndarray, platforms: list[str],
+) -> dict[str, float | None]:
+    """``coverage_target_gap`` for each platform separately, keyed by platform name."""
+    return {
+        name: coverage_target_gap(covered[:, p], y) for p, name in enumerate(platforms)
+    }
+
+
+def coverage_target_gap(has: np.ndarray, y: np.ndarray) -> float | None:
+    """Mean target among covered donors minus among uncovered, in sd units of the whole set.
+
+    A coverage control is only a control if the treatment took, and the quantity it is meant to
+    destroy is exactly this gap.
+    """
+    if has.all() or not has.any():
+        return None
+    sd = float(np.std(y))
+    if sd == 0.0:
+        return None
+    return round(float(np.mean(y[has]) - np.mean(y[~has])) / sd, 4)
+
+
 def fuse(X_tissue: np.ndarray, block: np.ndarray) -> np.ndarray:
     """Concatenate the tissue and serum blocks into the fitted design."""
     if X_tissue.shape[0] != block.shape[0]:
@@ -443,17 +497,19 @@ def process_fold(
 
     train_block, train_has = serum_block(train_ids, serum, fold_idx)
     val_block, val_has = serum_block(val_ids, serum, fold_idx)
+    train_cov = platform_mask(train_ids, serum, fold_idx)
+    val_cov = platform_mask(val_ids, serum, fold_idx)
     moved: dict[str, dict[str, float]] = {"context": {}, "query": {}}
     if args.shuffle_serum:
         # Context and query are permuted SEPARATELY. A permutation across the two would move a
         # held-out donor's row into the fitting context, which changes what the context contains
         # rather than only which donor each row belongs to.
         train_block, moved["context"] = shuffle_signature_block(
-            train_block, platform_mask(train_ids, serum, fold_idx), serum,
+            train_block, train_cov, serum,
             f"shuffle-serum|fold{fold_idx}|context", args.seed,
         )
         val_block, moved["query"] = shuffle_signature_block(
-            val_block, platform_mask(val_ids, serum, fold_idx), serum,
+            val_block, val_cov, serum,
             f"shuffle-serum|fold{fold_idx}|query", args.seed,
         )
         logger.info(
@@ -461,6 +517,34 @@ def process_fold(
             fold_idx,
             {k: round(v, 3) for k, v in moved["context"].items()},
             {k: round(v, 3) for k, v in moved["query"].items()},
+        )
+    gap_before = {
+        "context": per_platform_gaps(train_cov, y_train, serum["platforms"]),
+        "query": per_platform_gaps(val_cov, y_val, serum["platforms"]),
+    }
+    gap_after = {k: dict(v) for k, v in gap_before.items()}
+    if args.scramble_coverage:
+        # Context and query are permuted separately for the same reason the content shuffle is:
+        # a permutation across the two would move a held-out donor's row into the fitting context.
+        train_block, train_has, ctx_perm, moved["context"]["all_donors"] = (
+            scramble_coverage_block(
+                train_block, train_has, f"scramble-coverage|fold{fold_idx}|context", args.seed,
+            )
+        )
+        val_block, val_has, qry_perm, moved["query"]["all_donors"] = scramble_coverage_block(
+            val_block, val_has, f"scramble-coverage|fold{fold_idx}|query", args.seed,
+        )
+        # The permutation moves whole rows, so every platform's coverage mask moves with it.
+        train_cov, val_cov = train_cov[ctx_perm], val_cov[qry_perm]
+        gap_after = {
+            "context": per_platform_gaps(train_cov, y_train, serum["platforms"]),
+            "query": per_platform_gaps(val_cov, y_val, serum["platforms"]),
+        }
+        logger.info(
+            "fold %d: COVERAGE-SCRAMBLED control, rows moved context %.3f query %.3f; "
+            "query coverage-to-target gap in sd before %s after %s",
+            fold_idx, moved["context"]["all_donors"], moved["query"]["all_donors"],
+            gap_before["query"], gap_after["query"],
         )
     X_train_f = fuse(X_train, train_block)
     X_val_f = fuse(X_val, val_block)
@@ -498,15 +582,16 @@ def process_fold(
         "n_serum_features": int(train_block.shape[1]),
         "mean_sigma": round(float(sigma.mean()), 4),
         "shuffle_serum": bool(args.shuffle_serum),
+        "scramble_coverage": bool(args.scramble_coverage),
+        "coverage_target_gap_sd": gap_before,
+        "coverage_target_gap_sd_after": gap_after,
         "context_frac_rows_moved": {k: round(v, 4) for k, v in moved["context"].items()},
         "query_frac_rows_moved": {k: round(v, 4) for k, v in moved["query"].items()},
         "n_train_by_platform": dict(zip(
-            serum["platforms"],
-            platform_mask(train_ids, serum, fold_idx).sum(0).astype(int).tolist(),
+            serum["platforms"], train_cov.sum(0).astype(int).tolist(),
         )),
         "n_val_by_platform": dict(zip(
-            serum["platforms"],
-            platform_mask(val_ids, serum, fold_idx).sum(0).astype(int).tolist(),
+            serum["platforms"], val_cov.sum(0).astype(int).tolist(),
         )),
         "path": str(out_path),
     }
@@ -611,12 +696,19 @@ def main(args) -> None:
 
     device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
     splits = load_splits(args.splits_path)
-    out_dir = Path(args.out_dir or (
-        DEFAULT_SHUFFLED_OUT_DIR if args.shuffle_serum else DEFAULT_OUT_DIR
-    ))
-    report = Path(args.report or (
-        DEFAULT_SHUFFLED_REPORT if args.shuffle_serum else DEFAULT_REPORT
-    ))
+    if args.shuffle_serum and args.scramble_coverage:
+        raise SystemExit(
+            "--shuffle-serum and --scramble-coverage are two different controls and running both "
+            "at once holds neither: the first destroys the content and holds the coverage, the "
+            "second holds the content and moves the coverage. Run them as separate arms."
+        )
+    default_out, default_report = DEFAULT_OUT_DIR, DEFAULT_REPORT
+    if args.shuffle_serum:
+        default_out, default_report = DEFAULT_SHUFFLED_OUT_DIR, DEFAULT_SHUFFLED_REPORT
+    elif args.scramble_coverage:
+        default_out, default_report = DEFAULT_SCRAMBLED_OUT_DIR, DEFAULT_SCRAMBLED_REPORT
+    out_dir = Path(args.out_dir or default_out)
+    report = Path(args.report or default_report)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     all_ids = all_subject_ids(splits)
@@ -653,7 +745,17 @@ def main(args) -> None:
         "pretraining_limits": "off, because the design is wider than TabPFN-2.6's 2000-feature "
                               "check by construction; under tabpfn 8.0.8 the flag gates a "
                               "validation raise only and does not reach the forward pass",
-        "arm": "shuffled_control" if args.shuffle_serum else "fused",
+        "arm": (
+            "shuffled_control" if args.shuffle_serum
+            else "coverage_scrambled_control" if args.scramble_coverage
+            else "fused"
+        ),
+        "coverage_scramble_control": "whole donor rows are permuted across EVERY donor, separately "
+                                     "within the context and the query, so the content, each "
+                                     "donor's cross-platform coherence and the number covered are "
+                                     "held and only WHICH donors carry an assay is destroyed; it "
+                                     "is the arm that separates a gain from the ante-mortem panel "
+                                     "from a gain from who was sampled",
         "shuffle_control": "the serum rows are permuted among the donors who HAVE one, separately "
                            "within the context and the query, so the column count, the missingness "
                            "pattern and every column's marginal are held and only the donor-to-row "
@@ -685,6 +787,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--top-k-dir", default=str(_ROOT / "data/canonical"))
     p.add_argument("--serum-npz", default=str(DEFAULT_SERUM_NPZ))
+    p.add_argument(
+        "--scramble-coverage", action="store_true",
+        help=(
+            "Control arm: permute whole donor rows across every donor, so the ante-mortem coverage "
+            "pattern lands on different people. Holds the content and the number covered, and "
+            "destroys only who carries an assay. Writes to its own tree."
+        ),
+    )
     p.add_argument(
         "--out-dir", default=None,
         help=(
