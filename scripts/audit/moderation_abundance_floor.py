@@ -75,6 +75,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.resdec_mhe.resilience_ops.run_cohort_inference import (  # noqa: E402
+    _DEFAULT_OUTCOME_COL,
+    _DEFAULT_PATHOLOGY_COL,
     _load_inputs,
     _run_one_method,
 )
@@ -135,6 +137,8 @@ def run_draw(
     gene_names: list[str],
     out_dir: Path,
     n_jobs: int,
+    outcome_col: str = _DEFAULT_OUTCOME_COL,
+    pathology_col: str = _DEFAULT_PATHOLOGY_COL,
 ) -> dict:
     """Run the four methods on one permuted pseudobulk and build the consensus.
 
@@ -167,6 +171,8 @@ def run_draw(
             n_jobs=n_jobs,
             seed=CANONICAL_SEED,
             quant_se_method=CANONICAL_QUANT_SE,
+            outcome_col=outcome_col,
+            pathology_col=pathology_col,
         )
         main = result["main"]
         # Only the columns the canonical loader reads. _resolve_p_column takes `p`
@@ -233,16 +239,27 @@ def main() -> int:
         help="Threads for the per-subject pseudobulk loader.",
     )
     parser.add_argument("--out-dir", type=Path, default=OUT_DIR)
+    # The arm is three values, and they were hardwired. A floor for the decline consensus needs the
+    # decline cohort table and its outcome column, which every function below already accepts.
+    parser.add_argument(
+        "--cohort-parquet", type=Path,
+        default=ROOT / "cache/metadata_cohort_filtered.parquet",
+        help="Cohort table. The decline arm uses cache/metadata_cohort_decline_slope.parquet.",
+    )
+    parser.add_argument("--outcome-col", default=_DEFAULT_OUTCOME_COL)
+    parser.add_argument("--pathology-col", default=_DEFAULT_PATHOLOGY_COL)
     args = parser.parse_args()
 
     draws = _parse_draws(args.draws)
     args.out_dir.mkdir(parents=True, exist_ok=True)
 
     pseudobulk, cohort_df, cell_type_names, gene_names = _load_inputs(
-        cohort_parquet=ROOT / "cache/metadata_cohort_filtered.parquet",
+        cohort_parquet=Path(args.cohort_parquet),
         precomputed_dir=ROOT / "data/precomputed",
         gene_names_npy=ROOT / "data/precomputed/gene_names.npy",
         n_jobs=args.load_jobs,
+        outcome_col=args.outcome_col,
+        pathology_col=args.pathology_col,
     )
     print(
         f"pseudobulk {pseudobulk.shape}; running draws {draws}",
@@ -263,6 +280,8 @@ def main() -> int:
             gene_names=gene_names,
             out_dir=args.out_dir,
             n_jobs=args.n_jobs,
+            outcome_col=args.outcome_col,
+            pathology_col=args.pathology_col,
         )
         print(f"draw {draw}: {time.time() - t0:.1f}s wall", flush=True)
 
