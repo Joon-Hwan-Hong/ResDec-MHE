@@ -243,6 +243,10 @@ def main() -> None:
                            "is compressed at the top for PsychAD",
         "orientation": "PsychAD's residual is negated upstream so higher means more resilient, "
                        "matching ROSMAP; a positive correlation means agreement",
+        "npt_head_context": "the head attends across donors, so its context is part of the "
+                            "estimand; each arm's n_donors_in_context is in its driver_result, and "
+                            "SEA-AD's comparator was produced with 77 donors in context against "
+                            "these 762",
         "arms": arms,
         "elapsed_min": round((time.time() - t0) / 60, 2),
     }, indent=1) + "\n")

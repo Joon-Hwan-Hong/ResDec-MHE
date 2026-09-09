@@ -113,6 +113,7 @@ import numpy as np
 import torch
 
 from src.analysis.whole_model.occlusion import deployed_residual_forward_chunked
+from src.models.resdec_head.npt_stage import CANONICAL_NPT_INFERENCE_BATCH_SIZE
 from src.analysis.replication.seaad_batch import (
     build_seaad_batch,
     build_seaad_metadata_vector,
@@ -785,6 +786,13 @@ def fullstack_transport_region(
         out_bracket, pathology_mode, metadata_mode, n, n_folds, npz_path,
     )
     return {
+        # The NPT head attends ACROSS donors, so how many were in context is part of the estimand
+        # rather than bookkeeping: npt_stage.py pins a canonical inference batch of 24 for exactly
+        # that reason. This driver runs the head ONCE over the whole roster, so SEA-AD's number is
+        # produced with 77 donors in context and PsychAD's with 762, and a comparison between them
+        # differs in that as well as in the cohort. Recording it is what lets a reader see it.
+        "n_donors_in_context": int(n),
+        "canonical_npt_inference_batch_size": CANONICAL_NPT_INFERENCE_BATCH_SIZE,
         "region": region_label,
         "bracket": bracket,
         "multiregion": multiregion,
