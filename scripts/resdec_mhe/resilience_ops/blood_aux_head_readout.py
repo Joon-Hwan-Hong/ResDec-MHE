@@ -225,6 +225,7 @@ def main() -> None:
     args = ap.parse_args()
     # A `last` run must not overwrite the `best` artifact; the two answer different questions
     # and the comparison between them is the point.
+    args.out = args.out.resolve()
     out = args.out if args.checkpoint == "best" else args.out.with_name(
         args.out.stem + "_last" + args.out.suffix)
     pred = PRED if args.checkpoint == "best" else PRED.with_name(
@@ -274,8 +275,13 @@ def main() -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(report, indent=1) + "\n")
     np.savez(pred, **saved)
-    print(f"\n[WROTE] {out.relative_to(_ROOT)}")
-    print(f"[WROTE] {pred.relative_to(_ROOT)}")
+    def _rel(q: Path) -> str:
+        try:
+            return str(q.relative_to(_ROOT))
+        except ValueError:
+            return str(q)
+    print(f"\n[WROTE] {_rel(out)}")
+    print(f"[WROTE] {_rel(pred)}")
 
 
 if __name__ == "__main__":
