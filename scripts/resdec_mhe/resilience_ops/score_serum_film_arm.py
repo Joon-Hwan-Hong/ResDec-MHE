@@ -70,9 +70,16 @@ def r2(y: np.ndarray, f: np.ndarray) -> float:
     return float(1.0 - ((y - f) ** 2).sum() / ss) if ss > 0 else float("nan")
 
 
-def has_serum_map(fold: int) -> dict[str, bool]:
-    z = np.load(SIGNATURE, allow_pickle=True)
-    return {str(s): bool(v) for s, v in zip(z["subject_ids"], np.asarray(z["has_serum"])[fold])}
+def has_serum_map(fold: int, path: Path = SIGNATURE) -> dict[str, bool]:
+    """Which donors carry the arm's ante-mortem block in this fold.
+
+    The single-assay file records `has_serum`; the multi-assay one records `has_any` over five
+    platforms. Reading the metabolome mask for a union arm would undercount its covered donors by
+    the 93 who carry another platform and no metabolome.
+    """
+    z = np.load(path, allow_pickle=True)
+    key = "has_any" if "has_any" in z.files else "has_serum"
+    return {str(s): bool(v) for s, v in zip(z["subject_ids"], np.asarray(z[key])[fold])}
 
 
 def main() -> None:
@@ -80,6 +87,8 @@ def main() -> None:
     ap.add_argument("--deployed", type=Path, default=DEPLOYED)
     ap.add_argument("--serum", type=Path, default=SERUM)
     ap.add_argument("--folds", type=int, nargs="+", default=[0, 1, 2, 3, 4])
+    ap.add_argument("--signature", type=Path, default=SIGNATURE,
+                    help="the arm's own signature file, for the coverage column")
     ap.add_argument("--out", type=Path, default=OUT)
     args = ap.parse_args()
     args.out = args.out.resolve()
@@ -97,7 +106,7 @@ def main() -> None:
         if not np.allclose(y_d, y_s, atol=1e-5):
             raise RuntimeError(f"fold {fold}: the two arms carry different targets, so a difference "
                                f"between them is not a difference the conditioning made")
-        hs = has_serum_map(fold)
+        hs = has_serum_map(fold, args.signature)
         carries = np.array([hs.get(s, False) for s in ids_d])
         rows.append({
             "fold": fold, "n": int(len(ids_d)), "n_with_serum": int(carries.sum()),
