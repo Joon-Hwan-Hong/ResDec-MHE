@@ -181,3 +181,86 @@ class TestRefusesAMismatchedReferencePoint:
         assert "--ig-baseline" in msg, "the message must name the flag that fixes it"
         for token in ("D-1", "D-5", "EXP-2", "D65"):
             assert token not in msg, f"operator-facing text carries an unresolvable id: {token}"
+
+
+class TestRefusesAMismatchedTrainedModel:
+    """The IG comparison axis must refuse an npz taken off a DIFFERENT trained model.
+
+    THE DEFECT THIS NAMES. The arm guard checked cohort, region, input_shuffle and the reference
+    point, but not which model the attributions came off, and this producer's default
+    ``--ig-npz-path`` is the level arm's tree. A run on a model trained against a different target
+    that does not override it passes the (C, G) shape check and every stamp check, and records a
+    cross-arm correlation as a method-robustness rho with ``ig_loaded: true``.
+
+    Two independent axes close it. The stamp is authoritative where present, and absent reads as
+    the default arm because that is what every artifact written before the stamp came off. The
+    donor roster is carried by every artifact ever written, stamp or no stamp, and it is what
+    catches a file that predates the seam. The roster must match EXACTLY: the decline arm's 468
+    donors are a strict subset of the level arm's 516, so a subset-tolerant check passes the very
+    case this exists for.
+    """
+
+    OTHER_ARM = "outputs/canonical/cogn_residual/panel_slope_cogn_global/p5_seed42"
+
+    @staticmethod
+    def _artifact(tmp_path, subjects=("a", "b"), **summary):
+        import numpy as np
+        np.savez(
+            tmp_path / "composite_attributions.npz",
+            attributions=np.zeros((len(subjects), 3, 4)),
+            subject_ids=np.array(list(subjects), dtype=object),
+        )
+        base = {"region": None, "input_shuffle": "none"}
+        (tmp_path / "composite_attribution_summary.json").write_text(
+            __import__("json").dumps({**base, **summary}))
+        return tmp_path / "composite_attributions.npz"
+
+    def _call(self, mod, npz, arm=None, subjects=None):
+        from scripts.resdec_mhe.interpretability.captum_composite_attribution import (
+            DEFAULT_PRED_ROOT,
+        )
+        return mod._refuse_mismatched_ig_arm(
+            npz, require_fold_ensembled=False, require_input_shuffle="none",
+            require_region=None, require_ig_baseline="zeros",
+            require_model_arm=arm or DEFAULT_PRED_ROOT,
+            require_subject_ids=subjects,
+        )
+
+    def test_an_unstamped_artifact_is_REFUSED_for_a_run_on_another_model(self, mod, tmp_path):
+        with pytest.raises(ValueError, match="model"):
+            self._call(mod, self._artifact(tmp_path), arm=self.OTHER_ARM)
+
+    def test_an_unstamped_artifact_is_allowed_for_a_run_on_the_default_model(self, mod, tmp_path):
+        assert self._call(mod, self._artifact(tmp_path)) is True
+
+    def test_a_stamped_artifact_is_REFUSED_for_a_run_on_the_default_model(self, mod, tmp_path):
+        """Both directions, not only the one the default path happens to produce."""
+        npz = self._artifact(tmp_path, model_arm=self.OTHER_ARM)
+        with pytest.raises(ValueError, match="model"):
+            self._call(mod, npz)
+
+    def test_a_stamped_artifact_is_allowed_for_a_run_on_that_same_model(self, mod, tmp_path):
+        npz = self._artifact(tmp_path, model_arm=self.OTHER_ARM)
+        assert self._call(mod, npz, arm=self.OTHER_ARM) is True
+
+    def test_a_roster_that_STRICTLY_CONTAINS_the_run_is_refused(self, mod, tmp_path):
+        """The real shape of the defect: 468 decline donors inside 516 level donors."""
+        npz = self._artifact(tmp_path, subjects=("a", "b", "c"))
+        with pytest.raises(ValueError, match="donors"):
+            self._call(mod, npz, subjects={"a", "b"})
+
+    def test_a_matching_roster_passes(self, mod, tmp_path):
+        npz = self._artifact(tmp_path, subjects=("a", "b"))
+        assert self._call(mod, npz, subjects={"a", "b"}) is True
+
+    def test_a_roster_check_is_skipped_when_the_caller_passes_none(self, mod, tmp_path):
+        """SEA-AD passes None: its rosters are nested views of one donor set."""
+        assert self._call(mod, self._artifact(tmp_path, subjects=("x",)), subjects=None) is True
+
+    def test_the_refusal_names_the_flag_rather_than_a_decision_id(self, mod, tmp_path):
+        with pytest.raises(ValueError) as e:
+            self._call(mod, self._artifact(tmp_path), arm=self.OTHER_ARM)
+        msg = str(e.value)
+        assert "--ig-npz-path" in msg, "the message must name the flag that fixes it"
+        for token in ("D-1", "D-5", "EXP-3", "D65"):
+            assert token not in msg

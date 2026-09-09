@@ -1564,6 +1564,26 @@ def stamp_ig_baseline(summary: dict, args: argparse.Namespace) -> None:
         summary["ig_baseline"] = str(args.ig_baseline)
 
 
+DEFAULT_PRED_ROOT = "outputs/canonical/p5_canonical_seed42"
+
+
+def stamp_model_arm(summary: dict, args: argparse.Namespace) -> None:
+    """Stamp WHICH TRAINED MODEL the attribution came off, for a non-default arm only.
+
+    The npz schema, its (C, G) shape and every cohort, region, shuffle and baseline stamp are
+    identical across models trained on different targets, so a consumer holding two of them has
+    nothing to tell them apart. That is not hypothetical: this producer's default --ig-npz-path
+    is the level arm's tree, and a decline-arm run that does not override it correlates its own
+    attributions against the level arm's and stamps the result as method robustness.
+
+    ABSENT MEANS THE DEFAULT ARM, the same reading `stamp_ig_baseline` uses, and for the same
+    reason: this summary's key set is a contract that unrelated consumers assert on for equality,
+    and stamping every arm unconditionally broke 19 tests in files nobody had opened.
+    """
+    if str(getattr(args, "pred_root", DEFAULT_PRED_ROOT)) != DEFAULT_PRED_ROOT:
+        summary["model_arm"] = str(args.pred_root)
+
+
 def stamp_shuffle_baseline(summary: dict, args: argparse.Namespace) -> None:
     """Stamp which floor reading produced this artifact, but ONLY for the non-default 'matched' arm.
 
@@ -1837,6 +1857,7 @@ def main(args: argparse.Namespace) -> int:
                      **shuffle_stamps(args.input_shuffle))
     stamp_shuffle_baseline(summary, args)
     stamp_ig_baseline(summary, args)
+    stamp_model_arm(summary, args)
     # Cost, on BOTH cohorts (see RunTiming): the Task-3 gate reads the load share off
     # the artifact rather than off 99 scattered logs. Cohort-symmetric on purpose, so
     # the seaad-only fold-ensemble stamps stay the cohort discriminator.
@@ -1863,6 +1884,7 @@ def main(args: argparse.Namespace) -> int:
                          **shuffle_stamps(args.input_shuffle))
         stamp_shuffle_baseline(absfirst, args)
         stamp_ig_baseline(absfirst, args)
+        stamp_model_arm(absfirst, args)
         absfirst["timing"] = timing.summary_block()
         stamp_resumed_folds(absfirst, resumed_folds)
         stamp_fold_ensemble(absfirst, rows)

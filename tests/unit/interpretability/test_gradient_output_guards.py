@@ -400,17 +400,20 @@ def _write_ig_artifact(
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     npz = out_dir / "composite_attributions.npz"
+    # The SAME roster the faked run attributes, because a same-arm IG artifact carries it and
+    # the loader refuses a roster mismatch as an arm mismatch.
+    n = len(_ROSMAP_DONORS)
     arrays: dict = {
-        "subject_ids": np.array(["dA"], dtype=object),
-        "attributions": np.zeros((1, _N_CT, _N_GENES), dtype=np.float32),
-        "predictions_residual": np.zeros(1, dtype=np.float32),
-        "fold": np.zeros(1, dtype=np.int32),
+        "subject_ids": np.array(_ROSMAP_DONORS, dtype=object),
+        "attributions": np.zeros((n, _N_CT, _N_GENES), dtype=np.float32),
+        "predictions_residual": np.zeros(n, dtype=np.float32),
+        "fold": np.zeros(n, dtype=np.int32),
     }
     if fold_ensembled:
         arrays["n_folds_ensembled"] = np.array(5)
         arrays["folds_ensembled"] = np.arange(5)
     np.savez(npz, **arrays)
-    summary: dict = {"n_subjects": 1, "region": region}
+    summary: dict = {"n_subjects": n, "region": region}
     if stamp:
         summary["input_shuffle"] = input_shuffle
     (out_dir / "composite_attribution_summary.json").write_text(json.dumps(summary))
@@ -426,7 +429,7 @@ def test_an_ig_npz_from_the_same_arm_is_accepted(tmp_path):
     )
 
     assert arr is not None
-    assert arr.shape == (1, _N_CT, _N_GENES)
+    assert arr.shape == (len(_ROSMAP_DONORS), _N_CT, _N_GENES)
 
 
 @pytest.mark.parametrize("kind", SHUFFLE_KINDS)

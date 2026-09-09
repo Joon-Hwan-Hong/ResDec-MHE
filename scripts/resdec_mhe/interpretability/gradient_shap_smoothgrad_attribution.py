@@ -286,6 +286,7 @@ from scripts.resdec_mhe.interpretability._fold_loader import (  # noqa: E402
 # writes, on how its loader is built, on how its input is shuffled, or on what it
 # stamps.
 from scripts.resdec_mhe.interpretability.captum_composite_attribution import (  # noqa: E402
+    DEFAULT_PRED_ROOT,
     IG_OUTPUT_FILENAMES,
     RunTiming,
     SeaadRegionBatches,
@@ -1132,8 +1133,10 @@ def _required_ig_region(args: argparse.Namespace) -> str | None:
 def _refuse_mismatched_ig_arm(
     ig_npz_path: Path, *, require_fold_ensembled: bool, require_input_shuffle: str,
     require_region: str | None, require_ig_baseline: str = "zeros",
+    require_model_arm: str = DEFAULT_PRED_ROOT,
+    require_subject_ids: set[str] | None = None,
 ) -> bool:
-    """Refuse an IG npz that belongs to another cohort, region, floor arm or REFERENCE POINT.
+    """Refuse an IG npz from another cohort, region, floor arm, REFERENCE POINT or TRAINED MODEL.
 
     Returns whether the file is present at all: a missing one is a skipped comparison
     axis rather than an error.
@@ -1238,12 +1241,49 @@ def _refuse_mismatched_ig_arm(
             "arm's IG output, or pass --ig-npz-path '' to run the 2-way GS x SG "
             "comparison."
         )
+    # THE TRAINED MODEL IS AN ARM TOO, and it is the axis the default path gets wrong. This
+    # producer's --ig-npz-path defaults to the level arm's tree, so a run on a model trained
+    # against a different target passes every check above: same (C, G), same cohort, same region,
+    # same shuffle, same reference point. Absent means the default arm, which is what every
+    # artifact written before this stamp existed came off.
+    ig_arm = str(ig_summary.get("model_arm") or DEFAULT_PRED_ROOT)
+    if ig_arm != str(require_model_arm):
+        raise ValueError(
+            f"this run attributes the model under {require_model_arm!r} but --ig-npz-path "
+            f"{ig_npz_path} came off {ig_arm!r} (from {summary_path}"
+            + ("; the summary carries no model_arm key, which means it came off the default arm"
+               if "model_arm" not in ig_summary else "")
+            + "). Two models trained on different targets produce npzs of identical shape and "
+            "identical stamps, so the comparison would report a TARGET difference as a "
+            "method-robustness rho. Point --ig-npz-path at this arm's IG output, or pass "
+            "--ig-npz-path '' to run the 2-way GS x SG comparison."
+        )
+    if require_subject_ids is not None:
+        # The roster is carried by every artifact ever written, stamp or no stamp, so it is what
+        # catches an arm mismatch on a file that predates the seam. It is checked at LOAD time
+        # rather than at pre-flight, because only then is the run's own attributed roster known;
+        # reading it from the splits file instead would make a pre-flight depend on a file the
+        # run has not needed yet.
+        ig_subjects = {str(s) for s in d["subject_ids"]} if "subject_ids" in d.files else None
+        if ig_subjects is not None and ig_subjects != require_subject_ids:
+            only_ig = sorted(ig_subjects - require_subject_ids)[:3]
+            only_run = sorted(require_subject_ids - ig_subjects)[:3]
+            raise ValueError(
+                f"--ig-npz-path {ig_npz_path} was attributed over {len(ig_subjects)} donors and "
+                f"this run covers {len(require_subject_ids)}, e.g. {only_ig} only in the IG file "
+                f"and {only_run} only in this run. A different donor roster is a different arm, "
+                "and the mean-|attr| vectors it produces are comparable in shape while answering "
+                "a different question. Point --ig-npz-path at this arm's IG output, or pass "
+                "--ig-npz-path '' to run the 2-way GS x SG comparison."
+            )
     return True
 
 
 def _load_ig_attribution(
     ig_npz_path: Path, *, require_fold_ensembled: bool, require_input_shuffle: str,
     require_region: str | None, require_ig_baseline: str = "zeros",
+    require_model_arm: str = DEFAULT_PRED_ROOT,
+    require_subject_ids: set[str] | None = None,
 ) -> np.ndarray | None:
     """IG attributions for the cross-method Spearman comparison, or ``None``.
 
@@ -1255,6 +1295,8 @@ def _load_ig_attribution(
         require_fold_ensembled=require_fold_ensembled,
         require_input_shuffle=require_input_shuffle,
         require_region=require_region,
+        require_model_arm=require_model_arm,
+        require_subject_ids=require_subject_ids,
     ):
         return None
     return np.load(ig_npz_path, allow_pickle=True)["attributions"]
@@ -1285,6 +1327,7 @@ def main(args: argparse.Namespace) -> int:
             require_input_shuffle=args.input_shuffle,
             require_region=_required_ig_region(args),
             require_ig_baseline=getattr(args, "ig_baseline", "zeros"),
+            require_model_arm=str(args.pred_root),
         )
     out_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -1514,12 +1557,15 @@ def main(args: argparse.Namespace) -> int:
             require_input_shuffle=args.input_shuffle,
             require_region=_required_ig_region(args),
             require_ig_baseline=getattr(args, "ig_baseline", "zeros"),
+            require_model_arm=str(args.pred_root),
+            require_subject_ids={str(x) for x in sids},
         )
         if ig_arr is None:
             ig_skip_reason = f"file_missing: {args.ig_npz_path}"
         else:
-            # Spearman is computed on the [C, G] mean-|attr| vector — IG can
-            # have a different N as long as it covers the same (C, G).
+            # Spearman is computed on the [C, G] mean-|attr| vector, so a different N is
+            # arithmetically fine; the loader refuses one anyway, because in practice a
+            # different roster means a different arm.
             if ig_arr.shape[1:] == gs.shape[1:]:
                 method_arrays["integrated_gradients"] = ig_arr
                 ig_loaded = True
