@@ -51,10 +51,44 @@ N_BOOT = 2000
 # EXP-271: the deployed arm's own bootstrap rank stability, the floor two orderings of the SAME
 # phenotype reach. An agreement below this is not evidence that the phenotypes differ.
 SAME_PHENOTYPE_FLOOR = 0.8353
+# "31 cell types" is 16 PRESENT plus 15 whose median donor has zero cells. Both arms sit near zero on
+# the absent ones, so they rank together for want of anything to rank and the agreement is inflated:
+# measured here at +0.4730 over 31 against +0.0971 over the 16. The present roster is the reading.
+PRESENT_ROSTER_SOURCE = _ROOT / "outputs/canonical/interpretability/loco_present_roster_power.json"
 
 
 def seeded(label: str) -> np.random.Generator:
     return np.random.default_rng(int.from_bytes(hashlib.sha256(label.encode()).digest()[:8], "big"))
+
+
+def median_zero_cell_types() -> set[str]:
+    """The cell types whose median donor carries zero cells, from the project's own measurement."""
+    if not PRESENT_ROSTER_SOURCE.exists():
+        raise FileNotFoundError(
+            f"{PRESENT_ROSTER_SOURCE} is missing; without it the 31-roster agreement cannot be "
+            f"separated from the 16-present one, and the 31-roster number is the inflated one")
+    return set(json.loads(PRESENT_ROSTER_SOURCE.read_text())["median_zero_cell_types"])
+
+
+def agreement(cell_types: list[str], lev: dict, dec: dict, label: str) -> dict:
+    """Rank agreement between the two orderings over one roster, with a bootstrap interval."""
+    a = np.array([lev[c] for c in cell_types])
+    b = np.array([dec[c] for c in cell_types])
+    rho = stats.spearmanr(a, b)
+    rng = seeded(f"agreement|{label}")
+    draws = []
+    for _ in range(N_BOOT):
+        i = rng.integers(0, len(cell_types), len(cell_types))
+        if len(set(i.tolist())) > 2:
+            v = stats.spearmanr(a[i], b[i]).statistic
+            if np.isfinite(v):
+                draws.append(v)
+    lo, hi = np.percentile(draws, [2.5, 97.5])
+    return {"roster": label, "n_cell_types": len(cell_types),
+            "spearman": round(float(rho.statistic), 4), "p": float(rho.pvalue),
+            "ci95": [round(float(lo), 4), round(float(hi), 4)],
+            "n_boot_usable": len(draws),
+            "clears_the_same_phenotype_floor": bool(hi < SAME_PHENOTYPE_FLOOR)}
 
 
 def load(path: Path, field: str) -> dict[str, float]:
@@ -81,22 +115,13 @@ def main() -> None:
     if len(shared) < 20:
         raise RuntimeError(f"only {len(shared)} cell types in common; the two rosters disagree and "
                            f"an ordering comparison over them would not be like for like")
-    a = np.array([lev[c] for c in shared])
-    b = np.array([dec[c] for c in shared])
-    rho = stats.spearmanr(a, b)
+    mz = median_zero_cell_types()
+    present = [c for c in shared if c not in mz]
+    full_row = agreement(shared, lev, dec, "all_31")
+    pres_row = agreement(present, lev, dec, "present_16")
 
-    rng = seeded("decline_vs_level")
-    draws = np.empty(N_BOOT)
-    for i in range(N_BOOT):
-        idx = rng.integers(0, len(shared), len(shared))
-        # A resample can degenerate to one distinct cell type; those draws carry no ordering.
-        draws[i] = (stats.spearmanr(a[idx], b[idx]).statistic
-                    if len(set(idx.tolist())) > 2 else np.nan)
-    ok = draws[np.isfinite(draws)]
-    lo, hi = np.percentile(ok, [2.5, 97.5])
-
-    order_l = sorted(shared, key=lambda c: lev[c])
-    order_d = sorted(shared, key=lambda c: dec[c])
+    order_l = sorted(present, key=lambda c: lev[c])
+    order_d = sorted(present, key=lambda c: dec[c])
     report = {
         "question": "Do the cell types the DECLINE prediction relies on differ from the ones the "
                     "LEVEL prediction relies on?",
@@ -109,32 +134,38 @@ def main() -> None:
                                                  "least three dated visits, folds preserved; the "
                                                  "quantity compared is each arm's ordering within "
                                                  "its own cohort, never a difference of R2",
+        "READ_THE_PRESENT_ROSTER": "the 31 roster is 16 present cell types plus 15 whose median "
+                                   "donor has zero cells; both arms sit near zero on the absent "
+                                   "ones and rank together for want of anything to rank, which "
+                                   "INFLATES the agreement. present_16 is the reading.",
+        "agreement": {"present_16": pres_row, "all_31": full_row},
         "n_cell_types": len(shared),
-        "spearman_decline_vs_level": round(float(rho.statistic), 4),
-        "p": float(rho.pvalue),
-        "ci95": [round(float(lo), 4), round(float(hi), 4)],
-        "n_boot_usable": int(ok.size),
+        "n_present": len(present),
+        "median_zero_cell_types": sorted(mz),
         "same_phenotype_floor": {
             "value": SAME_PHENOTYPE_FLOOR,
             "source": "EXP-271, the deployed arm's own bootstrap rank-stability median",
             "why": "two orderings of the SAME phenotype already disagree this much, so read the "
                    "agreement above against this rather than against 1.0",
-            "below_the_floor": bool(rho.statistic < SAME_PHENOTYPE_FLOOR),
+            "present_roster_below_the_floor": pres_row["clears_the_same_phenotype_floor"],
         },
         "most_relied_on_by_decline": order_d[:5],
         "most_relied_on_by_level": order_l[:5],
-        "per_cell_type": [
+        "per_cell_type_present_roster": [
             {"cell_type": c, "level_delta": round(lev[c], 6), "decline_delta": round(dec[c], 6),
              "level_rank": order_l.index(c) + 1, "decline_rank": order_d.index(c) + 1}
-            for c in shared],
+            for c in present],
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, indent=1) + "\n")
-    print(f"Spearman(decline, level) over {len(shared)} cell types: {rho.statistic:+.4f} "
-          f"CI [{lo:+.4f}, {hi:+.4f}], p {rho.pvalue:.4g}")
-    print(f"the same phenotype's own rank stability is {SAME_PHENOTYPE_FLOOR:+.4f} (EXP-271)")
+    for row in (pres_row, full_row):
+        print(f"{row['roster']:11s} n {row['n_cell_types']:2d}: Spearman {row['spearman']:+.4f} "
+              f"CI [{row['ci95'][0]:+.4f}, {row['ci95'][1]:+.4f}], p {row['p']:.4g}, "
+              f"clears the {SAME_PHENOTYPE_FLOOR:+.4f} same-phenotype floor: "
+              f"{row['clears_the_same_phenotype_floor']}")
+    print("\nPRESENT ROSTER is the reading; all_31 is inflated by 15 median-zero cell types.")
     print(f"\n{'cell type':44s} {'level':>9s} {'decline':>9s} {'lvl rk':>7s} {'dec rk':>7s}")
-    for r in sorted(report["per_cell_type"], key=lambda r: r["decline_rank"]):
+    for r in sorted(report["per_cell_type_present_roster"], key=lambda r: r["decline_rank"]):
         print(f"{r['cell_type']:44s} {r['level_delta']:9.5f} {r['decline_delta']:9.5f} "
               f"{r['level_rank']:7d} {r['decline_rank']:7d}")
     print(f"\n[WROTE] {args.out.relative_to(_ROOT)}")
