@@ -112,6 +112,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from src.analysis.whole_model.occlusion import deployed_residual_forward_chunked
 from src.analysis.replication.seaad_batch import (
     build_seaad_batch,
     build_seaad_metadata_vector,
@@ -575,6 +576,7 @@ def fullstack_transport_region(
     device: str | torch.device = "cpu",
     n_folds: int = 5,
     multiregion: bool = False,
+    donor_chunk: int | None = None,
 ) -> dict:
     """Run one full-stack sensitivity config over the 5 fold checkpoints.
 
@@ -587,6 +589,13 @@ def fullstack_transport_region(
     mean composite over folds; the pooled sigma is
     ``sqrt(mean_f base_sigma_f^2 + var_f composite_f)`` (base within-fold predictive
     variance plus between-fold composite disagreement).
+
+    ``donor_chunk`` (default ``None``) runs the whole cohort in one batch, which is the
+    deployed SEA-AD path. An integer instead runs the ENCODER one donor-chunk at a time
+    through ``deployed_residual_forward_chunked``, with the NPT head still called once over
+    the concatenated full-cohort embeddings, so the prediction is unchanged and only the
+    encoder's peak memory is bounded. Required for a cohort whose cell tensors exceed the
+    card.
 
     ``multiregion=False`` (default) is the DFC-only path: ``region_pseudobulk`` is
     DFC on the PFC slot (via ``build_region_pseudobulk``) and the output goes to
@@ -699,20 +708,50 @@ def fullstack_transport_region(
             region_pb, region_mask = build_region_pseudobulk(
                 {region: pb_fold}, primary=region
             )
-        cell_data, cell_offsets = _collate_cell_tensors(cell_data_fold, inputs.cell_offsets)
-
-        batch = build_seaad_batch(
-            region_pb, region_mask, cell_data, cell_offsets,
-            pathology, inputs.cell_type_mask, metadata,
-        )
-        batch = move_batch_to_device(batch, torch.device(str(device)))
-
         module = load_fold_module(
             ckpt_root, fold, canonical_config_path, default_config_path, device
         )
-        with torch.no_grad():
-            out = module.forward(batch)
-        residual = out["prediction"].detach().cpu().numpy().astype(np.float64).reshape(-1)
+        dev = torch.device(str(device))
+        if donor_chunk is None:
+            cell_data, cell_offsets = _collate_cell_tensors(
+                cell_data_fold, inputs.cell_offsets
+            )
+            batch = build_seaad_batch(
+                region_pb, region_mask, cell_data, cell_offsets,
+                pathology, inputs.cell_type_mask, metadata,
+            )
+            batch = move_batch_to_device(batch, dev)
+            with torch.no_grad():
+                out = module.forward(batch)
+            residual = (
+                out["prediction"].detach().cpu().numpy().astype(np.float64).reshape(-1)
+            )
+        else:
+            # A cohort whose cell tensors do not fit on the card: the encoder runs one
+            # donor-chunk at a time and the NPT head still runs ONCE over the concatenated
+            # full-cohort embeddings, so the result matches a full-batch forward to float32
+            # noise. PsychAD's 762 donors carry about 46 GB of cell_data where SEA-AD's 77
+            # carry a fraction of that.
+            chunks = []
+            for lo in range(0, n, donor_chunk):
+                hi = min(lo + donor_chunk, n)
+                cd, co = _collate_cell_tensors(
+                    cell_data_fold[lo:hi], inputs.cell_offsets[lo:hi]
+                )
+                cb = build_seaad_batch(
+                    region_pb[lo:hi], region_mask[lo:hi], cd, co,
+                    pathology[lo:hi], inputs.cell_type_mask[lo:hi], metadata[lo:hi],
+                )
+                chunks.append(cb)
+            # The chunks stay on the HOST and the forward moves them one at a time. Appending them
+            # to the card here would put the whole cohort's cell_data on it before a single forward,
+            # which is what chunking exists to avoid.
+            residual = np.asarray(
+                deployed_residual_forward_chunked(module, chunks, device=dev), dtype=np.float64
+            ).reshape(-1)
+            del chunks
+            if str(dev).startswith("cuda"):
+                torch.cuda.empty_cache()
         if residual.shape[0] != n:
             raise ValueError(
                 f"fold {fold} residual length {residual.shape[0]} != n_donors {n}"
