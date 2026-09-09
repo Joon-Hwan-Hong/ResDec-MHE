@@ -330,6 +330,70 @@ def load_residualized_targets(
     }
 
 
+def load_trajectory_targets(
+    subject_ids: Iterable[str],
+    cache_dir: Path,
+    fold_idx: int,
+    expected_axes: Sequence[str] | None = None,
+) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """Load the fold's per-VISIT trajectory target, as ``{subject_id: (lag, target)}``.
+
+    Produced by ``scripts/resdec_mhe/cogn_residual/compute_trajectory_target.py``. Each donor gets
+    two float32 arrays of equal length: the visit's lag in years before death, and the visit
+    composite minus the pathology-expected line through death.
+
+    ``expected_axes`` is checked against the cache's ``summary.json`` exactly as
+    ``load_residualized_targets`` checks it, and for the same reason: residualisation happens only
+    in the producer, so without the check a config's declared axes are decorative and a run could
+    describe one target while consuming another.
+
+    Donors absent from the cache are absent from the result. Unlike the scalar loader there is no
+    NaN row to skip: a donor with no dated visit is refused by the producer rather than written as
+    an empty sequence, because an empty sequence is a 0/0 inside the loss.
+    """
+    cache_dir = Path(cache_dir)
+    npz_path = cache_dir / f"trajectory_target_fold{fold_idx}.npz"
+    if not npz_path.is_file():
+        raise FileNotFoundError(
+            f"trajectory target cache not found at {npz_path}. Run "
+            f"scripts/resdec_mhe/cogn_residual/compute_trajectory_target.py first."
+        )
+    if expected_axes is not None:
+        summary_path = cache_dir / "summary.json"
+        if not summary_path.is_file():
+            raise FileNotFoundError(
+                f"cannot verify residualization axes: no summary.json in {cache_dir}. A cache "
+                "with no provenance record is exactly the case where the caller's declared axes "
+                "go unchecked, so it is refused rather than assumed to agree."
+            )
+        actual_axes = list(json.loads(summary_path.read_text())["axes"])
+        if sorted(actual_axes) != sorted(expected_axes):
+            raise ValueError(
+                f"trajectory residualization axes disagree with {summary_path}: caller declares "
+                f"{sorted(expected_axes)}, cache was built from {sorted(actual_axes)}. Loading "
+                "anyway would train on a target that removes different pathology than the run "
+                "reports."
+            )
+
+    d = np.load(npz_path, allow_pickle=True)
+    sids = [str(s) for s in d["subject_ids"].tolist()]
+    offsets = d["visit_offsets"]
+    lag, target = d["visit_lag"], d["visit_target"]
+    wanted = set(subject_ids)
+    out: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    for i, sid in enumerate(sids):
+        if sid not in wanted:
+            continue
+        lo, hi = int(offsets[i]), int(offsets[i + 1])
+        if hi <= lo:
+            raise ValueError(
+                f"trajectory cache {npz_path} holds zero visits for {sid}. The producer refuses "
+                "that case, so a cache carrying it was written by something else."
+            )
+        out[sid] = (lag[lo:hi].copy(), target[lo:hi].copy())
+    return out
+
+
 def compute_age_stats_from_training(
     meta_csv: Path,
     train_subject_ids: Iterable[str],

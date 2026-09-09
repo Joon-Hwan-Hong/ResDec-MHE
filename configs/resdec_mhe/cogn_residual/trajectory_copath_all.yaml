@@ -1,0 +1,119 @@
+# TRAJECTORY arm: the ante-mortem cognitive record as the target space.
+#
+# The deployed arm collapses a donor's 3,975 dated visits into one scalar at death. This arm gives
+# the head TWO outputs, a level and a rate, and takes the loss over every dated visit, so a donor's
+# prediction is a function of time. Design: docs/plans/2026-09-09-trajectory-head-design.md
+#
+# WHAT IS THE SAME AS THE DEPLOYED ARM, DELIBERATELY. The 15 co-pathology columns, the folds, the
+# architecture, the batch size, the optimizer, and the scalar `cognition` target, which stays the
+# deployed level residual so `val/r2` remains the deployed reading and stays comparable.
+#
+# WHAT IS DIFFERENT. A second readout, a per-visit loss, a second cached base for the rate, and the
+# monitored metric.
+#
+# THE COHORT IS 516, NOT 468, AND THAT IS THE POINT. The decline arm needs three visits to fit a
+# slope, so it drops 48 donors. Here the level and the rate are both functions of the tissue with no
+# per-donor free parameter, so a donor with one dated visit is one row constraining two shared
+# coefficients. All 73 visits of those 48 donors enter the loss. Follow-up depth differs across
+# donors because enrolment and survival differ; that is the sample, and every reading conditions on
+# each donor's own visits.
+#
+# THE MONITORED METRIC IS NOT val/r2 AND THAT IS NOT AN OVERSIGHT. Measured on this cohort, a
+# per-donor constant already reaches 0.6989 of the visit variance against a per-donor line's 0.8588,
+# so any metric over the raw visits is about four-fifths a level metric. Stopping on one would leave
+# the rate output an auxiliary head under the main task's stopping rule, which this project has
+# measured training such a head LESS. `val/r2_within_donor` removes each donor's own mean from both
+# sides, which cancels the level algebraically and leaves a function of the rate output alone.
+#
+# READ val/r2_within_donor AGAINST ITS MEASURED RANGE, NEVER AGAINST 1.0:
+#   +0.5324  a per-donor straight line fitted on the donor's OWN outcome (oracle ceiling)
+#   +0.0913  the best COHORT-CONSTANT rate, which uses nothing about any individual donor
+#    0.0000  a zero rate for every donor, exactly
+#   -0.1015  a per-donor line fitted after permuting that donor's own lags
+#
+# val/corr_level_rate IS A DIAGNOSTIC WITH ITS OWN REFERENCE. Anchoring the level at death leaves the
+# two outputs correlated across donors; per-donor centring would remove that and make the level a
+# different estimand for every donor, so the correlation is reported instead. Read it against the
+# two deployed TARGETS' own agreement, Pearson +0.6732 and Spearman +0.7259 over 468 donors. Near
+# that is the arm reproducing the phenotype; far above it is the two outputs collapsing into one.
+#
+# Build the targets first:
+#   .venv/bin/python scripts/resdec_mhe/cogn_residual/compute_trajectory_target.py \
+#     --variant-name trajectory_copath_all \
+#     --axes gpath cvda_4gp2 caa_4gp arteriol_scler tdp_st4 ci_num2_gct ci_num2_mct \
+#     --binarize-axes dlbdx hspath_typ --missing-policy nan \
+#     --missingness-indicators --missing-fill 0.0 \
+#     --out-dir outputs/canonical/cogn_residual/trajectory_copath_all/visit_cache \
+#     --rate-cache-dir outputs/canonical/cogn_residual/trajectory_copath_all/rate_cache
+
+experiment:
+  run_name: "cogn_residual_trajectory_copath_all_seed42"
+
+model:
+  n_genes: 4785
+  n_cell_types: 31
+  resdec_head:
+    d_metadata: 8
+    n_heads: 4
+    n_stages: 1
+    aux_lambdas: [1.0]
+    use_diff_attn: false
+    # Builds the second readout. Must be set together with data.trajectory below; the module
+    # refuses a run that sets one without the other, because either alone is an arm nobody asked
+    # for: a rate output with no visit target trains on nothing, and a visit cache with no rate
+    # output silently runs the deployed arm while the config says otherwise.
+    trajectory: true
+
+training:
+  lr: 0.0015
+  weight_decay: 5.6e-6
+  max_epochs: 20
+  early_stopping:
+    # PATIENCE WIDENED FROM THE DEPLOYED ARM'S 5, ON A MEASUREMENT RATHER THAN A GUESS. One fold run
+    # for the full budget with no stopping rule put this metric's epoch-to-epoch step at sd 0.0927
+    # against a span of 0.3285, so a patience of 5 at min_delta 0 would stop on its own noise.
+    # Relative to its own span the metric is no noisier than val/r2 (0.282 against 0.320), which is
+    # why the answer is a wider patience and not a different metric.
+    # The recommended run removes the rule entirely with --es-patience 0 --save-every-epoch and
+    # selects the epoch post hoc and nested, which is the separation this project already keeps
+    # between a labelled oracle epoch and a deployable one.
+    patience: 10
+    min_epochs: 3
+    min_delta: 0.0
+    monitor: "val/r2_within_donor"
+    mode: "max"
+
+data:
+  dataloader:
+    batch_size: 24
+  use_cached_embeddings: false
+  # The scalar target stays the DEPLOYED level residual, so val/r2 is the deployed reading and the
+  # level base below is the deployed base.
+  residualize_against:
+    axes: ["gpath", "cvda_4gp2", "caa_4gp", "arteriol_scler", "tdp_st4",
+           "ci_num2_gct", "ci_num2_mct", "dlbdx_bin", "hspath_typ_bin",
+           "cvda_4gp2_missing", "caa_4gp_missing", "arteriol_scler_missing",
+           "tdp_st4_missing", "dlbdx_bin_missing", "hspath_typ_bin_missing"]
+    cache_dir: "outputs/canonical/cogn_residual/copath_all/cache"
+  tabpfn_oof_dir: outputs/canonical/cogn_residual/copath_all/stacked_cache
+  tabpfn_outer_dir: outputs/canonical/cogn_residual/copath_all/stacked_cache
+  trajectory:
+    # Checked against the visit cache's own summary.json at load time, exactly as the scalar axes
+    # are, so this list is a contract rather than a comment.
+    axes: ["gpath", "cvda_4gp2", "caa_4gp", "arteriol_scler", "tdp_st4",
+           "ci_num2_gct", "ci_num2_mct", "dlbdx_bin", "hspath_typ_bin",
+           "cvda_4gp2_missing", "caa_4gp_missing", "arteriol_scler_missing",
+           "tdp_st4_missing", "dlbdx_bin_missing", "hspath_typ_bin_missing"]
+    cache_dir: "outputs/canonical/cogn_residual/trajectory_copath_all/visit_cache"
+    # The rate output is a residual over its own cached tabular base, the same way the level output
+    # is over the level base. Built over ALL 516 donors: the base is a prediction from pathology, so
+    # the 48 donors without a slope of their own still have everything it needs.
+    rate_base_dir: outputs/canonical/cogn_residual/trajectory_copath_all/rate_stacked_cache
+    # donor: mean within a donor, then over donors, so every donor counts once whatever their
+    # follow-up depth. pooled is the CONTROL ARM for this choice and hands the deepest tenth of
+    # donors 21.4 percent of the gradient.
+    visit_loss_reduction: donor
+    # Weight on the extra plain MSE against the level at death. 0 means the per-visit term alone;
+    # the near-death visit is already in that term for the 365 of 516 donors whose last visit is
+    # within a year, so a non-zero default would fit that point twice.
+    level_anchor_weight: 0.0

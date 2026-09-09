@@ -93,11 +93,30 @@ def main(args: argparse.Namespace) -> None:
 
     fold_dir = Path(args.output_dir) / f"fold{args.fold}"
     ckpt_dir = fold_dir / "checkpoints"
-    ckpt_path, best_epoch, ckpt_r2 = _pick_max_r2_ckpt(ckpt_dir)
-    logger.info(
-        "fold %d: selected %s (epoch %d, filename-R²=%.4f)",
-        args.fold, ckpt_path.name, best_epoch, ckpt_r2,
-    )
+    if getattr(args, "ckpt_path", None):
+        # An EXPLICIT checkpoint, for a run that kept every epoch instead of a monitored best.
+        # `--save-every-epoch` writes `epoch-{N}.ckpt` and NO `best-*.ckpt`, so the filename carries
+        # no metric and there is nothing for _pick_max_r2_ckpt to maximise. The caller has already
+        # chosen the epoch, under a rule it has to name, and the rule is recorded in the summary
+        # below rather than left to be inferred from a filename.
+        ckpt_path = Path(args.ckpt_path)
+        if not ckpt_path.is_file():
+            raise FileNotFoundError(f"--ckpt-path does not exist: {ckpt_path}")
+        m = re.search(r"epoch-(\d+)", ckpt_path.name)
+        best_epoch = int(m.group(1)) if m else -1
+        ckpt_r2 = float("nan")
+        logger.info(
+            "fold %d: using the caller's checkpoint %s (epoch %s, selection rule %r)",
+            args.fold, ckpt_path.name,
+            best_epoch if best_epoch >= 0 else "unknown",
+            getattr(args, "selection_rule", None) or "unnamed",
+        )
+    else:
+        ckpt_path, best_epoch, ckpt_r2 = _pick_max_r2_ckpt(ckpt_dir)
+        logger.info(
+            "fold %d: selected %s (epoch %d, filename-R²=%.4f)",
+            args.fold, ckpt_path.name, best_epoch, ckpt_r2,
+        )
 
     metadata_csv = Path(cfg.data.metadata_path) / "metadata.csv"
     metadata = pd.read_csv(metadata_csv)
@@ -128,7 +147,7 @@ def main(args: argparse.Namespace) -> None:
         shutil.rmtree(tmp_dir)
     tmp_dir.mkdir(parents=True, exist_ok=True)
 
-    final_best_npz = fold_dir / "val_predictions_best.npz"
+    final_best_npz = fold_dir / (getattr(args, "out_name", None) or "val_predictions_best.npz")
     try:
         trainer = pl.Trainer(
             accelerator="gpu" if torch.cuda.is_available() else "cpu",
@@ -171,10 +190,19 @@ def main(args: argparse.Namespace) -> None:
         "ckpt_filename": ckpt_path.name,
         "ckpt_epoch": best_epoch,
         "ckpt_filename_r2": ckpt_r2,
+        # WHICH RULE PICKED THIS EPOCH. Absent means the default, the monitored best-by-filename,
+        # exactly as every existing summary on disk records it. Named only when the caller chose
+        # the epoch itself, because two summaries that differ only in the rule are otherwise
+        # indistinguishable and this arm is deliberately read under two of them.
+        **({"selection_rule": args.selection_rule}
+           if getattr(args, "selection_rule", None) else {}),
         "val_results": val_results,
         "val_predictions_best_npz": str(final_best_npz),
     }
-    summary_path = fold_dir / "best_summary.json"
+    summary_path = fold_dir / (
+        f"best_summary_{args.selection_rule}.json"
+        if getattr(args, "selection_rule", None) else "best_summary.json"
+    )
     summary_path.write_text(json.dumps(summary, indent=2))
     logger.info("fold %d: wrote %s and %s", args.fold, final_best_npz, summary_path)
 
@@ -199,5 +227,22 @@ if __name__ == "__main__":
     p.add_argument(
         "--tabpfn-outer-dir", default=None,
         help="Override cfg.data.tabpfn_outer_dir (per-fold outer cache).",
+    )
+    p.add_argument(
+        "--ckpt-path", default=None,
+        help="Re-infer THIS checkpoint instead of the best-by-val/r2 one. Needed for a run made "
+             "with --save-every-epoch, which writes epoch-{N}.ckpt and no best-*.ckpt, so the "
+             "caller picks the epoch under a rule it names with --selection-rule.",
+    )
+    p.add_argument(
+        "--selection-rule", default=None,
+        help="Name of the rule that picked --ckpt-path, e.g. within_donor_r2 or pearson_rate. "
+             "Recorded in the summary and used to name it, so two readings of one run under two "
+             "rules cannot be confused for each other.",
+    )
+    p.add_argument(
+        "--out-name", default=None,
+        help="Filename for the prediction dump inside the fold directory. Defaults to "
+             "val_predictions_best.npz, which is what every existing consumer reads.",
     )
     main(p.parse_args())

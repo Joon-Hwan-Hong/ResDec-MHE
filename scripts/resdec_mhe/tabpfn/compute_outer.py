@@ -76,8 +76,13 @@ def process_outer_fold(
     train_ids, dropped_train_no_feat, dropped_train_no_tgt = filter_usable_subjects(
         fold_split["train"], features, targets,
     )
+    # PREDICTING for a val subject needs their features, not their target. The trajectory arm's
+    # rate is undefined for the donors with fewer than three dated visits, and a base with no
+    # prediction for them would force a consumer to invent one. Off by default, so every existing
+    # caller keeps today's behaviour and today's val guard below.
+    predict_untargeted = bool(getattr(args, "predict_val_without_target", False))
     val_ids, dropped_val_no_feat, dropped_val_no_tgt = filter_usable_subjects(
-        fold_split["val"], features, targets,
+        fold_split["val"], features, targets, require_target=not predict_untargeted,
     )
     logger.info(
         "fold %d: train usable=%d/%d (dropped no_features=%d, no_target=%d)"
@@ -112,7 +117,11 @@ def process_outer_fold(
     X_val = np.stack(
         [features[s] for s in val_ids]
     )[:, top_k].astype(np.float32)
-    y_val = np.array([targets[s] for s in val_ids], dtype=np.float32)
+    # NaN where the subject has no target. It is written to `y_true` as NaN rather than filled,
+    # so a consumer scoring against it sees the absence instead of a fabricated value.
+    y_val = np.array(
+        [targets.get(s, float("nan")) for s in val_ids], dtype=np.float32,
+    )
     logger.info("  train %s, val %s", X_train.shape, X_val.shape)
 
     if args.zscore:
@@ -139,12 +148,17 @@ def process_outer_fold(
         train_n=len(train_ids),
     )
 
-    r2 = r2_score(y_val, mean)
+    # Scored on the val subjects who HAVE a target. Their count travels with the number, because a
+    # metric computed on a sub-cohort and read against the full-cohort denominator is a reading
+    # error rather than a smaller sample.
+    scored = np.isfinite(y_val)
+    r2 = float(r2_score(y_val[scored], mean[scored])) if int(scored.sum()) >= 2 else float("nan")
     logger.info(
-        "fold %d: R²=%+.4f, mean σ=%.4f  (wrote %s)",
-        fold_idx, r2, sigma.mean(), out_path,
+        "fold %d: R²=%+.4f over %d of %d val subjects with a target, mean σ=%.4f  (wrote %s)",
+        fold_idx, r2, int(scored.sum()), len(val_ids), sigma.mean(), out_path,
     )
-    return {"fold": fold_idx, "r2": r2, "n_val": len(val_ids),
+    return {"fold": fold_idx, "r2": r2, "n_val_scored": int(scored.sum()),
+            "n_val": len(val_ids),
             "n_train": len(train_ids), "mean_sigma": float(sigma.mean()),
             "out_path": str(out_path)}
 

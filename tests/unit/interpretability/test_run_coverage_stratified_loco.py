@@ -9,6 +9,7 @@ fold payloads that exercise the full-cohort vs restricted-cohort
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -16,7 +17,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from tests.conftest import WORKTREE_ROOT as _WORKTREE_ROOT
+from tests.conftest import WORKTREE_ROOT as _WORKTREE_ROOT, reserve_free_gpu
 
 # Import the module under test using importlib (script lives in scripts/).
 import importlib.util  # noqa: E402
@@ -317,6 +318,13 @@ def test_script_runs_smoke_one_fold(tmp_path: Path):
     out_data = tmp_path / "data"
     out_fig = tmp_path / "fig"
 
+    # WHICH CARD, decided here instead of hardcoded. This line used to read "--device", "cuda:1",
+    # which aims at one physical card whatever else is running on it, and on 2026-09-09 a run of
+    # this test killed a training arm that needed 39 GiB of that card's 47 with an out-of-memory.
+    # reserve_free_gpu honours an existing CUDA_VISIBLE_DEVICES pin, otherwise picks a card that is
+    # neither running a compute process nor declared by a long run, and SKIPS when none is free.
+    gpu = reserve_free_gpu()
+
     cmd = [
         sys.executable,
         str(_SCRIPT_PATH),
@@ -328,11 +336,11 @@ def test_script_runs_smoke_one_fold(tmp_path: Path):
         "--out-data-dir", str(out_data),
         "--out-fig-dir", str(out_fig),
         "--smoke-fold-only", "0",
-        "--device", "cuda:1",
+        "--device", gpu["child_device"],
     ]
     res = subprocess.run(
         cmd, capture_output=True, text=True, cwd=str(_WORKTREE_ROOT),
-        timeout=900,
+        timeout=900, env={**os.environ, **gpu["child_env"]},
     )
     assert res.returncode == 0, (
         f"Script failed.\nstdout: {res.stdout}\nstderr: {res.stderr}"

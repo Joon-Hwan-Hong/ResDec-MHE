@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 from pathlib import Path
 
 import lightning.pytorch as pl
@@ -120,6 +121,25 @@ def main(args: argparse.Namespace) -> None:
     pl.seed_everything(int(cfg.experiment.seed), workers=True)
     torch.set_float32_matmul_precision("high")
 
+    # WHICH PHYSICAL CARD THIS PROCESS IS ON, read from INSIDE the process rather than trusted from
+    # the launch line. CUDA_VISIBLE_DEVICES renumbers devices, so a process pinned to physical card
+    # 1 sees itself as device 0 and an index alone proves nothing. The UUID is the card's own
+    # identity and matches `nvidia-smi --query-gpu=index,uuid`, so a run that landed on a
+    # neighbour's card is visible in its own log instead of only in a gauge someone has to read at
+    # the right moment.
+    if torch.cuda.is_available():
+        _idx = torch.cuda.current_device()
+        _props = torch.cuda.get_device_properties(_idx)
+        logger.info(
+            "GPU PIN: CUDA_VISIBLE_DEVICES=%s, this process sees %d device(s), using local index "
+            "%d, name %s, uuid %s",
+            os.environ.get("CUDA_VISIBLE_DEVICES", "<unset>"),
+            torch.cuda.device_count(), _idx, _props.name,
+            getattr(_props, "uuid", "<unavailable>"),
+        )
+    else:
+        logger.info("GPU PIN: no CUDA device visible to this process; running on CPU.")
+
     # ------------------------------------------------------------------ #
     # Splits + metadata                                                  #
     # ------------------------------------------------------------------ #
@@ -207,16 +227,29 @@ def main(args: argparse.Namespace) -> None:
     # artifact of a run holds a head later than that peak, whatever the epoch budget or the early
     # stopping patience. An auxiliary head keeps training past that point and cannot be read there.
     # `--save-every-epoch` keeps every epoch so it can be.
+    # WHICH METRIC SELECTS THE CHECKPOINT follows the config's own stopping rule rather than a
+    # literal, because an arm whose stopping rule watches one quantity while its checkpoint watches
+    # another selects a different epoch than it reports. Every existing config sets
+    # early_stopping.monitor to "val/r2", and a config with no early_stopping block falls back to
+    # it, so this is inert for every arm that exists today. The trajectory arm sets
+    # val/r2_within_donor, which is a function of its rate output alone: monitoring val/r2 there
+    # would leave the rate output an auxiliary head under the main task's stopping rule.
+    ckpt_monitor = str((cfg.training.get("early_stopping", {}) or {}).get("monitor", "val/r2"))
     checkpoint_cb = ModelCheckpoint(
         dirpath=str(out_dir / "checkpoints"),
         save_last=True,
         save_top_k=(-1 if args.save_every_epoch else 1),
         every_n_epochs=(1 if args.save_every_epoch else None),
-        monitor=(None if args.save_every_epoch else "val/r2"),
+        monitor=(None if args.save_every_epoch else ckpt_monitor),
         mode="max",
-        filename=("epoch-{epoch}" if args.save_every_epoch else "best-{epoch}-{val/r2:.4f}"),
+        filename=(
+            "epoch-{epoch}" if args.save_every_epoch
+            else "best-{epoch}-{" + ckpt_monitor + ":.4f}"
+        ),
         auto_insert_metric_name=False,
     )
+    if not args.save_every_epoch:
+        logger.info("ModelCheckpoint monitors %s (from the config's stopping rule)", ckpt_monitor)
     if args.save_every_epoch:
         logger.info("Keeping every epoch's checkpoint; 'best-*.ckpt' will NOT be written, so any "
                     "consumer using pick_max_r2_ckpt must be pointed elsewhere.")

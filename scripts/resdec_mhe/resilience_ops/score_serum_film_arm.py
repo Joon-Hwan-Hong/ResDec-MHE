@@ -39,6 +39,8 @@ from scipy import stats
 _ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(_ROOT))
 
+from src.data.tabpfn_input import METADATA_FIELDS  # noqa: E402  (after the sys.path insert)
+
 DEPLOYED = _ROOT / "outputs/canonical/p5_canonical_seed42"
 SERUM = _ROOT / "outputs/canonical/serum_film/p5_seed42"
 SIGNATURE = _ROOT / "outputs/canonical/serum_signature_per_fold.npz"
@@ -70,6 +72,25 @@ def r2(y: np.ndarray, f: np.ndarray) -> float:
     return float(1.0 - ((y - f) ** 2).sum() / ss) if ss > 0 else float("nan")
 
 
+def block_width(path: Path) -> int:
+    """How many FiLM columns the arm's own signature file contributes, read from the file.
+
+    THIS USED TO BE THE LITERAL 17 IN THE REPORT'S PROSE, AND THAT WAS WRONG THE MOMENT A SECOND
+    ARM USED THIS SCORER. `multiassay_film_vs_deployed.json` on disk records "d_metadata 8 -> 17"
+    beside a 45-column block whose real width is 53, because the sentence was fixed while the
+    argument that selects the arm was not. The number is now derived from the same file the arm
+    trained on, so it cannot disagree with the run it describes.
+
+    The multi-assay layout carries its per-platform missingness bits INSIDE `signature`; the
+    single-assay one carries `has_serum` separately and the loader appends one bit, so its width
+    is one greater than the stored component count. That asymmetry is in the two loaders and is
+    mirrored here rather than assumed away.
+    """
+    z = np.load(Path(path), allow_pickle=True)
+    k = int(np.asarray(z["signature"]).shape[2])
+    return k if "has_platform" in z.files else k + 1
+
+
 def has_serum_map(fold: int, path: Path = SIGNATURE) -> dict[str, bool]:
     """Which donors carry the arm's ante-mortem block in this fold.
 
@@ -90,8 +111,18 @@ def main() -> None:
     ap.add_argument("--signature", type=Path, default=SIGNATURE,
                     help="the arm's own signature file, for the coverage column")
     ap.add_argument("--out", type=Path, default=OUT)
+    ap.add_argument("--reference-label", default="the deployed model",
+                    help="what --deployed IS. It is the deployed arm by default, but pointing it "
+                         "at ANOTHER arm turns this into a paired comparison of two "
+                         "representations on the same folds and donors, and the report has to say "
+                         "so rather than claiming a reference it did not use.")
+    ap.add_argument("--arm-label", default="ante-mortem serum",
+                    help="what the arm's FiLM block IS, for the report's own description. The "
+                         "default names the metabolome arm this scorer was written for; a "
+                         "five-platform or stacked arm names itself instead of inheriting it.")
     args = ap.parse_args()
     args.out = args.out.resolve()
+    width = block_width(args.signature)
 
     rng = np.random.default_rng(
         int.from_bytes(hashlib.sha256(b"serum_film_vs_deployed").digest()[:8], "big"))
@@ -131,10 +162,15 @@ def main() -> None:
     agg_rho = np.mean(np.stack(draws_rho), axis=0)
     d_r2 = float(np.mean([r["delta_r2"] for r in rows]))
     report = {
-        "what": "the deployed model with ante-mortem serum conditioning its encoder's FiLM vector, "
-                "against the deployed model, paired by fold and by donor",
-        "one_difference": "d_metadata 8 -> 17: the fold's serum signature plus a missingness bit. "
-                          "Same architecture, folds, target, optimiser and stopping rule.",
+        "what": f"the deployed model with {args.arm_label} conditioning its encoder's FiLM vector, "
+                f"against {args.reference_label}, paired by fold and by donor",
+        "one_difference": f"d_metadata {len(METADATA_FIELDS)} -> {len(METADATA_FIELDS) + width}: "
+                          f"the FiLM vector gains {width} columns, being {args.arm_label} plus its "
+                          f"missingness bit(s), read per fold from {args.signature.name}. Same "
+                          "architecture, folds, target, optimiser and stopping rule.",
+        "signature_file": str(args.signature),
+        "arm_dir": str(args.serum),
+        "deployed_dir": str(args.deployed),
         "never_pooled": "the target is cognition minus that fold's own TabPFN out-of-fold base, so "
                         "it is refit per fold; every statistic is computed inside a fold and "
                         "correlations combine through Fisher's z",

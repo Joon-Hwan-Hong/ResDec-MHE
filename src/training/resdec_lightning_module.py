@@ -47,6 +47,12 @@ from src.models.resdec_head.resdec_mhe_head import (
 )
 from src.training.blood_auxiliary import BloodAuxiliaryHead, masked_signature_loss
 from src.training.losses import mse_loss
+from src.training.trajectory_loss import (
+    VALID_REDUCTIONS,
+    trajectory_predictions,
+    trajectory_visit_loss,
+    within_donor_r2,
+)
 from src.training.utils import build_cosine_warmup_scheduler
 
 logger = logging.getLogger(__name__)
@@ -128,6 +134,53 @@ class ResDecLightningModule(pl.LightningModule):
         # DiffAttn in the flag-omitting ablation configs, confounding those runs;
         # the affected ablation numbers, e.g. no-TabPFN R2=0.266, get re-run and
         # corrected at the Stage-3a TabPFN-3 migration.)
+        # ---- trajectory arm switch, resolved BEFORE the head is built ----------------- #
+        # `model.resdec_head.trajectory` builds the second readout; `data.trajectory` supplies the
+        # per-visit cache the loss needs. They are consumed by different objects, so both exist,
+        # and a run that sets one without the other is refused rather than half-configured: a head
+        # with a rate output and no visit target trains that output on nothing, and a visit cache
+        # with no rate output silently falls back to the deployed arm while the config says
+        # otherwise.
+        _data_cfg_probe = config.get("data", {}) or {}
+        self._trajectory = bool(resdec_cfg.get("trajectory", False))
+        _has_visit_cache = _data_cfg_probe.get("trajectory") is not None
+        if self._trajectory != _has_visit_cache:
+            raise ValueError(
+                "model.resdec_head.trajectory and data.trajectory must be set together: got "
+                f"head={self._trajectory}, data cache={_has_visit_cache}. The first builds the "
+                "rate readout and the second supplies the per-visit target it is trained on, so "
+                "either alone runs an arm nobody specified."
+            )
+        traj_cfg = _data_cfg_probe.get("trajectory") or {}
+        self._visit_reduction = str(traj_cfg.get("visit_loss_reduction", "donor"))
+        if self._trajectory and self._visit_reduction not in VALID_REDUCTIONS:
+            raise ValueError(
+                f"data.trajectory.visit_loss_reduction must be one of {VALID_REDUCTIONS}; got "
+                f"{self._visit_reduction!r}. The two weight the cohort differently."
+            )
+        # Weight on the extra plain-MSE term against the level at death. 0 by default, so the arm's
+        # loss is the per-visit term alone: the near-death visit is already IN that term for the
+        # 365 of 516 donors whose last visit is within a year, and a non-zero default would
+        # double-count it.
+        self._level_anchor_weight = float(traj_cfg.get("level_anchor_weight", 0.0) or 0.0)
+        # WHERE the level output is defined, in years before death. 0.0 is death, which is the
+        # deployed level target's anchor and the only value at which this arm's level is comparable
+        # with that arm's numbers.
+        self._anchor_lag_years = float(traj_cfg.get("anchor_lag_years", 0.0) or 0.0)
+        # Degree of the trajectory in time. Only a straight line is built. A quadratic has about 7
+        # points of visit variance available to it, measured on the donors with five or more
+        # visits (0.9167 against a linear 0.8480), and it needs one more readout and one more term;
+        # it is refused explicitly rather than silently ignored so a config asking for it fails
+        # instead of training a line and reporting a curve.
+        _degree = int(traj_cfg.get("degree", 1) or 1)
+        if self._trajectory and _degree != 1:
+            raise NotImplementedError(
+                f"data.trajectory.degree={_degree} is not built. Only degree 1, a straight line in "
+                "time, exists today. A quadratic is a real extension with about 7 points of visit "
+                "variance available to it, and it needs a curvature readout and a term in the "
+                "prediction; see section 9 of the trajectory head design."
+            )
+
         use_film = bool(resdec_cfg.get("use_film", True))
         use_diff_attn = bool(resdec_cfg.get("use_diff_attn", False))
         use_hyper_conn = bool(resdec_cfg.get("use_hyper_conn", True))
@@ -211,6 +264,7 @@ class ResDecLightningModule(pl.LightningModule):
             use_film=use_film,
             use_diff_attn=use_diff_attn,
             use_hyper_conn=use_hyper_conn,
+            trajectory=self._trajectory,
         )
         self._d_metadata = d_metadata
 
@@ -218,6 +272,10 @@ class ResDecLightningModule(pl.LightningModule):
         self._val_preds: list[torch.Tensor] = []
         self._val_targets: list[torch.Tensor] = []
         self._val_subject_ids: list[str] = []
+        # Trajectory accumulators, appended only on the trajectory path and therefore empty, and
+        # inert, for every other arm.
+        self._val_visit: list[tuple[torch.Tensor, ...]] = []
+        self._val_rate: list[torch.Tensor] = []
 
         # ------------------------------------------------------------------ #
         # TabPFN residual base                                                #
@@ -250,6 +308,47 @@ class ResDecLightningModule(pl.LightningModule):
                 "TabPFN residual base enabled (fold=%d): %d train-OOF subjects, "
                 "%d outer-val subjects",
                 int(fold), len(self.tabpfn_train_map), len(self.tabpfn_val_map),
+            )
+
+        # ------------------------------------------------------------------ #
+        # Rate base for the trajectory arm                                    #
+        # ------------------------------------------------------------------ #
+        # The rate output is a residual over its own cached tabular base, exactly as the level
+        # output is over the level base. Same schema, same per-fold files, a different target: the
+        # deployed decline arm's residual rate. Absent, the rate output would be the whole rate and
+        # the arm's rate half would be a weaker estimator than the decline arm it must be read
+        # against.
+        self.rate_base_train_map: dict[str, float] = {}
+        self.rate_base_val_map: dict[str, float] = {}
+        self._rate_target_map: dict[str, float] = {}
+        if self._trajectory:
+            rate_dir = traj_cfg.get("rate_base_dir")
+            if rate_dir is None:
+                raise ValueError(
+                    "data.trajectory.rate_base_dir is required. The rate output is a residual over "
+                    "a cached base the same way the level output is; running without one trains a "
+                    "different estimator than the decline arm this is compared against."
+                )
+            if fold is None:
+                raise ValueError(
+                    "the trajectory rate base requires cfg.data.fold so the correct fold's cache "
+                    "is loaded; a neighbouring fold's base is fitted on donors held out here."
+                )
+            self._load_rate_base_caches(Path(str(rate_dir)), int(fold))
+            # The donor's OWN residual rate, which is the deployed decline arm's target, read for
+            # logging only. NaN for the donors whose slope does not exist, and those donors are
+            # excluded from that one metric while still training the arm through their visits.
+            _traj = np.load(
+                Path(str(traj_cfg["cache_dir"])) / f"trajectory_target_fold{int(fold)}.npz",
+                allow_pickle=True,
+            )
+            self._rate_target_map = {
+                str(sid): float(_traj["rate_target"][i])
+                for i, sid in enumerate(_traj["subject_ids"])
+            }
+            logger.info(
+                "Trajectory rate base loaded (fold=%d): %d train, %d val donors",
+                int(fold), len(self.rate_base_train_map), len(self.rate_base_val_map),
             )
 
         # ------------------------------------------------------------------ #
@@ -296,13 +395,21 @@ class ResDecLightningModule(pl.LightningModule):
         The drop is conditional on what THIS module is, so resuming a blood run keeps its auxiliary
         weights, and strict loading still catches every other unexpected key.
         """
-        if self.blood_head is not None:
-            return
         state = checkpoint.get("state_dict")
         if not state:
             return
-        for key in [k for k in state if k.startswith("blood_head.")]:
-            del state[key]
+        if self.blood_head is None:
+            for key in [k for k in state if k.startswith("blood_head.")]:
+                del state[key]
+        # Same shape, same reason, for the trajectory arm's rate readout. A trajectory checkpoint
+        # carries `head.rate_readout.*`; a module built from a config with no trajectory key has no
+        # such submodule and strict loading raises on it. The drop happens HERE and never by
+        # loosening a consumer to strict=False, which would also stop catching every other
+        # unexpected key. Which arm produced a given set of predictions is recoverable from the
+        # `model_arm` stamp the trajectory arm writes, not from a log line.
+        if not self._trajectory:
+            for key in [k for k in state if k.startswith("head.rate_readout.")]:
+                del state[key]
 
     def _load_blood_signature(self, npz_path: Path, fold: int) -> None:
         """Per-fold serum signature, keyed by subject id, with the missing donors simply absent.
@@ -424,6 +531,53 @@ class ResDecLightningModule(pl.LightningModule):
         y = torch.tensor(y_vals, device=device, dtype=dtype)
         sigma = torch.tensor(sigma_vals, device=device, dtype=dtype)
         return y, sigma
+
+    def _load_rate_base_caches(self, base_dir: Path, fold: int) -> None:
+        """Load the fold's cached tabular base for the RATE output.
+
+        Same file names and same key schema as the level base, because it is produced by the same
+        chain against a different target. Only the point prediction is read: the aug-U sigma
+        weighting applies to stages 2 and up of the level composer and has no counterpart here.
+        """
+        oof_path = base_dir / f"tabpfn_oof_fold{fold}.npz"
+        outer_path = base_dir / f"tabpfn_outer_fold{fold}.npz"
+        if not oof_path.exists():
+            raise FileNotFoundError(f"rate base OOF cache not found: {oof_path}")
+        if not outer_path.exists():
+            raise FileNotFoundError(f"rate base outer cache not found: {outer_path}")
+        oof = np.load(oof_path, allow_pickle=True)
+        outer = np.load(outer_path, allow_pickle=True)
+        self.rate_base_train_map = {
+            str(sid): float(oof["y_tabpfn_oof"][i])
+            for i, sid in enumerate(oof["subject_ids"])
+        }
+        self.rate_base_val_map = {
+            str(sid): float(outer["y_tabpfn"][i])
+            for i, sid in enumerate(outer["val_subject_ids"])
+        }
+
+    def _rate_base_batch(
+        self, subject_ids: list[str], which: str,
+        device: torch.device, dtype: torch.dtype,
+    ) -> torch.Tensor:
+        """Gather the cached rate base for this batch, in batch order.
+
+        A donor missing from the cache RAISES. The 48 donors with fewer than three dated visits
+        have no slope of their own, but they do have the pathology columns the base predicts from,
+        so a base that omits them is a base built over the wrong cohort rather than a fact about
+        those donors. Silently substituting zero would give them a rate composed differently from
+        every other donor's, along the same axis this arm exists to fix.
+        """
+        table = self.rate_base_train_map if which == "train" else self.rate_base_val_map
+        try:
+            vals = [table[str(sid)] for sid in subject_ids]
+        except KeyError as exc:
+            raise KeyError(
+                f"subject {exc.args[0]!r} is missing from the {which} rate-base cache, which holds "
+                f"{len(table)} donors. Rebuild that cache over this run's splits: the base is a "
+                f"prediction from pathology and every donor in the cohort has the columns it needs."
+            ) from exc
+        return torch.tensor(vals, device=device, dtype=dtype)
 
     # ------------------------------------------------------------------ #
     # Forward                                                            #
@@ -605,6 +759,24 @@ class ResDecLightningModule(pl.LightningModule):
             loss = torch.nn.functional.mse_loss(pred, cognition)
             self.log("train/mse", loss, prog_bar=True, batch_size=bs, sync_dist=True)
 
+        # ---- the trajectory arm's per-visit term ---------------------------------------- #
+        # Placed after the deployed loss is fully assembled and gated on the config key, so an arm
+        # that does not ask for it computes and adds nothing.
+        if self._trajectory:
+            level, rate = self._trajectory_outputs(out, batch, which="train")
+            L_visit = trajectory_visit_loss(
+                level, rate,
+                batch["visit_lag"], batch["visit_target"], batch["visit_mask"],
+                reduction=self._visit_reduction,
+                anchor_lag_years=self._anchor_lag_years,
+            )
+            # The per-visit term REPLACES the deployed scalar objective rather than being added to
+            # it: the composite at death is one point on the curve the visit term already scores,
+            # and carrying both would fit that point twice. `level_anchor_weight` puts the scalar
+            # term back, weighted, for the ablation that asks whether anchoring changes anything.
+            loss = L_visit + self._level_anchor_weight * loss
+            self.log("train/L_visit", L_visit, prog_bar=True, batch_size=bs, sync_dist=True)
+
         # The auxiliary blood term, added last so it cannot change anything above it. When the head
         # is absent this is a differentiable zero and the arm is bit-for-bit the deployed one.
         if self.blood_head is not None:
@@ -613,6 +785,31 @@ class ResDecLightningModule(pl.LightningModule):
             self.log("train/L_blood", L_blood, prog_bar=False, batch_size=bs, sync_dist=True)
 
         return loss
+
+    def _trajectory_outputs(
+        self, out: dict, batch: dict, *, which: str,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Compose the level and the rate with their cached bases, on the target's own scale.
+
+        Both outputs are residuals over a base, which is the deployed contract:
+        ``level = base_level + f_level(z)`` and ``rate = base_rate + f_rate(z)``. The level base is
+        the same TabPFN cache the deployed arm uses, so the level half of this arm is composed
+        exactly the way the deployed arm composes its prediction.
+        """
+        pred = out["prediction"]
+        sids = batch["subject_ids"]
+        device, dtype = pred.device, pred.dtype
+        if self._tabpfn_enabled:
+            if which == "train":
+                base_level, _ = self._tabpfn_train_batch(
+                    sids, device=device, dtype=dtype, need_sigma=False,
+                )
+            else:
+                base_level, _ = self._tabpfn_val_batch(sids, device=device, dtype=dtype)
+        else:
+            base_level = torch.zeros_like(pred)
+        base_rate = self._rate_base_batch(sids, which, device=device, dtype=dtype)
+        return pred + base_level, out["rate"] + base_rate
 
     def validation_step(self, batch: dict, batch_idx: int) -> None:
         out = self.forward(batch)
@@ -644,6 +841,16 @@ class ResDecLightningModule(pl.LightningModule):
         self._val_targets.append(target.cpu())
         if "subject_ids" in batch:
             self._val_subject_ids.extend(list(batch["subject_ids"]))
+
+        if self._trajectory:
+            level, rate = self._trajectory_outputs(out, batch, which="val")
+            self._val_visit.append((
+                level.detach().cpu(), rate.detach().cpu(),
+                batch["visit_lag"].detach().cpu(),
+                batch["visit_target"].detach().cpu(),
+                batch["visit_mask"].detach().cpu(),
+            ))
+            self._val_rate.append(rate.detach().cpu())
 
     def on_validation_epoch_end(self) -> None:
         if not self._val_preds:
@@ -682,6 +889,8 @@ class ResDecLightningModule(pl.LightningModule):
             pearson_r = float("nan")
             spearman_rho = float("nan")
 
+        traj_metrics = self._trajectory_val_metrics() if self._trajectory else {}
+
         self.log("val/mse", mse, prog_bar=True, sync_dist=True)
         self.log("val/mae", mae, prog_bar=False, sync_dist=True)
         self.log("val/rmse", rmse, prog_bar=False, sync_dist=True)
@@ -698,6 +907,18 @@ class ResDecLightningModule(pl.LightningModule):
             self.log("val/pearson_r", pearson_r, prog_bar=False, sync_dist=True)
         if not math.isnan(spearman_rho):
             self.log("val/spearman_rho", spearman_rho, prog_bar=False, sync_dist=True)
+
+        # Trajectory metrics. `val/r2_within_donor` is what the trajectory arm's checkpointing and
+        # early stopping monitor, because it is a function of the RATE output alone; the level R2
+        # and the plain per-visit R2 are logged beside it and are NOT what is stopped on. A
+        # degenerate value logs -inf for the same reason val/r2 does: a max-mode monitor must never
+        # select an epoch it could not score.
+        for name, value in traj_metrics.items():
+            if name == "val/r2_within_donor":
+                self.log(name, value if not math.isnan(value) else float("-inf"),
+                         prog_bar=True, sync_dist=True)
+            elif not math.isnan(value):
+                self.log(name, value, prog_bar=False, sync_dist=True)
 
         # Persist per-subject predictions for downstream full-metric recomputation
         # and interpretability. Overwritten each val epoch; the final .npz reflects
@@ -718,6 +939,21 @@ class ResDecLightningModule(pl.LightningModule):
                     "log_dir from logger config) so this writer has an "
                     "explicit destination."
                 )
+            # WHICH ARM WROTE THIS. Stamped only for the trajectory arm, so absent means the
+            # default arm and no existing artifact's key set changes. A consumer that loads a
+            # trajectory checkpoint into a level-only module gets a level model trained under a
+            # different loss and, without this key, nothing it writes says so. Same discipline as
+            # stamp_model_arm in the attribution producer: additive, non-default arms only,
+            # because widening a stamp schema that unrelated consumers assert on for equality has
+            # already broken tests in files nobody had opened.
+            extra: dict = {}
+            if self._trajectory:
+                extra["model_arm"] = "trajectory"
+                extra["visit_loss_reduction"] = self._visit_reduction
+                if self._val_rate:
+                    extra["rate"] = torch.cat(self._val_rate).float().numpy()
+                for k, v in traj_metrics.items():
+                    extra[k.replace("val/", "")] = float(v)
             try:
                 log_dir.mkdir(parents=True, exist_ok=True)
                 _np.savez(
@@ -728,6 +964,7 @@ class ResDecLightningModule(pl.LightningModule):
                     epoch=int(self.current_epoch),
                     mse=mse, mae=mae, rmse=rmse,
                     r2=r2, pearson_r=pearson_r, spearman_rho=spearman_rho,
+                    **extra,
                 )
             except (OSError, RuntimeError):  # do not let IO crash training
                 # Use logger.exception to preserve traceback rather than just
@@ -740,6 +977,76 @@ class ResDecLightningModule(pl.LightningModule):
         self._val_preds.clear()
         self._val_targets.clear()
         self._val_subject_ids.clear()
+        self._val_visit.clear()
+        self._val_rate.clear()
+
+    def _trajectory_val_metrics(self) -> dict[str, float]:
+        """Every trajectory reading for this val epoch, over the whole val set at once.
+
+        Batches carry different visit widths, so they are padded to the deepest donor in the epoch
+        before being concatenated. The mask travels with them, so widening a batch's padding cannot
+        change any of these numbers, which is asserted directly in the tests.
+        """
+        if not self._val_visit:
+            return {}
+        v_max = max(int(t[2].shape[1]) for t in self._val_visit)
+
+        def _pad(x: torch.Tensor) -> torch.Tensor:
+            if x.shape[1] == v_max:
+                return x
+            pad = torch.zeros(x.shape[0], v_max - x.shape[1], dtype=x.dtype)
+            return torch.cat([x, pad], dim=1)
+
+        level = torch.cat([t[0] for t in self._val_visit]).float()
+        rate = torch.cat([t[1] for t in self._val_visit]).float()
+        lag = torch.cat([_pad(t[2]) for t in self._val_visit]).float()
+        target = torch.cat([_pad(t[3]) for t in self._val_visit]).float()
+        mask = torch.cat([_pad(t[4]) for t in self._val_visit])
+
+        out: dict[str, float] = {
+            "val/r2_within_donor": within_donor_r2(level, rate, lag, target, mask),
+        }
+
+        # HOW CORRELATED THE TWO OUTPUTS ARE, which is the diagnostic the death anchor buys its
+        # comparability with. Anchoring at death leaves the level and the rate correlated across
+        # donors, and per-donor centring would have decorrelated them at the cost of making the
+        # level a different estimand for every donor. So the correlation is REPORTED rather than
+        # removed, and it has a reference: the two deployed TARGETS themselves agree at Pearson
+        # +0.6732 and Spearman +0.7259 over the 468 donors carrying both. A value near that is the
+        # arm reproducing a property of the phenotype; one far above it is the two outputs
+        # collapsing toward a single degree of freedom, which is a real failure mode and has to be
+        # visible rather than inferred.
+        lv, rt = level.numpy().astype(float), rate.numpy().astype(float)
+        if len(lv) >= 3 and lv.std() > 0 and rt.std() > 0:
+            out["val/corr_level_rate"] = float(np.corrcoef(lv, rt)[0, 1])
+
+        # The plain per-visit R2, logged as context. Section 1 of the design measured that a
+        # per-donor constant already reaches 0.6989 of this quantity, so it is dominated by the
+        # level and is reported rather than optimised.
+        m = mask.float()
+        pred = trajectory_predictions(
+            level, rate, lag, anchor_lag_years=self._anchor_lag_years)
+        ss_res = float(((pred - target).pow(2) * m).sum())
+        mean_t = float((target * m).sum() / m.sum())
+        ss_tot = float(((target - mean_t).pow(2) * m).sum())
+        out["val/r2_visit"] = 1.0 - ss_res / ss_tot if ss_tot > 0 else float("nan")
+
+        # The rate output against the deployed decline arm's own target, on the donors that target
+        # is defined for. Their count is logged beside it, because a metric on a sub-cohort read
+        # against the full-cohort denominator is a reading error this project has paid for.
+        if self._rate_target_map and self._val_subject_ids:
+            y = np.array([self._rate_target_map.get(str(s), float("nan"))
+                          for s in self._val_subject_ids], dtype=float)
+            r = rate.numpy().astype(float)
+            ok = np.isfinite(y) & np.isfinite(r)
+            out["val/n_donors_with_a_rate_target"] = float(int(ok.sum()))
+            if int(ok.sum()) >= 5 and float(y[ok].std()) > 0:
+                out["val/r2_rate"] = float(
+                    1.0 - ((y[ok] - r[ok]) ** 2).sum() / ((y[ok] - y[ok].mean()) ** 2).sum()
+                )
+                if float(r[ok].std()) > 0:
+                    out["val/pearson_rate"] = float(np.corrcoef(r[ok], y[ok])[0, 1])
+        return out
 
     # ------------------------------------------------------------------ #
     # Optimizer                                                          #

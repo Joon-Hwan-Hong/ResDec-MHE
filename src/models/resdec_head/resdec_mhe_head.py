@@ -17,6 +17,11 @@ Contract:
         prediction: [B]    = sum of present stage scalars
         stage_k:    [B]    = f̂_k scalar  (only for k <= n_stages)
         latent_k:   [B, d] = h_k pre-readout latent  (only for k <= n_stages)
+        rate:       [B]    = the donor's rate of change  (ONLY when trajectory=True)
+
+The optional ``rate`` output is the trajectory arm's second head. It is absent, and its module
+is not constructed at all, unless asked for, so an arm that does not set it keeps the same
+``state_dict()`` keys and the same forward it has today.
 
 Architecture:
     z_cond = FiLM(z_encoder, metadata)
@@ -94,6 +99,7 @@ class ResDecMHEHead(nn.Module):
         use_film: bool = True,
         use_diff_attn: bool = False,   # canonical: vanilla MHA
         use_hyper_conn: bool = True,
+        trajectory: bool = False,
     ):
         super().__init__()
         if n_stages not in _VALID_N_STAGES:
@@ -104,6 +110,7 @@ class ResDecMHEHead(nn.Module):
         self.k_tabm = k_tabm
         self.n_stages = n_stages
         self.use_film = use_film
+        self.trajectory = trajectory
 
         if use_film:
             self.film = FiLMMetadata(d_subject=d_subject, d_metadata=d_metadata)
@@ -139,6 +146,14 @@ class ResDecMHEHead(nn.Module):
             )
             self.stage_3_npt, self.stage_3_tabm = _make_npt_tabm(**npt_kwargs)
             self.stage_3_readout = nn.Linear(d_subject, 1)
+
+        # ---- Second output: the donor's RATE of change, for the trajectory arm ----
+        # Built ONLY when asked for. An arm that does not set it constructs no module here, so
+        # `state_dict()` gains no key and an existing checkpoint still loads with strict=True.
+        # The reverse direction (a trajectory checkpoint into a level-only module) is handled in
+        # ResDecLightningModule.on_load_checkpoint, never by loosening a consumer.
+        if trajectory:
+            self.rate_readout = nn.Linear(d_subject, 1)
 
     def forward(self, z_encoder: torch.Tensor, metadata: torch.Tensor) -> dict:
         """
@@ -203,4 +218,11 @@ class ResDecMHEHead(nn.Module):
         # Main loss in the Lightning module trains this sum against
         # ``y - ŷ_tabpfn``; val-time composite prediction adds ``ŷ_tabpfn`` back.
         out["prediction"] = prediction
+
+        # The rate output reads the LAST present stage's latent, which at the canonical
+        # n_stages=1 is h_1, the same latent the level readout reads. The two outputs therefore
+        # share every parameter up to their own final Linear, which is what makes the arm a change
+        # of supervision rather than a change of encoder capacity.
+        if self.trajectory:
+            out["rate"] = self.rate_readout(out[f"latent_{self.n_stages}"]).squeeze(-1)
         return out

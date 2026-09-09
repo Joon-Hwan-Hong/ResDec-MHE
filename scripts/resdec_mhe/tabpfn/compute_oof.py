@@ -140,6 +140,23 @@ def process_oof_fold(
         fold_idx, len(train_ids), n_train_raw,
         dropped_no_feat, dropped_no_tgt,
     )
+    # TRAIN ROWS WHOSE TARGET IS UNDEFINED. They cannot be FITTED on and they can be PREDICTED for,
+    # and a base that omits them leaves a consumer to invent their value. Each is assigned to one
+    # inner fold and predicted by THAT fold's model, so their base comes from a regressor fitted on
+    # the same 4/5 of the training donors as everyone else's: the same estimator, not a stronger
+    # one fitted on all of it. Their own outcome is in no fit at all, so the inner holdout that
+    # protects the others is vacuous for them and nothing leaks.
+    # Off by default, so every existing arm writes exactly the cache it writes today.
+    predict_untargeted = bool(getattr(args, "predict_train_without_target", False))
+    untargeted_ids: list[str] = []
+    if predict_untargeted:
+        untargeted_ids = [
+            s for s in fold_split["train"] if s in features and s not in targets
+        ]
+        logger.info(
+            "fold %d: %d train subjects have features and no target; predicting for them from "
+            "their assigned inner-fold model", fold_idx, len(untargeted_ids),
+        )
     top_k_path = top_k_filename(
         top_k_dir, args.top_k, fold_idx, args.feature_set,
     )
@@ -162,12 +179,31 @@ def process_oof_fold(
     # 1/sigma^2 uncertainty channel is auditable downstream.
     sigma_is_fallback = np.zeros_like(y_train, dtype=bool)
 
+    # Round-robin assignment, so no inner model carries a disproportionate share of them.
+    untargeted_X = (
+        np.stack([features[s] for s in untargeted_ids])[:, top_k].astype(np.float32)
+        if untargeted_ids else None
+    )
+    untargeted_fold = (
+        np.arange(len(untargeted_ids)) % args.n_inner_folds if untargeted_ids else None
+    )
+    untargeted_mean = np.zeros(len(untargeted_ids), dtype=np.float32)
+    untargeted_std = np.ones(len(untargeted_ids), dtype=np.float32)
+
     inner_kf = KFold(
         n_splits=args.n_inner_folds, shuffle=True, random_state=args.seed
     )
     for inner_fold, (tr_idx, va_idx) in enumerate(inner_kf.split(X_train_full)):
         X_tr = X_train_full[tr_idx]
         X_va = X_train_full[va_idx]
+        # Ride along on this inner fold's val block so the z-score stats and the fitted regressor
+        # are literally the same objects, rather than a second path that could drift from it.
+        extra_rows = (
+            np.nonzero(untargeted_fold == inner_fold)[0] if untargeted_ids else np.array([], int)
+        )
+        n_va = len(X_va)
+        if len(extra_rows):
+            X_va = np.concatenate([X_va, untargeted_X[extra_rows]], axis=0)
         if args.zscore:
             # Per-feature z-score fit on INNER-fold train ONLY; transform
             # both inner-train and inner-val with those train stats. No
@@ -198,9 +234,14 @@ def process_oof_fold(
             mean = reg.predict(X_va)
             sigma = np.ones_like(mean, dtype=np.float32)
             sigma_is_fallback[va_idx] = True
+        if len(extra_rows):
+            untargeted_mean[extra_rows] = mean[n_va:].astype(np.float32)
+            untargeted_std[extra_rows] = sigma[n_va:].astype(np.float32)
+            mean, sigma = mean[:n_va], sigma[:n_va]
         oof_mean[va_idx] = mean.astype(np.float32)
         oof_std[va_idx] = sigma.astype(np.float32)
-        logger.info("  inner %d: %d val preds done", inner_fold, len(va_idx))
+        logger.info("  inner %d: %d val preds done (+%d untargeted)",
+                    inner_fold, len(va_idx), len(extra_rows))
 
     if args.feature_set == "A":
         out_path = output_dir / f"tabpfn_oof_fold{fold_idx}.npz"
@@ -214,13 +255,18 @@ def process_oof_fold(
             "those subjects.",
             fold_idx, n_sigma_fallback, len(train_ids),
         )
+    # The untargeted rows are appended AFTER the targeted ones, with a NaN y_true, so a consumer
+    # scoring against the cache sees the absence instead of a fabricated value and the R2 below is
+    # over the subjects that have an outcome.
+    out_ids = list(train_ids) + list(untargeted_ids)
     np.savez(
         out_path,
-        subject_ids=np.array(train_ids, dtype=object),
-        y_true=y_train,
-        y_tabpfn_oof=oof_mean,
-        sigma_tabpfn_oof=oof_std,
-        sigma_is_fallback=sigma_is_fallback,
+        subject_ids=np.array(out_ids, dtype=object),
+        y_true=np.concatenate([y_train, np.full(len(untargeted_ids), np.nan, np.float32)]),
+        y_tabpfn_oof=np.concatenate([oof_mean, untargeted_mean]),
+        sigma_tabpfn_oof=np.concatenate([oof_std, untargeted_std]),
+        sigma_is_fallback=np.concatenate([
+            sigma_is_fallback, np.zeros(len(untargeted_ids), dtype=bool)]),
     )
 
     r2 = r2_score(y_train, oof_mean)
@@ -229,7 +275,8 @@ def process_oof_fold(
         fold_idx, out_path, r2, oof_std.mean(),
     )
     return {"fold": fold_idx, "out_path": str(out_path), "r2": float(r2),
-            "n_train": len(train_ids), "mean_sigma": float(oof_std.mean()),
+            "n_train": len(train_ids), "n_untargeted": len(untargeted_ids),
+            "mean_sigma": float(oof_std.mean()),
             "n_sigma_fallback": n_sigma_fallback}
 
 
