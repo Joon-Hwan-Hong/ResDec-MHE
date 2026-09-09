@@ -337,6 +337,8 @@ def _build_cmd(
     precomputed_dir: Path | None,
     gene_names_npy: Path | None,
     force: bool,
+    outcome_col: str | None = None,
+    pathology_col: str | None = None,
 ) -> list[str]:
     """Construct the single-method driver argv for ``sched``.
 
@@ -365,6 +367,10 @@ def _build_cmd(
         cmd += ["--precomputed-dir", str(precomputed_dir)]
     if gene_names_npy is not None:
         cmd += ["--gene-names-npy", str(gene_names_npy)]
+    if outcome_col is not None:
+        cmd += ["--outcome-col", outcome_col]
+    if pathology_col is not None:
+        cmd += ["--pathology-col", pathology_col]
     return cmd
 
 
@@ -403,6 +409,8 @@ def run_schedule(
     gene_names_npy: Path | None,
     force: bool,
     log_dir: Path,
+    outcome_col: str | None = None,
+    pathology_col: str | None = None,
 ) -> int:
     """Launch each wave's methods concurrently; wait for a wave before the next.
 
@@ -437,6 +445,8 @@ def run_schedule(
                 precomputed_dir=precomputed_dir,
                 gene_names_npy=gene_names_npy,
                 force=force,
+                outcome_col=outcome_col,
+                pathology_col=pathology_col,
             )
             log_path = log_dir / f"{sched.name}.log"
             log_fh = open(log_path, "w", encoding="utf-8")
@@ -513,9 +523,22 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Forward --gene-names-npy (default: driver default).",
     )
     p.add_argument(
+        "--outcome-col", default=None,
+        help="Forward --outcome-col to every method (default: driver default, "
+             "the cognitive composite at the last visit before death). Set it "
+             "together with a cohort parquet that carries a rate-of-decline "
+             "column to run the whole consensus against decline instead.",
+    )
+    p.add_argument(
+        "--pathology-col", default=None,
+        help="Forward --pathology-col to every method (default: driver default).",
+    )
+    p.add_argument(
         "--log-dir", type=Path,
-        default=Path("/tmp/cohort_inf_parallel_logs"),
-        help="Directory for per-method logs. Default /tmp/cohort_inf_parallel_logs.",
+        default=_ROOT / "outputs/logs/cohort_inference_parallel",
+        help="Directory for per-method logs. Defaults under outputs/logs/, because this "
+             "project keeps everything under its own tree: /tmp is cleaned on a schedule "
+             "and a log that explains a multi-hour run should outlive it.",
     )
     p.add_argument(
         "--dry-run", action="store_true",
@@ -549,6 +572,8 @@ def main(argv: list[str] | None = None) -> int:
         gene_names_npy=args.gene_names_npy,
         force=args.force,
         log_dir=args.log_dir,
+        outcome_col=args.outcome_col,
+        pathology_col=args.pathology_col,
     )
     elapsed = time.time() - t0
     print(

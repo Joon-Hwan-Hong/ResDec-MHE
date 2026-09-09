@@ -110,6 +110,12 @@ _DEFAULT_PRECOMPUTED = _ROOT / "data/precomputed"
 _DEFAULT_GENE_NAMES = _ROOT / "data/precomputed/gene_names.npy"
 _DEFAULT_COHORT_PARQUET = _ROOT / "cache/metadata_cohort_filtered.parquet"
 
+# Deployed ROSMAP column names. They are the helper defaults too; naming them
+# here lets the driver tell a default run from a retargeted one without
+# repeating the literals at each use site.
+_DEFAULT_OUTCOME_COL = "cogn_global"
+_DEFAULT_PATHOLOGY_COL = "gpath"
+
 # Helper -> (callable, per_ct_only bool, citation list)
 METHOD_DISPATCH: dict[str, tuple[object, bool, list[dict[str, str]]]] = {
     "interaction_term_de": (
@@ -390,8 +396,15 @@ def _load_inputs(
     precomputed_dir: Path,
     gene_names_npy: Path,
     n_jobs: int | None,
+    outcome_col: str = _DEFAULT_OUTCOME_COL,
+    pathology_col: str = _DEFAULT_PATHOLOGY_COL,
 ) -> tuple[np.ndarray, pd.DataFrame, list[str], list[str]]:
-    """Load pseudobulk + cohort_df + gene/ct names with row-aligned ordering."""
+    """Load pseudobulk + cohort_df + gene/ct names with row-aligned ordering.
+
+    ``outcome_col`` / ``pathology_col`` name the two columns the helpers read.
+    They are validated HERE as well as inside each helper so a mistyped column
+    fails before the pseudobulk load, which is the expensive half.
+    """
     if not cohort_parquet.is_file():
         raise FileNotFoundError(
             f"cohort metadata parquet missing: {cohort_parquet}; "
@@ -409,15 +422,29 @@ def _load_inputs(
         raise ValueError(
             "cohort parquet missing 'ROSMAP_IndividualID' column"
         )
-    if "cogn_global" not in cohort_df.columns:
-        raise ValueError("cohort parquet missing 'cogn_global' column")
-    if "gpath" not in cohort_df.columns:
-        raise ValueError("cohort parquet missing 'gpath' column")
+    if outcome_col not in cohort_df.columns:
+        raise ValueError(
+            f"cohort parquet missing '{outcome_col}' column; it holds "
+            f"{sorted(cohort_df.columns)[:12]}..."
+        )
+    if pathology_col not in cohort_df.columns:
+        raise ValueError(
+            f"cohort parquet missing '{pathology_col}' column; it holds "
+            f"{sorted(cohort_df.columns)[:12]}..."
+        )
 
     cohort_df = cohort_df.reset_index(drop=True)
     subject_ids = cohort_df["ROSMAP_IndividualID"].astype(str).tolist()
-    logger.info("cohort: %d subjects loaded from %s",
-                len(subject_ids), cohort_parquet)
+    n_finite = int(
+        np.isfinite(pd.to_numeric(cohort_df[outcome_col], errors="coerce"))
+        .to_numpy()
+        .sum()
+    )
+    logger.info(
+        "cohort: %d subjects loaded from %s; outcome '%s' finite for %d of them, "
+        "pathology '%s'",
+        len(subject_ids), cohort_parquet, outcome_col, n_finite, pathology_col,
+    )
 
     gene_names = list(np.load(gene_names_npy, allow_pickle=True))
     cell_type_names = list(CELL_TYPE_ORDER)
@@ -471,6 +498,8 @@ def _run_one_method(
     n_jobs: int,
     seed: int,
     quant_se_method: str = "analytic",
+    outcome_col: str = _DEFAULT_OUTCOME_COL,
+    pathology_col: str = _DEFAULT_PATHOLOGY_COL,
 ) -> tuple[dict[str, pd.DataFrame], pd.DataFrame | None, float]:
     """Dispatch to the named helper, apply with_stability, return outputs.
 
@@ -510,6 +539,13 @@ def _run_one_method(
         "cell_type_names": cell_type_names,
         "n_jobs": n_jobs,
         "seed": seed,
+        # Which columns of cohort_df carry the outcome and the pathology. All 8
+        # helpers declare both, so the filter below keeps them for every method;
+        # they are listed here rather than at each call site so a new helper that
+        # forgets them fails loudly at the leaf instead of silently reading the
+        # deployed defaults.
+        "outcome_col": outcome_col,
+        "pathology_col": pathology_col,
         # quantile_regression-only: choice of inter-quantile SE. Other helpers
         # do not declare `se_method`, so _filter_kwargs_for_helper drops it for
         # them (and TypeError would surface if it leaked to one that didn't).
@@ -625,6 +661,21 @@ def main() -> int:
         help="Cohort metadata parquet (ROSMAP_IndividualID + covariates).",
     )
     p.add_argument(
+        "--outcome-col", default=_DEFAULT_OUTCOME_COL,
+        help="Column of the cohort parquet holding the outcome the pathology "
+             "moderation is measured against. Default 'cogn_global', the "
+             "global cognitive composite at the last visit before death. Point "
+             "it at a rate-of-decline column to ask which cell types moderate "
+             "pathology against the RATE instead of the level; the column must "
+             "hold that quantity, since every downstream artifact is labelled "
+             "by this name.",
+    )
+    p.add_argument(
+        "--pathology-col", default=_DEFAULT_PATHOLOGY_COL,
+        help="Column of the cohort parquet holding the pathology burden. "
+             "Default 'gpath'.",
+    )
+    p.add_argument(
         "--precomputed-dir", type=Path, default=_DEFAULT_PRECOMPUTED,
         help="Per-subject pseudobulk .pt directory.",
     )
@@ -679,9 +730,11 @@ def main() -> int:
     logger.info("out_dir=%s", out_dir)
     logger.info(
         "EFFECTIVE CONFIG | method=%s backend=%s n_jobs=%d seed=%d "
-        "q_threshold=%.3f | OUTER stability_bootstrap=%d (selection_freq only) "
+        "q_threshold=%.3f | outcome=%s pathology=%s "
+        "| OUTER stability_bootstrap=%d (selection_freq only) "
         "| INNER %s | quant_se_method=%s | max_iter=%s",
         method, backend, args.n_jobs, args.seed, args.q_threshold,
+        args.outcome_col, args.pathology_col,
         stability_bootstrap,
         (", ".join(f"{k}={v}" for k, v in inner_bootstrap.items())
          if inner_bootstrap else "none (analytic p / posterior)"),
@@ -724,6 +777,16 @@ def main() -> int:
         "seed": args.seed,
         "n_jobs": args.n_jobs,
     }
+    # A retargeted run answers a DIFFERENT question and must never be skipped as
+    # fresh against a level-target artifact, so the column names enter the
+    # staleness basis. They enter ONLY when non-default: adding two keys
+    # unconditionally would change the hash of every already-computed method and
+    # force the whole deployed consensus to recompute. The default path's
+    # basis_config is therefore unchanged, key for key and value for value.
+    if args.outcome_col != _DEFAULT_OUTCOME_COL:
+        basis_config["outcome_col"] = args.outcome_col
+    if args.pathology_col != _DEFAULT_PATHOLOGY_COL:
+        basis_config["pathology_col"] = args.pathology_col
     # Fold method-specific helper defaults into the basis hash so a re-run
     # with a different helper-level parameter (e.g. causal_forest's
     # n_estimators / min_samples_leaf / top_k_genes) is correctly flagged as
@@ -774,6 +837,8 @@ def main() -> int:
         precomputed_dir=args.precomputed_dir,
         gene_names_npy=args.gene_names_npy,
         n_jobs=args.load_jobs,
+        outcome_col=args.outcome_col,
+        pathology_col=args.pathology_col,
     )
 
     # Run the method. ``n_bootstrap`` here is the OUTER stability count
@@ -791,6 +856,8 @@ def main() -> int:
         n_jobs=args.n_jobs,
         seed=args.seed,
         quant_se_method=args.quant_se_method,
+        outcome_col=args.outcome_col,
+        pathology_col=args.pathology_col,
     )
 
     # Write outputs. Paths were pre-allocated above for the --force /
@@ -832,6 +899,12 @@ def main() -> int:
         # OUTER stability loop (alias of basis_config['n_bootstrap'], named
         # unambiguously for provenance readers).
         "stability_bootstrap": int(stability_bootstrap),
+        # Which columns the fit actually read. Recorded unconditionally here (a
+        # provenance reader should never have to infer the estimand from a key's
+        # absence) but only conditionally in basis_config above, which is what
+        # the staleness hash is taken over.
+        "outcome_col": args.outcome_col,
+        "pathology_col": args.pathology_col,
         # INNER method-specific bootstrap/perm default(s) — the source of the
         # method's p-value / CI (e.g. quant n_bootstrap=300).
         "inner_bootstrap": inner_bootstrap,
@@ -889,6 +962,8 @@ def main() -> int:
         # INNER method bootstrap + backend echoed at top level for quick grep.
         "inner_bootstrap": inner_bootstrap,
         "backend": backend,
+        "outcome_col": args.outcome_col,
+        "pathology_col": args.pathology_col,
     }
     if method == "quantile_regression":
         extra["quant_se_method"] = args.quant_se_method

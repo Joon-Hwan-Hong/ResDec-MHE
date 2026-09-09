@@ -999,3 +999,238 @@ def test_broadcast_equals_wrap_per_ct_helper_main(mod):
     pd.testing.assert_frame_equal(
         direct.reset_index(drop=True), via_adapter.reset_index(drop=True)
     )
+
+
+# --- the outcome / pathology column seam -------------------------------------
+# The moderation package asks which cell types moderate pathology against an
+# outcome. Which outcome is a driver-level choice, not a fact about the code, so
+# these lock that the choice actually reaches the leaf helper AND that leaving it
+# alone changes nothing about the deployed run, staleness hash included.
+
+_RECORDED_HELPER_KWARGS: dict[str, object] = {}
+
+
+def _recording_helper(
+    pseudobulk: np.ndarray,
+    cohort_df: pd.DataFrame,
+    *,
+    cell_type_names: list[str] | None = None,
+    gene_names: list[str] | None = None,
+    outcome_col: str = "cogn_global",
+    pathology_col: str = "gpath",
+    n_jobs: int = 1,
+) -> pd.DataFrame:
+    """Per-(CT, gene) helper that records the column names it was handed."""
+    _RECORDED_HELPER_KWARGS["outcome_col"] = outcome_col
+    _RECORDED_HELPER_KWARGS["pathology_col"] = pathology_col
+    # Reading through the recorded names is the point: a driver that passed the
+    # names but a frame without them would fail here rather than pass silently.
+    _RECORDED_HELPER_KWARGS["outcome_mean"] = float(
+        cohort_df[outcome_col].mean()
+    )
+    return _fake_per_ct_gene_helper(
+        pseudobulk,
+        cohort_df.rename(
+            columns={outcome_col: "cogn_global", pathology_col: "gpath"}
+        ),
+        cell_type_names=cell_type_names,
+        gene_names=gene_names,
+        n_jobs=n_jobs,
+    )
+
+
+def test_default_run_hands_the_helper_the_deployed_column_names(mod, monkeypatch):
+    """With no flags the helper receives 'cogn_global' / 'gpath', so the deployed
+    Figure-2 path is unchanged."""
+    _RECORDED_HELPER_KWARGS.clear()
+    monkeypatch.setattr(
+        mod, "METHOD_DISPATCH", {"rec": (_recording_helper, False, [])}
+    )
+    n_subj, n_ct, n_gene = 30, 2, 3
+    rng = np.random.default_rng(5)
+    cohort_df = pd.DataFrame({
+        "ROSMAP_IndividualID": [f"S{i}" for i in range(n_subj)],
+        "cogn_global": rng.standard_normal(n_subj),
+        "gpath": rng.uniform(0.1, 4.0, n_subj),
+    })
+    mod._run_one_method(
+        method="rec",
+        pseudobulk=rng.standard_normal((n_subj, n_ct, n_gene)),
+        cohort_df=cohort_df,
+        cell_type_names=[f"CT{i}" for i in range(n_ct)],
+        gene_names=[f"G{i}" for i in range(n_gene)],
+        n_bootstrap=0,
+        q_threshold=0.50,
+        n_jobs=1,
+        seed=0,
+    )
+    assert _RECORDED_HELPER_KWARGS["outcome_col"] == "cogn_global"
+    assert _RECORDED_HELPER_KWARGS["pathology_col"] == "gpath"
+
+
+def test_named_columns_reach_the_leaf_helper(mod, monkeypatch):
+    """A retargeted run must reach the LEAF. A driver that accepted the flags and
+    dropped them would look identical from the outside and would silently report
+    the level-target answer under a decline-target filename."""
+    _RECORDED_HELPER_KWARGS.clear()
+    monkeypatch.setattr(
+        mod, "METHOD_DISPATCH", {"rec": (_recording_helper, False, [])}
+    )
+    n_subj, n_ct, n_gene = 30, 2, 3
+    rng = np.random.default_rng(6)
+    slope = rng.standard_normal(n_subj) * 0.15
+    cohort_df = pd.DataFrame({
+        "ROSMAP_IndividualID": [f"S{i}" for i in range(n_subj)],
+        "slope_cogn_global_resid_fold0": slope,
+        "gpath": rng.uniform(0.1, 4.0, n_subj),
+    })
+    mod._run_one_method(
+        method="rec",
+        pseudobulk=rng.standard_normal((n_subj, n_ct, n_gene)),
+        cohort_df=cohort_df,
+        cell_type_names=[f"CT{i}" for i in range(n_ct)],
+        gene_names=[f"G{i}" for i in range(n_gene)],
+        n_bootstrap=0,
+        q_threshold=0.50,
+        n_jobs=1,
+        seed=0,
+        outcome_col="slope_cogn_global_resid_fold0",
+    )
+    assert (
+        _RECORDED_HELPER_KWARGS["outcome_col"]
+        == "slope_cogn_global_resid_fold0"
+    )
+    assert _RECORDED_HELPER_KWARGS["outcome_mean"] == pytest.approx(
+        float(slope.mean())
+    )
+
+
+def test_load_inputs_names_the_missing_outcome_column(mod, tmp_path):
+    """The pre-flight guard reports the CONFIGURED name and fires before the
+    pseudobulk load, which is the expensive half."""
+    paths = _make_inputs(tmp_path, n_subj=10, n_ct=2, n_gene=3, seed=0)
+    with pytest.raises(ValueError, match="slope_cogn_global"):
+        mod._load_inputs(
+            cohort_parquet=paths["cohort_parquet"],
+            precomputed_dir=paths["precomputed_dir"],
+            gene_names_npy=paths["gene_names_npy"],
+            n_jobs=1,
+            outcome_col="slope_cogn_global",
+        )
+
+
+def test_default_run_leaves_the_staleness_basis_untouched(
+    mod, tmp_path, monkeypatch
+):
+    """The manifest record's config for a DEFAULT run carries no outcome_col /
+    pathology_col key. Adding them unconditionally would change every already
+    computed method's config_hash and force the whole deployed consensus to
+    recompute; this is the guard on that."""
+    paths = _make_inputs(tmp_path, n_subj=30, n_ct=2, n_gene=3, seed=0)
+    out_base = tmp_path / "out"
+    manifest_path = tmp_path / "manifest.json"
+    monkeypatch.setattr(
+        mod, "METHOD_DISPATCH", {"rec": (_recording_helper, False, [])}
+    )
+    monkeypatch.setattr(mod, "CELL_TYPE_ORDER", ["CT0", "CT1"])
+    rc = _invoke_main(
+        mod,
+        {
+            "method": "rec",
+            "seed": 0,
+            "n-jobs": 1,
+            "load-jobs": 1,
+            "out-base": out_base,
+            "manifest-path": manifest_path,
+            "cohort-parquet": paths["cohort_parquet"],
+            "precomputed-dir": paths["precomputed_dir"],
+            "gene-names-npy": paths["gene_names_npy"],
+        },
+        monkeypatch,
+    )
+    assert rc == 0
+    records = json.loads(manifest_path.read_text())["records"]
+    # The hash the historical basis (method / n_bootstrap / q_threshold / seed /
+    # n_jobs, and nothing else) would produce. A default run must still land on
+    # exactly this value.
+    expected_hash = mod.config_hash_of(
+        {
+            "method": "rec",
+            "n_bootstrap": 0,
+            "q_threshold": 0.10,
+            "seed": 0,
+            "n_jobs": 1,
+        }
+    )
+    assert records
+    for r in records:
+        assert r["config_hash"] == expected_hash
+    # Provenance still records the names, so a reader never has to infer the
+    # estimand from a key's absence.
+    prov = json.loads((out_base / "rec" / "provenance.json").read_text())
+    assert prov["config"]["outcome_col"] == "cogn_global"
+    assert prov["config"]["pathology_col"] == "gpath"
+
+
+def test_retargeted_run_enters_the_staleness_basis(mod, tmp_path, monkeypatch):
+    """A run against a different outcome column must be STALE against a level
+    target artifact at the same path, so the column name enters the hash basis."""
+    paths = _make_inputs(tmp_path, n_subj=30, n_ct=2, n_gene=3, seed=0)
+    # Add a decline column to the fixture parquet.
+    df = pd.read_parquet(paths["cohort_parquet"])
+    df["slope_resid_fold0"] = np.linspace(-0.3, 0.3, len(df))
+    df.to_parquet(paths["cohort_parquet"], index=False)
+
+    out_base = tmp_path / "out"
+    manifest_path = tmp_path / "manifest.json"
+    monkeypatch.setattr(
+        mod, "METHOD_DISPATCH", {"rec": (_recording_helper, False, [])}
+    )
+    monkeypatch.setattr(mod, "CELL_TYPE_ORDER", ["CT0", "CT1"])
+    rc = _invoke_main(
+        mod,
+        {
+            "method": "rec",
+            "seed": 0,
+            "n-jobs": 1,
+            "load-jobs": 1,
+            "out-base": out_base,
+            "manifest-path": manifest_path,
+            "cohort-parquet": paths["cohort_parquet"],
+            "precomputed-dir": paths["precomputed_dir"],
+            "gene-names-npy": paths["gene_names_npy"],
+            "outcome-col": "slope_resid_fold0",
+        },
+        monkeypatch,
+    )
+    assert rc == 0
+    records = json.loads(manifest_path.read_text())["records"]
+    assert records, "no manifest record written"
+    level_hash = mod.config_hash_of(
+        {
+            "method": "rec",
+            "n_bootstrap": 0,
+            "q_threshold": 0.10,
+            "seed": 0,
+            "n_jobs": 1,
+        }
+    )
+    decline_hash = mod.config_hash_of(
+        {
+            "method": "rec",
+            "n_bootstrap": 0,
+            "q_threshold": 0.10,
+            "seed": 0,
+            "n_jobs": 1,
+            "outcome_col": "slope_resid_fold0",
+        }
+    )
+    assert decline_hash != level_hash
+    for r in records:
+        assert r["config_hash"] == decline_hash
+    prov = json.loads((out_base / "rec" / "provenance.json").read_text())
+    assert prov["config"]["outcome_col"] == "slope_resid_fold0"
+    # ``extra`` is merged at the payload's top level by write_provenance, so the
+    # quick-grep copy lands beside ``config`` rather than under it.
+    assert prov["outcome_col"] == "slope_resid_fold0"
+    assert prov["pathology_col"] == "gpath"

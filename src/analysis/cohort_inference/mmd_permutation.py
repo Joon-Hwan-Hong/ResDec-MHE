@@ -261,6 +261,8 @@ def fit_mmd_permutation(
     cohort_df: pd.DataFrame,
     *,
     cell_type_names: list[str] | None = None,
+    outcome_col: str = "cogn_global",
+    pathology_col: str = "gpath",
     n_perm: int = 1000,
     seed: int = 42,
     n_jobs: int = -1,
@@ -269,7 +271,7 @@ def fit_mmd_permutation(
     """Per-CT MMD² test with permutation null (Gretton et al. 2012).
 
     For each CT, splits subjects into resilient (top ``splitter_quartile``)
-    and vulnerable (bottom ``splitter_quartile``) by ``cogn_global`` and
+    and vulnerable (bottom ``splitter_quartile``) by ``outcome_col`` and
     computes the unbiased U-statistic MMD² with a Gaussian kernel whose
     bandwidth is set by the median heuristic on the union sample. Empirical
     p comes from a permutation null on the (resilient, vulnerable) labels,
@@ -280,13 +282,23 @@ def fit_mmd_permutation(
     pseudobulk
         Per-(subject, CT, gene) pseudobulk array. Shape ``(n_subj, n_ct, n_gene)``.
     cohort_df
-        Per-subject covariate table with required column ``cogn_global``;
-        ``gpath`` is required for schema parity with sibling helpers but is
-        not used by the splitter at this granularity (Tier-A subject
-        definition is cogn-quartile only). Length must equal ``n_subj``.
+        Per-subject covariate table with the outcome column named by
+        ``outcome_col``; the ``pathology_col`` column is required for schema
+        parity with sibling helpers but is not used by the splitter at this
+        granularity (Tier-A subject definition is outcome-quartile only).
+        Length must equal ``n_subj``.
     cell_type_names
         Length-``n_ct`` list of CT names. Defaults to
         ``[f"CT{i}" for i in range(n_ct)]`` if ``None``.
+    outcome_col
+        Name of the outcome column the resilient / vulnerable split is taken
+        on. Defaults to ``"cogn_global"``, the deployed ROSMAP outcome measured
+        once at death. Naming a different column keeps the estimand and changes
+        only what the split means: on a rate-of-decline column the top quartile
+        is the SLOWEST decliners rather than the highest scorers.
+    pathology_col
+        Name of the pathology column required for schema parity. Defaults to
+        ``"gpath"``. Its presence is validated; its values are not read here.
     n_perm
         Number of label-permutation iterations for the empirical null.
         Default 1000.
@@ -309,7 +321,7 @@ def fit_mmd_permutation(
         make the result backend-independent.
     splitter_quartile
         Quantile cutoff in [0, 0.5) for the resilient / vulnerable split.
-        Default 0.25 (top / bottom quartile of cogn_global).
+        Default 0.25 (top / bottom quartile of ``outcome_col``).
 
     Returns
     -------
@@ -342,10 +354,10 @@ def fit_mmd_permutation(
         )
     n_subj, n_ct, _ = pseudobulk_arr.shape
 
-    if "cogn_global" not in cohort_df.columns:
-        raise ValueError("cohort_df missing required column 'cogn_global'")
-    if "gpath" not in cohort_df.columns:
-        raise ValueError("cohort_df missing required column 'gpath'")
+    if outcome_col not in cohort_df.columns:
+        raise ValueError(f"cohort_df missing required column '{outcome_col}'")
+    if pathology_col not in cohort_df.columns:
+        raise ValueError(f"cohort_df missing required column '{pathology_col}'")
     if len(cohort_df) != n_subj:
         raise ValueError(
             f"len(cohort_df)={len(cohort_df)} != n_subj={n_subj}"
@@ -362,7 +374,7 @@ def fit_mmd_permutation(
             f"splitter_quartile must be in (0, 0.5); got {splitter_quartile}"
         )
 
-    cogn_arr = cohort_df["cogn_global"].to_numpy(dtype=np.float64)
+    cogn_arr = cohort_df[outcome_col].to_numpy(dtype=np.float64)
     res_idx, vul_idx = _quartile_split(cogn_arr, splitter_quartile=splitter_quartile)
 
     ct_args = [

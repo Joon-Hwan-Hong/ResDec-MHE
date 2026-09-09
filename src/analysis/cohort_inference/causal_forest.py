@@ -200,6 +200,8 @@ def fit_causal_forest(
     *,
     cell_type_names: list[str] | None = None,
     gene_names: list[str] | None = None,
+    outcome_col: str = "cogn_global",
+    pathology_col: str = "gpath",
     n_estimators: int = 200,
     min_samples_leaf: int = 10,
     seed: int = 42,
@@ -209,7 +211,7 @@ def fit_causal_forest(
     """Per-CT Causal Forest DML for treatment effect of pathology on cognition.
 
     For each CT, fits ``econml.dml.CausalForestDML`` with treatment
-    = standardized ``gpath``, outcome = ``cogn_global``, and effect-modifier
+    = standardized ``pathology_col``, outcome = ``outcome_col``, and effect-modifier
     covariates ``X`` = per-CT pseudobulk (``n_subj`` x ``n_genes``). Reports the
     population ATE with its SE, the implied two-sided z-test p-value, summary
     statistics of the per-subject CATE estimates, and the top-K
@@ -220,8 +222,9 @@ def fit_causal_forest(
     pseudobulk
         Per-(subject, CT, gene) pseudobulk array. Shape ``(n_subj, n_ct, n_gene)``.
     cohort_df
-        Per-subject covariate table with required columns ``cogn_global`` and
-        ``gpath``. Length must equal ``n_subj`` (row order aligns to
+        Per-subject covariate table with the outcome + pathology columns named
+        by ``outcome_col`` / ``pathology_col`` (defaults ``cogn_global`` /
+        ``gpath``). Length must equal ``n_subj`` (row order aligns to
         ``pseudobulk`` axis 0).
     cell_type_names
         Length-``n_ct`` list of CT names. Defaults to
@@ -229,6 +232,17 @@ def fit_causal_forest(
     gene_names
         Length-``n_gene`` list of gene names. Defaults to
         ``[f"G{i}" for i in range(n_gene)]`` if ``None``.
+    outcome_col
+        Name of the outcome column in ``cohort_df``. Defaults to
+        ``"cogn_global"``, the deployed ROSMAP outcome measured once at death.
+        Naming a different column keeps the estimand and changes only which
+        quantity pathology is being moderated against: a decline-resilience run
+        names each donor's own rate of cognitive change, and a cohort adapter
+        names its own harmonized composite.
+    pathology_col
+        Name of the pathology column in ``cohort_df``. Defaults to ``"gpath"``,
+        the deployed ROSMAP global pathology burden. Cohort adapters name their
+        own pathology (a gpath-mirroring neuropath composite, or CPS).
     n_estimators
         Number of trees in each CausalForestDML. Default 200.
     min_samples_leaf
@@ -295,7 +309,7 @@ def fit_causal_forest(
           the row's own p capped at 1; kept for schema consistency with
           sibling helpers)
         - ``n_used`` (int, sample size after dropping rows with NaN in
-          ``cogn_global``, ``gpath``, or any gene column)
+          ``outcome_col``, ``pathology_col``, or any gene column)
     """
     pseudobulk_arr = np.asarray(pseudobulk, dtype=np.float64)
     if pseudobulk_arr.ndim != 3:
@@ -304,10 +318,10 @@ def fit_causal_forest(
         )
     n_subj, n_ct, n_gene = pseudobulk_arr.shape
 
-    if "cogn_global" not in cohort_df.columns:
-        raise ValueError("cohort_df missing required column 'cogn_global'")
-    if "gpath" not in cohort_df.columns:
-        raise ValueError("cohort_df missing required column 'gpath'")
+    if outcome_col not in cohort_df.columns:
+        raise ValueError(f"cohort_df missing required column '{outcome_col}'")
+    if pathology_col not in cohort_df.columns:
+        raise ValueError(f"cohort_df missing required column '{pathology_col}'")
     if len(cohort_df) != n_subj:
         raise ValueError(
             f"len(cohort_df)={len(cohort_df)} != n_subj={n_subj}"
@@ -328,8 +342,8 @@ def fit_causal_forest(
     if top_k_genes < 0:
         raise ValueError(f"top_k_genes must be non-negative; got {top_k_genes}")
 
-    cogn_arr = cohort_df["cogn_global"].to_numpy(dtype=np.float64)
-    path_arr = cohort_df["gpath"].to_numpy(dtype=np.float64)
+    cogn_arr = cohort_df[outcome_col].to_numpy(dtype=np.float64)
+    path_arr = cohort_df[pathology_col].to_numpy(dtype=np.float64)
 
     ct_args = [
         {

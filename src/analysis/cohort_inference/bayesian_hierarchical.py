@@ -210,6 +210,8 @@ def fit_bayesian_hierarchical(
     *,
     cell_type_names: list[str] | None = None,
     gene_names: list[str] | None = None,
+    outcome_col: str = "cogn_global",
+    pathology_col: str = "gpath",
     n_chains: int = 4,
     n_samples: int = 2000,
     n_warmup: int = 1000,
@@ -232,7 +234,7 @@ def fit_bayesian_hierarchical(
     will exceed 1.05 purely by chance even on converged chains.
 
     NaN handling is GLOBAL across the subject axis: a subject with NaN in any
-    of ``cogn_global``, ``gpath``, or any retained gene channel is dropped
+    of ``outcome_col``, ``pathology_col``, or any retained gene channel is dropped
     from the entire fit (partial pooling needs a single subject vector
     serving all (CT, gene) pairs).
 
@@ -241,15 +243,27 @@ def fit_bayesian_hierarchical(
     pseudobulk
         Per-(subject, CT, gene) pseudobulk array. Shape ``(n_subj, n_ct, n_gene)``.
     cohort_df
-        Per-subject covariate table with required columns ``cogn_global``
-        (cognition outcome) and ``gpath`` (pathology covariate). Length must
-        equal ``n_subj`` (row order aligns to ``pseudobulk`` axis 0).
+        Per-subject covariate table with the outcome + pathology columns named
+        by ``outcome_col`` / ``pathology_col`` (defaults ``cogn_global`` /
+        ``gpath``). Length must equal ``n_subj`` (row order aligns to
+        ``pseudobulk`` axis 0).
     cell_type_names
         Length-``n_ct`` list of CT names. Defaults to
         ``[f"CT{i}" for i in range(n_ct)]`` if ``None``.
     gene_names
         Length-``n_gene`` list of gene names. Defaults to
         ``[f"G{i}" for i in range(n_gene)]`` if ``None``.
+    outcome_col
+        Name of the outcome column in ``cohort_df``. Defaults to
+        ``"cogn_global"``, the deployed ROSMAP outcome measured once at death.
+        Naming a different column keeps the estimand and changes only which
+        quantity pathology is being moderated against: a decline-resilience run
+        names each donor's own rate of cognitive change, and a cohort adapter
+        names its own harmonized composite.
+    pathology_col
+        Name of the pathology column in ``cohort_df``. Defaults to ``"gpath"``,
+        the deployed ROSMAP global pathology burden. Cohort adapters name their
+        own pathology (a gpath-mirroring neuropath composite, or CPS).
     n_chains
         Number of NUTS chains; default 4 per design doc.
     n_samples
@@ -297,17 +311,17 @@ def fit_bayesian_hierarchical(
     pseudobulk_arr = np.asarray(pseudobulk, dtype=np.float64)
     n_subj, n_ct, n_gene = pseudobulk_arr.shape
 
-    if "cogn_global" not in cohort_df.columns:
-        raise ValueError("cohort_df missing required column 'cogn_global'")
-    if "gpath" not in cohort_df.columns:
-        raise ValueError("cohort_df missing required column 'gpath'")
+    if outcome_col not in cohort_df.columns:
+        raise ValueError(f"cohort_df missing required column '{outcome_col}'")
+    if pathology_col not in cohort_df.columns:
+        raise ValueError(f"cohort_df missing required column '{pathology_col}'")
     if len(cohort_df) != n_subj:
         raise ValueError(
             f"len(cohort_df)={len(cohort_df)} != n_subj={n_subj}"
         )
 
-    cogn_arr = cohort_df["cogn_global"].to_numpy(dtype=np.float64)
-    path_arr = cohort_df["gpath"].to_numpy(dtype=np.float64)
+    cogn_arr = cohort_df[outcome_col].to_numpy(dtype=np.float64)
+    path_arr = cohort_df[pathology_col].to_numpy(dtype=np.float64)
 
     if cell_type_names is None:
         cell_type_names = [f"CT{i}" for i in range(n_ct)]
