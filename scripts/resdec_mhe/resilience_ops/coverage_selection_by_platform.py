@@ -97,6 +97,10 @@ def main(args) -> None:
     y, cov, kept = y[finite], cov[finite], [s for s, f in zip(model_ids, finite) if f]
 
     n_platforms = cov.sum(axis=1)
+    # The union the SIGNATURE can use, which is smaller than the union of donors holding an assay
+    # wherever a platform's usable subset is narrower than its biospecimen roster. Both counts are
+    # real and they answer different questions, so both are emitted and named.
+    n_union = int((n_platforms > 0).sum())
     rho = stats.spearmanr(n_platforms, y)
     print(f"{len(kept)} donors with a finite {args.outcome}; platforms carried correlates with it "
           f"at Spearman {rho.statistic:+.4f}, p {rho.pvalue:.4f}\n")
@@ -127,6 +131,13 @@ def main(args) -> None:
                         "treats one arm's donors as a sample of the cohort",
         "outcome": args.outcome,
         "n_donors": len(kept),
+        "n_donors_carrying_any_platform": n_union,
+        "n_donors_carrying_none": int(len(kept) - n_union),
+        "union_note": "the donors this SIGNATURE can use; a roster count of donors holding any "
+                      "assay is larger wherever a platform ships more donors than a model can use",
+        "donors_by_n_platforms": {str(k): int(v) for k, v in
+                                  sorted(__import__('collections').Counter(
+                                      n_platforms.tolist()).items())},
         "signature": str(args.signature),
         "platforms_carried_vs_outcome": {
             "spearman": round(float(rho.statistic), 4), "p": float(rho.pvalue),
