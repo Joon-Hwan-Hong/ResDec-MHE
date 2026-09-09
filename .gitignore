@@ -86,3 +86,5 @@ configs/*
 
 # Baseline model repos (cloned externally)
 baselines/*/repo/
+analysis/**/parts_*/
+analysis/**/repro/
