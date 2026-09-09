@@ -89,13 +89,18 @@ def main() -> None:
         pca = PCA(n_components=args.k, random_state=0).fit((Ltr - mu) / sd)
         for ids, block in ((tr, Ltr), (te, Lte)):
             z = pca.transform((block - mu) / sd)
-            # One scale for the head to learn against, taken from the TRAINING projection only.
             for d, row in zip(ids, z):
                 sig[f, pos[d]] = row
                 has[f, pos[d]] = True
-        s = sig[f][has[f]]
-        sig[f][has[f]] = (s - s[:len(tr)].mean(0)) / np.where(
-            s[:len(tr)].std(0) == 0, 1.0, s[:len(tr)].std(0))
+        # One scale for the head to learn against, taken from the TRAINING projection only. The
+        # constants are gathered by donor id, not by position: `sig[f][has[f]]` returns rows in
+        # donor-id order, which has nothing to do with the split, so slicing its first `len(tr)`
+        # rows mixes the two sides. It did, and 40 of fold 0's 52 held-out donors were inside the
+        # mean and standard deviation the whole fold was then divided by.
+        tr_rows = np.array([pos[d] for d in tr])
+        c_mu = sig[f, tr_rows].mean(0)
+        c_sd = np.where(sig[f, tr_rows].std(0) == 0, 1.0, sig[f, tr_rows].std(0))
+        sig[f][has[f]] = (sig[f][has[f]] - c_mu) / c_sd
         row = {"fold": f, "n_train_with_serum": len(tr), "n_val_with_serum": len(te),
                "variance_explained": [round(float(v), 4) for v in pca.explained_variance_ratio_],
                "cumulative": round(float(pca.explained_variance_ratio_.sum()), 4)}
