@@ -90,6 +90,8 @@ from src.analysis.whole_model.brackets import (
     validate_bracket,
 )
 from src.analysis.whole_model.occlusion import (
+    BASE_ESTIMATORS,
+    base_estimator_kwargs,
     align_deltas_by_subject,
     base_ct_deltas,
     occlusion_batching_provenance,
@@ -106,7 +108,7 @@ from src.models.resdec_head.npt_stage import CANONICAL_NPT_INFERENCE_BATCH_SIZE
 from src.data.feature_loaders import (
     compute_age_stats_from_training,
     load_flat_features,
-    load_targets,
+    load_base_context_targets,
 )
 from src.data.splits import load_splits
 from src.utils.provenance import git_sha, git_sha_and_dirty, pick_max_r2_ckpt
@@ -234,12 +236,14 @@ def _check_base_faithfulness(
 # --------------------------------------------------------------------------- #
 # Per-fold building blocks
 # --------------------------------------------------------------------------- #
-def _load_base_context(args: argparse.Namespace, fold: int, splits: dict):
+def _load_base_context(cfg, args: argparse.Namespace, fold: int, splits: dict):
     """ROSMAP fold-train base context (P4): (X_ctx_topk, y_ctx, top_k_indices).
 
     Identical prep to ``run_base_transport.transport_region``'s per-fold context: load
-    the fold-train flat feature-set-"A" vectors + ``cogn_global`` labels, drop context
-    ids missing either, then select the fold's top-2000 columns. This is the ROSMAP
+    the fold-train flat feature-set-"A" vectors + the arm's own labels, drop context ids
+    missing either, then select the fold's top-2000 columns. The label column comes from
+    ``load_base_context_targets``, which is ``cogn_global`` for every arm that does not
+    declare ``data.residualize_against`` and the arm's cached residual for those that do. This is the ROSMAP
     context for BOTH cohorts (the SEA-AD base transport predicts the SEA-AD query from
     the ROSMAP context, EXP-074 base arm). ``splits`` is loaded once in ``main()`` and
     threaded through (no per-fold re-read).
@@ -249,7 +253,7 @@ def _load_base_context(args: argparse.Namespace, fold: int, splits: dict):
     precomputed_dir = Path(args.precomputed_dir)
 
     features = load_flat_features(precomputed_dir, train_ids)
-    targets = load_targets(metadata_csv, train_ids, target_col="cogn_global")
+    targets = load_base_context_targets(cfg, metadata_csv, train_ids, fold)
     kept_ids, dropped_no_feat, dropped_no_tgt = filter_usable_subjects(
         train_ids, features, targets
     )
@@ -336,7 +340,7 @@ def process_fold(
         collect_val_batches=(args.cohort == "rosmap"),
     )
     # Base context is ALWAYS the ROSMAP fold-train (P4), on both cohorts.
-    X_ctx_topk, y_ctx, top_k_indices = _load_base_context(args, fold, splits)
+    X_ctx_topk, y_ctx, top_k_indices = _load_base_context(fold_cfg, args, fold, splits)
 
     if args.cohort == "seaad":
         # SEA-AD: score the FULL region roster, but compute the ENCODER per donor-chunk so
@@ -716,6 +720,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--base-oof-dir", type=Path, default=_WORKTREE_ROOT / "data/canonical",
         help="Dir of the deployed OOF base cache (tabpfn_outer_fold{f}.npz) that the "
              "ROSMAP base self-check reproduces. Default data/canonical.",
+    )
+    p.add_argument(
+        "--base-estimator", choices=list(BASE_ESTIMATORS), default="tabpfn",
+        help="Which estimator the base-side arms recompute. 'tabpfn' (default) is the "
+             "deployed arm's base. 'stacked' is the TabPFN+RandomForest average the "
+             "cogn_residual panel arms deploy; against one of those, 'tabpfn' scores the "
+             "occlusion with a different estimator than the arm's own cached base.",
     )
     p.add_argument("--top-k", type=int, default=2000)
     p.add_argument("--n-folds", type=int, default=5)

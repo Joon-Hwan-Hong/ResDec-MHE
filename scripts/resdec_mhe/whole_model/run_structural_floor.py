@@ -67,8 +67,10 @@ if str(_WORKTREE_ROOT) not in sys.path:
     sys.path.insert(0, str(_WORKTREE_ROOT))
 
 from src.analysis.whole_model.occlusion import (
+    BASE_ESTIMATORS,
     align_deltas_by_subject,
     base_ct_deltas,
+    base_estimator_kwargs,
     composite_ct_deltas,
     deployed_residual_forward,
     deployed_residual_forward_chunked,
@@ -172,6 +174,7 @@ def _target_deltas(
     chunked: bool,
     want_unocc: bool = False,
     predict_chunk_size: int = 1,
+    base_estimator: str = "tabpfn",
 ) -> dict:
     """Per-(subject, CT) base / residual / composite occlusion deltas for one pass.
 
@@ -181,6 +184,10 @@ def _target_deltas(
     donor-chunk list (encoder per chunk, NPT head once over the full cohort);
     ``chunked=False`` takes the ROSMAP val batches. With ``want_unocc`` the un-occluded
     base + f_hat_1 + the true outcome are also returned (they feed the LOCO composites).
+
+    ``base_estimator`` is an EXPLICIT KEYWORD for the same reason ``predict_chunk_size`` is:
+    ``run_matched_degradation`` imports this helper and its parser declares neither flag, so
+    reading either off ``args`` here would break that caller at runtime.
 
     ``predict_chunk_size`` is an EXPLICIT KEYWORD rather than another field read off ``args``,
     and that is load-bearing. This helper is imported and called by
@@ -207,6 +214,7 @@ def _target_deltas(
             query_pb, X_ctx_topk, y_ctx, top_k_indices,
             seed=args.seed, device=str(device), return_unoccluded=True,
             predict_chunk_size=predict_chunk_size,
+            **base_estimator_kwargs(base_estimator),
         )
         base_al, res_al, common = align_deltas_by_subject(base, sids, residual, sids)
         out = {
@@ -243,6 +251,7 @@ def _target_deltas(
             query_pb, X_ctx_topk, y_ctx, top_k_indices,
             seed=args.seed, device=str(device), return_unoccluded=True,
             predict_chunk_size=predict_chunk_size,
+            **base_estimator_kwargs(base_estimator),
         )
         base_al, res_al, common = align_deltas_by_subject(base, sids, residual, sids)
         sids_all.extend(common)
@@ -370,7 +379,7 @@ def process_fold(
         assert_canonical_batching=True,
         collect_val_batches=not chunked,
     )
-    X_ctx_topk, y_ctx, top_k_indices = _load_base_context(args, fold, splits)
+    X_ctx_topk, y_ctx, top_k_indices = _load_base_context(fold_cfg, args, fold, splits)
 
     if chunked:
         batches = [
@@ -413,6 +422,7 @@ def process_fold(
         model, batches, X_ctx_topk, y_ctx, top_k_indices, args, device,
         chunked=chunked, want_unocc=True,
         predict_chunk_size=args.predict_chunk_size,
+        base_estimator=args.base_estimator,
     )
     if args.cohort == "rosmap" and args.check_base:
         # Runtime invariant BEFORE the multi-hour floor passes: the recomputed
@@ -447,6 +457,7 @@ def process_fold(
             model, shuffled, X_ctx_topk, y_ctx, top_k_indices, args, device,
             chunked=chunked, want_unocc=True,
             predict_chunk_size=args.predict_chunk_size,
+        base_estimator=args.base_estimator,
         )
         floor[kind] = {t: res[t] for t in TARGETS}
         # LOCO's floor comes free from these arrays: a per-CT composite IS the canonical
@@ -472,6 +483,7 @@ def process_fold(
                 model, shuffled_indep, X_ctx_topk, y_ctx, top_k_indices, args, device,
                 chunked=chunked,
                 predict_chunk_size=args.predict_chunk_size,
+        base_estimator=args.base_estimator,
             )
             floor_region_independent[kind] = {t: res_indep[t] for t in TARGETS}
             logger.info("fold %d: floor '%s' (region-independent) done", fold, kind)
@@ -485,6 +497,7 @@ def process_fold(
         rand_model, batches, X_ctx_topk, y_ctx_shuffled, top_k_indices, args, device,
         chunked=chunked,
         predict_chunk_size=args.predict_chunk_size,
+        base_estimator=args.base_estimator,
     )
     del rand_model
 
@@ -829,6 +842,13 @@ def build_parser() -> argparse.ArgumentParser:
              "reproduces the deployed OOF base (Spearman >= 0.999) BEFORE the floor "
              "passes; a drift RAISES. Default ON; --no-check-base disables. Ignored on "
              "--cohort seaad (the OOF cache is keyed by ROSMAP donors).",
+    )
+    p.add_argument(
+        "--base-estimator", choices=list(BASE_ESTIMATORS), default="tabpfn",
+        help="Which estimator the base-side arms recompute. 'tabpfn' (default) is the "
+             "deployed arm's base. 'stacked' is the TabPFN+RandomForest average the "
+             "cogn_residual panel arms deploy; a floor built with the wrong one differs "
+             "from the arm it bounds in the estimator as well as in the shuffle.",
     )
     p.add_argument("--top-k", type=int, default=2000)
     p.add_argument("--n-folds", type=int, default=5)

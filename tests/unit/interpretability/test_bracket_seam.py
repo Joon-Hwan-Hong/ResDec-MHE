@@ -236,7 +236,7 @@ def _install_occ_fakes(monkeypatch, *, base_queries, enc_pseudobulk):
     _install_seaad_fakes(occ_mod, monkeypatch)
     monkeypatch.setattr(
         occ_mod, "_load_base_context",
-        lambda args, fold, splits: (
+        lambda cfg, args, fold, splits: (
             np.zeros((3, 5), dtype=np.float32), np.zeros(3, dtype=np.float32), [0, 1],
         ),
     )
@@ -365,7 +365,7 @@ def _install_pg_fakes(monkeypatch, *, base_queries, enc_pseudobulk):
     _install_seaad_fakes(pg_mod, monkeypatch)
     monkeypatch.setattr(
         pg_mod, "_load_base_context",
-        lambda args, fold, splits: (
+        lambda cfg, args, fold, splits: (
             np.zeros((3, 5), dtype=np.float32), np.zeros(3, dtype=np.float32), [0, 1],
         ),
     )

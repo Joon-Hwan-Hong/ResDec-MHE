@@ -105,7 +105,9 @@ from src.analysis.whole_model.brackets import (
     validate_bracket,
 )
 from src.analysis.whole_model.occlusion import (
+    BASE_ESTIMATORS,
     base_ct_deltas,
+    base_estimator_kwargs,
     cache_cell_branch,
     deployed_residual_forward,
     deployed_residual_forward_cached,
@@ -118,7 +120,7 @@ from src.data.cohorts.seaad import SeaadCohort
 from src.data.feature_loaders import (
     compute_age_stats_from_training,
     load_flat_features,
-    load_targets,
+    load_base_context_targets,
 )
 from src.data.splits import load_splits
 from src.training.resdec_lightning_module import ResDecLightningModule
@@ -134,6 +136,9 @@ from scripts.resdec_mhe.tabpfn._helpers import (
     top_k_filename,
 )
 from scripts.resdec_mhe.tabpfn.compute_oof import load_validated_top_k
+# Imported from the deployed occlusion producer rather than re-implemented, so the base
+# arm is checked by the same code that checks it there.
+from scripts.resdec_mhe.whole_model.run_occlusion import _check_base_faithfulness
 
 # SEA-AD cohort config (relative to the repo-root cwd, matching this script's
 # existing OmegaConf.load(_WORKTREE_ROOT / "configs/default.yaml") convention). Only
@@ -237,7 +242,9 @@ def _load_base_context(cfg, args: argparse.Namespace, fold: int, splits: dict):
     """ROSMAP fold-train base context (P4): (X_ctx_topk, y_ctx, top_k_indices).
 
     Mirrors ``run_occlusion._load_base_context`` exactly (load_flat_features +
-    load_targets + filter_usable_subjects + select_top_k on the fold's top-2000 columns),
+    load_base_context_targets + filter_usable_subjects + select_top_k on the fold's
+    top-2000 columns, so the base context sits on the arm's own target rather than always
+    on cogn_global),
     differing only in the path source: ``metadata_path`` / ``precomputed_dir`` come from
     ``cfg.data`` (after the ``--metadata-path`` / ``--precomputed-dir`` overrides, this
     script's convention), ``top_k_dir`` / ``top_k`` from the new base-target args. This is
@@ -250,7 +257,7 @@ def _load_base_context(cfg, args: argparse.Namespace, fold: int, splits: dict):
     precomputed_dir = Path(cfg.data.precomputed_dir)
 
     features = load_flat_features(precomputed_dir, train_ids)
-    targets = load_targets(metadata_csv, train_ids, target_col="cogn_global")
+    targets = load_base_context_targets(cfg, metadata_csv, train_ids, fold)
     kept_ids, dropped_no_feat, dropped_no_tgt = filter_usable_subjects(
         train_ids, features, targets
     )
@@ -384,7 +391,7 @@ def _rosmap_base_true_arrays(
     args: argparse.Namespace,
     device: torch.device,
 ):
-    """Per-fold (base_unocc, f1_unocc, base_delta, residual_delta, true_y) for ROSMAP.
+    """Per-fold (sids, base_unocc, f1_unocc, base_delta, residual_delta, true_y) for ROSMAP.
 
     Feeds the base-/true-composite LOCO targets on the ROSMAP partition (the residual
     target is scored separately through the byte-identical ``_zero_out_and_predict`` cache
@@ -395,6 +402,7 @@ def _rosmap_base_true_arrays(
     residual forward consumes, so base + residual + f_hat_1 + true_y share this batch's
     subject order (concatenation across batches keeps them aligned; no reorder needed).
     """
+    sids_all: list[str] = []
     base_unocc_all: list[np.ndarray] = []
     f1_unocc_all: list[np.ndarray] = []
     base_delta_all: list[np.ndarray] = []
@@ -407,16 +415,19 @@ def _rosmap_base_true_arrays(
             query_pb, X_ctx_topk, y_ctx, top_k_indices,
             seed=args.seed, device=str(device), return_unoccluded=True,
             predict_chunk_size=args.predict_chunk_size,
+            **base_estimator_kwargs(args.base_estimator),
         )
         residual_delta_b = residual_ct_deltas(model, batch_d)
         f1_unocc_b = deployed_residual_forward(model, batch_d)
         true_b = batch_d["cognition"].detach().cpu().numpy().reshape(-1)
+        sids_all.extend(str(x) for x in batch_d["subject_ids"])
         base_unocc_all.append(np.asarray(base_unocc_b, dtype=np.float64))
         f1_unocc_all.append(np.asarray(f1_unocc_b, dtype=np.float64))
         base_delta_all.append(np.asarray(base_delta_b, dtype=np.float64))
         residual_delta_all.append(np.asarray(residual_delta_b, dtype=np.float64))
         true_all.append(np.asarray(true_b, dtype=np.float64))
     return (
+        sids_all,
         np.concatenate(base_unocc_all),
         np.concatenate(f1_unocc_all),
         np.concatenate(base_delta_all, axis=0),
@@ -489,6 +500,29 @@ def build_parser() -> argparse.ArgumentParser:
              "(base-/true-composite targets). Default ROSMAP data/canonical.",
     )
     p.add_argument("--top-k", type=int, default=2000)
+    p.add_argument(
+        "--base-estimator", choices=list(BASE_ESTIMATORS), default="tabpfn",
+        help="Which estimator the base-side targets recompute. 'tabpfn' (default) is the "
+             "deployed arm's base. 'stacked' is the TabPFN+RandomForest average the "
+             "cogn_residual panel arms deploy; using 'tabpfn' against one of those scores "
+             "the occlusion against a different estimator than the arm's own base.",
+    )
+    p.add_argument(
+        "--targets", nargs="+", choices=list(_TARGETS), default=list(_TARGETS),
+        help="Which LOCO targets to score. Default all three, the deployed behaviour. "
+             "'residual' alone skips the P4 base recompute entirely, which is required "
+             "for an arm whose deployed base is not a plain TabPFN OOF: the stacked "
+             "TabPFN+RF base used by the cogn_residual panel arms is a different "
+             "estimator, so its base and true-composite occlusions are not defined by "
+             "this recompute and would be scored against the wrong base.",
+    )
+    p.add_argument(
+        "--check-base", action=argparse.BooleanOptionalAction, default=True,
+        help="ROSMAP-only runtime check that the recomputed unoccluded base reproduces "
+             "the cached OOF base in --tabpfn-dir (Spearman >= 0.999); a drift RAISES. "
+             "Default ON. It exists because a base context refitted on the wrong target "
+             "produces a base arm that is wrong by orders of magnitude and still exits 0.",
+    )
     p.add_argument("--seed", type=int, default=42)
     p.add_argument(
         "--predict-chunk-size", type=int, default=1,
@@ -596,6 +630,7 @@ def main(args: argparse.Namespace) -> int:
 
     C = args.n_cell_types
     # Per-target per-fold accumulators. canon_* are per fold; loco_* are per fold per CT.
+    want_base = bool({"base", "true_composite"} & set(args.targets))
     canon_r2: dict[str, list[float]] = {t: [] for t in _TARGETS}
     canon_sp: dict[str, list[float]] = {t: [] for t in _TARGETS}
     loco_r2: dict[str, dict[int, list[float]]] = {
@@ -627,10 +662,12 @@ def main(args: argparse.Namespace) -> int:
             assert_canonical_batching=True,
             collect_val_batches=(args.cohort == "rosmap"),
         )
-        # Base context is ALWAYS the ROSMAP fold-train (P4), on both cohorts.
-        X_ctx_topk, y_ctx, top_k_indices = _load_base_context(
-            fold_cfg, args, fold, splits
-        )
+        # Base context is ALWAYS the ROSMAP fold-train (P4), on both cohorts. Only the
+        # base-side targets consume it, so a residual-only rosmap run does not build it.
+        if want_base or args.cohort == "seaad":
+            X_ctx_topk, y_ctx, top_k_indices = _load_base_context(
+                fold_cfg, args, fold, splits
+            )
 
         if args.cohort == "rosmap":
             # --- residual-LOCO: the deployed cache path, BYTE-IDENTICAL (D20-cached). ---
@@ -662,11 +699,24 @@ def main(args: argparse.Namespace) -> int:
             )
 
             # --- base-LOCO + true-composite: P4 recompute. ---
-            base_unocc, f1_unocc, base_delta, residual_delta, true_bt = (
+            if not want_base:
+                del model
+                continue
+            base_sids, base_unocc, f1_unocc, base_delta, residual_delta, true_bt = (
                 _rosmap_base_true_arrays(
                     model, val_batches, X_ctx_topk, y_ctx, top_k_indices, args, device,
                 )
             )
+            # The base arm is scored against the arm's own cached OOF base, so a recompute
+            # that drifted from it must STOP here rather than reach the artifact. Without
+            # this the decline arm wrote a base target R2 of -55 at rc 0, because the base
+            # context had been refitted on cognition while the cache sits on a slope
+            # residual; the sibling structural-floor producer caught the same drift only
+            # because it already ran this check.
+            if args.check_base:
+                _check_base_faithfulness(
+                    fold, base_sids, base_unocc, Path(args.tabpfn_dir),
+                )
             canonical_bt = base_unocc + f1_unocc
             base_comps = [base_unocc + base_delta[:, c] + f1_unocc for c in range(C)]
             true_comps = [
@@ -712,6 +762,7 @@ def main(args: argparse.Namespace) -> int:
                 query_pb, X_ctx_topk, y_ctx, top_k_indices,
                 seed=args.seed, device=str(device), return_unoccluded=True,
                 predict_chunk_size=args.predict_chunk_size,
+                **base_estimator_kwargs(args.base_estimator),
             )
             base_unocc = np.asarray(base_unocc, dtype=np.float64)
             base_delta = np.asarray(base_delta, dtype=np.float64)
@@ -783,20 +834,21 @@ def main(args: argparse.Namespace) -> int:
         row.update(_delta_spearman_fields(
             "residual_delta_spearman", loco_sp["residual"][ct], canon_sp["residual"],
         ))
-        row.update(_delta_r2_fields(
-            "base_delta_r2", loco_r2["base"][ct], canon_r2["base"],
-        ))
-        row.update(_delta_spearman_fields(
-            "base_delta_spearman", loco_sp["base"][ct], canon_sp["base"],
-        ))
-        row.update(_delta_r2_fields(
-            "true_composite_delta_r2", loco_r2["true_composite"][ct],
-            canon_r2["true_composite"],
-        ))
-        row.update(_delta_spearman_fields(
-            "true_composite_delta_spearman", loco_sp["true_composite"][ct],
-            canon_sp["true_composite"],
-        ))
+        if want_base:
+            row.update(_delta_r2_fields(
+                "base_delta_r2", loco_r2["base"][ct], canon_r2["base"],
+            ))
+            row.update(_delta_spearman_fields(
+                "base_delta_spearman", loco_sp["base"][ct], canon_sp["base"],
+            ))
+            row.update(_delta_r2_fields(
+                "true_composite_delta_r2", loco_r2["true_composite"][ct],
+                canon_r2["true_composite"],
+            ))
+            row.update(_delta_spearman_fields(
+                "true_composite_delta_spearman", loco_sp["true_composite"][ct],
+                canon_sp["true_composite"],
+            ))
         per_ct_rows.append(row)
 
     df = pd.DataFrame(per_ct_rows)
@@ -810,7 +862,7 @@ def main(args: argparse.Namespace) -> int:
         # Auditable scale-align parameters (donor / fold-train counts behind the two
         # per-gene stat sets, the ROSMAP source dir, the std floor); None on raw.
         "scale_align": scale_align_state.get("provenance"),
-        "targets": list(_TARGETS),
+        "targets": list(args.targets),
         "targets_note": (
             "3 SEPARATE LOCO targets (design D18, not an additive split): residual-LOCO "
             "(composite = f_hat_1(CT c zeroed) + FIXED base; its delta-R2 is "
@@ -829,7 +881,7 @@ def main(args: argparse.Namespace) -> int:
         "residual_canonical_5fold_spearman": canon_sp["residual"],
         # base-/true-composite canonical (base_unocc + f_hat_1_unocc); base == true.
         "base_true_canonical_5fold_r2": canon_r2["base"],
-        "base_true_canonical_mean_r2": float(np.mean(canon_r2["base"])),
+        "base_true_canonical_mean_r2": (float(np.mean(canon_r2["base"])) if want_base else None),
         "base_true_canonical_5fold_spearman": canon_sp["base"],
         "scored_donors_per_fold": scored_per_fold,
         "scored_donors_note": (

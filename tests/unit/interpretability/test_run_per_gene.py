@@ -129,7 +129,7 @@ def _install_common_fakes(monkeypatch, *, ctx_calls, load_kwargs=None):
         lambda p: {"folds": [{"train": ["s1", "s2"]}] * 5, "holdout_test": []},
     )
 
-    def _fake_ctx(args, fold, splits):
+    def _fake_ctx(cfg, args, fold, splits):
         ctx_calls.append(int(fold))
         return np.zeros((3, 5), dtype=np.float32), np.zeros(3, dtype=np.float32), [0, 1, 2, 3, 4]
 

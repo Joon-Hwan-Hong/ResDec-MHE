@@ -412,8 +412,8 @@ def _install_process_fold_stubs(monkeypatch, batches, seen, *, check_calls=None)
     monkeypatch.setattr(mod, "move_batch_to_device", lambda b, d, **k: b)
     monkeypatch.setattr(
         mod, "_load_base_context",
-        lambda args, fold, splits: (np.zeros((3, 5), np.float32),
-                                    np.arange(3, dtype=np.float32), [0, 1, 2, 3, 4]),
+        lambda cfg, args, fold, splits: (np.zeros((3, 5), np.float32),
+                                         np.arange(3, dtype=np.float32), [0, 1, 2, 3, 4]),
     )
     monkeypatch.setattr(mod, "_untrained_model", lambda cfg, device, seed: object())
     monkeypatch.setattr(mod, "_load_tabpfn_outer_map",

@@ -48,14 +48,27 @@ RECORDED = {("residual", "gene_axis", "31"): 0.4077,
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--floor", type=Path, default=FLOOR,
+                    help="the arm's structural_floor.json; default is the deployed record")
+    ap.add_argument("--loco", type=Path, default=LOCO,
+                    help="the arm's loco_per_celltype.json; default is the deployed record")
+    ap.add_argument("--out", type=Path, default=OUT)
+    ap.add_argument("--label", default="deployed_level",
+                    help="the arm's name, carried into the artifact")
     ap.add_argument("--tol", type=float, default=5e-4,
                     help="tolerance for reproducing the four recorded values (default: 5e-4, which "
                          "is half a unit in the last place they are quoted to)")
     args = ap.parse_args()
 
-    fl = json.loads(FLOOR.read_text())
+    args.floor, args.loco, args.out = args.floor.resolve(), args.loco.resolve(), args.out.resolve()
+    # The five recorded values pin the DEPLOYED arm's own numbers, so they are only a
+    # reproduction check when this runs on the deployed record. On another arm there is nothing
+    # recorded yet and asserting these would compare two different arms.
+    is_deployed = args.floor == FLOOR.resolve() and args.loco == LOCO.resolve()
+    recorded = RECORDED if is_deployed else {}
+    fl = json.loads(args.floor.read_text())
     cts = fl["cell_types"]
-    rows = json.loads(LOCO.read_text())["per_cell_type"]
+    rows = json.loads(args.loco.read_text())["per_cell_type"]
     present = {e["cell_type"] for e in json.loads(COV.read_text())["per_cell_type"]
                if e["median_cells"] >= 1}
 
@@ -82,7 +95,7 @@ def main() -> int:
                 out[f"{arm}__{sh}__{rname}"] = {
                     "arm": arm, "shuffle": sh, "roster": rname, "n": len(keys),
                     "concordance": conc, "raw_spearman_stored_signs": raw}
-                rec = RECORDED.get((arm, sh, rname))
+                rec = recorded.get((arm, sh, rname))
                 flag = ""
                 if rec is not None:
                     if abs(conc - rec) > args.tol:
@@ -95,10 +108,15 @@ def main() -> int:
 
     # The two ARMS against each other, on both rosters. This is the -0.5500 that four documents
     # quote and no artifact held, and its SIGN depends on the roster.
+    # A residual-only LOCO record carries no base or true-composite field, because those targets
+    # are not defined for an arm whose deployed base is not what the producer recomputes. The
+    # cross-arm block is skipped there rather than reading fields that do not exist.
+    have_all_arms = all(f in rows[0] for f in
+                        ("delta_r2_vs_canonical", "true_composite_delta_r2", "base_delta_r2"))
     arm_pairs = {}
-    for rname, keys in (("31", [c for c in cts if c in {r["cell_type"] for r in rows}]),
+    for rname, keys in ([] if not have_all_arms else (("31", [c for c in cts if c in {r["cell_type"] for r in rows}]),
                         ("16_present", [c for c in cts
-                                        if c in {r["cell_type"] for r in rows} and c in present])):
+                                        if c in {r["cell_type"] for r in rows} and c in present]))):
         m = {r["cell_type"]: r for r in rows}
         res = np.array([-m[c]["delta_r2_vs_canonical"] for c in keys])
         wm = np.array([-m[c]["true_composite_delta_r2"] for c in keys])
@@ -110,6 +128,8 @@ def main() -> int:
                                                         "p": float(st.pvalue)},
                             "base_vs_true_composite": {"spearman": float(bt.statistic),
                                                        "p": float(bt.pvalue)}}
+    if not have_all_arms:
+        print(f"\n{args.loco.name} carries the residual arm only, so the cross-arm block is skipped.")
     print(f"\nresidual arm against whole-model arm, same LOCO artifact:")
     for rname, v in arm_pairs.items():
         r1, r2 = v["residual_vs_whole_model"], v["base_vs_true_composite"]
@@ -120,13 +140,19 @@ def main() -> int:
 
     if failures:
         raise SystemExit(f"\n{len(failures)} recorded value(s) did not reproduce: {failures}")
-    print(f"\nall {len(RECORDED)} recorded values reproduce within {args.tol}")
+    if recorded:
+        print(f"\nall {len(recorded)} recorded values reproduce within {args.tol}")
+    else:
+        print(f"\narm {args.label!r} has no recorded values to reproduce; this is its first floor")
     print("The 16-present figures are the ones to quote beside 16-present attribution numbers.")
 
-    OUT.write_text(json.dumps({
+    args.out.write_text(json.dumps({
         "concordances": out,
         "residual_vs_whole_model_ordering": arm_pairs,
-        "recorded_values_checked": {"__".join(k): v for k, v in RECORDED.items()},
+        "arm_label": args.label,
+        "floor": str(args.floor),
+        "loco": str(args.loco),
+        "recorded_values_checked": {"__".join(k): v for k, v in recorded.items()},
         "estimand": ("Spearman between the deployed residual-arm LOCO per-cell-type importance and the "
                      "abundance-preserving structural floor's, over a stated roster. Both stored "
                      "fields are deltas under OPPOSITE sign conventions, so the reported concordance "
@@ -136,7 +162,7 @@ def main() -> int:
                    "figure is the like-for-like one. Neither is a significance test: n is 31 or 16 "
                    "non-independent cell types over five folds."),
     }, indent=2))
-    print(f"wrote {OUT}")
+    print(f"wrote {args.out}")
     return 0
 
 

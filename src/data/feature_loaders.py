@@ -239,6 +239,37 @@ def load_targets(
     return out
 
 
+def load_base_context_targets(
+    cfg,
+    meta_csv: Path,
+    subject_ids: Iterable[str],
+    fold: int,
+) -> dict[str, float]:
+    """The tabular base context's labels, on the arm's own target.
+
+    The occlusion producers used to name ``cogn_global`` here as a literal. That is right for the
+    deployed arm, whose base is fitted on raw cognition, and silently wrong for any arm that declares
+    ``data.residualize_against``: the decline-resilience arm's cached base sits on a slope-residual
+    scale with sd about 0.15, and a base refitted on cognition reproduced it at Spearman 0.787
+    against a 0.999 self-check, with the recomputed base target R2 at -55. Dispatching on the config
+    key leaves every arm that does not set it byte-unchanged.
+    """
+    data_cfg = cfg.data
+    rcfg = data_cfg.get("residualize_against") if hasattr(data_cfg, "get") else None
+    if rcfg is None:
+        return load_targets(meta_csv, subject_ids, target_col="cogn_global")
+    subject_ids = list(subject_ids)
+    out = load_residualized_targets(
+        subject_ids=subject_ids, cache_dir=Path(rcfg.cache_dir), fold_idx=int(fold),
+        expected_axes=list(rcfg.axes),
+    )
+    logger.info(
+        "base context target: variant residual from %s fold %d, %d/%d subjects (axes=%d)",
+        rcfg.cache_dir, fold, len(out), len(subject_ids), len(list(rcfg.axes)),
+    )
+    return out
+
+
 def load_residualized_targets(
     subject_ids: Iterable[str],
     cache_dir: Path,

@@ -128,6 +128,11 @@ def _args(tmp_path, **overrides) -> argparse.Namespace:
         seaad_encoder_chunk=2,
         bracket="raw",
         predict_chunk_size=1,
+        # These fixtures PLANT the base context (a fake `_load_base_context` returning
+        # zeros) while `tabpfn_dir` points at the real deployed cache, so the runtime
+        # faithfulness check would compare a planted base against real values and raise.
+        # The tests that exercise that check set it back on.
+        check_base=False,
     )
     base.update(overrides)
     return args_for(mod, **base)
@@ -210,6 +215,9 @@ def _make_base_true(base_unocc, f1_unocc, base_delta, residual_delta, true_bt):
 
     def _spy(model, val_batches, X, y, idx, args, device):
         return (
+            # The producer returns the base arm's subject ids first, so the runtime base
+            # self-check can align its recompute against the arm's own cached OOF base.
+            [str(s) for b in val_batches for s in b["subject_ids"]],
             np.asarray(base_unocc, dtype=np.float64),
             np.asarray(f1_unocc, dtype=np.float64),
             np.asarray(base_delta, dtype=np.float64),

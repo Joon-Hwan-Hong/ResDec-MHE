@@ -114,6 +114,8 @@ from src.analysis.whole_model.brackets import (
     validate_bracket,
 )
 from src.analysis.whole_model.occlusion import (
+    BASE_ESTIMATORS,
+    base_estimator_kwargs,
     align_deltas_by_subject,
     composite_ct_deltas,
     deployed_residual_forward,
@@ -137,7 +139,7 @@ from src.data.cohorts.seaad import SeaadCohort
 from src.data.feature_loaders import (
     compute_age_stats_from_training,
     load_flat_features,
-    load_targets,
+    load_base_context_targets,
 )
 from src.data.splits import load_splits
 from src.utils.provenance import git_sha, pick_max_r2_ckpt
@@ -271,7 +273,7 @@ def _check_base_faithfulness(
 # --------------------------------------------------------------------------- #
 # Per-fold building blocks (base context + SEA-AD chunks; identical to run_occlusion)
 # --------------------------------------------------------------------------- #
-def _load_base_context(args: argparse.Namespace, fold: int, splits: dict):
+def _load_base_context(cfg, args: argparse.Namespace, fold: int, splits: dict):
     """ROSMAP fold-train base context (P4): (X_ctx_topk, y_ctx, top_k_indices).
 
     Byte-identical prep to ``run_occlusion._load_base_context`` (load the fold-train flat
@@ -285,7 +287,7 @@ def _load_base_context(args: argparse.Namespace, fold: int, splits: dict):
     precomputed_dir = Path(args.precomputed_dir)
 
     features = load_flat_features(precomputed_dir, train_ids)
-    targets = load_targets(metadata_csv, train_ids, target_col="cogn_global")
+    targets = load_base_context_targets(cfg, metadata_csv, train_ids, fold)
     kept_ids, dropped_no_feat, dropped_no_tgt = filter_usable_subjects(
         train_ids, features, targets
     )
@@ -383,7 +385,7 @@ def rosmap_bake_off_fold(
     model, _fold_cfg, val_batches = _load_fold_model(
         args, cfg, fold, device, collect_val=True
     )
-    X_ctx_topk, y_ctx, top_k_indices = _load_base_context(args, fold, splits)
+    X_ctx_topk, y_ctx, top_k_indices = _load_base_context(cfg, args, fold, splits)
 
     val_batches_d = [move_batch_to_device(b, device) for b in val_batches]
     sids: list[str] = []
@@ -511,7 +513,7 @@ def seaad_fold_deltas(
     ``{subject_ids, base, residual, composite}`` for this fold.
     """
     model, fold_cfg, _val = _load_fold_model(args, cfg, fold, device, collect_val=False)
-    X_ctx_topk, y_ctx, top_k_indices = _load_base_context(args, fold, splits)
+    X_ctx_topk, y_ctx, top_k_indices = _load_base_context(cfg, args, fold, splits)
 
     # P13 bracket seam: raw passes the CPU chunks through untouched; scale-align rescales
     # the ENCODER inputs onto the ROSMAP fold-train per-gene mean/std (EXP-074 transform,
@@ -790,6 +792,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--base-oof-dir", type=Path, default=_WORKTREE_ROOT / "data/canonical",
         help="Dir of the deployed OOF base cache (tabpfn_outer_fold{f}.npz) that the ROSMAP "
              "base self-check reproduces. Default data/canonical.",
+    )
+    p.add_argument(
+        "--base-estimator", choices=list(BASE_ESTIMATORS), default="tabpfn",
+        help="Which estimator the base-side arms recompute. 'tabpfn' (default) is the "
+             "deployed arm's base. 'stacked' is the TabPFN+RandomForest average the "
+             "cogn_residual panel arms deploy; against one of those, 'tabpfn' scores the "
+             "occlusion with a different estimator than the arm's own cached base.",
     )
     p.add_argument("--top-k", type=int, default=2000)
     p.add_argument("--n-folds", type=int, default=5)

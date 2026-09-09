@@ -172,7 +172,7 @@ def main(args: argparse.Namespace) -> int:
         fold_cfg, ckpt_path, args.splits_path, fold, device,
         assert_canonical_batching=True, collect_val_batches=True,
     )
-    X_ctx_topk, y_ctx, top_k_indices = _load_base_context(args, fold, splits)
+    X_ctx_topk, y_ctx, top_k_indices = _load_base_context(fold_cfg, args, fold, splits)
     batches = [move_batch_to_device(b, device) for b in val_batches]
 
     def evaluate(*, label_frac: float, weight_scale: float, seed: int) -> dict:

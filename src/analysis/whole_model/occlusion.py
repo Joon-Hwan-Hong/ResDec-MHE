@@ -63,7 +63,11 @@ from collections.abc import Mapping, Sequence
 import numpy as np
 import torch
 
+from sklearn.ensemble import RandomForestRegressor
+
+from scripts.resdec_mhe.interpretability._fold_loader import move_batch_to_device
 from scripts.resdec_mhe.tabpfn._helpers import build_regressor, predict_with_sigma
+from src.baselines.rf_defaults import RF_KWARGS
 from src.analysis.replication.base_transport import (
     flatten_to_feature_set_A,
     select_top_k,
@@ -186,6 +190,69 @@ def shuffle_region_across_donors(batch: dict, region: int, rows, perm) -> dict:
 # --------------------------------------------------------------------------- #
 # BASE occlusion (P4): fit-once, predict-many
 # --------------------------------------------------------------------------- #
+class StackedTabPFNRandomForest:
+    """The ``(y_tabpfn + y_rf) / 2`` base the cogn_residual panel arms deploy.
+
+    Those arms point ``data.tabpfn_outer_dir`` at a stacked cache, so occluding their base
+    has to move both halves. A TabPFN-only recompute reproduces such a cache at Spearman
+    0.834 against the 0.999 base self-check, which is the shared TabPFN half and not drift.
+    Both halves are fitted on the same context and the same top-k columns the cache was
+    built from, so the composition here is the one that produced it.
+
+    Sigma is not carried: occlusion deltas are prediction differences, and the cache's own
+    sigma rule (element-wise max over two non-homogeneous spreads) has no delta analogue.
+    """
+
+    def __init__(self, *, device, seed, ignore_pretraining_limits, model_version):
+        self._tabpfn = build_regressor(
+            device=device, seed=seed,
+            ignore_pretraining_limits=ignore_pretraining_limits,
+            model_version=model_version,
+        )
+        # The deployed RF_KWARGS carry n_jobs=-1, which asks joblib for a thread per core on every
+        # fit and predict. An occlusion driver makes thousands of those calls, and on a loaded host
+        # the pool creation fails and joblib's own cleanup masks it as an AttributeError rather than
+        # a thread error. n_jobs is a REASSOCIATION here, not a method change: the trees are seeded
+        # by random_state and only the averaging order moves, measured at max|diff| 2.776e-17
+        # against n_jobs=-1 on a 412 x 2000 fit. Every other RF_KWARGS entry is used as deployed.
+        self._rf = RandomForestRegressor(**{**RF_KWARGS, "n_jobs": RF_N_JOBS})
+
+    def fit(self, X, y):
+        X, y = np.asarray(X), np.asarray(y)
+        self._tabpfn.fit(X, y)
+        self._rf.fit(X, y)
+        return self
+
+    def predict(self, X):
+        X = np.asarray(X)
+        mean, _sigma = predict_with_sigma(self._tabpfn, X)
+        return (np.asarray(mean) + np.asarray(self._rf.predict(X))) / 2.0
+
+
+def stacked_base_predict(reg, X_topk: np.ndarray) -> np.ndarray:
+    """Base prediction for :class:`StackedTabPFNRandomForest`, which averages internally."""
+    return np.asarray(reg.predict(X_topk))
+
+
+BASE_ESTIMATORS = ("tabpfn", "stacked")
+# Threads for the stacked base's RandomForest half; see StackedTabPFNRandomForest.
+RF_N_JOBS = 1
+
+
+def base_estimator_kwargs(name: str) -> dict:
+    """``regressor_factory`` / ``base_predict`` for :func:`base_ct_deltas`, chosen by name.
+
+    ``tabpfn`` is the deployed arm's base and returns an empty dict, so its call is
+    unchanged. ``stacked`` is for an arm whose cached base is the TabPFN+RF average.
+    """
+    if name not in BASE_ESTIMATORS:
+        raise ValueError(f"base estimator {name!r} is not one of {BASE_ESTIMATORS}")
+    if name == "stacked":
+        return {"regressor_factory": StackedTabPFNRandomForest,
+                "base_predict": stacked_base_predict}
+    return {}
+
+
 def _default_base_predict(reg, X_topk: np.ndarray) -> np.ndarray:
     """Default base prediction: TabPFN median via ``predict_with_sigma`` (drops sigma)."""
     mean, _sigma = predict_with_sigma(reg, X_topk)
@@ -553,7 +620,9 @@ def residual_ct_deltas(model, batch: dict) -> np.ndarray:
 # --------------------------------------------------------------------------- #
 # RESIDUAL occlusion (chunked): encoder per donor-chunk, NPT head over the cohort
 # --------------------------------------------------------------------------- #
-def deployed_residual_forward_chunked(model, chunk_batches: list[dict]) -> np.ndarray:
+def deployed_residual_forward_chunked(
+    model, chunk_batches: list[dict], device=None,
+) -> np.ndarray:
     """Run the DEPLOYED forward with the encoder computed PER CHUNK; return f_hat_1.
 
     Structurally faithful (identical encoder/head call sequence) to
@@ -569,16 +638,27 @@ def deployed_residual_forward_chunked(model, chunk_batches: list[dict]) -> np.nd
     changing the head's full-cohort context.
 
     ``chunk_batches`` are processed in order; the returned ``[N_total]`` predictions are in
-    chunk-concatenation order. Each chunk batch is assumed to ALREADY be on device.
+    chunk-concatenation order.
+
+    ``device`` decides where the INPUTS live. ``None`` (the default) keeps the deployed contract:
+    every chunk is already on device and stays there, which is right for a roster that fits. Passing
+    a device instead moves each chunk in turn and frees it, so peak input residency is ONE chunk
+    rather than the whole cohort. That distinction is the difference between chunking bounding the
+    encoder's activations and chunking bounding memory: a 762-donor roster carries about 46 GB of
+    ``cell_data``, which does not fit beside its own activations on a 48 GB card however small the
+    chunks are.
     """
     z_list: list[torch.Tensor] = []
     meta_list: list[torch.Tensor] = []
     with torch.no_grad():
         for cb in chunk_batches:
-            enc = model.encoder(**model._batch_to_encoder_kwargs(cb))
+            cbd = cb if device is None else move_batch_to_device(cb, device)
+            enc = model.encoder(**model._batch_to_encoder_kwargs(cbd))
             z = enc["attended"]  # [chunk, d_subject]
             z_list.append(z)
-            meta_list.append(model._get_metadata(cb, z.shape[0]))
+            meta_list.append(model._get_metadata(cbd, z.shape[0]))
+            if device is not None:
+                del cbd, enc
         z_full = torch.cat(z_list, dim=0)  # [N_total, d_subject]
         meta_full = torch.cat(meta_list, dim=0)  # [N_total, d_metadata]
         head_out = model.head(z_full, meta_full)  # NPT head, ONCE, over the full cohort
