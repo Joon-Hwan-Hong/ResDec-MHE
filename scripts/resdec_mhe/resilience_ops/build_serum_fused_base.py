@@ -1,45 +1,54 @@
-"""Fit the tabular base on the fold's tissue features PLUS the serum signature, in the schema the
-full-stack driver reads.
+"""Fit the tabular base on the fold's tissue features PLUS the ante-mortem signature, in the schema
+the full-stack driver reads.
 
-WHY THIS EXISTS. The ante-mortem serum work currently sits beside the model as its own regressions.
-The deployed composite is `base + encoder_residual`, where the base is TabPFN fitted on the fold's
-top-2000 tissue features, and TabPFN carries missing values natively. So the serum columns can enter
-the base itself for the 253 of 516 donors who have a draw, and the model becomes one estimator over
-both compartments instead of two estimators reported next to each other.
+WHY THIS EXISTS. The ante-mortem work sits beside the model as its own regressions. The deployed
+composite is `base + encoder_residual`, where the base is TabPFN fitted on the fold's top-2000 tissue
+features, and TabPFN carries missing values natively. So the ante-mortem columns can enter the base
+itself for the donors who have them, and the model becomes one estimator over both compartments
+instead of two estimators reported next to each other.
 
-THE SERUM BLOCK IS ALREADY PER-FOLD AND TRAINING-ONLY, so appending fold f's block to fold f's
-context leaks nothing. `scripts/connection/modalities/build_serum_signature.py` takes the detection
-rate, the below-detection half-minimum, the variance QC, the PCA and the component standardisation
-from the fold's TRAINING donors with serum, and projects the held-out donors through them.
+TWO SIGNATURE FILES ARE READ, and which one is passed decides how much of the cohort is covered. The
+single-platform file is the serum metabolome over 253 of 516 donors. The multi-assay file is five
+platforms (metabolon, baker, leiden, somascan, monocyte) at 8 components each plus one missingness
+bit per platform, covering 346 of 516 on the union. Its metabolome slice reproduces the serum file
+exactly on the donors carrying it, so the wider file is the same instrument widened and not a
+different measurement.
 
-DONORS WITHOUT A DRAW GET NaN, NOT THE ZERO THE SIGNATURE FILE STORES. That file writes their rows as
-zeros with `has_serum` False, and a zero is the training MEAN of a standardised component, so passing
-the stored row through unchanged would impute every one of them at the cohort centre rather than mark
-them missing. `tests/unit/resilience_ops/test_build_serum_fused_base.py` asserts the NaN.
+THE BLOCK IS ALREADY PER-FOLD AND TRAINING-ONLY, so appending fold f's block to fold f's context
+leaks nothing. The producers under `scripts/connection/modalities/` take the QC, the PCA and the
+component standardisation from the fold's TRAINING donors on each platform, and project the held-out
+donors through them.
+
+AN UNCOVERED COMPONENT IS NaN, NEVER A ZERO. The single-platform file stores an uncovered donor as
+zeros, and zero is the training MEAN of a standardised component, so passing its stored row through
+unchanged would impute every one of those donors at the cohort centre rather than mark them missing.
+The multi-assay file writes NaN itself, and this producer checks that it did rather than assuming.
 
 NOTHING ELSE IS RE-IMPLEMENTED. The feature loader, the top-K cache reader with its provenance guard,
 the subject filter, the regressor construction and the sigma extraction are the deployed objects,
 imported from `compute_outer` / `compute_oof` / `_helpers`. The only difference between this base and
-the deployed one is the eight appended columns, which is what makes the two directly pairable.
+the deployed one is the appended columns, which is what makes the two directly pairable.
 
 THE 2000-FEATURE CHECK IS OFF BY CONSTRUCTION, and that does not confound the comparison. 2000 tissue
-columns plus 8 serum columns exceed TabPFN-2.6's `MAX_NUMBER_OF_FEATURES` of 2000, so the fit cannot
+columns plus the signature exceed TabPFN-2.6's `MAX_NUMBER_OF_FEATURES` of 2000, so the fit cannot
 run with the check on. Under tabpfn 8.0.8 the flag is consumed at exactly one place,
 `tabpfn.validation._validate_num_samples_and_features`, where it gates a raise, plus the CPU
 sample-count guard which 412 context donors never trip. It reaches no part of the forward pass, so
-the deployed 2000-column base remains a valid paired comparator for the 2008-column one.
+the deployed 2000-column base remains a valid paired comparator.
 
-THE CONTROL THE HEADLINE NUMBER NEEDS IS `--shuffle-serum`. At fold 0 the donors whose eight columns
-are entirely NaN gained at least as much as the donors carrying real values, which is what widening
-an in-context design does to every query donor at once. The shuffled arm permutes the serum rows
-among the donors who have one, holding the column count, the missingness pattern and every column's
-marginal, and destroying only the donor-to-row pairing. `fused minus shuffled` is then the part of
-the movement that is serum CONTENT, and `scripts/resdec_mhe/resilience_ops/score_serum_fused_arms.py`
-is what reads the three arms together.
+THE CONTROL THE HEADLINE NUMBER NEEDS IS `--shuffle-serum`. Donors whose ante-mortem columns are
+entirely NaN gain as much as the donors carrying real values, which is what widening an in-context
+design does to every query donor at once. The shuffled arm permutes each platform's rows among the
+donors THAT platform covers, holding the column count, every donor's own coverage pattern and every
+platform's per-column marginals, and destroying only the donor-to-row pairing. `fused minus shuffled`
+is then the part of the movement that is ante-mortem CONTENT, and
+`scripts/resdec_mhe/resilience_ops/score_serum_fused_arms.py` reads the three arms together.
 
-RUN: .venv/bin/python -u scripts/resdec_mhe/resilience_ops/build_serum_fused_base.py --device cpu
-     .venv/bin/python -u scripts/resdec_mhe/resilience_ops/build_serum_fused_base.py --device cpu \
-         --shuffle-serum
+RUN: .venv/bin/python -u scripts/resdec_mhe/resilience_ops/build_serum_fused_base.py --device cpu \
+         --serum-npz outputs/canonical/multiassay_signature_per_fold.npz \
+         --out-dir outputs/canonical/multiassay_fused_base/raw \
+         --report outputs/canonical/multiassay_fused_base.json
+     ... and again with --shuffle-serum and the _shuffled destinations.
 """
 
 from __future__ import annotations
@@ -90,17 +99,44 @@ SHUFFLE_SEED_RULE = (
 
 
 def load_serum_signature(path: Path) -> dict:
-    """Read the per-fold signature file and index it by donor id.
+    """Read a per-fold signature file, whichever of the two schemas it uses, and index it by donor.
 
-    Returns ``{"signature": [F, D, k], "has_serum": [F, D], "pos": {donor -> row}, "k": int}``.
+    Two files are in circulation and both are read here rather than forcing a caller to know which
+    one it holds. The single-platform serum file carries ``has_serum`` [F, D] and stores an absent
+    donor's components as ZEROS. The multi-assay file carries ``has_platform`` [F, D, P] plus
+    ``has_any`` [F, D], writes absent components as NaN, and appends one missingness bit per
+    platform to the block. The multi-assay file's metabolome slice reproduces the serum file exactly
+    on the donors who carry it, so this is one instrument at two widths.
+
+    Returns a normalised view: ``signature`` [F, D, C], ``has_any`` [F, D], ``has_platform``
+    [F, D, P], ``platforms``, ``component_slices`` (one (start, stop) per platform, the missingness
+    bits excluded), ``absent_is_nan`` and ``pos``.
     """
     d = np.load(path, allow_pickle=True)
     donors = [str(s) for s in d["subject_ids"]]
+    pos = {donor: i for i, donor in enumerate(donors)}
+    keys = set(d.keys())
+    if "has_platform" in keys:
+        slices = [(int(a), int(b)) for a, b in d["component_slices"]]
+        return {
+            "signature": d["signature"], "has_any": d["has_any"],
+            "has_platform": d["has_platform"],
+            "platforms": [str(p) for p in d["platforms"]],
+            "component_slices": slices,
+            # The bits are written as 0.0/1.0 and are never permuted: they encode the missingness
+            # pattern, which is exactly what the shuffled control has to hold fixed.
+            "bit_index": [int(b) for b in d["bit_index"]],
+            "absent_is_nan": bool(d["absent_is_nan"]), "pos": pos, "path": str(path),
+        }
+    has = d["has_serum"]
+    k = int(d["k"])
     return {
-        "signature": d["signature"],
-        "has_serum": d["has_serum"],
-        "pos": {donor: i for i, donor in enumerate(donors)},
-        "k": int(d["k"]),
+        "signature": d["signature"], "has_any": has,
+        "has_platform": has[:, :, None],
+        "platforms": ["metabolon"], "component_slices": [(0, k)], "bit_index": [],
+        # The serum file stores an absent donor as zeros, and zero is the training mean of a
+        # standardised component, so the block builder has to put the NaN back.
+        "absent_is_nan": False, "pos": pos, "path": str(path),
     }
 
 
@@ -109,11 +145,13 @@ def serum_block(
     serum: dict,
     fold_idx: int,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Return the ``[n, k]`` serum block for ``subject_ids`` and the mask of who has a draw.
+    """Return the ``[n, C]`` ante-mortem block and the mask of who carries at least one assay.
 
-    Rows for donors the fold marks as having no serum are NaN, which TabPFN reads as missing. They
-    are NOT the zeros the signature file stores for them: zero is the training mean of a standardised
-    component, so writing it through would impute those donors at the cohort centre.
+    An uncovered component is NaN, which TabPFN reads as missing. On the single-platform file that
+    takes work: it stores an uncovered donor as ZEROS, and zero is the training mean of a
+    standardised component, so writing the stored row through would impute that donor at the cohort
+    centre. The multi-assay file already writes NaN, and this checks that it did rather than
+    assuming it.
 
     A donor absent from the signature roster raises rather than being silently marked missing, since
     a roster that does not cover the model cohort is a stale file and not an absent blood draw.
@@ -122,14 +160,40 @@ def serum_block(
     if missing_from_roster:
         raise KeyError(
             f"{len(missing_from_roster)} donor(s) are not in the serum signature roster, e.g. "
-            f"{missing_from_roster[:5]}. The roster must cover the model cohort; rebuild it with "
-            "scripts/connection/modalities/build_serum_signature.py against the current splits."
+            f"{missing_from_roster[:5]}. The roster must cover the model cohort; rebuild it against "
+            "the current splits with the producer under scripts/connection/modalities/."
         )
     rows = np.array([serum["pos"][s] for s in subject_ids])
-    has = np.asarray(serum["has_serum"][fold_idx][rows], dtype=bool)
+    has = np.asarray(serum["has_any"][fold_idx][rows], dtype=bool)
     block = np.asarray(serum["signature"][fold_idx][rows], dtype=np.float32).copy()
-    block[~has] = np.nan
+    if not serum["absent_is_nan"]:
+        # Single-platform file: an uncovered donor is stored as zeros and has to be marked missing.
+        block[~has] = np.nan
+    elif serum["bit_index"]:
+        # Multi-platform file: the components are already NaN where a platform is absent, and the
+        # missingness bits are finite by construction. Checking both is how a silently rewritten
+        # payload announces itself instead of entering the fit as imputed data.
+        covered = platform_mask(subject_ids, serum, fold_idx)
+        for p, (a, b) in enumerate(serum["component_slices"]):
+            wrong = np.isnan(block[:, a:b]).any(1) & covered[:, p]
+            if wrong.any():
+                raise ValueError(
+                    f"{serum['path']}: {int(wrong.sum())} donor(s) are marked as carrying "
+                    f"{serum['platforms'][p]!r} but hold NaN components. A covered donor with "
+                    "missing values would enter the fit as a silent partial."
+                )
+        if not np.isfinite(block[:, serum["bit_index"]]).all():
+            raise ValueError(
+                f"{serum['path']}: the missingness bits are not finite; they are written as 0.0 "
+                "or 1.0 and a NaN there would make the fit unable to tell absence from a value."
+            )
     return block, has
+
+
+def platform_mask(subject_ids: list[str], serum: dict, fold_idx: int) -> np.ndarray:
+    """The ``[n, P]`` per-platform coverage for ``subject_ids``, in the block's platform order."""
+    rows = np.array([serum["pos"][s] for s in subject_ids])
+    return np.asarray(serum["has_platform"][fold_idx][rows], dtype=bool)
 
 
 def seeded(label: str, seed: int) -> np.random.Generator:
@@ -144,8 +208,46 @@ def seeded(label: str, seed: int) -> np.random.Generator:
     return np.random.default_rng(seed ^ int.from_bytes(digest, "big"))
 
 
+def shuffle_signature_block(
+    block: np.ndarray,
+    covered: np.ndarray,
+    serum: dict,
+    label: str,
+    seed: int,
+) -> tuple[np.ndarray, dict[str, float]]:
+    """Permute EACH PLATFORM's components independently, among the donors that platform covers.
+
+    THE CHOICE, and why this one. Two controls were available once the signature spans five
+    platforms. Permuting whole donors across the union of 346 would move a donor's entire coverage
+    pattern onto someone else, so a donor carrying two assays could receive a row built from a donor
+    carrying four; the missingness pattern would then differ between the arm and its control, which
+    is a second difference and breaks the match. Permuting each platform within its own covered
+    donors holds every donor's own coverage exactly, holds each platform's per-column marginals
+    exactly, leaves the missingness bits untouched because every donor inside a platform's covered
+    set shares the same bit, and destroys only which donor each platform's row belongs to.
+
+    What it also destroys, stated because it is part of the null: a donor's five platform rows no
+    longer come from one person, so within-donor cross-platform coherence goes as well. That is the
+    right null for "does ante-mortem CONTENT predict the target", and a per-donor permutation over
+    the union would be the narrower null that keeps coherence and is a different question.
+    """
+    out = block.copy()
+    moved: dict[str, float] = {}
+    for p, (name, (start, stop)) in enumerate(
+        zip(serum["platforms"], serum["component_slices"])
+    ):
+        out, moved[name] = shuffle_block(
+            out, covered[:, p], f"{label}|{name}", seed, columns=slice(start, stop),
+        )
+    return out, moved
+
+
 def shuffle_block(
-    block: np.ndarray, has: np.ndarray, label: str, seed: int
+    block: np.ndarray,
+    has: np.ndarray,
+    label: str,
+    seed: int,
+    columns: slice | None = None,
 ) -> tuple[np.ndarray, float]:
     """Permute the serum rows AMONG the donors who have one, and report the fraction that moved.
 
@@ -158,11 +260,12 @@ def shuffle_block(
     identity permutation would reproduce the real arm exactly while reporting itself as shuffled.
     """
     out = block.copy()
+    cols = slice(None) if columns is None else columns
     idx = np.flatnonzero(has)
     if idx.size < 2:
         return out, 0.0
     perm = seeded(label, seed).permutation(idx.size)
-    out[idx] = block[idx][perm]
+    out[np.ix_(idx, np.arange(*cols.indices(block.shape[1])))] = block[idx][:, cols][perm]
     return out, float(np.mean(perm != np.arange(idx.size)))
 
 
@@ -199,15 +302,20 @@ def _scores(y_true: np.ndarray, pred: np.ndarray) -> dict:
 def donor_subsets(val_has: np.ndarray) -> dict[str, np.ndarray]:
     """The three donor sets every score is reported over.
 
-    `serum_donors` alone would judge the fusion only where the columns are populated, and
-    `all_donors` alone would hide which half of the cohort the movement came from. `no_serum_donors`
-    is the one that is easy to leave out and is not a control for the other two: a donor with no
-    draw still sits in a design whose context columns changed, so their predictions move as well.
+    `covered_donors` are the held-out donors the signature actually populates, which is 253 under
+    the metabolome-only file and 346 under the five-platform one. They are named for coverage rather
+    than for serum because the mask changed meaning when the signature widened, and a key that keeps
+    its name while changing what it counts is how a number gets read against the wrong denominator.
+
+    `covered_donors` alone would judge the fusion only where the columns are populated, and
+    `all_donors` alone would hide which part of the cohort the movement came from. `uncovered_donors`
+    is the one that is easy to leave out and is not a control for the other two: a donor carrying no
+    assay still sits in a design whose context columns changed, so their predictions move as well.
     """
     return {
         "all_donors": np.ones_like(val_has, dtype=bool),
-        "serum_donors": val_has,
-        "no_serum_donors": ~val_has,
+        "covered_donors": val_has,
+        "uncovered_donors": ~val_has,
     }
 
 
@@ -335,20 +443,24 @@ def process_fold(
 
     train_block, train_has = serum_block(train_ids, serum, fold_idx)
     val_block, val_has = serum_block(val_ids, serum, fold_idx)
-    moved = {"context": 0.0, "query": 0.0}
+    moved: dict[str, dict[str, float]] = {"context": {}, "query": {}}
     if args.shuffle_serum:
         # Context and query are permuted SEPARATELY. A permutation across the two would move a
-        # held-out donor's serum row into the fitting context, which changes what the context
-        # contains rather than only which donor each row belongs to.
-        train_block, moved["context"] = shuffle_block(
-            train_block, train_has, f"shuffle-serum|fold{fold_idx}|context", args.seed,
+        # held-out donor's row into the fitting context, which changes what the context contains
+        # rather than only which donor each row belongs to.
+        train_block, moved["context"] = shuffle_signature_block(
+            train_block, platform_mask(train_ids, serum, fold_idx), serum,
+            f"shuffle-serum|fold{fold_idx}|context", args.seed,
         )
-        val_block, moved["query"] = shuffle_block(
-            val_block, val_has, f"shuffle-serum|fold{fold_idx}|query", args.seed,
+        val_block, moved["query"] = shuffle_signature_block(
+            val_block, platform_mask(val_ids, serum, fold_idx), serum,
+            f"shuffle-serum|fold{fold_idx}|query", args.seed,
         )
         logger.info(
-            "fold %d: SHUFFLED control, rows moved context %.3f, query %.3f",
-            fold_idx, moved["context"], moved["query"],
+            "fold %d: SHUFFLED control, rows moved per platform context %s, query %s",
+            fold_idx,
+            {k: round(v, 3) for k, v in moved["context"].items()},
+            {k: round(v, 3) for k, v in moved["query"].items()},
         )
     X_train_f = fuse(X_train, train_block)
     X_val_f = fuse(X_val, val_block)
@@ -386,8 +498,16 @@ def process_fold(
         "n_serum_features": int(train_block.shape[1]),
         "mean_sigma": round(float(sigma.mean()), 4),
         "shuffle_serum": bool(args.shuffle_serum),
-        "context_frac_rows_moved": round(moved["context"], 4),
-        "query_frac_rows_moved": round(moved["query"], 4),
+        "context_frac_rows_moved": {k: round(v, 4) for k, v in moved["context"].items()},
+        "query_frac_rows_moved": {k: round(v, 4) for k, v in moved["query"].items()},
+        "n_train_by_platform": dict(zip(
+            serum["platforms"],
+            platform_mask(train_ids, serum, fold_idx).sum(0).astype(int).tolist(),
+        )),
+        "n_val_by_platform": dict(zip(
+            serum["platforms"],
+            platform_mask(val_ids, serum, fold_idx).sum(0).astype(int).tolist(),
+        )),
         "path": str(out_path),
     }
     for name, sel in donor_subsets(val_has).items():
@@ -458,6 +578,28 @@ def compare_to_deployed(
     return out
 
 
+def _refuse_foreign_overwrite(report: Path, serum_npz: str, force: bool) -> None:
+    """Refuse to overwrite an arm that was built from a DIFFERENT signature file.
+
+    The arms are only comparable because they share everything but one block, and the destination
+    trees are what keeps them apart. A rerun pointed at a wider signature but left on the previous
+    arm's default paths would overwrite the very predictions the new numbers are read against, and
+    nothing downstream could tell, since both trees carry the same schema.
+    """
+    if force or not report.is_file():
+        return
+    try:
+        previous = json.loads(report.read_text()).get("serum_npz")
+    except (json.JSONDecodeError, OSError):
+        return
+    if previous and str(previous) != str(serum_npz):
+        raise SystemExit(
+            f"{report} was built from {previous} but this run uses {serum_npz}. Writing here would "
+            "overwrite an arm that other results are compared against. Pass --out-dir and --report "
+            "for the new signature, or --force-overwrite if replacing it is the intent."
+        )
+
+
 def main(args) -> None:
     logging.basicConfig(
         level=logging.INFO,
@@ -483,9 +625,10 @@ def main(args) -> None:
     )
     targets = load_targets(Path(args.metadata_csv), all_ids)
     serum = load_serum_signature(Path(args.serum_npz))
+    _refuse_foreign_overwrite(report, args.serum_npz, args.force_overwrite)
     logger.info(
-        "device %s, %d subjects, serum signature width %d, folds %s",
-        device, len(all_ids), serum["k"], args.folds,
+        "device %s, %d subjects, signature width %d over platforms %s, folds %s",
+        device, len(all_ids), serum["signature"].shape[2], serum["platforms"], args.folds,
     )
 
     rows = [
@@ -515,8 +658,14 @@ def main(args) -> None:
                            "within the context and the query, so the column count, the missingness "
                            "pattern and every column's marginal are held and only the donor-to-row "
                            "pairing is destroyed",
+        "shuffle_granularity": "each platform's components are permuted independently among the "
+                               "donors THAT platform covers, so every donor keeps its own coverage "
+                               "pattern and every platform keeps its per-column marginals",
         "shuffle_seed_rule": SHUFFLE_SEED_RULE,
         "serum_npz": str(args.serum_npz),
+        "platforms": serum["platforms"],
+        "signature_width": int(serum["signature"].shape[2]),
+        "n_donors_with_any_assay": int(serum["has_any"][0].sum()),
         "top_k": args.top_k, "feature_set": args.feature_set, "seed": args.seed,
         "model_version": args.model_version, "zscore": bool(args.zscore), "device": device,
         "folds": rows,
@@ -547,6 +696,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--report", default=None,
         help="Report path. Defaults to the running arm's own file.",
+    )
+    p.add_argument(
+        "--force-overwrite", action="store_true", default=False,
+        help="Allow writing over an arm that was built from a different signature file.",
     )
     p.add_argument(
         "--shuffle-serum", action="store_true", default=False,

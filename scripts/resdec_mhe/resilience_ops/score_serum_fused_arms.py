@@ -24,9 +24,10 @@ aggregate correlation comes back through tanh; differences of correlations stay 
 they are additive. R2 is not a correlation and is averaged as the fold mean, which is the convention
 the margins in this project already use.
 
-WHAT THE SUBSETS CONTAIN. `serum_donors` are the held-out donors with a blood draw, `no_serum_donors`
-the held-out donors whose eight columns are entirely NaN. The second group is not a control for the
-first: their design changed too, because the context they are predicted from gained eight columns.
+WHAT THE SUBSETS CONTAIN. `covered_donors` are the held-out donors the signature actually populates,
+and `uncovered_donors` those whose ante-mortem columns are entirely NaN. Coverage is whatever the
+signature in use spans: 253 donors under the metabolome-only file, 346 under the five-platform one. The second group is not a control for the
+first: their design changed too, because the context they are predicted from gained the same columns.
 That split is what exposed the confound, so every arm is reported over all three.
 
 RUN: .venv/bin/python -u scripts/resdec_mhe/resilience_ops/score_serum_fused_arms.py
@@ -290,7 +291,7 @@ def main(args) -> None:
     }
     folds = args.folds
     per_fold_rows, by_subset = [], {}
-    for subset in ("all_donors", "serum_donors", "no_serum_donors"):
+    for subset in ("all_donors", "covered_donors", "uncovered_donors"):
         by_subset[subset] = {"draws": [], "points": []}
 
     scored_donors = []
@@ -322,7 +323,7 @@ def main(args) -> None:
             by_subset[subset]["draws"].append(draws)
             by_subset[subset]["points"].append(point)
         per_fold_rows.append(row)
-        print(f"  fold {fold}: n={len(val_ids)} ({int(val_has.sum())} with serum) "
+        print(f"  fold {fold}: n={len(val_ids)} ({int(val_has.sum())} covered) "
               f"deployed rho {row['all_donors']['arms']['deployed']['spearman']:+.4f}, "
               f"fused {row['all_donors']['arms']['fused']['spearman']:+.4f}, "
               f"shuffled {row['all_donors']['arms']['shuffled']['spearman']:+.4f}", flush=True)
@@ -339,10 +340,10 @@ def main(args) -> None:
                    "target's own sampling variance cancels inside every contrast",
         "subset_meaning": {
             "all_donors": "every held-out donor in the fold",
-            "serum_donors": "held-out donors with a blood draw, whose eight columns carry values",
-            "no_serum_donors": "held-out donors whose eight columns are entirely NaN; not a control "
+            "covered_donors": "held-out donors the signature populates, carrying at least one assay",
+            "uncovered_donors": "held-out donors whose ante-mortem columns are entirely NaN; not a control "
                                "for the other group, since the context they are predicted from "
-                               "gained the same eight columns",
+                               "gained the same columns",
         },
         "arm_dirs": {a: str(d) for a, d in dirs.items()},
         "folds_scored": list(folds),
@@ -359,7 +360,7 @@ def main(args) -> None:
     out.write_text(json.dumps(report, indent=1) + "\n")
     print(f"\n[WROTE] {out}")
 
-    for subset in ("all_donors", "serum_donors", "no_serum_donors"):
+    for subset in ("all_donors", "covered_donors", "uncovered_donors"):
         agg = report["aggregate"][subset]
         if not agg.get("n_folds"):
             continue

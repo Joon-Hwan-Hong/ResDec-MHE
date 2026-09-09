@@ -11,6 +11,9 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+import tempfile
+from pathlib import Path
+
 from scripts.resdec_mhe.resilience_ops.build_serum_fused_base import (
     DEFAULT_OUT_DIR,
     DEFAULT_REPORT,
@@ -20,22 +23,70 @@ from scripts.resdec_mhe.resilience_ops.build_serum_fused_base import (
     compare_to_deployed,
     donor_subsets,
     fuse,
+    load_serum_signature,
     paired_difference,
+    platform_mask,
     serum_block,
     shuffle_block,
+    shuffle_signature_block,
 )
 
 
+def _through_the_loader(**arrays) -> dict:
+    """Write a real npz and read it back through the producer's own loader.
+
+    A hand-built dict is the fixture shape this project has been bitten by repeatedly: it keeps
+    passing after the loader's output changes, because nothing forces the two to agree. Going
+    through `load_serum_signature` means a schema change breaks the test instead of hiding in it.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "signature.npz"
+        np.savez(path, **arrays)
+        return load_serum_signature(path)
+
+
 def _serum(n_folds=2, n_donors=4, k=3):
-    """A signature roster where donor 0 and 2 have a draw in fold 0 and donor 1 does not."""
+    """Single-platform schema: donors 0 and 2 carry a draw in fold 0, donor 1 does not.
+
+    Mirrors the deployed serum file, which stores an uncovered donor as ZEROS beside `has_serum`.
+    """
     sig = np.arange(n_folds * n_donors * k, dtype=np.float32).reshape(n_folds, n_donors, k)
     has = np.zeros((n_folds, n_donors), dtype=bool)
     has[0, [0, 2]] = True
     has[1, [0, 1, 2]] = True
-    # The producer's input stores missing donors as zeros, not as NaN.
     sig[~has] = 0.0
-    return {"signature": sig, "has_serum": has,
-            "pos": {f"D{i}": i for i in range(n_donors)}, "k": k}
+    return _through_the_loader(
+        signature=sig, has_serum=has,
+        subject_ids=np.array([f"D{i}" for i in range(n_donors)], dtype=object), k=k,
+    )
+
+
+def _multiassay(n_folds=2, n_donors=4, k=2, n_platforms=3):
+    """Multi-platform schema: absent components already NaN, one missingness bit per platform.
+
+    Donor 0 carries every platform, donor 1 carries platform 0 only, donor 2 carries platform 2
+    only, donor 3 carries nothing. That is the partial-coverage shape the union mask exists for.
+    """
+    width = k * n_platforms + n_platforms
+    sig = np.arange(
+        n_folds * n_donors * width, dtype=np.float32
+    ).reshape(n_folds, n_donors, width)
+    has = np.zeros((n_folds, n_donors, n_platforms), dtype=bool)
+    has[:, 0, :] = True
+    has[:, 1, 0] = True
+    has[:, 2, 2] = True
+    slices = np.array([[p * k, (p + 1) * k] for p in range(n_platforms)], dtype=np.int64)
+    bits = np.arange(k * n_platforms, width, dtype=np.int64)
+    for p in range(n_platforms):
+        sig[:, :, slices[p][0]:slices[p][1]][~has[:, :, p]] = np.nan
+        sig[:, :, bits[p]] = (~has[:, :, p]).astype(np.float32)
+    return _through_the_loader(
+        signature=sig, has_platform=has, has_any=has.any(2),
+        subject_ids=np.array([f"D{i}" for i in range(n_donors)], dtype=object),
+        platforms=np.array([f"P{p}" for p in range(n_platforms)], dtype=object),
+        k_per_platform=np.full(n_platforms, k, dtype=np.int64),
+        component_slices=slices, bit_index=bits, absent_is_nan=True,
+    )
 
 
 def test_donors_without_serum_enter_as_nan_not_the_stored_zero():
@@ -54,6 +105,87 @@ def test_the_block_is_read_from_the_requested_fold():
     serum = _serum()
     assert np.isnan(serum_block(["D1"], serum, fold_idx=0)[0]).all()
     assert not np.isnan(serum_block(["D1"], serum, fold_idx=1)[0]).any()
+
+
+def test_the_multiassay_schema_keeps_its_nan_and_its_union_mask():
+    """The union mask is any-of-five, so a donor with one assay is covered, not missing."""
+    serum = _multiassay()
+    block, has = serum_block(["D0", "D1", "D2", "D3"], serum, fold_idx=0)
+
+    assert has.tolist() == [True, True, True, False]
+    assert serum["platforms"] == ["P0", "P1", "P2"]
+    # Donor 1 carries platform 0 only: its own slice is finite, the other two stay missing.
+    assert not np.isnan(block[1, 0:2]).any()
+    assert np.isnan(block[1, 2:6]).all()
+    assert np.isnan(block[3, 0:6]).all()
+    # The missingness bits are finite for everyone, including the donor carrying nothing.
+    assert np.isfinite(block[:, serum["bit_index"]]).all()
+    np.testing.assert_array_equal(block[3, serum["bit_index"]], [1.0, 1.0, 1.0])
+    np.testing.assert_array_equal(block[0, serum["bit_index"]], [0.0, 0.0, 0.0])
+
+
+def test_a_covered_donor_holding_nan_components_raises_instead_of_entering_as_a_partial():
+    serum = _multiassay()
+    serum["signature"][0, 0, 0] = np.nan
+
+    with pytest.raises(ValueError, match="marked as carrying"):
+        serum_block(["D0"], serum, fold_idx=0)
+
+
+def test_the_platform_mask_is_per_donor_and_per_platform():
+    mask = platform_mask(["D0", "D1", "D2", "D3"], _multiassay(), fold_idx=0)
+
+    assert mask.shape == (4, 3)
+    np.testing.assert_array_equal(mask[0], [True, True, True])
+    np.testing.assert_array_equal(mask[1], [True, False, False])
+    np.testing.assert_array_equal(mask[3], [False, False, False])
+
+
+def test_the_per_platform_shuffle_holds_every_donors_own_coverage_pattern():
+    """Permuting whole donors would move a coverage pattern; permuting per platform cannot."""
+    serum = _multiassay(n_donors=12, k=2, n_platforms=3)
+    # Give platform 0 a wide covered set so a permutation has room to move rows.
+    serum["has_platform"][:, :, 0] = True
+    for f in range(serum["signature"].shape[0]):
+        serum["signature"][f, :, 0:2] = np.arange(24, dtype=np.float32).reshape(12, 2)
+        serum["signature"][f, :, serum["bit_index"][0]] = 0.0
+    serum["has_any"] = serum["has_platform"].any(2)
+    ids = [f"D{i}" for i in range(12)]
+    block, _ = serum_block(ids, serum, fold_idx=0)
+    covered = platform_mask(ids, serum, fold_idx=0)
+
+    out, moved = shuffle_signature_block(block, covered, serum, "shuffle-serum|fold0|context", 42)
+
+    np.testing.assert_array_equal(np.isnan(out), np.isnan(block))
+    np.testing.assert_array_equal(out[:, serum["bit_index"]], block[:, serum["bit_index"]])
+    for p, (a, b) in enumerate(serum["component_slices"]):
+        cov = covered[:, p]
+        for col in range(a, b):
+            np.testing.assert_allclose(
+                np.sort(out[cov, col]), np.sort(block[cov, col]), rtol=0, atol=0,
+            )
+    assert set(moved) == {"P0", "P1", "P2"}
+    assert moved["P0"] > 0.5
+
+
+def test_each_platform_is_permuted_independently_of_the_others():
+    """A shared permutation would keep a donor's platforms together and weaken the null."""
+    serum = _multiassay(n_donors=12, k=2, n_platforms=3)
+    serum["has_platform"][:] = True
+    serum["has_any"] = serum["has_platform"].any(2)
+    for f in range(serum["signature"].shape[0]):
+        for p in range(3):
+            serum["signature"][f, :, 2 * p:2 * p + 2] = np.arange(
+                24, dtype=np.float32).reshape(12, 2)
+            serum["signature"][f, :, serum["bit_index"][p]] = 0.0
+    ids = [f"D{i}" for i in range(12)]
+    block, _ = serum_block(ids, serum, fold_idx=0)
+    out, _ = shuffle_signature_block(
+        block, platform_mask(ids, serum, fold_idx=0), serum, "shuffle-serum|fold0|context", 42,
+    )
+
+    assert not np.array_equal(out[:, 0:2], out[:, 2:4])
+    assert not np.array_equal(out[:, 2:4], out[:, 4:6])
 
 
 def test_a_donor_outside_the_roster_raises_rather_than_being_marked_missing():
@@ -126,11 +258,11 @@ def test_the_comparison_gathers_the_deployed_arm_by_donor_id_not_by_position(tmp
 
     assert out["deployed_all_donors"]["spearman"] == 1.0
     assert out["paired_all_donors"]["d_spearman"] == 0.0
-    assert out["deployed_serum_donors"]["n"] == 2
+    assert out["deployed_covered_donors"]["n"] == 2
     # Two donors cannot carry three distinct target values, so no resample survives and the
     # interval is reported as absent rather than crashing after the fit is already paid for.
-    assert out["paired_serum_donors"]["n_boot_used"] == 0
-    assert out["paired_serum_donors"]["d_spearman_ci95"] is None
+    assert out["paired_covered_donors"]["n_boot_used"] == 0
+    assert out["paired_covered_donors"]["d_spearman_ci95"] is None
 
 
 def test_the_comparison_refuses_a_deployed_arm_stored_against_a_different_target(tmp_path):
@@ -164,10 +296,10 @@ def test_the_subsets_partition_the_scored_donors():
     has = np.array([True, False, True, False, False])
     sub = donor_subsets(has)
 
-    assert set(sub) == {"all_donors", "serum_donors", "no_serum_donors"}
+    assert set(sub) == {"all_donors", "covered_donors", "uncovered_donors"}
     assert sub["all_donors"].all()
-    np.testing.assert_array_equal(sub["serum_donors"] | sub["no_serum_donors"], sub["all_donors"])
-    assert not (sub["serum_donors"] & sub["no_serum_donors"]).any()
+    np.testing.assert_array_equal(sub["covered_donors"] | sub["uncovered_donors"], sub["all_donors"])
+    assert not (sub["covered_donors"] & sub["uncovered_donors"]).any()
 
 
 def test_an_unscorable_subset_reports_null_and_never_a_json_nan(tmp_path):
@@ -185,8 +317,8 @@ def test_an_unscorable_subset_reports_null_and_never_a_json_nan(tmp_path):
         val_has=np.ones(4, dtype=bool), args=args,
     )
 
-    assert out["deployed_no_serum_donors"] == {"n": 0, "spearman": None, "r2": None}
-    assert out["paired_no_serum_donors"]["d_spearman"] is None
+    assert out["deployed_uncovered_donors"] == {"n": 0, "spearman": None, "r2": None}
+    assert out["paired_uncovered_donors"]["d_spearman"] is None
     assert "NaN" not in json.dumps(out)
 
 
@@ -230,7 +362,7 @@ def test_the_shuffle_is_reproducible_and_depends_on_the_label_not_the_call_order
         assert not np.array_equal(first, other)
 
 
-def test_a_block_with_fewer_than_two_serum_donors_is_left_alone():
+def test_a_block_with_fewer_than_two_covered_donors_is_left_alone():
     block = np.array([[1.0, 2.0], [np.nan, np.nan]], dtype=np.float32)
     out, moved = shuffle_block(block, np.array([True, False]), "label", seed=42)
 
