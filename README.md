@@ -285,7 +285,7 @@ Full per-variant artifacts under `outputs/canonical/cogn_residual/{gpath_only,mu
 
 ROSMAP cohort data is gated. Place the inputs at:
 - `data/snRNAseq/adata_ROSMAP_preprocessed.h5ad` (≈70 GB; 516 subjects × 31 CTs × 4785 HVGs)
-- `data/precomputed/precomputed_dataset.pt` (per-subject pseudobulk + cell metadata cache)
+- `data/precomputed/R*.pt` (516 files, one per subject: pseudobulk + cell metadata cache)
 - `data/canonical/tabpfn_outer_fold{0..4}.npz`, `tabpfn_oof_fold{0..4}.npz` (per-fold TabPFN caches)
 - `outputs/splits.json` (canonical 5-fold split assignments)
 - `data/metadata_ROSMAP/metadata.csv` (clinical metadata)
@@ -294,7 +294,7 @@ Tests:
 ```bash
 uv run pytest tests/unit/         # per-module
 uv run pytest tests/integration/  # end-to-end
-uv run pytest tests/              # full suite, ~6 min
+uv run pytest tests/              # full suite, ~12 min serial on a quiet host
 ```
 
 End-to-end pipeline:
@@ -332,15 +332,15 @@ tmux new -d -s permnull_n50 'bash scripts/resdec_mhe/_launch_permnull_n50_perm_s
 uv run python scripts/resdec_mhe/training/aggregate_permnull_n50_shards.py
 
 # Render the README's figures (10 PNG outputs in figures/)
-uv run python scripts/resdec_mhe/interpretability/make_readme_fig1_problem.py
-uv run python scripts/resdec_mhe/interpretability/make_readme_fig2_result.py
+uv run python scripts/archive/figures_pre_seaad/make_readme_fig1_problem.py
+uv run python scripts/archive/figures_pre_seaad/make_readme_fig2_result.py
 uv run python scripts/resdec_mhe/interpretability/make_readme_fig3_methods_grid.py
-uv run python scripts/resdec_mhe/interpretability/make_readme_fig3alt_brain_anatomy.py
-uv run python scripts/resdec_mhe/interpretability/make_readme_fig3alt_voronoi.py
+uv run python scripts/archive/figures_pre_seaad/make_readme_fig3alt_brain_anatomy.py
+uv run python scripts/archive/figures_pre_seaad/make_readme_fig3alt_voronoi.py
 uv run python scripts/resdec_mhe/interpretability/make_readme_fig4_upset.py
-uv run python scripts/resdec_mhe/interpretability/make_readme_fig5_sae_main.py
-uv run python scripts/resdec_mhe/interpretability/make_readme_fig5alt_decoder_heatmap.py
-uv run python scripts/resdec_mhe/interpretability/make_readme_fig5alt_umap.py
+uv run python scripts/archive/figures_pre_seaad/make_readme_fig5_sae_main.py
+uv run python scripts/archive/figures_pre_seaad/make_readme_fig5alt_decoder_heatmap.py
+uv run python scripts/archive/figures_pre_seaad/make_readme_fig5alt_umap.py
 uv run python scripts/resdec_mhe/interpretability/make_readme_figbeta_bars.py
 ```
 
@@ -380,8 +380,8 @@ src/
 │   ├── ccc/                   # Cell-cell-communication graph analyses
 │   └── statistical/           # Wilcoxon, Stouffer, BH-FDR, bootstrap CI
 ├── data/                      # Data IO and pipeline
-│   ├── adata_loader.py        # AnnData → per-subject pseudobulk + cell metadata
-│   ├── precomputed_dataset.py # Cached PrecomputedDataset (.pt files)
+│   ├── cohorts/        # AnnData → per-subject pseudobulk + cell metadata
+│   ├── feature_loaders.py # Cached PrecomputedDataset (.pt files)
 │   ├── datamodule.py          # PyTorch Lightning DataModule
 │   ├── feature_loaders.py     # Targets and metadata utilities
 │   ├── splits.py              # Stratified K-fold split logic
@@ -393,10 +393,10 @@ src/
 │   ├── fusion/                # Cross-attention fusion of HGT + set-transformer
 │   ├── pathology_attention/   # Pathology-stratified attention pooling
 │   └── resdec_head/           # ResDecMHEHead (canonical head)
-│       ├── film.py            # FiLM conditioning layer
-│       ├── tabm.py            # TabM-style multi-head expansion
-│       ├── attention.py       # Vanilla MHA + diff-attention variant
-│       └── hyperconn.py       # HyperConn residual link
+│       ├── film_metadata.py            # FiLM conditioning layer
+│       ├── tabm_wrapper.py            # TabM-style multi-head expansion
+│       ├── differential_attention.py       # Vanilla MHA + diff-attention variant
+│       └── hyper_connections.py       # HyperConn residual link
 ├── training/                  # Lightning training
 │   ├── resdec_lightning_module.py  # The LightningModule
 │   ├── callbacks/                  # Custom Lightning callbacks
@@ -405,10 +405,10 @@ src/
 ├── visualization/             # Figure-drawing primitives
 │   ├── theme.py               # Project visual standard (palettes, fonts, save_fig)
 │   ├── prediction_plots.py    # Predicted vs actual, per-fold scatters
-│   ├── attribution_plots.py   # Captum / SAE attribution figures
+│   ├── archive/attribution_plots.py   # Captum / SAE attribution figures
 │   ├── attention_plots.py     # Attention rollout, per-CT magnitudes
-│   ├── distributional_plots.py # Wasserstein, density overlays
-│   ├── architecture_plots.py  # Architecture diagrams
+│   ├── archive/distributional_plots.py # Wasserstein, density overlays
+│   ├── archive/architecture_plots.py  # Architecture diagrams
 │   └── ...                    # Additional per-analysis modules
 └── utils/                     # Shared utilities (io, gene names, cell types, reproducibility)
 ```
@@ -465,7 +465,7 @@ configs/
 
 ```
 tests/
-├── unit/                # Per-module unit tests (~1500 tests, ~6 min full sweep)
+├── unit/                # Per-module unit tests (5,024 tests, ~12 min serial sweep)
 │   ├── analysis/        # SAE, Captum, CMI, Wasserstein
 │   ├── data/            # Datasets, datamodule, splits, loaders
 │   ├── models/          # Encoder + heads
