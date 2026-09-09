@@ -59,3 +59,47 @@ def load_serum_film_block(
             v[:k] = torch.as_tensor(sig[fold, i], dtype=torch.float32)
         out[s] = v
     return out, serum_field_names(k)
+
+
+def load_multiassay_film_block(
+    path: Path | str, fold: int, subject_ids: list[str]
+) -> tuple[dict[str, torch.Tensor], list[str]]:
+    """`{subject id: [45] tensor}` for one fold, from all five ante-mortem platforms.
+
+    THE REASON THIS EXISTS. Every earlier seam used the metabolome alone, 8 dimensions over 253
+    donors, and three "no effect" results were written about ante-mortem blood on that basis. The
+    cohort carries 346 donors with at least one assay across five platforms, so those seams were one
+    experiment on one platform. This block is 5 x 8 components plus one missingness bit per platform.
+
+    ABSENT COMPONENTS ARE ZERO-FILLED HERE AND ARE NaN ON DISK, AND BOTH ARE RIGHT. NaN on disk stops
+    a mask-blind consumer inventing a donor at the cohort centre. Zero here is required because the
+    encoder cannot take a NaN, and it is safe for the same reason it is safe for a missing age: FiLM
+    initialises gamma=1 and beta=0, so a zero block is a near-identity no-op, and the platform's own
+    bit is what asserts the absence.
+    """
+    z = np.load(Path(path), allow_pickle=True)
+    sig, hp = np.asarray(z["signature"]), np.asarray(z["has_platform"])
+    plats = [str(x) for x in z["platforms"]]
+    ks = [int(k) for k in np.asarray(z["k_per_platform"])]
+    ids = [str(s) for s in z["subject_ids"]]
+    if fold >= sig.shape[0]:
+        raise IndexError(f"{path} carries {sig.shape[0]} folds; fold {fold} was requested")
+    width = sig.shape[2]
+    if width != sum(ks) + len(plats):
+        raise ValueError(f"{path} width {width} is not sum(k)={sum(ks)} plus one bit per "
+                         f"platform ({len(plats)}); the layout is not what this reader assumes")
+    pos = {s: i for i, s in enumerate(ids)}
+    names = [f"{p}_{i}" for p, k in zip(plats, ks) for i in range(k)] + \
+            [f"{p}_missing" for p in plats]
+    out: dict[str, torch.Tensor] = {}
+    for s in subject_ids:
+        i = pos.get(s)
+        if i is None:
+            v = torch.zeros(width, dtype=torch.float32)
+            v[-len(plats):] = 1.0        # absent from the file at all: every platform missing
+        else:
+            row = np.nan_to_num(sig[fold, i], nan=0.0)
+            v = torch.as_tensor(row, dtype=torch.float32)
+        out[s] = v
+    return out, names
+

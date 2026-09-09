@@ -389,11 +389,17 @@ class CognitiveResilienceDataModule(pl.LightningDataModule):
         cfg = self._data_cfg.get("serum_film")
         if cfg is None:
             return None
-        from src.data.serum_film import load_serum_film_block
+        import numpy as np
 
-        block, names = load_serum_film_block(
-            Path(cfg.path), int(self.fold_idx), list(subject_ids)
-        )
+        from src.data.serum_film import load_multiassay_film_block, load_serum_film_block
+
+        # Dispatch on the FILE's own schema rather than a second config key: the multi-assay
+        # artifact carries a per-platform presence mask, the single-assay one carries has_serum.
+        path = Path(cfg.path)
+        with np.load(path, allow_pickle=True) as z:
+            multi = "has_platform" in z.files
+        loader = load_multiassay_film_block if multi else load_serum_film_block
+        block, names = loader(path, int(self.fold_idx), list(subject_ids))
         n_missing = sum(1 for v in block.values() if float(v[-1]) == 1.0)
         logger.info(
             "Serum FiLM block injected: fold=%d %d fields %s, %d/%d subjects carry serum",

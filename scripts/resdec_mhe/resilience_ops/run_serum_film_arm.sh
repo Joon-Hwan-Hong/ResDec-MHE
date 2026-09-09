@@ -23,12 +23,13 @@
 set -uo pipefail
 cd /host/milan/tank/Joon/proj_ml_snrna
 
-CFG=configs/resdec_mhe/serum_film.yaml
+CFG="${CFG:-configs/resdec_mhe/serum_film.yaml}"
+ARMNAME="${ARMNAME:-serum_film}"
 SEED="${SEED:-42}"
 GPU="${GPU:-0}"
 FOLDS="${FOLDS:-0 1 2 3 4}"
-OUT=outputs/canonical/serum_film/p5_seed${SEED}
-LOG=outputs/logs/serum_film_seed${SEED}
+OUT=outputs/canonical/${ARMNAME}/p5_seed${SEED}
+LOG=outputs/logs/${ARMNAME}_seed${SEED}
 mkdir -p "$LOG"
 FAILED=0
 

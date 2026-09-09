@@ -1,0 +1,53 @@
+# The deployed model, conditioned on ALL FIVE ante-mortem assays.
+#
+# WHY THIS EXISTS AND WHAT IT CORRECTS. Three earlier seams put ante-mortem data inside the model and
+# none moved accuracy, and all three used the SAME 8-dimensional serum metabolome signature over 253
+# donors. The cohort carries 346 donors with at least one assay across five platforms: metabolome
+# 253, leiden 252, baker 214, somascan 173, monocyte 136. So those three results were one experiment
+# on one platform, and 93 donors carrying blood were told they carried none.
+#
+# WHAT DIFFERS FROM `serum_film.yaml`: the FiLM block is 45 dims rather than 9, being 5 platforms x 8
+# components plus one missingness bit PER PLATFORM. `d_metadata` is 8 deployed fields + 45.
+#
+# THE MISSINGNESS BIT IS PER PLATFORM, WHICH IS THE POINT. A donor with a metabolome and no monocyte
+# library says exactly that, rather than being collapsed into one "has blood" flag. Partial coverage
+# across platforms is the normal condition of this cohort, not a defect in it.
+#
+# ABSENT COMPONENTS ARE NaN ON DISK AND ZERO HERE. NaN stops a mask-blind consumer inventing a donor
+# at the cohort centre; the encoder cannot take a NaN, and FiLM initialises gamma=1 beta=0 so a zero
+# block is a near-identity no-op while the platform's own bit asserts the absence.
+#
+# RUN: SEED=42 bash scripts/resdec_mhe/resilience_ops/run_serum_film_arm.sh   (with CFG overridden)
+
+experiment:
+  run_name: "multiassay_film_seed42"
+
+model:
+  n_genes: 4785
+  n_cell_types: 31
+  resdec_head:
+    d_metadata: 53
+    n_heads: 4
+    n_stages: 1
+    aux_lambdas: [1.0]
+    use_diff_attn: false
+
+training:
+  lr: 0.0015
+  weight_decay: 5.6e-6
+  max_epochs: 20
+  early_stopping:
+    patience: 5
+    min_epochs: 3
+    min_delta: 0.0
+    monitor: "val/r2"
+    mode: "max"
+
+data:
+  dataloader:
+    batch_size: 24
+  use_cached_embeddings: false
+  tabpfn_oof_dir: data/canonical
+  tabpfn_outer_dir: data/canonical
+  serum_film:
+    path: outputs/canonical/multiassay_signature_per_fold.npz
