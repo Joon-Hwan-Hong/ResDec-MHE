@@ -13,10 +13,19 @@ is the part of the movement that is serum content. The two forms are equal on ev
 the deployed term is common to both, and this producer computes the left-hand form and asserts the
 identity rather than assuming it.
 
-ONE RESAMPLE SERVES ALL THREE ARMS. The arms are paired by construction: same donors, same target,
+ONE RESAMPLE SERVES EVERY ARM. The arms are paired by construction: same donors, same target,
 same folds, same 2000 tissue columns. Drawing a separate bootstrap per arm and reading the intervals
 against each other would answer a question nobody asked and would inflate the spread by the target's
 own sampling variance, which cancels inside a paired draw.
+
+THE SECOND FAMILY OF ARMS CHANGES THE CONTEXT SET RATHER THAN THE DESIGN. `--retrieval-am-dir` and
+its three controls fit each query donor against a restricted set of training donors chosen by a key,
+and they are read against `--full-context-dir`, the same tissue-only design with every training
+donor in the context. `retrieval_random` is the same context-size change with no retrieval in it,
+`retrieval_tissue` is the similarity the model can already compute for itself, and
+`retrieval_scrambled_key` is the ante-mortem key permuted across donors so the coverage pattern
+lands on different people. They ride the same paired bootstrap, which is the whole reason the
+difference between two of them is readable.
 
 CORRELATIONS ARE COMBINED THROUGH FISHER'S Z, NEVER AVERAGED RAW. A mean of correlations is not a
 correlation. Per-fold rho goes through atanh, the folds are averaged there, and only a reported
@@ -59,6 +68,12 @@ ARMS = ("deployed", "fused", "shuffled")
 # multi-assay signature has. It moves WHICH donors carry an assay while holding the content, so it
 # separates a gain from the panel from a gain from who was sampled.
 OPTIONAL_ARM = "scrambled"
+# The retrieval family. These arms leave the design alone and change WHICH training donors each
+# query donor is fitted against, so they are read against `full_context` rather than against
+# `fused`: `full_context` is the same 2000-column design with every training donor in the context,
+# which is the one thing they alter.
+RETRIEVAL_ARMS = ("full_context", "full_context_cpu", "retrieval_am", "retrieval_random",
+                  "retrieval_tissue", "retrieval_scrambled_key", "retrieval_matched")
 # Every contrast is `minus`-oriented so a positive value always means the first arm scored higher.
 BASE_CONTRASTS = (
     ("fused", "deployed"),
@@ -73,6 +88,38 @@ SCRAMBLED_CONTRASTS = (
     # where the coverage pattern sits.
     ("shuffled", "scrambled"),
 )
+RETRIEVAL_CONTRASTS = (
+    # THE DEVICE PRICE, and it is first because it bounds how much of everything below could be
+    # the machine. The two arms are the same design, the same context, the same code path and the
+    # same seed, differing only in which processor ran the forward pass. A device difference larger
+    # than a retrieval contrast would mean nothing below is readable.
+    ("full_context", "full_context_cpu"),
+    # What retrieval does at all: the context stops being every training donor.
+    ("retrieval_am", "full_context"),
+    # The same context-size change with no retrieval in it. Without this a gain reads as "a smaller
+    # context fits better", which is a property of k and not of the blood.
+    ("retrieval_random", "full_context"),
+    ("retrieval_am", "retrieval_random"),
+    # Whether ante-mortem similarity beats the similarity the model can already compute for itself.
+    ("retrieval_tissue", "full_context"),
+    ("retrieval_am", "retrieval_tissue"),
+    # Whether the key is the blood or who was assayed.
+    ("retrieval_scrambled_key", "full_context"),
+    ("retrieval_am", "retrieval_scrambled_key"),
+    # The same isolation applied to the other two keys. Without these the arm's own key is the only
+    # one read against the context-size change, and a table where one arm is controlled and the
+    # others are not invites the reader to compare a controlled number with an uncontrolled one.
+    ("retrieval_tissue", "retrieval_random"),
+    ("retrieval_scrambled_key", "retrieval_random"),
+    # THE ONE THAT MAKES A POSITIVE RESULT READABLE. The arm's key is a supervised projection onto
+    # the target, and so is this control, matched on how well it sorts donors by outcome and
+    # carrying no blood. The arm beating random while this control beats random equally says a
+    # target-sorting key retrieves well; the arm beating THIS is the only outcome that says blood
+    # similarity is doing the work.
+    ("retrieval_matched", "full_context"),
+    ("retrieval_matched", "retrieval_random"),
+    ("retrieval_am", "retrieval_matched"),
+)
 SERUM_CONTENT_CONTRAST = "fused_minus_shuffled"
 _MIN_SCORABLE = 3
 
@@ -82,10 +129,17 @@ def _name(a: str, b: str) -> str:
 
 
 def contrasts_for(arms: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
-    """The contrast list for the arms actually present."""
-    if OPTIONAL_ARM in arms:
-        return BASE_CONTRASTS + SCRAMBLED_CONTRASTS
-    return BASE_CONTRASTS
+    """The contrast list for the arms actually present.
+
+    Retrieval contrasts are added only when both of their arms were passed, so a run that scores
+    the ante-mortem arm against its random control alone does not silently report contrasts against
+    arms that were never built.
+    """
+    out = BASE_CONTRASTS if all(a in arms for a in ARMS) else ()
+    return out + tuple(
+        (a, b) for a, b in SCRAMBLED_CONTRASTS + RETRIEVAL_CONTRASTS
+        if a in arms and b in arms
+    )
 
 
 def load_arm(
@@ -200,13 +254,19 @@ def contrast_block(
     return out
 
 
-def difference_of_differences(y: np.ndarray, draws: dict[str, np.ndarray]) -> dict:
+def difference_of_differences(y: np.ndarray, draws: dict[str, np.ndarray]) -> dict | None:
     """(fused minus deployed) minus (shuffled minus deployed), formed inside each draw.
 
     Computed in the two-term form the question is asked in, then checked against the one-term form
     it reduces to. The identity holds exactly because the deployed term is the same number in both
     differences within a draw; asserting it is how a future arm-ordering bug announces itself.
+
+    Returns None when the three arms it is built from were not all scored, which is the case for a
+    retrieval run: those arms change the context set and not the design block, so the serum-content
+    difference of differences is not a quantity they have.
     """
+    if not all(f"{a}_z" in draws for a in ARMS):
+        return None
     if draws["fused_z"].size == 0:
         return {"n": int(len(y)), "dod_z_spearman_ci95": None, "dod_r2_ci95": None,
                 "n_boot_used": 0, "equals_fused_minus_shuffled": None}
@@ -238,10 +298,11 @@ def aggregate(
     fold-mean quantity that is reported, not a single fold's. Folds whose draw counts differ are
     truncated to the shortest, since a draw has to pair across folds to be averaged within itself.
     """
-    usable = [d for d in per_fold_draws if d["fused_z"].size > 0]
+    probe = f"{arms[0]}_z"
+    usable = [d for d in per_fold_draws if d[probe].size > 0]
     if not usable:
         return {"n_folds": 0}
-    width = min(d["fused_z"].size for d in usable)
+    width = min(d[probe].size for d in usable)
     agg_draws = {
         f"{arm}_{stat}": np.mean(
             np.stack([d[f"{arm}_{stat}"][:width] for d in usable]), axis=0
@@ -289,35 +350,45 @@ def aggregate(
             "per_fold_dz_spearman": [round(v, 4) for v in per_fold_dz],
             "per_fold_d_r2": [round(v, 4) for v in per_fold_dr2],
         }
-    dod_z = (agg_draws["fused_z"] - agg_draws["deployed_z"]) - (
-        agg_draws["shuffled_z"] - agg_draws["deployed_z"])
-    dod_r2 = (agg_draws["fused_r2"] - agg_draws["deployed_r2"]) - (
-        agg_draws["shuffled_r2"] - agg_draws["deployed_r2"])
-    out["difference_of_differences"] = {
-        "what": "(fused minus deployed) minus (shuffled minus deployed), the serum-content effect",
-        "mean_dz_spearman": round(point_z["fused"] - point_z["shuffled"], 4),
-        "mean_dz_spearman_ci95": _ci95(dod_z),
-        "mean_d_r2": round(point_r2["fused"] - point_r2["shuffled"], 4),
-        "mean_d_r2_ci95": _ci95(dod_r2),
-        "n_boot_used": int(width),
-        "equals_fused_minus_shuffled": bool(
-            np.allclose(dod_z, agg_draws["fused_z"] - agg_draws["shuffled_z"])
-            and np.allclose(dod_r2, agg_draws["fused_r2"] - agg_draws["shuffled_r2"])
-        ),
-    }
+    if all(a in arms for a in ARMS):
+        dod_z = (agg_draws["fused_z"] - agg_draws["deployed_z"]) - (
+            agg_draws["shuffled_z"] - agg_draws["deployed_z"])
+        dod_r2 = (agg_draws["fused_r2"] - agg_draws["deployed_r2"]) - (
+            agg_draws["shuffled_r2"] - agg_draws["deployed_r2"])
+        out["difference_of_differences"] = {
+            "what": "(fused minus deployed) minus (shuffled minus deployed), the serum-content "
+                    "effect",
+            "mean_dz_spearman": round(point_z["fused"] - point_z["shuffled"], 4),
+            "mean_dz_spearman_ci95": _ci95(dod_z),
+            "mean_d_r2": round(point_r2["fused"] - point_r2["shuffled"], 4),
+            "mean_d_r2_ci95": _ci95(dod_r2),
+            "n_boot_used": int(width),
+            "equals_fused_minus_shuffled": bool(
+                np.allclose(dod_z, agg_draws["fused_z"] - agg_draws["shuffled_z"])
+                and np.allclose(dod_r2, agg_draws["fused_r2"] - agg_draws["shuffled_r2"])
+            ),
+        }
     return out
 
 
 def main(args) -> None:
     splits = load_splits(args.splits_path)
     serum = load_serum_signature(Path(args.serum_npz))
-    dirs = {
-        "deployed": Path(args.deployed_dir),
-        "fused": Path(args.fused_dir),
-        "shuffled": Path(args.shuffled_dir),
-    }
-    if args.scrambled_dir:
-        dirs[OPTIONAL_ARM] = Path(args.scrambled_dir)
+    dirs = {"deployed": Path(args.deployed_dir)}
+    for arm, value in (
+        ("fused", args.fused_dir),
+        ("shuffled", args.shuffled_dir),
+        (OPTIONAL_ARM, args.scrambled_dir),
+        ("full_context", args.full_context_dir),
+        ("full_context_cpu", args.full_context_cpu_dir),
+        ("retrieval_am", args.retrieval_am_dir),
+        ("retrieval_random", args.retrieval_random_dir),
+        ("retrieval_tissue", args.retrieval_tissue_dir),
+        ("retrieval_scrambled_key", args.retrieval_scrambled_key_dir),
+        ("retrieval_matched", args.retrieval_matched_dir),
+    ):
+        if value:
+            dirs[arm] = Path(value)
     arms = tuple(dirs)
     contrasts = contrasts_for(arms)
     folds = args.folds
@@ -370,12 +441,33 @@ def main(args) -> None:
             "the ante-mortem panel from a gain from who was sampled"
             if OPTIONAL_ARM in arms else "not run in this report"
         ),
-        "serum_content_effect": "the difference of differences, which reduces exactly to "
-                                f"{SERUM_CONTENT_CONTRAST}: the shuffled arm holds the columns, the "
-                                "missingness pattern and every column's marginal and destroys only "
-                                "the donor-to-serum pairing",
+        "serum_content_effect": (
+            "the difference of differences, which reduces exactly to "
+            f"{SERUM_CONTENT_CONTRAST}: the shuffled arm holds the columns, the "
+            "missingness pattern and every column's marginal and destroys only "
+            "the donor-to-serum pairing"
+            if all(a in arms for a in ARMS) else
+            "not run in this report; the retrieval arms change the context set and not the design "
+            "block, so the serum-content difference of differences is not a quantity they have"
+        ),
+        "device_price": (
+            "full_context_minus_full_context_cpu is the same design, context, code path and seed "
+            "on two processors, so it bounds how much of any retrieval contrast could be the "
+            "machine; it is the only CPU-against-GPU contrast here and every retrieval contrast is "
+            "within-device"
+            if "full_context_cpu" in arms else "not run in this report"
+        ),
+        "retrieval_family": (
+            "the retrieval arms leave the design alone and change which training donors each query "
+            "donor is fitted against, so they are read against full_context: the same tissue-only "
+            "design with every training donor in the context. retrieval_random is the same "
+            "context-size change with no retrieval in it, retrieval_tissue is the similarity the "
+            "model can already compute for itself, and retrieval_scrambled_key is the ante-mortem "
+            "key permuted across donors so coverage lands on different people"
+            if any(a in arms for a in RETRIEVAL_ARMS) else "not run in this report"
+        ),
         "combination": "correlations through Fisher's z, never averaged raw; R2 as the fold mean",
-        "pairing": "one common bootstrap resample serves all three arms within a draw, so the "
+        "pairing": "one common bootstrap resample serves EVERY arm within a draw, so the "
                    "target's own sampling variance cancels inside every contrast",
         "subset_meaning": {
             "all_donors": "every held-out donor in the fold",
@@ -404,17 +496,18 @@ def main(args) -> None:
         agg = report["aggregate"][subset]
         if not agg.get("n_folds"):
             continue
-        dod = agg["difference_of_differences"]
+        dod = agg.get("difference_of_differences")
         r2s = ", ".join(f"{a} {agg['arms'][a]['mean_r2']:+.4f}" for a in arms)
         print(f"\n{subset}: fold-mean R2 {r2s}")
         for a, b in contrasts:
             c = agg["contrasts"][_name(a, b)]
-            print(f"  {_name(a, b):26s} dR2 {c['mean_d_r2']:+.4f} {c['mean_d_r2_ci95']} "
+            print(f"  {_name(a, b):38s} dR2 {c['mean_d_r2']:+.4f} {c['mean_d_r2_ci95']} "
                   f"({c['folds_positive_d_r2']} folds up)  "
                   f"dz {c['mean_dz_spearman']:+.4f} {c['mean_dz_spearman_ci95']} "
                   f"({c['folds_positive_dz']} folds up)")
-        print(f"  serum-content effect dR2 {dod['mean_d_r2']:+.4f} {dod['mean_d_r2_ci95']}, "
-              f"dz {dod['mean_dz_spearman']:+.4f} {dod['mean_dz_spearman_ci95']}")
+        if dod is not None:
+            print(f"  serum-content effect dR2 {dod['mean_d_r2']:+.4f} {dod['mean_d_r2_ci95']}, "
+                  f"dz {dod['mean_dz_spearman']:+.4f} {dod['mean_dz_spearman_ci95']}")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -429,8 +522,52 @@ def build_parser() -> argparse.ArgumentParser:
         "--fused-dir", default=str(_ROOT / "outputs/canonical/serum_fused_base/raw"),
     )
     p.add_argument(
+        "--no-fused", dest="fused_dir", action="store_const", const=None,
+        help="Leave the fused arm out, for a run that only scores the retrieval family.",
+    )
+    p.add_argument(
         "--shuffled-dir",
         default=str(_ROOT / "outputs/canonical/serum_fused_base_shuffled/raw"),
+    )
+    p.add_argument(
+        "--no-shuffled", dest="shuffled_dir", action="store_const", const=None,
+        help="Leave the content-shuffled control out; it controls the design block, not the key.",
+    )
+    p.add_argument(
+        "--full-context-dir", default=None,
+        help=(
+            "The tissue-only base with every training donor in the context, built by this "
+            "producer's own code path. It is what the retrieval arms are read against, because it "
+            "differs from them in the context set alone."
+        ),
+    )
+    p.add_argument(
+        "--full-context-cpu-dir", default=None,
+        help=(
+            "The same full-context tissue-only arm built on CPU. Scored on the same paired "
+            "bootstrap purely to price the device: it is the only CPU-against-GPU contrast in the "
+            "report, and every retrieval contrast is within-device."
+        ),
+    )
+    p.add_argument(
+        "--retrieval-am-dir", default=None,
+        help="The arm: each query donor fitted against its nearest training donors in the "
+             "five-platform ante-mortem signature space.",
+    )
+    p.add_argument(
+        "--retrieval-random-dir", default=None,
+        help="Control: contexts of the same size drawn at random, which isolates the retrieval "
+             "from the context-size change.",
+    )
+    p.add_argument(
+        "--retrieval-tissue-dir", default=None,
+        help="Control: contexts of the same size retrieved in the fold's tissue columns, which "
+             "asks whether ante-mortem similarity beats the similarity the model already has.",
+    )
+    p.add_argument(
+        "--retrieval-scrambled-key-dir", default=None,
+        help="Control: contexts retrieved with the ante-mortem key permuted across donors, which "
+             "separates the blood from who was assayed.",
     )
     p.add_argument(
         "--scrambled-dir", default=None,
@@ -438,6 +575,14 @@ def build_parser() -> argparse.ArgumentParser:
             "Optional fourth arm: the coverage-scrambled base, whose donor rows were permuted "
             "across every donor so the ante-mortem coverage pattern lands on different people. "
             "Scored on the same bootstrap as the others."
+        ),
+    )
+    p.add_argument(
+        "--retrieval-matched-dir", default=None,
+        help=(
+            "Control: contexts retrieved with a tissue-derived supervised key carrying no blood, "
+            "matched to the arm's key on how well it sorts training donors by outcome. It is what "
+            "separates 'blood is a good retrieval key' from 'a target-sorting key is'."
         ),
     )
     p.add_argument(

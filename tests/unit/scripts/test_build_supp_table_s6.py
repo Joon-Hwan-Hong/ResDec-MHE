@@ -45,7 +45,10 @@ def _expected_ranks(rel_path: str) -> dict[str, int]:
 
 
 def test_wasserstein_source_is_the_provenanced_pseudobulk_summary():
-    assert mod._WASSERSTEIN == WORKTREE_ROOT / _PSEUDOBULK_WASSERSTEIN
+    # Compared after resolving, so the assertion is about WHICH FILE is read and not about which
+    # spelling of the path reaches it. The producer derives an absolute root while a worktree
+    # reaches the same artifact tree through a symlinked `outputs`, and both name one file on disk.
+    assert mod._WASSERSTEIN.resolve() == (WORKTREE_ROOT / _PSEUDOBULK_WASSERSTEIN).resolve()
     payload = json.loads(mod._WASSERSTEIN.read_text())
     assert payload["provenance"]["source"] == "pseudobulk"
 
