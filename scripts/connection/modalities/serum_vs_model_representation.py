@@ -1,8 +1,11 @@
 """Which DIMENSIONS of the model's donor representation does serum read?
 
-THE GAP THIS CLOSES. The ante-mortem programme has never touched the model. No file under
-`src/models/`, `src/training/`, `src/data/` or `configs/resdec_mhe/` mentions serum, metabolome,
-SomaScan, oxylipin, lipidome or monocyte. Where the two were compared once
+THE GAP THIS CLOSED WHEN IT WAS WRITTEN. The ante-mortem programme had not touched the model, and
+no file under `src/models/`, `src/training/`, `src/data/` or `configs/resdec_mhe/` mentioned serum,
+metabolome, SomaScan, oxylipin, lipidome or monocyte. Four now do, all added 2026-09-08/09:
+`src/training/blood_auxiliary.py` and its wiring in `resdec_lightning_module.py`, which trains the
+encoder to predict the serum signature as a side task, and `src/data/serum_film.py` with
+`configs/resdec_mhe/serum_film.yaml`, which conditions the encoder on it instead. Where the two were compared once
 (`blood_predicts_brain_state.json`), serum was asked to predict the model's PREDICTION (r 0.0877,
 p 0.1095) and the model's ERROR (0.0884, p 0.0896), and reached neither; only the residual target
 itself (0.2249). That is a real result about the model's OUTPUT, which is one scalar. The head
