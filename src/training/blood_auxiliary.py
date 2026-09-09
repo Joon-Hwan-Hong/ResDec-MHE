@@ -7,10 +7,17 @@ representation (largest absolute correlation 0.2119 against a null-of-the-maximu
 p 0.4995) while the residual control passes at +0.2005, so the blood carries something the encoder
 does not. Supervising on it should ADD rather than duplicate.
 
-WHY IT LIVES HERE AND NOT IN `full_model.py`. The head is owned by the training wrapper, so it never
-enters a checkpoint, never appears in a `load_state_dict`, and cannot be reached at inference. That
-makes "dropped at inference" a property of where the code sits rather than a flag someone can forget
-to set. SEA-AD and PsychAD have no blood, and they are scored by exactly the model that exists today.
+WHY IT LIVES HERE AND NOT IN `full_model.py`. The head is owned by the training wrapper, so no
+inference path constructs it and none can call it. That makes "dropped at inference" a property of
+where the code sits rather than a flag someone can forget to set. SEA-AD and PsychAD have no blood,
+and they are scored by exactly the model that exists today.
+
+WHAT THAT DOES NOT BUY, and the first SEA-AD transport of the blood arm is where it surfaced.
+Lightning's `state_dict()` walks every registered submodule of the LightningModule, so the head IS
+written into the checkpoint as `blood_head.*`. A driver rebuilding the deployed module from the
+deployed config gets no head and loads with strict=True, and those two keys raise.
+`ResDecLightningModule.on_load_checkpoint` drops them for a module that has no head, and keeps them
+for one that does so a blood run can still resume.
 
 WHY THE MASK IS THE WHOLE PROBLEM. 253 of 516 donors carry a serum metabolome. The lazy way to handle
 the rest is to mean-fill their signature and take the loss over everybody; it runs, it converges, and

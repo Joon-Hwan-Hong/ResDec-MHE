@@ -11,9 +11,10 @@
 # transport that scores the result. Tuning it against SEA-AD or PsychAD would make the payoff
 # measurement circular.
 #
-# NOTHING AT INFERENCE. The head lives in the LightningModule, not in FullModel, so it is absent
-# from every checkpoint. SEA-AD and PsychAD have no blood and are scored by exactly the model that
-# exists today.
+# NOTHING AT INFERENCE. The head lives in the LightningModule, not in FullModel, so no inference
+# path constructs or calls it. Lightning does write it into the checkpoint, which
+# ResDecLightningModule.on_load_checkpoint drops when the loading module has no head. SEA-AD and
+# PsychAD have no blood and are scored by exactly the model that exists today.
 #
 # COST, measured not projected: 23.83 s/epoch on 42.5 s of fixed overhead (EXP-358), so 8.65 min per
 # fold-seed, 10 runs per arm, ~1.5 h wall clock with the two arms on separate cards.

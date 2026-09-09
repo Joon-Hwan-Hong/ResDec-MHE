@@ -95,3 +95,70 @@ def test_the_head_maps_the_representation_to_the_signature_width(hidden):
     head = BloodAuxiliaryHead(d_subject=8, d_signature=5, hidden=hidden)
     out = head(torch.randn(3, 8))
     assert out.shape == (3, 5)
+
+
+@pytest.fixture
+def cfg(default_config_path):
+    """The deployed module config, minus anything the blood head needs.
+
+    Mirrors `tests/unit/training/test_resdec_lightning_module.py::cfg`: the deterministic head keeps
+    Pyro out of a test about state-dict keys.
+    """
+    from omegaconf import OmegaConf
+
+    base = OmegaConf.load(default_config_path)
+    OmegaConf.set_struct(base, False)
+    OmegaConf.set_struct(base.model, False)
+    base.model.n_genes = 4785
+    base.model.n_cell_types = 31
+    base.model.head = OmegaConf.create({"type": "deterministic", "d_hidden": 32})
+    base.model.resdec_head = OmegaConf.create({"d_metadata": 8, "n_heads": 4})
+    base.training.lr = 0.0015
+    base.training.weight_decay = 5.6e-6
+    return base
+
+
+def _trained_with_head(cfg):
+    from src.training.resdec_lightning_module import ResDecLightningModule
+
+    mod = ResDecLightningModule(cfg)
+    mod.blood_head = BloodAuxiliaryHead(d_subject=cfg.model.d_fused, d_signature=8)
+    return mod
+
+
+def test_a_blood_arm_checkpoint_loads_into_a_module_that_has_no_blood_head(cfg):
+    """THE DEFECT: Lightning saves the WHOLE module, so the aux head IS in the checkpoint.
+
+    Keeping the head out of `full_model.py` stops inference from CALLING it. It does not stop
+    Lightning from SAVING it, because `state_dict()` walks every registered submodule of the
+    LightningModule. Every transport and interpretability driver rebuilds the deployed module from
+    the deployed config, which has no blood signature and therefore no head, then loads with
+    strict=True. Two extra keys make that raise, which is exactly what the first SEA-AD transport of
+    the blood arm did.
+    """
+    from src.training.resdec_lightning_module import ResDecLightningModule
+
+    ckpt = {"state_dict": _trained_with_head(cfg).state_dict()}
+    assert any(k.startswith("blood_head.") for k in ckpt["state_dict"]), (
+        "the aux head is absent from the trained module's state_dict, so this test is vacuous")
+
+    deployed = ResDecLightningModule(cfg)
+    assert deployed.blood_head is None, "the deployed config must build no blood head"
+    deployed.on_load_checkpoint(ckpt)
+    deployed.load_state_dict(ckpt["state_dict"], strict=True)
+
+
+def test_resuming_a_blood_run_keeps_the_auxiliary_weights(cfg):
+    """The strip is conditional on what the module IS, so a blood run can still resume.
+
+    Dropping the keys unconditionally at save time would make every resumed blood run reinitialise
+    its auxiliary head silently.
+    """
+    trained = _trained_with_head(cfg)
+    ckpt = {"state_dict": trained.state_dict()}
+    resumed = _trained_with_head(cfg)
+    resumed.on_load_checkpoint(ckpt)
+    assert any(k.startswith("blood_head.") for k in ckpt["state_dict"]), (
+        "the auxiliary keys were stripped from a module that HAS the head; a resume would lose them")
+    resumed.load_state_dict(ckpt["state_dict"], strict=True)
+    assert torch.equal(resumed.blood_head.net.weight, trained.blood_head.net.weight)

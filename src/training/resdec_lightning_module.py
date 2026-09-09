@@ -258,7 +258,8 @@ class ResDecLightningModule(pl.LightningModule):
         # Optional. When cfg.data.blood_signature_npz is set, a small head reads the same
         # `attended` representation and is supervised on the donor's serum signature. It exists to
         # shape the representation and is NEVER used to predict anything: it is owned here rather
-        # than by the encoder, so it does not enter a checkpoint and inference cannot reach it.
+        # than by the encoder, so no inference path can reach it. Lightning still writes it into the
+        # checkpoint, which `on_load_checkpoint` below drops for a module that has no head.
         # SEA-AD and PsychAD have no blood and are scored by exactly the model that exists today.
         #
         # 253 of 516 donors carry a serum metabolome, so the loss SELECTS on a mask rather than
@@ -283,6 +284,25 @@ class ResDecLightningModule(pl.LightningModule):
                 int(fold), self._blood_weight, self._blood_permuted,
                 len(self._blood_sig), len(self._blood_all_ids),
             )
+
+    def on_load_checkpoint(self, checkpoint: dict) -> None:
+        """Drop the auxiliary blood head's weights when this module does not have one.
+
+        `state_dict()` walks every registered submodule of the LightningModule, so a checkpoint from
+        a blood-supervised run carries `blood_head.*`. Every transport and interpretability driver
+        rebuilds the deployed module from the deployed config, which sets no signature and therefore
+        builds no head, and loads with strict=True; the extra keys raise there.
+
+        The drop is conditional on what THIS module is, so resuming a blood run keeps its auxiliary
+        weights, and strict loading still catches every other unexpected key.
+        """
+        if self.blood_head is not None:
+            return
+        state = checkpoint.get("state_dict")
+        if not state:
+            return
+        for key in [k for k in state if k.startswith("blood_head.")]:
+            del state[key]
 
     def _load_blood_signature(self, npz_path: Path, fold: int) -> None:
         """Per-fold serum signature, keyed by subject id, with the missing donors simply absent.
