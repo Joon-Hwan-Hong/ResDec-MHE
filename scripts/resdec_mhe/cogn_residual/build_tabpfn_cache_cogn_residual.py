@@ -96,6 +96,23 @@ def main() -> int:
                    help="Where to write variant tabpfn_oof_fold{F}.npz + "
                         "tabpfn_outer_fold{F}.npz files.")
     p.add_argument("--folds", nargs="+", type=int, default=[0, 1, 2, 3, 4])
+    p.add_argument(
+        "--predict-train-without-target", action="store_true",
+        help=(
+            "Also write a base prediction for TRAIN subjects whose target is undefined, from the "
+            "inner-fold model they are assigned to. Fitting still uses only the subjects who have "
+            "a target."
+        ),
+    )
+    p.add_argument(
+        "--predict-val-without-target", action="store_true",
+        help=(
+            "Write a prediction for every val subject that has features, including those whose "
+            "target is undefined. Fitting still needs a target. Use for a target defined on part "
+            "of the cohort, such as the cognitive rate, where a base missing those subjects would "
+            "force the consumer to invent one."
+        ),
+    )
 
     p.add_argument("--splits-path", type=Path,
                    default=_ROOT / "outputs/splits.json")

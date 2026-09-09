@@ -183,6 +183,35 @@ def _validate_no_nan_columns(
             )
 
 
+def _visit_tensors(
+    visit_records: dict[str, tuple[Any, Any]] | None, subject_id: str,
+) -> dict[str, torch.Tensor]:
+    """The donor's per-visit lag and target as two 1-D tensors, or nothing at all.
+
+    Returns an EMPTY dict when no visit record set was supplied, so an arm that does not ask for
+    the trajectory target carries no new sample keys, the collate sees none, and the batch it
+    builds is the batch it builds today.
+
+    A donor present in the run but absent from the record set raises rather than silently
+    contributing no visits: a per-visit loss that quietly skips donors would report an arm scored
+    on a cohort nobody chose.
+    """
+    if visit_records is None:
+        return {}
+    rec = visit_records.get(subject_id)
+    if rec is None:
+        raise KeyError(
+            f"subject {subject_id!r} has no visit record but the trajectory target is configured. "
+            f"The record set holds {len(visit_records)} donors. Rebuild the visit cache over this "
+            "cohort rather than training on a silently smaller one."
+        )
+    lag, target = rec
+    return {
+        "visit_lag": torch.as_tensor(lag, dtype=torch.float32),
+        "visit_target": torch.as_tensor(target, dtype=torch.float32),
+    }
+
+
 class CognitiveResilienceDataset(Dataset):
     """
     Dataset for cognitive resilience prediction from snRNA-seq data.
@@ -222,6 +251,7 @@ class CognitiveResilienceDataset(Dataset):
         age_std: float | None = None,
         allow_missing_pathology: bool = False,
         extra_metadata: dict[str, torch.Tensor] | None = None,
+        visit_records: dict[str, tuple[Any, Any]] | None = None,
     ):
         """
         Initialize dataset.
@@ -313,6 +343,7 @@ class CognitiveResilienceDataset(Dataset):
         self.age_mean = age_mean
         self.age_std = age_std
         self.extra_metadata = extra_metadata
+        self.visit_records = visit_records
         self._metadata_vectors = _build_metadata_vectors(
             self.subject_ids, self.meta_csv, self.age_mean, self.age_std,
             extra=self.extra_metadata,
@@ -523,6 +554,8 @@ class CognitiveResilienceDataset(Dataset):
             "pathology": torch.from_numpy(pathology).float(),
             "cognition": torch.tensor([target], dtype=torch.float32),
         }
+        # Per-visit trajectory target. Empty, hence absent, unless the arm configured it.
+        sample.update(_visit_tensors(self.visit_records, subject_id))
 
         # FiLM metadata vector (APOE + sex + age + missingness bits). Only
         # attached when meta_csv was provided at __init__ — the lightning
@@ -827,6 +860,7 @@ class PrecomputedDataset(Dataset):
         age_std: float | None = None,
         allow_missing_pathology: bool = False,
         extra_metadata: dict[str, torch.Tensor] | None = None,
+        visit_records: dict[str, tuple[Any, Any]] | None = None,
     ):
         """
         Initialize from precomputed .pt features (loaded into RAM).
@@ -874,6 +908,7 @@ class PrecomputedDataset(Dataset):
         self.age_mean = age_mean
         self.age_std = age_std
         self.extra_metadata = extra_metadata
+        self.visit_records = visit_records
         # Default False so a typo in pathology_columns errors loudly instead
         # of silently zeroing the entire feature.
         self.allow_missing_pathology = allow_missing_pathology
@@ -965,6 +1000,8 @@ class PrecomputedDataset(Dataset):
                 "pathology": torch.from_numpy(self._pathology_array[i]).float(),
                 "cognition": self._cognition_tensors[i],
             }
+            # Per-visit trajectory target. Empty, hence absent, unless the arm configured it.
+            template.update(_visit_tensors(self.visit_records, subject_id))
             if self._metadata_vectors is not None:
                 template["metadata"] = self._metadata_vectors[i]
             # Pre-stack region pseudobulks into [n_regions, n_cell_types, n_genes]

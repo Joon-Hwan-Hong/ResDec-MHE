@@ -1,0 +1,57 @@
+# The deployed model, conditioned on the STACKED ante-mortem key.
+#
+# WHY THIS EXISTS. The four ante-mortem seams in the manuscript were all fed the 8-component-per-
+# platform signature block, and that block is now measured not to reach the target: fold-wise +0.0372
+# against a detectable 0.1501, where the full panels reach +0.1841 on the same 346 donors and the
+# same folds. So those four bounded nulls bound THE BLOCK and not blood, and the seams are re-run on
+# a representation that does reach the target.
+#
+# WHAT DIFFERS FROM `multiassay_film.yaml`: the block is 10 dims rather than 45, being ONE stacked
+# component per platform plus one missingness bit per platform. `d_metadata` is 8 deployed fields
+# plus 10. Everything else, the folds, the donors, the checkpoint selection and the architecture, is
+# held identical, so the only thing that moves is the representation.
+#
+# NO CODE WAS NEEDED AND THAT WAS CHECKED BY EXECUTION, NOT ASSUMED. The stacked key carries the same
+# schema `load_multiassay_film_block` already reads: `has_platform` is present, so the datamodule
+# dispatches to that reader on the FILE's own schema, `k_per_platform` is all 1 and the width is 10,
+# which satisfies the reader's own `width == sum(k) + one bit per platform` assertion. Loading it
+# returns a 10-wide block named metabolon_0, baker_0, leiden_0, somascan_0, monocyte_0 and the five
+# missingness bits, over the 346 of 516 donors carrying an assay at fold 0.
+#
+# THE COMPARATORS, unchanged, on the same folds and donors: EXP-368 at 8 dims reads
+# -0.0024 [-0.0307, +0.0244], and EXP-371 at 45 dims reads -0.0018 [-0.0241, +0.0195].
+#
+# RUN: SEED=42 bash scripts/resdec_mhe/resilience_ops/run_serum_film_arm.sh   (with CFG overridden)
+
+experiment:
+  run_name: "stacked_key_film_seed42"
+
+model:
+  n_genes: 4785
+  n_cell_types: 31
+  resdec_head:
+    d_metadata: 18
+    n_heads: 4
+    n_stages: 1
+    aux_lambdas: [1.0]
+    use_diff_attn: false
+
+training:
+  lr: 0.0015
+  weight_decay: 5.6e-6
+  max_epochs: 20
+  early_stopping:
+    patience: 5
+    min_epochs: 3
+    min_delta: 0.0
+    monitor: "val/r2"
+    mode: "max"
+
+data:
+  dataloader:
+    batch_size: 24
+  use_cached_embeddings: false
+  tabpfn_oof_dir: data/canonical
+  tabpfn_outer_dir: data/canonical
+  serum_film:
+    path: outputs/canonical/antemortem_stacked_key_per_fold.npz

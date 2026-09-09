@@ -335,6 +335,57 @@ def collate_fn(batch: list[dict[str, Any]]) -> dict[str, Any]:
     return result
 
 
+def _collate_visits(batch: list[dict[str, Any]]) -> dict[str, Any]:
+    """Pad each donor's dated visits to the batch's deepest donor, with a validity mask.
+
+    Returns an EMPTY dict when the samples carry no visit keys, so every arm that does not
+    configure the trajectory target gets exactly the batch it gets today: no new key, no new
+    allocation, no change to any consumer that iterates the result.
+
+    Shapes, when present:
+        visit_lag    [B, V] float32, years before death, PADDED WITH ZERO
+        visit_target [B, V] float32, the visit's residualised composite, PADDED WITH ZERO
+        visit_mask   [B, V] bool,    True where the entry is a real visit
+
+    THE MASK IS THE CONTRACT AND THE PAD VALUE IS NOT A SENTINEL. Zero is a perfectly legal lag
+    (a visit at death) and a perfectly legal target, so nothing downstream may infer validity from
+    the value. A consumer that reduces over these tensors without the mask silently scores a donor
+    with 3 visits as though they had V, which is the failure the mask exists to make impossible and
+    which the loss tests assert against directly.
+    """
+    if "visit_lag" not in batch[0]:
+        return {}
+    missing = [s.get("subject_id") for s in batch if "visit_lag" not in s]
+    if missing:
+        raise KeyError(
+            f"{len(missing)} of {len(batch)} samples carry no visit_lag while others do "
+            f"(e.g. {missing[:3]}). A batch that mixes the two would train part of the cohort on "
+            "the trajectory loss and pad the rest to nothing."
+        )
+    lengths = [int(s["visit_lag"].numel()) for s in batch]
+    v_max = max(lengths)
+    B = len(batch)
+    visit_lag = torch.zeros(B, v_max, dtype=torch.float32)
+    visit_target = torch.zeros(B, v_max, dtype=torch.float32)
+    visit_mask = torch.zeros(B, v_max, dtype=torch.bool)
+    for i, s in enumerate(batch):
+        n = lengths[i]
+        if n == 0:
+            raise ValueError(
+                f"subject {s.get('subject_id')!r} carries zero visits. The per-donor mean in the "
+                "trajectory loss would be 0/0, so this is refused where the donor can still be "
+                "named rather than surfacing as a NaN loss."
+            )
+        visit_lag[i, :n] = s["visit_lag"]
+        visit_target[i, :n] = s["visit_target"]
+        visit_mask[i, :n] = True
+    return {
+        "visit_lag": visit_lag,
+        "visit_target": visit_target,
+        "visit_mask": visit_mask,
+    }
+
+
 def collate_for_hgt(batch: list[dict[str, Any]], *, skip_region_mask: bool = False) -> dict[str, Any]:
     """
     Collate function returning flat concatenated tensors for HGTEncoderTensor.
@@ -429,6 +480,8 @@ def collate_for_hgt(batch: list[dict[str, Any]], *, skip_region_mask: bool = Fal
 
     if metadata is not None:
         result["metadata"] = metadata
+
+    result.update(_collate_visits(batch))
 
     return result
 

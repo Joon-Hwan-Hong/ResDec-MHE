@@ -1,0 +1,99 @@
+# TRAJECTORY arm FLOOR: the same arm with each donor's own visit LAGS permuted within that donor.
+#
+# WHAT IS HELD IDENTICAL. Every donor's set of per-visit target values, their count, their follow-up
+# depth, each donor's MEAN target exactly, the cohort, the folds, the architecture, the loss and its
+# donor-balanced weighting, the level base, and THE RATE BASE. What is destroyed is which target
+# value belongs to which time, which is precisely the trajectory.
+#
+# THE RATE BASE IS DELIBERATELY THE SAME FILE AS THE REAL ARM'S. The base is a tabular prediction of
+# the donor's rate and is not supervision, so permuting the supervision leaves it untouched. Sharing
+# it means the base's own contribution CANCELS in the arm-minus-floor gap, which is what makes that
+# gap a clean read on what the trajectory supervision adds rather than on what the base already knew.
+#
+# HOW THE RESULT IS TO BE WRITTEN, FIXED BEFORE THE RUN. The comparison is the GAP with its
+# bootstrap interval, its standard errors and its separation in SE units, computed by
+# scripts/audit/trajectory_floor_gap.py. An interval covering zero is UNRESOLVED at this cohort
+# size, which is a measurement about the design, and is never written as "the rate output is reading
+# the level".
+#
+# WHAT THE FLOOR'S OWN METRICS MEAN. Its val/r2_within_donor during training is scored against its
+# own SCRAMBLED targets and is a diagnostic, not the comparator; the comparator scores both arms'
+# rate outputs against the REAL visit record. Its LEVEL reading is the manipulation's positive
+# control and should survive, because the permutation preserves every donor's mean target exactly.
+# val/corr_level_rate is read here the same way as in the real arm, against the deployed targets'
+# own agreement of Pearson +0.6732 over 468 donors.
+#
+# Build its target with the same command as the real arm plus --permute-lags-within-donor, into
+# outputs/canonical/cogn_residual/trajectory_copath_all_lagfloor/visit_cache
+
+experiment:
+  run_name: "cogn_residual_trajectory_copath_all_lagfloor_seed42"
+
+model:
+  n_genes: 4785
+  n_cell_types: 31
+  resdec_head:
+    d_metadata: 8
+    n_heads: 4
+    n_stages: 1
+    aux_lambdas: [1.0]
+    use_diff_attn: false
+    # Builds the second readout. Must be set together with data.trajectory below; the module
+    # refuses a run that sets one without the other, because either alone is an arm nobody asked
+    # for: a rate output with no visit target trains on nothing, and a visit cache with no rate
+    # output silently runs the deployed arm while the config says otherwise.
+    trajectory: true
+
+training:
+  lr: 0.0015
+  weight_decay: 5.6e-6
+  max_epochs: 20
+  early_stopping:
+    # PATIENCE WIDENED FROM THE DEPLOYED ARM'S 5, ON A MEASUREMENT RATHER THAN A GUESS. One fold run
+    # for the full budget with no stopping rule put this metric's epoch-to-epoch step at sd 0.0927
+    # against a span of 0.3285, so a patience of 5 at min_delta 0 would stop on its own noise.
+    # Relative to its own span the metric is no noisier than val/r2 (0.282 against 0.320), which is
+    # why the answer is a wider patience and not a different metric.
+    # The recommended run removes the rule entirely with --es-patience 0 --save-every-epoch and
+    # selects the epoch post hoc and nested, which is the separation this project already keeps
+    # between a labelled oracle epoch and a deployable one.
+    patience: 10
+    min_epochs: 3
+    min_delta: 0.0
+    monitor: "val/r2_within_donor"
+    mode: "max"
+
+data:
+  dataloader:
+    batch_size: 24
+  use_cached_embeddings: false
+  # The scalar target stays the DEPLOYED level residual, so val/r2 is the deployed reading and the
+  # level base below is the deployed base.
+  residualize_against:
+    axes: ["gpath", "cvda_4gp2", "caa_4gp", "arteriol_scler", "tdp_st4",
+           "ci_num2_gct", "ci_num2_mct", "dlbdx_bin", "hspath_typ_bin",
+           "cvda_4gp2_missing", "caa_4gp_missing", "arteriol_scler_missing",
+           "tdp_st4_missing", "dlbdx_bin_missing", "hspath_typ_bin_missing"]
+    cache_dir: "outputs/canonical/cogn_residual/copath_all/cache"
+  tabpfn_oof_dir: outputs/canonical/cogn_residual/copath_all/stacked_cache
+  tabpfn_outer_dir: outputs/canonical/cogn_residual/copath_all/stacked_cache
+  trajectory:
+    # Checked against the visit cache's own summary.json at load time, exactly as the scalar axes
+    # are, so this list is a contract rather than a comment.
+    axes: ["gpath", "cvda_4gp2", "caa_4gp", "arteriol_scler", "tdp_st4",
+           "ci_num2_gct", "ci_num2_mct", "dlbdx_bin", "hspath_typ_bin",
+           "cvda_4gp2_missing", "caa_4gp_missing", "arteriol_scler_missing",
+           "tdp_st4_missing", "dlbdx_bin_missing", "hspath_typ_bin_missing"]
+    cache_dir: "outputs/canonical/cogn_residual/trajectory_copath_all_lagfloor/visit_cache"
+    # The rate output is a residual over its own cached tabular base, the same way the level output
+    # is over the level base. Built over ALL 516 donors: the base is a prediction from pathology, so
+    # the 48 donors without a slope of their own still have everything it needs.
+    rate_base_dir: outputs/canonical/cogn_residual/trajectory_copath_all/rate_stacked_cache
+    # donor: mean within a donor, then over donors, so every donor counts once whatever their
+    # follow-up depth. pooled is the CONTROL ARM for this choice and hands the deepest tenth of
+    # donors 21.4 percent of the gradient.
+    visit_loss_reduction: donor
+    # Weight on the extra plain MSE against the level at death. 0 means the per-visit term alone;
+    # the near-death visit is already in that term for the 365 of 516 donors whose last visit is
+    # within a year, so a non-zero default would fit that point twice.
+    level_anchor_weight: 0.0

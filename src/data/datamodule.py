@@ -14,7 +14,10 @@ from omegaconf import DictConfig
 
 from src.data.collate import create_dataloader
 from src.data.datasets import CognitiveResilienceDataset, PrecomputedDataset
-from src.data.feature_loaders import load_residualized_targets
+from src.data.feature_loaders import (
+    load_residualized_targets,
+    load_trajectory_targets,
+)
 from src.data.prefetch import ThreadedPrefetcher
 from src.data.splits import get_fold_subjects, get_final_train_subjects
 
@@ -94,6 +97,11 @@ class CognitiveResilienceDataModule(pl.LightningDataModule):
         # passes it as target_column. Empty string means use raw cogn_global.
         self._target_column_override: str = ""
 
+        # Per-visit trajectory target, loaded in setup() when cfg.data.trajectory is set and left
+        # None otherwise. None is what keeps every other arm's sample dict, batch dict and
+        # state_dict exactly what they are today.
+        self._visit_records: dict[str, tuple] | None = None
+
     @property
     def _effective_num_workers(self) -> int:
         """Return 0 workers when using precomputed (heap-loaded) data.
@@ -161,6 +169,28 @@ class CognitiveResilienceDataModule(pl.LightningDataModule):
                 "n_subjects=%d (axes=%s)",
                 self.fold_idx, cache_dir, len(residuals),
                 list(rcfg.axes),
+            )
+
+        # Per-visit trajectory target. Opt-in, and deliberately independent of the scalar target
+        # above: the trajectory arm keeps the deployed scalar as `cognition` so val/r2 stays the
+        # deployed reading, and adds the visits alongside it.
+        tcfg = self._data_cfg.get("trajectory")
+        if tcfg is not None:
+            if self.final_mode:
+                raise NotImplementedError(
+                    "final_mode=True with cfg.data.trajectory is not supported: the visit cache is "
+                    "per-fold because its two pathology fits are, and final_mode has no fold "
+                    "structure. Extend compute_trajectory_target.py to emit a final-mode cache."
+                )
+            self._visit_records = load_trajectory_targets(
+                subject_ids=self.metadata["ROSMAP_IndividualID"].tolist(),
+                cache_dir=Path(tcfg.cache_dir), fold_idx=self.fold_idx,
+                expected_axes=list(tcfg.axes),
+            )
+            n_visits = sum(len(v[0]) for v in self._visit_records.values())
+            logger.info(
+                "Trajectory target injected: fold=%d cache=%s %d donors, %d dated visits",
+                self.fold_idx, tcfg.cache_dir, len(self._visit_records), n_visits,
             )
 
         if self.final_mode:
@@ -336,6 +366,7 @@ class CognitiveResilienceDataModule(pl.LightningDataModule):
                 age_mean=self._train_age_mean,
                 age_std=self._train_age_std,
                 extra_metadata=extra_metadata,
+                visit_records=self._visit_records,
             )
         else:
             if self.adata is None:
@@ -377,6 +408,7 @@ class CognitiveResilienceDataModule(pl.LightningDataModule):
                 age_mean=self._train_age_mean,
                 age_std=self._train_age_std,
                 extra_metadata=extra_metadata,
+                visit_records=self._visit_records,
             )
 
     def _serum_film_block(self, subject_ids: list[str]) -> dict | None:
@@ -400,10 +432,19 @@ class CognitiveResilienceDataModule(pl.LightningDataModule):
             multi = "has_platform" in z.files
         loader = load_multiassay_film_block if multi else load_serum_film_block
         block, names = loader(path, int(self.fold_idx), list(subject_ids))
-        n_missing = sum(1 for v in block.values() if float(v[-1]) == 1.0)
+        # HOW MANY DONORS THE BLOCK ACTUALLY COVERS, counted over EVERY missingness bit rather
+        # than the last one. The single-assay layout ends in one `serum_missing` bit, so reading
+        # the last entry was right for it; the multi-assay layout ends in one bit PER PLATFORM,
+        # so the same read counted only the donors carrying the LAST platform. On the five-platform
+        # block that is monocyte, 136 donors, and it logged that as the arm's coverage where the
+        # union is 346. The trailing bits are the ones the loaders name `*_missing`, and a donor is
+        # covered when any one of them is zero.
+        n_bits = sum(1 for n in names if n.endswith("_missing"))
+        n_covered = sum(1 for v in block.values() if float(v[-n_bits:].min()) == 0.0)
         logger.info(
-            "Serum FiLM block injected: fold=%d %d fields %s, %d/%d subjects carry serum",
-            self.fold_idx, len(names), names, len(block) - n_missing, len(block),
+            "Serum FiLM block injected: fold=%d %d fields %s, %d/%d subjects carry at least one "
+            "of its %d platform(s)",
+            self.fold_idx, len(names), names, n_covered, len(block), n_bits,
         )
         return block
 

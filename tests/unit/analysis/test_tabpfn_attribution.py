@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 
 import pytest
+
+from tests.conftest import reserve_free_gpu
 import numpy as np
 
 import src.analysis.tabpfn_attribution as tm
@@ -182,7 +184,9 @@ def test_attribute_tabpfn_fold0_smoke():
         top_k_dir=Path("data/canonical"),
         tabpfn_model_cache_dir=Path(cache_dir),
         n_val_subjects=3,
-        device="cuda:1",
+        # Not a hardcoded card: see reserve_free_gpu. This test is marker-skipped by default, so
+        # it has never fired, but a card named in a test is a landmine whoever runs it next.
+        device=reserve_free_gpu()["in_process_device"],
     )
     # Shapes
     assert result["attributions"].shape == (3, 2000)

@@ -161,6 +161,94 @@ def device():
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
+def reserve_free_gpu() -> dict[str, object]:
+    """Pick a card nothing else is using, or SKIP the test.
+
+    THE DEFECT THIS REMOVES, AND IT WAS NOT HYPOTHETICAL. A test that names a physical card, as
+    ``--device cuda:1`` or ``device="cuda:1"``, aims at that card whatever else is running on it.
+    One such test ran beside a training arm that needed 39 GiB of a 47 GiB card and killed it with
+    an out-of-memory naming a 12.57 GiB neighbour. ``CUDA_VISIBLE_DEVICES`` is absolute in this
+    project, and a test that reaches past it by naming an index is a landmine for whoever runs the
+    suite next, not only for whoever wrote it. A promise not to run the suite during training is
+    not a fix, because the next person has made no such promise.
+
+    So the choice is made HERE and it is made safely:
+
+      * if the caller has already pinned the pytest process with ``CUDA_VISIBLE_DEVICES``, that
+        choice is honoured and passed through unchanged, and the test addresses ``cuda:0``, which
+        is the only device such a process can see;
+      * otherwise the physically free cards are found by asking the driver which cards hold a
+        COMPUTE process, and the lowest free one is pinned for the child;
+      * if every card is busy the test SKIPS, naming what is on them. It never waits, which would
+        block a suite, and it never crowds a process it did not start.
+
+    Returns a dict, because the two kinds of caller need different halves of the answer:
+
+      ``child_env``          environment overrides for a SUBPROCESS, which pin it to one card;
+      ``child_device``       the device string that subprocess should use, always ``cuda:0``,
+                             because after the pin it can see exactly one device;
+      ``in_process_device``  the device string for a test that runs in THIS process, where the pin
+                             cannot be applied after torch has initialised CUDA, so the physical
+                             index has to be addressed directly.
+    """
+    import os
+    import subprocess
+
+    if not torch.cuda.is_available():
+        pytest.skip("no CUDA device available")
+
+    pinned = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if pinned not in (None, ""):
+        # The caller already chose. Honour it rather than second-guessing it. This process already
+        # sees only the pinned card, so in-process work addresses cuda:0 too.
+        return {"child_env": {"CUDA_VISIBLE_DEVICES": pinned},
+                "child_device": "cuda:0", "in_process_device": "cuda:0"}
+
+    try:
+        busy_out = subprocess.run(
+            ["nvidia-smi", "--query-compute-apps=gpu_uuid", "--format=csv,noheader"],
+            capture_output=True, text=True, timeout=30, check=True,
+        ).stdout
+        cards_out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=index,uuid,memory.used", "--format=csv,noheader"],
+            capture_output=True, text=True, timeout=30, check=True,
+        ).stdout
+    except (OSError, subprocess.SubprocessError) as exc:
+        pytest.skip(f"cannot ask the driver which cards are free ({exc}); refusing to guess")
+
+    # A DECLARED card is busy even when the driver says it is idle. A five-fold run is five
+    # processes in a chain, and between one fold exiting and the next allocating the card reports
+    # no compute process and a few tens of MiB. That reading is true and not predictive: it was
+    # observed at 15:12:05 on 2026-09-09, in the same second one fold ended and the next began.
+    # See scripts/audit/gpu_reservation.py.
+    try:
+        from scripts.audit.gpu_reservation import held_cards
+        reserved = held_cards()
+    except Exception:  # noqa: BLE001 - a missing courtesy channel must not break the suite
+        reserved = {}
+
+    busy_uuids = {line.strip() for line in busy_out.splitlines() if line.strip()}
+    free_idx: list[str] = []
+    busy_desc: list[str] = []
+    for line in cards_out.splitlines():
+        if not line.strip():
+            continue
+        idx, uuid, mem = (x.strip() for x in line.split(",", 2))
+        if int(idx) in reserved:
+            busy_desc.append(f"card {idx} (reserved: {reserved[int(idx)].get('note', '?')})")
+        elif uuid in busy_uuids:
+            busy_desc.append(f"card {idx} ({mem})")
+        else:
+            free_idx.append(idx)
+    if not free_idx:
+        pytest.skip(
+            "every GPU already holds a compute process "
+            f"({', '.join(busy_desc)}); this test will not crowd a process it did not start"
+        )
+    return {"child_env": {"CUDA_VISIBLE_DEVICES": free_idx[0]},
+            "child_device": "cuda:0", "in_process_device": f"cuda:{free_idx[0]}"}
+
+
 @pytest.fixture
 def seed():
     """Default seed for reproducibility."""

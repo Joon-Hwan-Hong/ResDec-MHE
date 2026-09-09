@@ -64,6 +64,11 @@ class TabPFNFoldArgs:
     model_version : str
         TabPFN model version to construct ("V2_6" canonical, "V3" for the A/B).
         Default "V2_6" preserves the 2.6 baseline under tabpfn package v8.
+    predict_val_without_target : bool
+        Keep val subjects who have features but no target, and write a prediction for them with a
+        NaN ``y_true``. Fitting still requires a target. Default False, which is every existing
+        arm: the field exists because a cache built for a target that is undefined for part of the
+        cohort otherwise carries no prediction for those subjects at all.
     """
     top_k: int = 2000
     feature_set: str = "A"
@@ -72,6 +77,8 @@ class TabPFNFoldArgs:
     ignore_pretraining_limits: bool = False
     n_inner_folds: int = 5
     model_version: str = "V2_6"
+    predict_val_without_target: bool = False
+    predict_train_without_target: bool = False
 
     @classmethod
     def from_argparse(cls, args) -> "TabPFNFoldArgs":
@@ -81,6 +88,10 @@ class TabPFNFoldArgs:
             feature_set=str(getattr(args, "feature_set", "A")),
             seed=int(getattr(args, "seed", 42)),
             zscore=bool(getattr(args, "zscore", False)),
+            predict_val_without_target=bool(
+                getattr(args, "predict_val_without_target", False)),
+            predict_train_without_target=bool(
+                getattr(args, "predict_train_without_target", False)),
             ignore_pretraining_limits=bool(
                 getattr(args, "ignore_pretraining_limits", False)
             ),
@@ -199,21 +210,42 @@ def filter_usable_subjects(
     fold_subject_ids: list[str],
     features: dict,
     targets: dict,
+    *,
+    require_target: bool = True,
 ) -> tuple[list[str], int, int]:
-    """Drop subjects missing features or targets.
+    """Drop subjects missing features, and by default subjects missing targets.
+
+    TRAINABLE AND PREDICTABLE ARE NOT THE SAME ROLE, which is what ``require_target`` separates.
+    Fitting on a subject needs their target; PREDICTING for a subject needs only their features. A
+    target that is undefined for part of the cohort therefore bars those subjects from the fit and
+    not from the prediction, and collapsing the two silently shrinks a cache to the subjects whose
+    outcome happens to exist.
+
+    The concrete case: the cognitive RATE is undefined for the 48 donors with fewer than three
+    dated visits, so a rate base built with ``require_target=True`` on every role carries no
+    prediction for them at all, and a consumer then has to invent one.
+
+    ``require_target`` DEFAULTS TO TRUE, so every existing caller keeps exactly the behaviour it
+    has: this argument was added for one new caller and changes nothing for the rest.
 
     Returns
     -------
     kept_ids : list[str]
-        Subjects with both feature vectors and finite targets, preserving
-        the input order.
+        Subjects with feature vectors, and with targets when ``require_target``, preserving the
+        input order.
     dropped_no_feat : int
     dropped_no_tgt : int
+        How many were dropped for a missing target. Zero by construction when
+        ``require_target=False``, since none is dropped for that reason.
     """
-    kept = [s for s in fold_subject_ids if s in features and s in targets]
+    if require_target:
+        kept = [s for s in fold_subject_ids if s in features and s in targets]
+    else:
+        kept = [s for s in fold_subject_ids if s in features]
     dropped_no_feat = sum(1 for s in fold_subject_ids if s not in features)
-    dropped_no_tgt = sum(
-        1 for s in fold_subject_ids if s in features and s not in targets
+    dropped_no_tgt = (
+        sum(1 for s in fold_subject_ids if s in features and s not in targets)
+        if require_target else 0
     )
     return kept, dropped_no_feat, dropped_no_tgt
 

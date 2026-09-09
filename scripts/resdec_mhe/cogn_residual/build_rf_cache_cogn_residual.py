@@ -81,9 +81,17 @@ def _process_oof_fold(
     fold_idx: int, fold_split: dict, features: dict, targets: dict[str, float],
     rf_kwargs: dict, n_inner_folds: int,
     top_k: int, top_k_dir: Path, output_dir: Path,
+    predict_train_without_target: bool = False,
 ) -> None:
     train_ids, dropped_no_feat, dropped_no_tgt = filter_usable_subjects(
         fold_split["train"], features, targets,
+    )
+    # See compute_oof.process_oof_fold: a train subject with no target cannot be fitted on and can
+    # be predicted for, from the inner-fold model they are assigned to, so their base comes from a
+    # forest fitted on the same 4/5 of the donors as everyone else's.
+    untargeted_ids = (
+        [s for s in fold_split["train"] if s in features and s not in targets]
+        if predict_train_without_target else []
     )
     logger.info(
         "fold %d OOF: train usable=%d/%d (dropped no_features=%d, no_target=%d)",
@@ -98,6 +106,15 @@ def _process_oof_fold(
 
     oof_mean = np.zeros_like(y_full)
     oof_std = np.ones_like(y_full)
+    untargeted_X = (
+        np.stack([features[s] for s in untargeted_ids])[:, top_k_indices].astype(np.float32)
+        if untargeted_ids else None
+    )
+    untargeted_fold = (
+        np.arange(len(untargeted_ids)) % n_inner_folds if untargeted_ids else None
+    )
+    untargeted_mean = np.zeros(len(untargeted_ids), dtype=np.float32)
+    untargeted_std = np.ones(len(untargeted_ids), dtype=np.float32)
 
     inner_kf = KFold(n_splits=n_inner_folds, shuffle=True,
                      random_state=rf_kwargs["random_state"])
@@ -107,15 +124,23 @@ def _process_oof_fold(
         mean, sigma = _rf_predict_with_sigma(rf, X_full[va_idx])
         oof_mean[va_idx] = mean
         oof_std[va_idx] = sigma
-        logger.info("  inner %d: %d preds done", inner_fold, len(va_idx))
+        extra_rows = (
+            np.nonzero(untargeted_fold == inner_fold)[0] if untargeted_ids else []
+        )
+        if len(extra_rows):
+            m2, s2 = _rf_predict_with_sigma(rf, untargeted_X[extra_rows])
+            untargeted_mean[extra_rows] = m2
+            untargeted_std[extra_rows] = s2
+        logger.info("  inner %d: %d preds done (+%d untargeted)",
+                    inner_fold, len(va_idx), len(extra_rows))
 
     out_path = output_dir / f"tabpfn_oof_fold{fold_idx}.npz"
     np.savez(
         out_path,
-        subject_ids=np.array(train_ids, dtype=object),
-        y_true=y_full,
-        y_tabpfn_oof=oof_mean,
-        sigma_tabpfn_oof=oof_std,
+        subject_ids=np.array(list(train_ids) + list(untargeted_ids), dtype=object),
+        y_true=np.concatenate([y_full, np.full(len(untargeted_ids), np.nan, np.float32)]),
+        y_tabpfn_oof=np.concatenate([oof_mean, untargeted_mean]),
+        sigma_tabpfn_oof=np.concatenate([oof_std, untargeted_std]),
     )
     logger.info("  wrote %s", out_path)
 
@@ -124,12 +149,16 @@ def _process_outer_fold(
     fold_idx: int, fold_split: dict, features: dict, targets: dict[str, float],
     rf_kwargs: dict,
     top_k: int, top_k_dir: Path, output_dir: Path,
+    predict_val_without_target: bool = False,
 ) -> None:
     train_ids, dropped_train_no_feat, dropped_train_no_tgt = filter_usable_subjects(
         fold_split["train"], features, targets,
     )
+    # See compute_outer.process_outer_fold: predicting needs features, fitting needs a target.
+    # Default False, so every existing caller is unchanged.
     val_ids, dropped_val_no_feat, dropped_val_no_tgt = filter_usable_subjects(
         fold_split["val"], features, targets,
+        require_target=not predict_val_without_target,
     )
     logger.info(
         "fold %d OUTER: train=%d/%d (-%d -%d); val=%d/%d (-%d -%d)",
@@ -144,7 +173,9 @@ def _process_outer_fold(
     X_train = np.stack([features[s] for s in train_ids])[:, top_k_indices].astype(np.float32)
     y_train = np.array([targets[s] for s in train_ids], dtype=np.float32)
     X_val = np.stack([features[s] for s in val_ids])[:, top_k_indices].astype(np.float32)
-    y_val = np.array([targets[s] for s in val_ids], dtype=np.float32)
+    y_val = np.array(
+        [targets.get(s, float("nan")) for s in val_ids], dtype=np.float32,
+    )
 
     rf = _make_rf(rf_kwargs)
     rf.fit(X_train, y_train)
@@ -167,6 +198,23 @@ def main() -> int:
     p.add_argument("--residual-cache-dir", type=Path, required=True)
     p.add_argument("--out-dir", type=Path, required=True)
     p.add_argument("--folds", nargs="+", type=int, default=[0, 1, 2, 3, 4])
+    p.add_argument(
+        "--predict-train-without-target", action="store_true",
+        help=(
+            "Also write a base prediction for TRAIN subjects whose target is undefined, from the "
+            "inner-fold model they are assigned to. Fitting still uses only the subjects who have "
+            "a target."
+        ),
+    )
+    p.add_argument(
+        "--predict-val-without-target", action="store_true",
+        help=(
+            "Write a prediction for every val subject that has features, including those whose "
+            "target is undefined. Fitting still needs a target. Use for a target defined on part "
+            "of the cohort, such as the cognitive rate, where a base missing those subjects would "
+            "force the consumer to invent one."
+        ),
+    )
     p.add_argument("--splits-path", type=Path, default=_ROOT / "outputs/splits.json")
     p.add_argument("--precomputed-dir", type=Path, default=_ROOT / "data/precomputed")
     p.add_argument("--top-k-dir", type=Path, default=_ROOT / "data/canonical")
@@ -209,12 +257,14 @@ def main() -> int:
         )
         fold_split = splits["folds"][fold_idx]
         _process_oof_fold(
+            predict_train_without_target=bool(args.predict_train_without_target),
             fold_idx=fold_idx, fold_split=fold_split, features=features,
             targets=targets, rf_kwargs=rf_kwargs,
             n_inner_folds=args.n_inner_folds,
             top_k=args.top_k, top_k_dir=args.top_k_dir, output_dir=args.out_dir,
         )
         _process_outer_fold(
+            predict_val_without_target=bool(args.predict_val_without_target),
             fold_idx=fold_idx, fold_split=fold_split, features=features,
             targets=targets, rf_kwargs=rf_kwargs,
             top_k=args.top_k, top_k_dir=args.top_k_dir, output_dir=args.out_dir,

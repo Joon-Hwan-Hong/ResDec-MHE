@@ -71,10 +71,27 @@ def _stack_cache(
         sigma_rf = rf[sigma_key]
         y_true_rf = rf["y_true"]
 
-    if not np.allclose(tab["y_true"], y_true_rf, atol=1e-5):
+    # The two caches must describe the same subjects with the same targets. A target that is
+    # UNDEFINED for a subject is written as NaN by both builders under --predict-val-without-target,
+    # and NaN != NaN, so a plain allclose reports "max abs diff = nan" and refuses a pair that
+    # actually agrees. Agreement is therefore checked as two claims: the missingness patterns are
+    # identical, and the values agree where they exist. That is STRICTLY STRONGER than the previous
+    # check on the new case and identical on every existing one, where nothing is missing.
+    tab_y, rf_y = tab["y_true"], y_true_rf
+    tab_missing, rf_missing = ~np.isfinite(tab_y), ~np.isfinite(rf_y)
+    if not np.array_equal(tab_missing, rf_missing):
+        raise ValueError(
+            f"y_true missingness mismatch ({sids_key}): the TabPFN cache has "
+            f"{int(tab_missing.sum())} undefined targets and the RF cache has "
+            f"{int(rf_missing.sum())}, and they are not the same subjects. One cache was built "
+            f"against a different target than the other."
+        )
+    both = ~tab_missing
+    if both.any() and not np.allclose(tab_y[both], rf_y[both], atol=1e-5):
         raise ValueError(
             f"y_true mismatch ({sids_key}): "
-            f"max abs diff={np.max(np.abs(tab['y_true'] - y_true_rf)):.6f}"
+            f"max abs diff={np.max(np.abs(tab_y[both] - rf_y[both])):.6f} "
+            f"over the {int(both.sum())} subjects whose target is defined"
         )
 
     y_stacked = (
