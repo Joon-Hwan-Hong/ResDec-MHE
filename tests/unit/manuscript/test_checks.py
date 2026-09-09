@@ -95,8 +95,12 @@ def test_no_citations_and_no_records_is_a_valid_state(tmp_path):
     # STY-2: a dash as sentence punctuation. A hyphenated compound must survive.
     ("STY-2", "Occlusion is partial - the block is zeroed, not removed.",
               "Occlusion is cell-type-resolved and donor-level."),
-    ("STY-3", "It clears its floor; the glial types do not.",
-              "It clears its floor, and the glial types do not."),
+    # STY-3: a semicolon welding two LONG clauses. Its near-neighbour is the join the operator
+    # makes himself, two short adjacent clauses, which must stay silent.
+    ("STY-3", "The tabular base accounted for most of the accuracy above; the encoder itself "
+              "was fitted on one cohort, since its parameters cannot be estimated from a "
+              "cohort of the size the external one reaches.",
+              "It clears its floor; the glial types do not."),
     ("STY-4", "One result stands out: the neuronal split.",
               "One result stands out, the neuronal split."),
     # STY-5: an identity asserted by first denying a different one. A scientific negative stays.
@@ -127,11 +131,78 @@ def test_each_style_rule_fires_on_its_defect_and_stays_silent_on_its_neighbour(r
 def test_the_refuse_and_warn_split_is_the_one_the_operator_set():
     """Conflating the two is how a guardrail becomes noise that gets routed around."""
     sev = {f.rule: f.severity for f in checks.check_style(
-        "A — dash - here; a colon: it is not a power failure, but a taxonomy effect "
-        "that may possibly hold.")}
+        "A — dash - here, and a clause long enough that the semicolon after it welds two "
+        "long clauses rather than the two short ones the operator joins himself; a colon: it "
+        "is not a power failure, but a taxonomy effect that may possibly hold.")}
     assert sev["STY-1"] == checks.REFUSE and sev["STY-2"] == checks.REFUSE
     for warn in ("STY-3", "STY-4", "STY-5", "STY-6"):
         assert sev[warn] == checks.WARN, f"{warn} must warn, not refuse"
+
+
+# --- what STY-3 and STY-4 must not read as the author's punctuation --------
+# Each of these fails on the pre-2026-09-09 rule, which fired on every semicolon and every
+# colon in the raw text. The masking lived in `style_sweep_manuscript.py` alone, so `docx_edit`
+# checking a single edited span saw a citation field as a register choice and warned on it.
+
+def test_a_semicolon_inside_a_citation_field_is_the_reference_style_and_not_a_choice():
+    """Fails on the old rule, which fired on all three of these semicolons."""
+    text = ("Ageing cohorts quantify resilience as a residual (Yao et al., 2020; Mathys et al., "
+            "2023; Yu et al., 2015), and both constructions are applied to the rate of decline.")
+    assert "STY-3" not in rules(checks.check_style(text))
+
+
+def test_a_colon_inside_a_url_scheme_is_an_address_and_not_punctuation():
+    """Fails on the old rule. The data-availability section carries exactly one of these."""
+    text = "Data were taken from the public bucket at s3://sea-ad-single-cell-profiling."
+    assert "STY-4" not in rules(checks.check_style(text))
+
+
+def test_a_prose_mark_beside_a_citation_is_still_read():
+    """The mask must remove the citation and nothing else.
+
+    The sweep's old suppression compared findings by (rule, context), and a context is a
+    character window, so a real prose mark within 38 characters of a masked token was dropped
+    as citation-internal. Three findings in the manuscript were hidden that way.
+    """
+    text = ("The approach is criticised (Elman et al., 2022; Birkenbihl et al., 2025), and one "
+            "critique recommends moderation in its place, which is a product term on the slope: "
+            "the term this design fits and reports across every cell type in the roster.")
+    assert "STY-4" in rules(checks.check_style(text)), "a prose colon beside a citation is prose"
+    assert "STY-3" not in rules(checks.check_style(text))
+
+
+def test_the_style_mask_preserves_every_offset():
+    """Blanking in place, never deleting, is what keeps a finding's context readable."""
+    text = "A result held (Yao et al., 2020; Yu et al., 2015) and the bucket is s3://name/x."
+    masked = checks._style_masked(text)
+    assert len(masked) == len(text)
+    assert "A result held" in masked and "and the bucket is" in masked
+    assert "Yao" not in masked and "sea" not in masked.lower()
+
+
+def test_a_semicolon_joining_two_short_clauses_is_the_operator_s_own_edit():
+    """Fails on the old rule. He joins short adjacent sentences and cuts none."""
+    assert "STY-3" not in rules(checks.check_style("It clears its floor; the glial types do not."))
+    assert "STY-3" not in rules(checks.check_style(
+        "Two measures had precedents; their combination does not."))
+
+
+def test_a_semicolon_welding_two_long_clauses_still_fires():
+    """The guard must fail on its own defect, or masking everything would pass every test."""
+    text = ("Follow-up length differs between donors, so later groups rest on fewer of them; "
+            "every group is reported on its own donors with the correlation it could resolve "
+            "beside it, and none is excluded for being small.")
+    assert "STY-3" in rules(checks.check_style(text))
+
+
+def test_one_long_clause_is_enough_to_fire_whichever_side_it_sits_on():
+    """A short clause welded to a long one is still a weld, so the test is on the longer side."""
+    long_first = ("The encoder was fitted inside each fold on the training donors of that fold "
+                  "alone and scored on the donors it had never seen; it held.")
+    long_second = ("It held; the encoder was fitted inside each fold on the training donors of "
+                   "that fold alone and scored on the donors it had never seen.")
+    assert "STY-3" in rules(checks.check_style(long_first))
+    assert "STY-3" in rules(checks.check_style(long_second))
 
 
 # --------------------------------------------------------------------------- numbers

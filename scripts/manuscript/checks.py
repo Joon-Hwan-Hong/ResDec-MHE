@@ -39,16 +39,26 @@ _SPACED_DASH = re.compile(r"(?<=\s)[-–](?=\s)")
 
 
 def check_style(text: str) -> list[Finding]:
+    # The punctuation rules read the MASKED text so a reference field and a URL cannot be
+    # mistaken for a register choice, and every context is taken from the ORIGINAL so a finding
+    # still reads as the author wrote it. The mask blanks in place and never deletes, which is
+    # what keeps the two aligned.
+    marks = _style_masked(text)
     out = []
     for m in re.finditer(re.escape(_EM_DASH), text):
         out.append(Finding(REFUSE, "STY-1", "em dash", _ctx(text, m.start())))
     for m in _SPACED_DASH.finditer(text):
         out.append(Finding(REFUSE, "STY-2", "hyphen or en dash used as sentence punctuation",
                            _ctx(text, m.start())))
-    for m in re.finditer(";", text):
-        out.append(Finding(WARN, "STY-3", "semicolon, allowed only where necessary",
+    for m in re.finditer(";", marks):
+        before, after = _clause_words(marks, m.start())
+        if max(before, after) <= _SHORT_CLAUSE:
+            continue
+        out.append(Finding(WARN, "STY-3",
+                           "semicolon welding two long clauses, allowed only where necessary; "
+                           "joining two short ones is the operator's own edit and is not flagged",
                            _ctx(text, m.start())))
-    for m in re.finditer(":", text):
+    for m in re.finditer(":", marks):
         out.append(Finding(WARN, "STY-4", "colon, allowed only where necessary",
                            _ctx(text, m.start())))
     for m in _ANTITHESIS.finditer(text):
@@ -65,6 +75,69 @@ def check_style(text: str) -> list[Finding]:
                                _ctx(text, pos)))
         pos += len(sent) + 1
     return out
+
+
+# --- what the punctuation rules must not read as the author's choice ------
+# A semicolon inside "(Yao et al., 2020; Mathys et al., 2023)" is the reference style and a
+# colon inside "s3://bucket" is an address. Neither is a register choice, which is the same
+# distinction the style corpus draws for the PI's own colon sweep, where 48 of 101 hits were
+# caption and table labels.
+#
+# THIS USED TO LIVE IN `style_sweep_manuscript.py` AND THAT WAS TWO DEFECTS. First, `docx_edit`
+# checks only the span being edited and called `check_style` directly, so editing a sentence
+# carrying a citation warned on the reference style. Second, the sweep suppressed by comparing
+# findings by (rule, context) against a run over `_masked`, which is the NUMBER mask: it blanks
+# years, versions, figure callouts and ordinals, and `_sci_to_e` even changes the string's
+# length. A context is a 38-character window, so any real prose mark sitting near a masked
+# token had its window shift and was dropped as "citation-internal". Measured on the manuscript
+# of 2026-09-09 that hid three findings which were not in a citation at all: two prose
+# antitheses, one beside "95th" and one beside "TabPFN-2.6", and one prose colon beside a grant
+# number. Masking has to be a property of the RULE, by span, not a property of a report.
+_CITATION_FIELD = re.compile(
+    r"\([^()]*?[A-Z][A-Za-z'’\-]+[^()]*?\b(?:19|20)\d{2}[a-z]?[^()]*?\)")
+_URL_SCHEME = re.compile(r"\b[a-z][a-z0-9+.\-]*://\S*")
+
+
+def _style_masked(text: str) -> str:
+    """Blank reference fields and addresses IN PLACE, so every offset still matches `text`."""
+    out = text
+    for pat in (_CITATION_FIELD, _URL_SCHEME):
+        out = pat.sub(lambda m: " " * len(m.group(0)), out)
+    return out
+
+
+# --- STY-3, and why it counts words --------------------------------------
+# A bare semicolon is not the defect. The operator's own editing ADDS semicolons, in both
+# measured passes and against no cuts, because his single most frequent edit joins two short
+# adjacent sentences with whatever connector fits. What the standard objects to is a semicolon
+# welding two LONG clauses, which asks a reader to hold the first while parsing the second.
+#
+# WHERE THE BOUNDARY COMES FROM, AND WHAT IT IS NOT. `writing-style/llm-speak.md` defines a
+# short sentence, for the one structural axis that survives measurement, as fifteen tokens or
+# fewer, and states that the local instrument counts word tokens. That is a CATEGORY BOUNDARY
+# and it is the only figure in that file which survived both purges; the sentence-length means
+# and the short-sentence shares were deleted, twice, because a figure on the page is a figure
+# to write toward. Nothing here reintroduces one: this is the edge of the category "short", it
+# is applied to a clause rather than to a sentence, and the finding's message carries no count
+# so that no number reaches a draft or a report.
+_SHORT_CLAUSE = 15
+
+
+def _clause_words(text: str, at: int) -> tuple[int, int]:
+    """Word counts of the two clauses the mark at `at` joins, bounded by sentence ends."""
+    lo, hi = 0, len(text)
+    for m in _SENT.finditer(text):
+        if m.end() <= at:
+            lo = m.end()
+        else:
+            hi = m.start()
+            break
+    return _words(text[lo:at]), _words(text[at + 1:hi])
+
+
+def _words(s: str) -> int:
+    """Whitespace tokens carrying a letter, so "SEA-AD" and "Follow-up" count once each."""
+    return len([t for t in s.split() if re.search(r"[A-Za-z]", t)])
 
 
 # --- STY-5 negation antithesis -------------------------------------------

@@ -31,31 +31,32 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/manuscript"))
 
-from checks import _masked, check_style  # noqa: E402
+from checks import check_style  # noqa: E402
 from docx_lib import Docx, _text  # noqa: E402
 
 
 def sweep(docx: Path, rule: str | None) -> list[dict]:
-    """Every STY finding in the document, with the paragraph it sits in."""
+    """Every STY finding in the document, with the paragraph it sits in.
+
+    THE SUPPRESSION THAT USED TO LIVE HERE IS GONE, AND IT WAS WRONG. This function used to run
+    `check_style` twice, once over `_masked(text)`, and drop any finding whose (rule, context)
+    pair did not appear in both. `_masked` is the NUMBER mask: it blanks years, versions, figure
+    callouts and ordinals, and `_sci_to_e` changes the string's length. A context is a
+    38-character window, so a real prose mark sitting near any masked token had its window shift
+    and was reported as "citation-internal". Measured on the manuscript of 2026-09-09 that hid
+    three findings that were in no citation at all, two prose antitheses and one prose colon.
+    Masking is a property of the RULE, by span, and it now lives in `check_style`, where every
+    consumer gets it rather than this one report.
+    """
     doc = Docx(docx)
     out: list[dict] = []
-    citation_artifacts: list[str] = []
     for i, para in enumerate(doc.paras):
         text = _text(para)
         if not text.strip():
             continue
         style = (para.get("style") if isinstance(para, dict) else None) or _style_of(doc, i)
-        # A semicolon inside `(Yao et al., 2020; Mathys et al., 2023)` is the citation style and
-        # not a register choice, which is the same distinction the style corpus draws for the PI's
-        # colon sweep, where 48 of 101 hits were caption and table labels. `_masked` blanks citation
-        # parentheticals in place, so a finding that survives it sits in the prose.
-        masked = _masked(text)
-        surviving = {(f.rule, f.context) for f in check_style(masked)}
         for f in check_style(text):
             if rule and f.rule != rule:
-                continue
-            if (f.rule, f.context) not in surviving:
-                citation_artifacts.append(f.rule)
                 continue
             out.append({
                 "paragraph": i,
@@ -65,10 +66,6 @@ def sweep(docx: Path, rule: str | None) -> list[dict]:
                 "message": f.message,
                 "context": f.context,
             })
-    if citation_artifacts:
-        from collections import Counter as _C
-        print("  suppressed as citation-internal: "
-              + ", ".join(f"{k} {v}" for k, v in sorted(_C(citation_artifacts).items())) + "\n")
     return out
 
 
