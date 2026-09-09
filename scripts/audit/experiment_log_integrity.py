@@ -42,6 +42,8 @@ OUT = ROOT / "outputs/canonical/experiment_log_integrity.json"
 BRACE_GROUP = re.compile(r"\{([^{}]*)\}")
 BRACE_RANGE = re.compile(r"^(\d+)\.\.(\d+)$")
 GLOB_CHARS = set("*?[")
+# `<N>`, `<REGION>`, `<sid>`: a placeholder the registry writes for a family of paths.
+TEMPLATE = re.compile(r"<[^<>]+>")
 
 
 def expand(pattern: str) -> list[str] | None:
@@ -62,26 +64,42 @@ def expand(pattern: str) -> list[str] | None:
             body = m.group(1)
             rng = BRACE_RANGE.match(body)
             parts = ([str(i) for i in range(int(rng.group(1)), int(rng.group(2)) + 1)]
-                     if rng else body.split(","))
+                     if rng else [x.strip() for x in body.split(",")])
             nxt += [p[:m.start()] + part + p[m.end():] for part in parts]
         out = nxt
     return out
 
 
 def resolve(path: str) -> tuple[str, list[str]]:
-    """Classify one registry path as resolved, missing or unparseable, with what matched."""
+    """Classify one registry path as resolved, missing, templated or unparseable.
+
+    EVERY EXPANSION MUST EXIST, not just one of them. `{a,b,c,d}` names four artifacts, and grading
+    the path resolved because one of the four is on disk makes the report's own headline false: it
+    would say the registry's paths resolve while three named artifacts are absent. A partial hit is
+    reported as missing, with an example of what did match.
+
+    An `<N>` or `<REGION>` placeholder is a TEMPLATE, not a path. Counting it missing manufactures a
+    defect out of a naming convention, which is the same error the brace handling avoids.
+    """
+    if TEMPLATE.search(path):
+        return "templated", []
     expanded = expand(path)
     if expanded is None:
         return "unparseable", []
     hits: list[str] = []
+    misses = 0
     for p in expanded:
         if GLOB_CHARS & set(p):
             # A glob is anchored at the repo root; the first path component before any wildcard is
             # the directory to glob from, which `Path.glob` handles directly.
-            hits += [str(m.relative_to(ROOT)) for m in ROOT.glob(p)]
+            found = [str(m.relative_to(ROOT)) for m in ROOT.glob(p)]
+            hits += found
+            misses += 0 if found else 1
         elif (ROOT / p).exists():
             hits.append(p)
-    return ("resolved" if hits else "missing"), sorted(hits)[:5]
+        else:
+            misses += 1
+    return ("resolved" if hits and misses == 0 else "missing"), sorted(hits)[:5]
 
 
 def git_fate(path: str) -> dict:
@@ -97,15 +115,17 @@ def git_fate(path: str) -> dict:
         log = subprocess.run(
             ["git", "log", "--all", "--full-history", "--oneline", "--", f"*{name}"],
             cwd=ROOT, capture_output=True, text=True, timeout=60).stdout.strip()
+        if not log:
+            return {"fate": "never_tracked",
+                    "why": "no commit on any branch has ever touched this path, so it cannot be "
+                           "recovered and the entry resting on it cannot be re-run"}
+        deleted = subprocess.run(
+            ["git", "log", "--diff-filter=D", "--all", "--format=%h", "--", f"*{name}"],
+            cwd=ROOT, capture_output=True, text=True, timeout=60).stdout.split()
     except (OSError, subprocess.SubprocessError):
+        # Both calls are inside the try: the second is the slower of the two, and letting it raise
+        # here would kill the whole audit before anything is written.
         return {"fate": "unknown", "why": "git did not answer"}
-    if not log:
-        return {"fate": "never_tracked",
-                "why": "no commit on any branch has ever touched this path, so it cannot be "
-                       "recovered and the entry resting on it cannot be re-run"}
-    deleted = subprocess.run(
-        ["git", "log", "--diff-filter=D", "--all", "--format=%h", "--", f"*{name}"],
-        cwd=ROOT, capture_output=True, text=True, timeout=60).stdout.split()
     return {"fate": "deleted_but_recoverable", "n_commits_touching": len(log.splitlines()),
             "deleted_in": deleted[0] if deleted else None,
             "recover_with": f"git show {deleted[0]}^:{path}" if deleted else None}
