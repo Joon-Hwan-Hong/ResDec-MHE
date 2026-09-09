@@ -76,7 +76,7 @@ FOLDS = (0, 1, 2, 3, 4)
 N_PERM = 200
 
 
-def build_cfg(fold: int, permuted: bool) -> "OmegaConf":
+def build_cfg(fold: int, permuted: bool, aux_weight: float = 0.1) -> "OmegaConf":
     """The training config for this arm, so the module builds a head of the right width.
 
     The head's weights are only kept by `ResDecLightningModule.on_load_checkpoint` when the loading
@@ -91,7 +91,7 @@ def build_cfg(fold: int, permuted: bool) -> "OmegaConf":
     cfg.data.metadata_path = str(_ROOT / "data/metadata_ROSMAP")
     cfg.data.precomputed_dir = str(_ROOT / "data/precomputed")
     cfg.data.blood_signature_npz = str(SIG)
-    cfg.data.blood_aux_weight = 0.1
+    cfg.data.blood_aux_weight = float(aux_weight)
     cfg.data.blood_aux_permute = bool(permuted)
     return cfg
 
@@ -146,8 +146,9 @@ def permutation_null(P: np.ndarray, T: np.ndarray, label: str) -> dict:
     }
 
 
-def score_fold(arm: str, seed: int, fold: int, device: str,
-               which: str = "best") -> tuple[dict, np.ndarray, np.ndarray]:
+def score_fold(arm: str, seed: int, fold: int, device: str, which: str = "best",
+               run_root: Path = RUN_ROOT,
+               aux_weight: float = 0.1) -> tuple[dict, np.ndarray, np.ndarray]:
     """Held-out correlation between the head's prediction and the true signature, per component.
 
     Returns the scored row plus the raw prediction and target matrices, so the caller can keep them
@@ -158,8 +159,8 @@ def score_fold(arm: str, seed: int, fold: int, device: str,
     true_sig, has = z["signature"][fold], z["has_serum"][fold]
     row_of = {d: i for i, d in enumerate(ids)}
 
-    cfg = build_cfg(fold, permuted=(arm == "control"))
-    ckdir = RUN_ROOT / arm / f"seed{seed}" / f"fold{fold}" / "checkpoints"
+    cfg = build_cfg(fold, permuted=(arm == "control"), aux_weight=aux_weight)
+    ckdir = Path(run_root) / arm / f"seed{seed}" / f"fold{fold}" / "checkpoints"
     ckpt = pick_max_r2_ckpt(ckdir) if which == "best" else ckdir / "last.ckpt"
     if not ckpt.exists():
         raise FileNotFoundError(f"{ckpt} is missing")
@@ -210,6 +211,13 @@ def score_fold(arm: str, seed: int, fold: int, device: str,
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    ap.add_argument("--run-root", type=Path, default=RUN_ROOT,
+                    help="the directory holding <arm>/seed<S>/fold<F>; point it at a probe tree to "
+                         "score a variant of the arms")
+    ap.add_argument("--seeds", type=int, nargs="+", default=list(SEEDS))
+    ap.add_argument("--folds", type=int, nargs="+", default=list(FOLDS))
+    ap.add_argument("--aux-weight", type=float, default=0.1,
+                    help="the weight the runs were trained at, so the module rebuilds the same head")
     ap.add_argument("--checkpoint", choices=["best", "last"], default="best",
                     help="best selects on the MAIN task's val R2 and stops the head wherever that "
                          "peaked; last reads the end of the 20-epoch budget")
@@ -242,10 +250,11 @@ def main() -> None:
     }
     saved: dict[str, np.ndarray] = {}
     for arm in ARMS:
-        for seed in SEEDS:
+        for seed in args.seeds:
             folds = {}
-            for fold in FOLDS:
-                row, P, T = score_fold(arm, seed, fold, args.device, args.checkpoint)
+            for fold in args.folds:
+                row, P, T = score_fold(arm, seed, fold, args.device, args.checkpoint,
+                                       args.run_root, args.aux_weight)
                 folds[f"fold{fold}"] = row
                 saved[f"{arm}_seed{seed}_fold{fold}_pred"] = P
                 saved[f"{arm}_seed{seed}_fold{fold}_true"] = T
