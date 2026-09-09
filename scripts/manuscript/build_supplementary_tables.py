@@ -123,6 +123,22 @@ def st3() -> pd.DataFrame:
     """
     s = load("outputs/canonical/modalities_snapshot/antemortem_surface.json")
     t = load("outputs/canonical/cogn_residual/antemortem_draw_to_death.json")
+    # Who was sent for each assay, and whether that choice tracks the outcome. Partial coverage is
+    # the normal condition of a cohort; what matters is whether the donors an assay reached differ
+    # from those it did not in cognition itself, since then the missingness pattern is a predictor
+    # and a comparison across assay arms rests on rosters that are not exchangeable.
+    cov = load("outputs/canonical/coverage_selection_by_platform.json")
+
+    def selection(assay: str, platform: str) -> dict:
+        """The coverage row for this assay, matched on the platform the artifact names."""
+        hay = f"{assay} {platform}".lower()
+        for row in cov["per_platform"]:
+            if row["platform"].lower() in hay:
+                return {"donors the signature uses": row["n_covered"],
+                        "cognition gap, covered minus absent, in cohort sd":
+                            row["gap_in_sd_of_cohort"],
+                        "p for that gap": float(f"{row['mannwhitney_p']:.2g}")}
+        return {}
 
     def timing(key: str) -> dict:
         v = t["arms"].get(key) if key != "union" else t["union_earliest_draw"]
@@ -141,9 +157,11 @@ def st3() -> pd.DataFrame:
         rows.append({"assay": assay.strip(),
                      "platform": platform.rstrip(")").strip(),
                      "donors in the modelling cohort carrying it": v,
+                     **selection(assay.strip(), platform.rstrip(")").strip()),
                      **timing(assay.strip().replace(" ", "_"))})
     rows.append({"assay": "any of the above", "platform": "",
                  "donors in the modelling cohort carrying it": s["counts"]["union"],
+                 "donors the signature uses": cov["n_donors_carrying_any_platform"],
                  **timing("union")})
     return pd.DataFrame(rows)
 
