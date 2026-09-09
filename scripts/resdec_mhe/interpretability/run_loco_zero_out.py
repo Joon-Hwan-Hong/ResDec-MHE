@@ -510,11 +510,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--targets", nargs="+", choices=list(_TARGETS), default=list(_TARGETS),
         help="Which LOCO targets to score. Default all three, the deployed behaviour. "
-             "'residual' alone skips the P4 base recompute entirely, which is required "
-             "for an arm whose deployed base is not a plain TabPFN OOF: the stacked "
-             "TabPFN+RF base used by the cogn_residual panel arms is a different "
-             "estimator, so its base and true-composite occlusions are not defined by "
-             "this recompute and would be scored against the wrong base.",
+             "ROSMAP ONLY: 'residual' alone skips the P4 base recompute entirely, which is "
+             "required for an arm whose deployed base is not a plain TabPFN OOF, since the "
+             "stacked TabPFN+RandomForest base the cogn_residual panel arms use is a "
+             "different estimator and its base and true-composite occlusions would be "
+             "scored against the wrong one. On --cohort seaad all three targets share one "
+             "forward and are always computed; only the write is gated.",
     )
     p.add_argument(
         "--check-base", action=argparse.BooleanOptionalAction, default=True,
@@ -862,7 +863,12 @@ def main(args: argparse.Namespace) -> int:
         # Auditable scale-align parameters (donor / fold-train counts behind the two
         # per-gene stat sets, the ROSMAP source dir, the std floor); None on raw.
         "scale_align": scale_align_state.get("provenance"),
-        "targets": list(args.targets),
+        # What was WRITTEN, not what was asked. The residual arm is computed and written
+        # unconditionally on rosmap, and the seaad branch computes all three regardless, so
+        # echoing the request would let an artifact carry a field its provenance denies.
+        # In _TARGETS order, not sorted: the deployed record's order is part of its schema.
+        "targets": ([t for t in _TARGETS if t == "residual" or want_base]
+                    if args.cohort == "rosmap" else list(_TARGETS)),
         "targets_note": (
             "3 SEPARATE LOCO targets (design D18, not an additive split): residual-LOCO "
             "(composite = f_hat_1(CT c zeroed) + FIXED base; its delta-R2 is "
