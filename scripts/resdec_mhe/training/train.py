@@ -101,6 +101,21 @@ def main(args: argparse.Namespace) -> None:
                 "configs/resdec_mhe/entropy_reg.yaml)."
             )
         cfg.training.attention_regularization.weight = float(args.reg_weight)
+    if args.es_patience is not None:
+        if "early_stopping" not in cfg.training:
+            raise ValueError(
+                "--es-patience requires the config to have a training.early_stopping block; "
+                "without one the callback is not built and there is no patience to set."
+            )
+        # 0 means run the full epoch budget. An auxiliary head is trained by the same optimizer as
+        # the main task but is not what the stopping rule watches, so a run that stops when val/r2
+        # peaks can leave that head barely trained. This makes the coupling adjustable instead of
+        # forcing a forked config.
+        if int(args.es_patience) <= 0:
+            cfg.training.pop("early_stopping")
+            logger.info("EarlyStopping removed by --es-patience 0; the full epoch budget will run.")
+        else:
+            cfg.training.early_stopping.patience = int(args.es_patience)
 
     pl.seed_everything(int(cfg.experiment.seed), workers=True)
     torch.set_float32_matmul_precision("high")
@@ -314,6 +329,10 @@ if __name__ == "__main__":
                    help="the CONTROL arm: shuffle which donor carries which signature, keeping the "
                         "head's capacity and gradient traffic identical while destroying the "
                         "correspondence. Separates 'blood helped' from 'a second head regularised'.")
+    p.add_argument("--es-patience", type=int, default=None,
+                   help="Override cfg.training.early_stopping.patience. 0 removes early stopping "
+                        "so the full epoch budget runs, which is what an auxiliary head needs when "
+                        "the stopping rule watches only the main task.")
     p.add_argument("--reg-weight", type=float, default=None,
                    help="Override cfg.training.attention_regularization.weight "
                         "(λ knob for the entropy-bonus sweep). Only effective "
