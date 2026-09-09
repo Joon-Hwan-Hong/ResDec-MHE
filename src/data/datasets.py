@@ -78,12 +78,19 @@ def _build_metadata_vectors(
     meta_csv: Path | None,
     age_mean: float | None,
     age_std: float | None,
+    extra: dict[str, torch.Tensor] | None = None,
 ) -> torch.Tensor | None:
     """Build a [N, 8] tensor of FiLM metadata vectors for the given subjects.
 
     Returns None when meta_csv is None so callers can fall back to zero-metadata
     training. Age stats are forwarded to load_metadata_vector only when both are
     provided; otherwise the loader falls back to cohort-wide constants.
+
+    ``extra`` appends per-subject columns, giving [N, 8 + E]. It carries the fold's
+    ante-mortem serum block when a config asks for it, so the encoder is conditioned on the
+    living measurement as its representation forms. A subject absent from ``extra`` gets
+    zeros, which FiLM treats as a near-identity no-op; the block's own missingness bit is
+    what states the absence. Default None leaves the deployed 8-dim vector unchanged.
     """
     if meta_csv is None:
         return None
@@ -101,8 +108,23 @@ def _build_metadata_vectors(
             "_build_metadata_vectors: subject_ids is empty; returning [0, %d] tensor",
             len(METADATA_FIELDS),
         )
-        return torch.zeros(0, len(METADATA_FIELDS), dtype=torch.float32)
-    return torch.stack(vecs).float()
+        width = len(METADATA_FIELDS)
+        if extra:
+            width += len(next(iter(extra.values())))
+        return torch.zeros(0, width, dtype=torch.float32)
+    base = torch.stack(vecs).float()
+    if extra is None:
+        return base
+    absent = [s for s in subject_ids if s not in extra]
+    if absent:
+        raise KeyError(
+            f"{len(absent)} subject(s) have no extra-metadata block, e.g. {absent[:3]}. Filling "
+            f"them with zeros would assert the block is PRESENT and its standardised values are "
+            f"at the training mean, which is the cohort centre; the block's own missingness bit "
+            f"is what states an absence, so the caller must supply one for every subject.")
+    return torch.cat(
+        [base, torch.stack([extra[s] for s in subject_ids]).float()], dim=1
+    )
 
 
 def _validate_no_nan_columns(
@@ -199,6 +221,7 @@ class CognitiveResilienceDataset(Dataset):
         age_mean: float | None = None,
         age_std: float | None = None,
         allow_missing_pathology: bool = False,
+        extra_metadata: dict[str, torch.Tensor] | None = None,
     ):
         """
         Initialize dataset.
@@ -289,8 +312,10 @@ class CognitiveResilienceDataset(Dataset):
         self.meta_csv = Path(meta_csv) if meta_csv is not None else None
         self.age_mean = age_mean
         self.age_std = age_std
+        self.extra_metadata = extra_metadata
         self._metadata_vectors = _build_metadata_vectors(
             self.subject_ids, self.meta_csv, self.age_mean, self.age_std,
+            extra=self.extra_metadata,
         )
 
         # Pre-compute subject-to-row index mapping to avoid O(n_cells) string
@@ -801,6 +826,7 @@ class PrecomputedDataset(Dataset):
         age_mean: float | None = None,
         age_std: float | None = None,
         allow_missing_pathology: bool = False,
+        extra_metadata: dict[str, torch.Tensor] | None = None,
     ):
         """
         Initialize from precomputed .pt features (loaded into RAM).
@@ -847,6 +873,7 @@ class PrecomputedDataset(Dataset):
         self.meta_csv = Path(meta_csv) if meta_csv is not None else None
         self.age_mean = age_mean
         self.age_std = age_std
+        self.extra_metadata = extra_metadata
         # Default False so a typo in pathology_columns errors loudly instead
         # of silently zeroing the entire feature.
         self.allow_missing_pathology = allow_missing_pathology
@@ -915,6 +942,7 @@ class PrecomputedDataset(Dataset):
         # stats for both train and val datasets to avoid leakage.
         self._metadata_vectors = _build_metadata_vectors(
             self.subject_ids, self.meta_csv, self.age_mean, self.age_std,
+            extra=self.extra_metadata,
         )
 
         # Pre-build sample templates (avoids dict construction per __getitem__)

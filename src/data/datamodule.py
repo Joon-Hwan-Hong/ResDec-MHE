@@ -314,6 +314,11 @@ class CognitiveResilienceDataModule(pl.LightningDataModule):
                     "the per-fold residual cache; falling back to %s for this dataset.",
                     len(nan_ids), target_column,
                 )
+        # Ante-mortem serum as FiLM conditioning. The fold is known HERE and nowhere below,
+        # and the signature is standardised within each fold's own training donors, so this
+        # is the only place the block can be selected without leaking across the split.
+        extra_metadata = self._serum_film_block(subject_ids)
+
         if self.precomputed_dir is not None:
             return PrecomputedDataset(
                 feature_dir=self.precomputed_dir,
@@ -330,6 +335,7 @@ class CognitiveResilienceDataModule(pl.LightningDataModule):
                 meta_csv=meta_csv,
                 age_mean=self._train_age_mean,
                 age_std=self._train_age_std,
+                extra_metadata=extra_metadata,
             )
         else:
             if self.adata is None:
@@ -370,7 +376,30 @@ class CognitiveResilienceDataModule(pl.LightningDataModule):
                 meta_csv=meta_csv,
                 age_mean=self._train_age_mean,
                 age_std=self._train_age_std,
+                extra_metadata=extra_metadata,
             )
+
+    def _serum_film_block(self, subject_ids: list[str]) -> dict | None:
+        """The fold's ante-mortem serum block for FiLM, or None when the config omits it.
+
+        `cfg.data.serum_film.path` names the per-fold signature; `cfg.model.resdec_head
+        .d_metadata` must then equal 8 plus the block width, and a mismatch raises in the
+        module rather than being silently truncated.
+        """
+        cfg = self._data_cfg.get("serum_film")
+        if cfg is None:
+            return None
+        from src.data.serum_film import load_serum_film_block
+
+        block, names = load_serum_film_block(
+            Path(cfg.path), int(self.fold_idx), list(subject_ids)
+        )
+        n_missing = sum(1 for v in block.values() if float(v[-1]) == 1.0)
+        logger.info(
+            "Serum FiLM block injected: fold=%d %d fields %s, %d/%d subjects carry serum",
+            self.fold_idx, len(names), names, len(block) - n_missing, len(block),
+        )
+        return block
 
     def _resolve_meta_csv(self) -> Path | None:
         """Return the path to metadata.csv, or None if not configured.

@@ -1,0 +1,58 @@
+# The deployed model, with ante-mortem serum conditioning the encoder.
+#
+# WHAT DIFFERS FROM `canonical.yaml`, AND IT IS ONE THING. The FiLM metadata vector grows from 8
+# dims (APOE one-hot, sex, age, and a missingness bit per group) to 17, the extra nine being the
+# fold's serum signature plus its own missingness bit. Nothing else moves: same architecture, same
+# folds, same target, same optimiser, same stopping rule, so a difference in accuracy or in the
+# cell-type reading is a difference the blood made.
+#
+# WHY FiLM RATHER THAN AN EXTRA INPUT TENSOR OR AN AUXILIARY HEAD. FiLM modulates the encoder's
+# donor representation as it forms, which is what "integrated" has to mean here: today every serum
+# result in the manuscript is a regression fitted beside the model and compared to it at the end.
+# The auxiliary-head route was built and measured and the head never learned the signature on
+# held-out donors in four configurations, which is the evidence that a decoder hung off a
+# representation already fitted for cognition is the wrong seam.
+#
+# PARTIAL COVERAGE IS THE NORMAL CONDITION AND THE VECTOR ALREADY ENCODES IT. 253 of the 516 donors
+# carry a serum metabolome. A donor without one gets a zero block and its missingness bit set,
+# exactly as a donor with no recorded age already does, and FiLM initialises gamma=1 beta=0 so a
+# zero block is a near-identity no-op rather than an asserted value.
+#
+# THE SIGNATURE IS PER FOLD AND LEAK-FREE. `serum_signature_per_fold.npz` is standardised within
+# each fold's TRAINING donors only, so the val donors' own values never enter the constants.
+#
+# RUN: bash scripts/resdec_mhe/resilience_ops/run_serum_film_arm.sh
+
+experiment:
+  run_name: "serum_film_seed42"
+
+model:
+  n_genes: 4785
+  n_cell_types: 31
+  resdec_head:
+    # 8 deployed fields + 8 serum dims + 1 serum-missing bit.
+    d_metadata: 17
+    n_heads: 4
+    n_stages: 1
+    aux_lambdas: [1.0]
+    use_diff_attn: false
+
+training:
+  lr: 0.0015
+  weight_decay: 5.6e-6
+  max_epochs: 20
+  early_stopping:
+    patience: 5
+    min_epochs: 3
+    min_delta: 0.0
+    monitor: "val/r2"
+    mode: "max"
+
+data:
+  dataloader:
+    batch_size: 24
+  use_cached_embeddings: false
+  tabpfn_oof_dir: data/canonical
+  tabpfn_outer_dir: data/canonical
+  serum_film:
+    path: outputs/canonical/serum_signature_per_fold.npz
