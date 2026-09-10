@@ -1,0 +1,292 @@
+{
+  "question": "Ground five claims in a 2026 Alzheimer's manuscript that predicts a PATHOLOGY-ADJUSTED cognitive residual in ROSMAP, from post-mortem snRNA-seq of 516 donors and from ante-mortem blood in 348 of the same donors. Primary sources with resolvable DOIs and years; flag what you cannot resolve; prioritise 2023-2026. ANGLE 1, HIGHEST PRIORITY, TERMINAL DECLINE: what the ROSMAP and Rush Alzheimer's Disease Center literature establishes about accelerated cognitive decline in the final years before death, its onset lag, and how it separates from the preceding chronic slope, with donor counts. This grounds a finding that blood and brain tissue both predict a donor's EARLIER cognitive level (partials 0.2701 and 0.1737 holding the composite at death fixed) and predict the RATE they fell at 0.0014 and -0.0476, far below what the design resolves. ANGLE 2, PLASMA BIOMARKERS NOW: where the field stands in 2025-2026 on plasma p-tau217, p-tau181, NfL and GFAP, specifically what each predicts, amyloid and tau pathology versus cognitive decline NET of pathology, with effect sizes and cohorts. ANGLE 3: has any study predicted a pathology-adjusted cognitive residual, resilience or reserve from a circulating assay (metabolome, lipidome, oxylipins, proteome)? If none exists say so explicitly and give the nearest attempts with designs and n. ANGLE 4: what work fuses ante-mortem blood with post-mortem brain molecular data in the SAME individuals for a cognitive outcome, and what did fusing buy over either alone? ANGLE 5: in multi-modal biomedical models, is there precedent for reading the ATTENTION a model spends on one modality as evidence it contributed, and what are the documented failure modes? REFUSALS: no reviews standing in for primary measurements; label preprints; no effect size without its cohort and n; state an absence as a finding rather than filling it. Today is 10 September 2026.",
+  "summary": "The ROSMAP/Rush literature grounds the manuscript's level-versus-rate asymmetry directly: decline before death is not one slope but two, with a change point 3.6 to 3.7 years before death and a terminal rate 6.6 to 8 times the preceding chronic rate, and 71% of all observed global cognitive loss falling in that terminal phase (Wilson 2020, n=1,071; Boyle 2021, n=933 of 1,164 autopsied; Wilson 2003, n=763 with 122 deaths). The residual the manuscript targets is the field's own quantity: eleven post-mortem indices account for only 43% of the variance in late-life cognitive decline in 1,164 autopsied ROS/MAP donors, but that figure is about decline, and no verified source establishes an equivalent unexplained fraction for cognitive LEVEL, which is what the 0.2701 and 0.1737 partials estimate. On Angle 2, plasma p-tau217 now matches medial-temporal tau-PET for predicting future decline in cognitively unimpaired people (R2 0.33 vs 0.34, P=0.653; progression to MCI HR 1.57 vs 1.61, P=0.322; n=1,474 across nine cohorts), yet every verified plasma paper models decline WITH pathology or a single-timepoint score, never cognition net of pathology, and one 2026 panel study predicts amyloid two to three times better than cognition. On Angle 3 the answer is not a clean absence: one bioRxiv preprint predicts a pathology-adjusted residual DECLINE from ante-mortem blood metabolomics at cross-validated R2=0.176 in 338 ROSMAP donors, but at one remove, through a brain-derived molecular pseudotime rather than the residual itself. On Angle 4 that same study held paired blood and brain data in 1,108 ROSMAP participants and explicitly declined to fuse them, so the incremental value of fusion over either modality alone is unmeasured in the verified literature; Angle 5 returned no verified source in this run and is unanswered.",
+  "findings": [
+    {
+      "claim": "Terminal cognitive decline in ROS/MAP is a separately estimated quantity, not the tail of one slope: the change point sits 3.6 to 3.7 years before death and the terminal rate is 6.6 to 8 times the preceding chronic rate, replicated three times in the same cohort family across 22 years.",
+      "confidence": "high",
+      "vote": "merged from 5 claims, all 3-0 except one 2-1",
+      "sources": [
+        "https://pmc.ncbi.nlm.nih.gov/articles/PMC7011688/",
+        "https://academic.oup.com/brain/article/144/7/2166/6179102",
+        "https://pubmed.ncbi.nlm.nih.gov/12796531/"
+      ],
+      "evidence": "Wilson RS, Yu L, Leurgans SE, Bennett DA, Boyle PA, Neurology 2020;94(1):e42-e50, doi 10.1212/WNL.0000000000008671, PMID 31792096: n=1,071 ROS/MAP decedents dementia-free at enrolment, mean 10.6 y of annual assessment (SD 4.6, range 4-24), 97.4% of possible evaluations valid; Bayesian random change point at a mean 3.7 y before death (95% credible interval -3.8 to -3.5); preterminal -0.040 unit/y (95% CrI -0.045 to -0.035) versus terminal -0.313 unit/y (95% CrI -0.337 to -0.290), the paper's own 'more than 7-fold increase' (0.313/0.040 = 7.8). Boyle PA et al., Brain 2021;144(7):2166-2175, doi 10.1093/brain/awab092: onset 3.6 y before death (95% CrI -3.79 to -3.42), preterminal -0.04/y (95% CI -0.047 to -0.037), terminal -0.32/y (-0.346 to -0.301), 8-fold; the change-point analyses ran in the subset with at least five cognitive assessments, n=933, mean follow-up 9.9 y, drawn from 1,164 autopsied participants (the standalone claim attaching the change point to n=1,164 was refuted 1-2 and must not be quoted that way). Wilson RS, Beckett LA, Bienias JL, Evans DA, Bennett DA, Neurology 2003;60(11):1782-7, doi 10.1212/01.WNL.0000068019.60901.C1, PMID 12796531: 763 Religious Orders Study clergy without dementia at baseline, mean 5.6 annual evaluations, 122 deaths; change point about 43 months (3.58 y) before death, rate accelerating 0.026 to 0.173 unit/y, a more than sixfold increase (ratio 6.65), controlling for age, sex and education, with the change point and both rates estimated from the data in a series of change-point random effects models rather than assumed. Units are z-score units of a global composite of 17 tests, so the terminal rate is roughly one third of a population SD per year; the manuscript's own rate coefficients (0.0014, -0.0476) must be placed on the same scale before they can be called below what the design resolves. CONDITIONALITY: the lag is cohort- and domain-specific, not a constant. Within Wilson 2020 the terminal share is lower for domains than for the global composite; CC75C (MMSE, Tobit random change point, 2,078 at baseline) puts onset at 6.2 y (SD 0.2); a systematic review of change-point studies (PMID 29658744) spans 2.7 y (perceptual speed) to 14.8 y (spatial ability); a Swedish two-cohort study (PMID 39235909) reports 4.43-fold and 5.16-fold acceleration and onset delayed 2.53 y in the 1930 versus 1901-02 birth cohort. Sharp change-point models also maximise the contrast relative to smooth-transition alternatives, so quote the ratio as an estimate under a random change-point specification in ROS/MAP."
+    },
+    {
+      "claim": "71% of all observed global cognitive loss in ROS/MAP decedents is terminal (95% bootstrapped CI 0.70 to 0.73), leaving roughly 29% to the chronic preterminal phase, and the domain-specific shares are all lower than the global one.",
+      "confidence": "high",
+      "vote": "3-0",
+      "sources": [
+        "https://pmc.ncbi.nlm.nih.gov/articles/PMC7011688/"
+      ],
+      "evidence": "Wilson 2020, Neurology 94(1):e42-e50, same n=1,071 (1,160 decedents minus 89 lacking cognitive data in the last two years of life). Abstract: '71% (95% bootstrapped CI 0.70, 0.73) of overall global cognitive loss was terminal'; Results give 71.2% (95% bootstrapped CI 0.699-0.726). Mean global score dropped 0.377 unit without terminal decline versus 1.192 units with it. Because the model has exactly two phases, the roughly 29% preterminal complement is arithmetic, not inference. Domain shares are materially lower: episodic memory 70%, semantic 65%, working memory 57%, perceptual speed 52%, visuospatial 53%, so 71% is specific to the global composite. Three scope conditions travel with the number: the sample is decedents only, conditioned on cognition measured in the final two years; the split is model-dependent on the change-point specification; and the interval is a Bayesian credible interval that the paper abbreviates as CI. Bearing on the manuscript: if most of the observable fall is concentrated in a phase entered a few years before death, a single fitted per-person rate is dominated by that phase and its estimation error, which is the direct mechanism by which a rate target is harder to resolve than a level target at these n."
+    },
+    {
+      "claim": "Eleven post-mortem neuropathologic indices jointly account for only 43% of the variance in late-life cognitive decline in 1,164 autopsied ROS/MAP donors, so more than half is unexplained. This is the field's own framing of the pathology-adjusted residual, but the verified estimate is for DECLINE, not for cognitive LEVEL.",
+      "confidence": "high",
+      "vote": "3-0",
+      "sources": [
+        "https://academic.oup.com/brain/article/144/7/2166/6179102"
+      ],
+      "evidence": "Boyle PA, Wang T, Yu L, Wilson RS, Dawe R, Arfanakis K, Schneider JA, Bennett DA, 'To what degree is late life cognitive decline driven by age-related neuropathologies?', Brain 2021;144(7):2166-2175, doi 10.1093/brain/awab092, PMC8370442. n=1,164 deceased autopsied ROS/MAP participants, mean 8.4 y of annual cognitive testing (up to 24 y), mean age at death about 90, i.e. the same cohort pair the manuscript's 516 donors come from. Eleven indices: three AD (global AD pathology, amyloid-beta, PHFtau tangles), three non-AD neurodegenerative (Lewy bodies, LATE-NC, hippocampal sclerosis), five cerebrovascular (macroscopic infarcts, microinfarcts, atherosclerosis, arteriolosclerosis, CAA). Full text: 'Together, the 11 pathological indices accounted for 43% of the variation in cognitive decline (AD indices 30-36%, non-AD neurodegenerative 4-10%, cerebrovascular 3-8%)'; the authors' own qualifier is 'a total of only 43%' and 'more than half of the decline remains unexplained'. THREE QUALIFICATIONS. (1) The 43% is a reduction in the random slope variance of linear mixed models, i.e. between-person variation in decline rates, not a person-level R2; do not silently recast it. (2) The unexplained majority is attributed jointly to unmeasured or emerging pathologies (the authors name frontotemporal degeneration and ARTAG as not systematically examined), measurement error, and resilience, so 57% is not a resilience fraction. (3) SCOPE GAP, load-bearing for this manuscript: this citation grounds a decline-side residual. The manuscript's partials of 0.2701 (blood) and 0.1737 (brain) hold the composite at death fixed and therefore estimate an earlier-LEVEL residual. No source verified in this run reports the fraction of cognitive LEVEL unexplained by a full neuropathologic panel, so using 43% to motivate the level-side residual is an extension beyond what the citation shows. A competing 41%-of-decline figure in n=856 with the same framing (PMC3845973) was refuted 0-3 in verification and should not be quoted."
+    },
+    {
+      "claim": "As of 2025, plasma p-tau217 predicts future cognitive decline in cognitively unimpaired people as well as medial-temporal tau-PET (mPACC5 slope R2 0.33 versus 0.34, P=0.653; progression to MCI HR 1.57 versus 1.61, P=0.322), in 1,474 people across nine cohorts. This is prediction of decline WITH pathology and says nothing about decline net of pathology.",
+      "confidence": "high",
+      "vote": "merged from 2 claims, both 3-0",
+      "sources": [
+        "https://www.nature.com/articles/s43587-025-00835-z"
+      ],
+      "evidence": "Ossenkoppele R, Salvado G, Janelidze S, ... Hansson O, 'Plasma p-tau217 and tau-PET predict future cognitive decline among cognitively unimpaired individuals: implications for clinical trials', Nature Aging 2025;5(5):883-896, doi 10.1038/s43587-025-00835-z, PMID 40155777, PMC12092243, published 28 March 2025, no erratum or retraction banner. Sample: 1,474 cognitively unimpaired, 408 (27.7%) amyloid-PET positive, age 69.3 +/- 10.2, 52.8% female, follow-up 3.8 +/- 1.8 y, across BioFINDER-1 (39), BioFINDER-2 (481), MCSA (363), AIBL (180), Knight ADRC (109), TRIAD (124), PREVENT-AD (52), WRAP (82), ADC/SCIENCe (44), summing exactly to 1,474. Outcome: annual mPACC5 change slopes from linear mixed models. Plasma p-tau217 R2=0.33 (AICc 7,239.1) versus tau-PET medial temporal R2=0.34 (AICc 7,232.8), P difference 0.653; amyloid-positive subgroup 0.33 versus 0.37, P=0.257; progression to MCI HR 1.57 (1.43-1.72) versus 1.61 (1.48-1.76), P=0.322, with temporal-neocortex tau-PET at HR 1.43 (1.30-1.52) and P=0.750 against plasma (the asymmetric CI is printed that way in the paper; reproduce as printed). FOUR QUALIFICATIONS. (1) The R2 values are full-model, including age, sex, education, APOE e4 and cohort; a covariates-only model reaches 0.24 (0.23 without APOE), and the paper's own decomposition is 14% unique to plasma p-tau217, 17% unique to tau-PET, 22% shared, 46% covariates, so tau-PET's unique share exceeds plasma's despite the null at model level. Do not read 0.33 as a standalone assay R2. (2) The HRs are per 1 SD of a cohort-specific z score referenced to amyloid-PET-negative participants, not per raw pg/mL. (3) The analysed n are about 1,426 for MCI progression (11.0% progressed) and about 1,376 for decline; 1,474 is the study population. (4) 'No worse than' rests on a non-significant difference test, not a pre-specified non-inferiority test, and the combined model beat both singles (R2=0.35, all P<0.01). A separate claim framing 0.35 versus 0.24 as 'the ceiling a blood-based predictor of cognitive trajectory currently sits at' was refuted 0-3 and must not be used."
+    },
+    {
+      "claim": "No verified plasma-biomarker study models cognition NET of pathology. Across the 2025-2026 primary literature checked, the cognitive outcome is either decline in the presence of pathology or a single-timepoint score, pathology enters only as a stratifier or not at all, and a five-analyte panel predicts amyloid two to three times better than cognition.",
+      "confidence": "high",
+      "vote": "merged from 4 claims, all 3-0",
+      "sources": [
+        "https://alz-journals.onlinelibrary.wiley.com/doi/10.1002/alz.70987",
+        "https://alz-journals.onlinelibrary.wiley.com/doi/10.1002/alz.71265"
+      ],
+      "evidence": "PAN ET AL. 2025, Alzheimer's & Dementia, doi 10.1002/alz.70987, PMC12696028, Chinese Preclinical Alzheimer's Disease Study, n=1,275 (462 CN / 539 MCI / 274 dementia; tau-PET subset 584). Methods verbatim: 'Linear regression analyses adjusted for age, sex, and years of education were conducted to examine the predictive effects of plasma p-tau217 and NfL on hippocampal volume and cognitive performances.' No cognition model enters AV45-SUVR, MK6240-SUVR, Braak stage, hippocampal volume or APOE as a covariate; amyloid is handled by Ab+/Ab- visual-read stratification only. Text audit of the extracted body: 'mixed' 0 hits, 'annual' 0, 'mediation' 0; all 10 'slope' hits belong to segmental regression of biomarker level on PET SUVR. The authors state the design limit: 'the study cohort has not yet undergone adequate follow-up'. So 'cognitive decline' in the title denotes cross-sectional MoCA-B and domain z scores at one visit. ZAMANI ET AL. 2026, Alzheimer's & Dementia 22(3):e71265, doi 10.1002/alz.71265, PMID 41830135, PMC13093725, accepted 2026-02-05, published 2026-03-13 (Wiley returns 403 to automated fetch; read via PMC). Train ADNI n=348 (172 CN, 161 MCI, 15 AD), test A4 n=590 (537 CN, 53 MCI), panel Ab42/Ab40, p-tau217, p-tau181, NfL, GFAP. ADNI to A4: precuneus amyloid SUVR r=0.69, entorhinal tau r=0.38, hippocampal volume r=0.24, PACC r=0.23 (P=0.0019). A4 to ADNI: r=0.54, 0.38, 0.32, PACC r=0.24 (P=0.0036). The cognitive read is 0.33 of the amyloid read in one direction and 0.44 in the other, so write 'between a third and a half', not 'roughly a third in each direction'. ANALYTE DISSOCIATION: p-tau217 dominates pathology (beta=0.498 precuneus amyloid, 3.5x the next weight GFAP 0.140; beta=0.791 entorhinal tau) while for PACC 'plasma NfL (beta = -0.214, p < 0.001) followed by plasma p-tau217 (beta = -0.188, p < 0.001) contributed most'; the 0.026 margin is a literal ranking with no test of the difference, and it should stay scoped to this model and this cross-sectional outcome, since Nature Aging 2025 finds p-tau217 leading for longitudinal decline in CU samples. All variables were residualised on age, sex and education, NOT on pathology. Limitations verbatim: 'our analyses capture associations at a single time point; they cannot resolve temporal sequences or infer causal progression', against a title and abstract claiming 'cognitive decline' and 'memory decline'; word audit of the full text returns 0 hits for slope, follow-up, annual, mixed model, repeated measures. Bearing on the manuscript: the field's own plasma results belong in a 'predicts cognitive LEVEL and pathology' row, which is the same level-versus-rate split the manuscript's 0.2701/0.1737 partials versus 0.0014/-0.0476 rate coefficients sit on. Coincidence to avoid conflating: ADNI's n=348 here is unrelated to the manuscript's 348-donor blood sub-cohort."
+    },
+    {
+      "claim": "Angle 3 is not a clean absence. One preprint has predicted a pathology-adjusted cognitive residual from a circulating assay in ROSMAP, but at one remove: blood metabolomics predicts a brain-derived molecular pseudotime of residual DECLINE at cross-validated R2 = 0.176 in n = 338, never the residual itself, and never a level residual. No peer-reviewed instance surfaced.",
+      "confidence": "medium",
+      "vote": "3-0, but single source and not peer reviewed",
+      "sources": [
+        "https://www.biorxiv.org/content/10.1101/2025.08.13.670106v1.full"
+      ],
+      "evidence": "PREPRINT, LABELLED: Batalha, Yu, Zammit, Poole, Buchman et al., 'Characterizing Post-Mortem Brain Molecular Taxonomy of Cognitive Resilience and Translating it to Living Humans', bioRxiv doi 10.1101/2025.08.13.670106, v1 posted 18 August 2025, every page footer carrying 'which was not certified by peer review'; PMC12393254, PMID 40894634. Searched September 2026 for a journal version, none found. Design: residual cognitive decline obtained 'by regressing out the effects of postmortem pathologic indices from longitudinal assessments of cognitive decline', with demographics (age at death, sex, education) and exactly eight indices (AD, TDP-43, cerebral amyloid angiopathy, Lewy bodies, hippocampal sclerosis, atherosclerosis, macroinfarcts, microinfarcts). mcTI on post-mortem DLPFC bulk RNA-seq and TMT proteomics compresses that residual into an individual-level molecular pseudotime running from high to low resilience. Ante-mortem prediction, verbatim: 'the data modality that demonstrated most predictive capacity was metabolomics, with R2 = 0.176 and P<0.0001'; Figure 6 legend confirms 'Ante-mortem cross-validated predictions of brain-derived molecular resilience pseudotimes' and that the scatter is 'made with blood metabolomic data', so the predictor is ante-mortem blood, not post-mortem brain metabolomics. n verbatim: 'our model was developed with a limited sample size of 338 individuals, which included those for which we had blood metabolomic data and that were included in the mcTI analysis.' Companion R2 in the same sentence: brain volumes 0.095, gait 0.07, polygenic score 0.05, routine blood tests 0.034, with blood transcriptomics, proteomics, cytokines, cfDNA and p-tau217/181 all non-significant; the authors write 'our models need improvement to achieve a high predictive accuracy'. FOUR THINGS THIS IS NOT: it is not a level residual (the target is a decline slope residual, whereas the manuscript's partials hold the composite at death fixed); it is not the residual itself (blood predicts a brain molecular proxy for it); it is not peer reviewed; and its 0.176 is not directly commensurable with a partial correlation. NEAREST NON-ADJUSTED COMPARATOR, which does not displace the above: 'Serum metabolic signatures of cognitive resilience', bioRxiv doi 10.64898/2026.03.29.715122, Rancho Bernardo, n=237, CV R2=0.148, external R2=0.02, defining resilience as deviation from the cohort slope with NO pathology adjustment. A related claim that this preprint reported zero significant blood proteomic and transcriptomic features and 33 FDR-passing markers was refuted 0-3 and must not be quoted."
+    },
+    {
+      "claim": "Angle 4 has no positive answer in the verified literature: the one study holding ante-mortem blood and post-mortem brain molecular data on the same ROSMAP individuals explicitly did not fuse them, so the incremental value of fusion over either modality alone is unmeasured. This is an unbuilt analysis, not a property of the problem.",
+      "confidence": "medium",
+      "vote": "3-0, single source, bounded search",
+      "sources": [
+        "https://www.biorxiv.org/content/10.1101/2025.08.13.670106v1.full"
+      ],
+      "evidence": "Batalha et al., bioRxiv 10.1101/2025.08.13.670106 v1. Brain side, verbatim: 'we used all participants with a resilience cluster classification and dorsolateral prefrontal cortex bulk RNA-Seq (n=844) and/or tandem mass tag (TMT) proteomics (n=613) for a total n=898'. Ante-mortem side, verbatim: cell-free DNA (6 features), monocyte RNA-seq (52,650 features, syn22024496), SomaLogic proteins (7,289 features), p-tau181 and p-tau217, cytokines (4 features), and/or Biocrates metabolites (292 features) 'for a subset of 1,108 ROSMAP participants with brain multi-omics data'. The non-fusion sentence sits in the Results section headed 'Ante-mortem predictors of brain resilience molecular pseudotime', between the sentence introducing cross-validated prediction and the metabolomics R2 result, so it governs the ante-mortem modalities: 'each data modality was analyzed separately due to the low number of samples overlapping different modalities'. A parallel sentence covers the subtype task: 'Given the small number of samples with both brain-derived subtype classifications and ante mortem data, we conducted pairwise comparisons'. Direction of every ante-mortem model is blood to brain-derived label, never blood plus brain to cognition; targeted re-reads of Results, Discussion and Limitations surface only 'the potential for substantial improvement of these models with increased sample sizes'. TWO REPORTING CONSTRAINTS: 1,108 is an availability superset and must never be quoted as an effective n (the best arm analysed 338; subtype AUCs 0.77 and 0.73 against background, 0.61 subtype versus subtype), and the source is a preprint. ABSENCE SCOPE: two candidate ROSMAP blood-brain claims from Nature Aging doi 10.1038/s43587-025-00965-4 (a 221-of-436 plasma-versus-brain protein correlation, and a null 7K-aptamer prediction of decline rate) were both refuted 0-3 in verification and could not be confirmed, so this absence is established over a bounded search rather than an exhaustive one. Bearing on the manuscript: fusing ante-mortem blood with post-mortem brain in the same donors for a cognitive outcome appears to be unfit rather than infeasible, which makes the manuscript's 516-brain / 348-blood paired design the first instance located, and makes the fusion increment a measurable quantity the manuscript can report rather than a gap it must concede."
+    },
+    {
+      "claim": "Angle 5 is unanswered by this run: no verified primary source on reading a multi-modal model's attention as evidence that a modality contributed, and none on the documented failure modes of doing so. The absence is in this retrieval, not a demonstrated absence in the literature.",
+      "confidence": "low",
+      "vote": "0 claims reached verification",
+      "sources": [],
+      "evidence": "Of the 15 claims that survived three-vote adversarial verification, none addresses Angle 5, and none of the ten refuted claims does either; the entire verified corpus is Angles 1 to 4. Stating this as 'the literature contains no such precedent' would be unsupported, since the interpretability literature on attention-as-explanation is large and was simply not reached here. What the manuscript needs and does not yet have from this run: a primary source establishing whether attention mass on a modality tracks that modality's causal contribution, and primary sources documenting the failure modes (attention weights that are not unique for a given output, high attention on a modality whose ablation costs nothing, attention shifted by input scale or normalisation rather than by information content). This is a retrieval task that remains to be run, not a finding."
+    }
+  ],
+  "caveats": "DO NOT QUOTE THESE, they were voted down in verification: the 41%-of-decline figure in n=856 from PMC3845973 and its non-linear companion (25% onset / 32% preterminal / 21% terminal); the attribution of the 3.6 y change point to n=1,164 rather than to the n=933 change-point subset; the framing of Nature Aging's combined R2=0.35 against a covariate base of 0.24 as a 'ceiling' of 0.11 for blood prediction of cognitive trajectory; the claim that Batalha reported zero significant blood proteomic or transcriptomic features and 33 FDR-passing markers; and both ROSMAP blood-brain claims sourced to Nature Aging doi 10.1038/s43587-025-00965-4 (221 of 436 with plasma within 3 years of autopsy, 150 positive and 87 negative protein correlations; and the null 7K-aptamer prediction of decline rate). CONFLICT LEFT UNRESOLVED: Boyle 2021's per-component pathology decomposition appears in this corpus as both '28% of onset, 32% of preterminal rate, 19% of terminal rate' (inside a verified claim's evidence) and '28.0 / 32.3 / 18.6' (in a claim refuted 0-3). The two disagree and neither is safe to cite; a direct read of the paper's table is required before any sentence rests on 'pathology explains the terminal rate least', which is otherwise the most natural literature grounding for the manuscript's near-zero rate coefficients. PRECISION FIXES: Wilson 2020's intervals are Bayesian credible intervals that the paper itself abbreviates 'CI'; write 'credible interval'. Boyle 2021 prints the preterminal rate as '0.04' with a negative CI, so write -0.04. Decline units are z-score units of a 17-test composite, so cross-scale comparison with the manuscript's own coefficients requires an explicit conversion. Nature Aging's R2 values are full-model including demographics and APOE, and its HRs are per SD of a cohort-specific z referenced to amyloid-negative participants. DATE POSTURE: the three terminal-decline anchors are 2003, 2020 and 2021, outside the requested 2023-2026 window. They are primary measurements in a slow-moving epidemiology, mutually replicating within 2 percent on both slopes, and no 2023-2026 ROS/MAP analysis revising them surfaced; say 'as estimated in ROS/MAP through the 2021 data freeze' rather than presenting them as current-year values. PREPRINT STATUS: the entire Angle 3 and Angle 4 answer rests on one bioRxiv v1 (Batalha, posted 18 Aug 2025, no journal version as of 10 Sep 2026) plus a second unreviewed preprint as comparator. If either is published between now and submission the numbers may change. UNVERIFIED LEAD, do not cite until read at source: Nature Medicine 2025, doi 10.1038/s41591-025-03565-2, headline CSF but running SomaScan plasma proteomics across 4,245 samples including ROSMAP; a search summary asserted a plasma signature explaining 36% of variance beyond plaques and tangles in 110 ROSMAP decedents, which could not be confirmed behind the paywall. If real, it would materially change the Angle 3 answer. SCOPE ASYMMETRY THE MANUSCRIPT MUST STATE ONCE: every residual quantity verified here is defined on a DECLINE slope, while the manuscript's headline partials are defined on an earlier LEVEL with the composite at death held fixed. The literature supports 'pathology leaves most of decline unexplained'; it does not yet supply the level-side analogue.",
+  "openQuestions": [
+    "What fraction of cognitive LEVEL at a fixed timepoint, as opposed to decline slope, is left unexplained by a full post-mortem neuropathologic panel in ROS/MAP? Every verified residual estimate here is slope-based, yet the manuscript's 0.2701 and 0.1737 partials are level-based, so the level-side residual currently has no cited magnitude.",
+    "What are Boyle 2021's actual pathology-explained fractions for the three trajectory components (onset, preterminal rate, terminal rate)? Two conflicting sets appear in this corpus and the standalone claim was refuted, so the most direct literature support for 'a rate target is the least pathology-determined quantity in this design' is unavailable until the table is read.",
+    "Does the Nature Medicine 2025 plasma SomaScan result (doi 10.1038/s41591-025-03565-2, claimed 36% of variance beyond plaques and tangles in 110 ROSMAP decedents) exist as summarised? It is the only located candidate for a peer-reviewed circulating predictor of a pathology-adjusted residual and would change the Angle 3 answer from 'preprint only, at one remove' if confirmed.",
+    "Angle 5 remains entirely unretrieved: is there primary evidence that attention mass on a modality tracks that modality's causal contribution in multi-modal biomedical models, and what are the documented failure modes (non-unique attention distributions, high attention with zero ablation cost, attention driven by input scaling rather than information)?"
+  ],
+  "refuted": [
+    {
+      "claim": "In 1,164 deceased ROS/MAP participants, cognitive decline followed a two-phase terminal-decline trajectory whose change point sat 3.6 years before death (95% CrI -3.79 to -3.42), establishing a quantitative onset lag for accelerated pre-death decline in the same Rush cohorts.",
+      "vote": "1-2",
+      "source": "https://academic.oup.com/brain/article/144/7/2166/6179102"
+    },
+    {
+      "claim": "Neuropathology explains the terminal RATE of decline worst of the three trajectory components: 18.6% of terminal decline variance versus 32.3% of preterminal and 28.0% of change-point onset, so a rate-of-fall target is the least pathology-determined and hardest-to-resolve outcome in this design.",
+      "vote": "0-3",
+      "source": "https://academic.oup.com/brain/article/144/7/2166/6179102"
+    },
+    {
+      "claim": "In 856 deceased ROS/MAP participants with complete neuropathologic examination (mean 7.5 annual cognitive evaluations, 17 tests), all common neurodegenerative pathologic indices analysed simultaneously accounted for only 41% of the variation in person-specific rates of late-life cognitive decline, leaving roughly 59% unexplained. This is the primary-measurement basis for treating a pathology-adjusted cognitive residual as a real, large, and identifiable quantity in ROSMAP rather than as noise.",
+      "vote": "0-3",
+      "source": "https://pmc.ncbi.nlm.nih.gov/articles/PMC3845973/"
+    },
+    {
+      "claim": "Under a non-linear change-point (terminal decline) model in the same 856 donors, common pathologies explained even LESS of the decline structure than in the linear model: 25% of the variation in the ONSET of terminal decline, 32% of preterminal (chronic) decline, and 21% of terminal decline. The onset lag and the terminal slope are therefore largely non-pathologic quantities, and preterminal and terminal decline are separately parameterised with different pathology loadings.",
+      "vote": "1-2",
+      "source": "https://pmc.ncbi.nlm.nih.gov/articles/PMC3845973/"
+    },
+    {
+      "claim": "The authors explicitly frame the unexplained majority as an open target for undiscovered determinants, and their own nearest attempts to explain it are post-mortem brain molecular measures in the same donors (presynaptic proteins adding ~6% beyond pathology; locus coeruleus neuronal density associated with slower decline after controlling for the pathologic indices) — i.e. as of this primary source the residual was pursued from brain tissue, not from any circulating ante-mortem assay.",
+      "vote": "1-2",
+      "source": "https://pmc.ncbi.nlm.nih.gov/articles/PMC3845973/"
+    },
+    {
+      "claim": "Decedents differed from survivors in cognitive LEVEL at baseline, not only in terminal rate: global cognition was 0.103 units lower at baseline in the 122 who died (p = 0.03), against a global cognition measure with mean 0.108 and SD 0.502 (i.e. a difference of roughly 0.21 SD). Baseline level and impending death are thus already associated years before the terminal change point.",
+      "vote": "1-2",
+      "source": "https://pubmed.ncbi.nlm.nih.gov/12796531/"
+    },
+    {
+      "claim": "Even the best combined model reached only R2 = 0.35 for mPACC5 decline, against R2 = 0.33-0.34 for either biomarker alone and a demographics-only base model at R2 = 0.24, so the incremental variance in future cognitive decline explained by the field's strongest plasma biomarker plus tau imaging together is roughly 0.11 in cognitively unimpaired donors. This is the ceiling a blood-based predictor of cognitive trajectory currently sits at.",
+      "vote": "0-3",
+      "source": "https://www.nature.com/articles/s43587-025-00835-z"
+    },
+    {
+      "claim": "In the same ROSMAP donors, blood proteomics (SomaLogic, 7,289 features) and blood transcriptomics (monocyte RNA-seq, 52,650 features) produced ZERO features significantly associated with the brain resilience pseudotime; only 33 blood markers passed FDR<0.05, most of them Biocrates metabolites with negative associations. This is a published stated absence at large feature counts, and it is the direct comparator for a manuscript reporting a blood partial of 0.2701 for earlier cognitive level.",
+      "vote": "0-3",
+      "source": "https://www.biorxiv.org/content/10.1101/2025.08.13.670106v1.full"
+    },
+    {
+      "claim": "The nearest existing same-individual blood/brain fusion in ROSMAP is a correlation, not a joint model, and it is weak: among the 221 of 436 ROSMAP participants whose plasma draw fell within 3 years of autopsy, only 150 plasma proteins were positively and 87 negatively associated with the same protein's post-mortem brain level, and only at a nominal (uncorrected) threshold. No fused blood+brain predictor of a cognitive outcome was built.",
+      "vote": "0-3",
+      "source": "https://www.nature.com/articles/s43587-025-00965-4"
+    },
+    {
+      "claim": "A 7K-aptamer plasma proteome measured at baseline failed to predict the RATE of cognitive decline in ROSMAP: no protein survived multiple-comparison correction for risk of all-cause cognitive decline, leaving only nominal pathway-level enrichment. This is a direct precedent that circulating assays index cognitive LEVEL far better than decline rate.",
+      "vote": "0-3",
+      "source": "https://www.nature.com/articles/s43587-025-00965-4"
+    }
+  ],
+  "unverified": [],
+  "sources": [
+    {
+      "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC7011688/",
+      "quality": "primary",
+      "angle": "Terminal decline change-point models in ROSMAP/Rush",
+      "claimCount": 5
+    },
+    {
+      "url": "https://academic.oup.com/brain/article/144/7/2166/6179102",
+      "quality": "primary",
+      "angle": "Terminal decline change-point models in ROSMAP/Rush",
+      "claimCount": 5
+    },
+    {
+      "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC3845973/",
+      "quality": "primary",
+      "angle": "Terminal decline change-point models in ROSMAP/Rush",
+      "claimCount": 5
+    },
+    {
+      "url": "https://pubmed.ncbi.nlm.nih.gov/12796531/",
+      "quality": "primary",
+      "angle": "Terminal decline change-point models in ROSMAP/Rush",
+      "claimCount": 5
+    },
+    {
+      "url": "https://www.nature.com/articles/s43587-025-00835-z",
+      "quality": "primary",
+      "angle": "Plasma biomarkers predicting cognition net of pathology",
+      "claimCount": 5
+    },
+    {
+      "url": "https://alz-journals.onlinelibrary.wiley.com/doi/10.1002/alz.70987",
+      "quality": "primary",
+      "angle": "Plasma biomarkers predicting cognition net of pathology",
+      "claimCount": 5
+    },
+    {
+      "url": "https://alz-journals.onlinelibrary.wiley.com/doi/10.1002/alz.71265",
+      "quality": "primary",
+      "angle": "Plasma biomarkers predicting cognition net of pathology",
+      "claimCount": 5
+    },
+    {
+      "url": "https://www.biorxiv.org/content/10.1101/2025.08.13.670106v1.full",
+      "quality": "primary",
+      "angle": "Circulating omics predicting cognitive resilience or a pathology-adjusted residual",
+      "claimCount": 5
+    },
+    {
+      "url": "https://www.nature.com/articles/s43587-025-00965-4",
+      "quality": "primary",
+      "angle": "Circulating omics predicting cognitive resilience or a pathology-adjusted residual",
+      "claimCount": 5
+    },
+    {
+      "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC12726933/",
+      "quality": "primary",
+      "angle": "Circulating omics predicting cognitive resilience or a pathology-adjusted residual",
+      "claimCount": 5
+    },
+    {
+      "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC11715313/",
+      "quality": "primary",
+      "angle": "Circulating omics predicting cognitive resilience or a pathology-adjusted residual",
+      "claimCount": 5
+    },
+    {
+      "url": "https://www.medrxiv.org/content/10.1101/2025.07.31.25332054.full.pdf",
+      "quality": "primary",
+      "angle": "Circulating omics predicting cognitive resilience or a pathology-adjusted residual",
+      "claimCount": 5
+    },
+    {
+      "url": "https://link.springer.com/article/10.1007/s12035-025-05185-w",
+      "quality": "primary",
+      "angle": "Circulating omics predicting cognitive resilience or a pathology-adjusted residual",
+      "claimCount": 5
+    },
+    {
+      "url": "https://www.biorxiv.org/content/10.1101/2025.08.13.670106v1",
+      "quality": "primary",
+      "angle": "Same-individual ante-mortem blood plus post-mortem brain multi-omic fusion",
+      "claimCount": 5
+    },
+    {
+      "url": "https://www.biorxiv.org/content/10.1101/2025.03.20.644323v1.full",
+      "quality": "primary",
+      "angle": "Same-individual ante-mortem blood plus post-mortem brain multi-omic fusion",
+      "claimCount": 5
+    },
+    {
+      "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC12532695/",
+      "quality": "primary",
+      "angle": "Same-individual ante-mortem blood plus post-mortem brain multi-omic fusion",
+      "claimCount": 5
+    },
+    {
+      "url": "https://academic.oup.com/braincomms/article/8/4/fcag287/8739474",
+      "quality": "primary",
+      "angle": "Same-individual ante-mortem blood plus post-mortem brain multi-omic fusion",
+      "claimCount": 5
+    },
+    {
+      "url": "https://aclanthology.org/N19-1357/",
+      "quality": "primary",
+      "angle": "Attention weights as evidence of modality contribution, and its failure modes",
+      "claimCount": 4
+    },
+    {
+      "url": "https://arxiv.org/abs/2503.01904",
+      "quality": "primary",
+      "angle": "Attention weights as evidence of modality contribution, and its failure modes",
+      "claimCount": 4
+    },
+    {
+      "url": "https://arxiv.org/pdf/2212.08158",
+      "quality": "primary",
+      "angle": "Attention weights as evidence of modality contribution, and its failure modes",
+      "claimCount": 5
+    },
+    {
+      "url": "https://aclanthology.org/D19-1002/",
+      "quality": "primary",
+      "angle": "Attention weights as evidence of modality contribution, and its failure modes",
+      "claimCount": 5
+    },
+    {
+      "url": "https://icml.cc/virtual/2025/poster/45060",
+      "quality": "primary",
+      "angle": "Attention weights as evidence of modality contribution, and its failure modes",
+      "claimCount": 5
+    },
+    {
+      "url": "https://openaccess.thecvf.com/content/CVPR2022/papers/Peng_Balanced_Multimodal_Learning_via_On-the-Fly_Gradient_Modulation_CVPR_2022_paper.pdf",
+      "quality": "primary",
+      "angle": "Attention weights as evidence of modality contribution, and its failure modes",
+      "claimCount": 5
+    }
+  ],
+  "stats": {
+    "angles": 5,
+    "sourcesFetched": 23,
+    "claimsExtracted": 113,
+    "claimsVerified": 25,
+    "confirmed": 15,
+    "killed": 10,
+    "unverified": 0,
+    "afterSynthesis": 8,
+    "urlDupes": 2,
+    "budgetDropped": 5,
+    "agentCalls": 105
+  }
+}
