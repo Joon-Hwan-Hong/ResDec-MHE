@@ -23,10 +23,132 @@ is a near-identity no-op rather than an asserted value.
 
 from __future__ import annotations
 
+import hashlib
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import torch
+
+
+@dataclass(frozen=True)
+class BloodTokenLayout:
+    """Where each platform's components and its missingness bit sit inside the block.
+
+    Every field is read from the artifact. The deployed key carries five platforms at one component
+    each in a block ten wide, and all three of those numbers belong to that file rather than to the
+    seam: the full-panel rung changes the component count per platform, and a cohort with a
+    different assay menu changes the platform count. A reader that writes any of them down
+    mis-slices the next block instead of failing on it.
+    """
+
+    platforms: tuple[str, ...]
+    slices: tuple[tuple[int, int], ...]
+    bit_index: tuple[int, ...]
+    width: int
+
+    @property
+    def n_platforms(self) -> int:
+        return len(self.platforms)
+
+    @property
+    def component_columns(self) -> list[int]:
+        """Every column that carries a value rather than a missingness bit."""
+        return [i for start, stop in self.slices for i in range(start, stop)]
+
+
+def load_blood_token_layout(path: Path | str) -> BloodTokenLayout:
+    """The per-platform layout of an ante-mortem block, read from the npz that holds it.
+
+    `component_slices`, `bit_index`, `platforms` and `k_per_platform` are the file's own record of
+    how its `signature` array is laid out. They are cross-checked against each other and against the
+    stored width here, so a block whose slices do not tile it raises at load rather than producing a
+    token built from the wrong columns.
+    """
+    with np.load(Path(path), allow_pickle=True) as z:
+        missing = [k for k in ("component_slices", "bit_index", "platforms", "k_per_platform",
+                               "signature") if k not in z.files]
+        if missing:
+            raise KeyError(
+                f"{path} carries no {missing}; a blood-token arm needs the per-platform layout, "
+                f"which the stacked-key builder writes and the 8-component-per-platform block "
+                f"does not")
+        plats = tuple(str(p) for p in z["platforms"])
+        slices = tuple((int(a), int(b)) for a, b in np.asarray(z["component_slices"]))
+        bits = tuple(int(b) for b in np.asarray(z["bit_index"]))
+        ks = [int(k) for k in np.asarray(z["k_per_platform"])]
+        width = int(np.asarray(z["signature"]).shape[2])
+
+    if not (len(plats) == len(slices) == len(bits) == len(ks)):
+        raise ValueError(
+            f"{path} disagrees with itself: {len(plats)} platforms, {len(slices)} slices, "
+            f"{len(bits)} bits, {len(ks)} component counts")
+    for p, (start, stop), k in zip(plats, slices, ks):
+        if stop - start != k:
+            raise ValueError(
+                f"{path}: platform {p} has slice [{start}, {stop}) of width {stop - start} but "
+                f"k_per_platform says {k}")
+    covered = [i for start, stop in slices for i in range(start, stop)]
+    if sorted(covered + list(bits)) != list(range(width)):
+        raise ValueError(
+            f"{path}: the {len(covered)} component columns and the {len(bits)} missingness bits do "
+            f"not tile the block's {width} columns exactly once")
+    return BloodTokenLayout(platforms=plats, slices=slices, bit_index=bits, width=width)
+
+
+def content_shuffle_block(
+    block: dict[str, torch.Tensor], layout: BloodTokenLayout, seed: int
+) -> tuple[dict[str, torch.Tensor], str]:
+    """Permute WHICH donor carries WHICH blood row, holding every donor's coverage pattern fixed.
+
+    THIS IS THE ARM'S CONTROL AND THE ONE THING IT MAY NOT DO IS DIFFER IN TWO PLACES. Token count,
+    mask structure, parameter count and optimiser path have to be identical to the arm's, so the
+    permutation runs WITHIN each exact coverage pattern rather than over the cohort: a donor
+    carrying metabolome and monocyte receives a row from another donor carrying metabolome and
+    monocyte, and their missingness bits are untouched. Permuting across patterns would move which
+    token positions are unmasked, and the control would then differ from the arm in the mask as well
+    as in the pairing.
+
+    WITHIN A PATTERN GROUP THE PERMUTATION IS A DERANGEMENT, so no covered donor keeps their own
+    row by chance. A plain shuffle leaves about one donor per group paired with their own blood,
+    which is treatment that did not happen in a control whose whole purpose is that it did not.
+    Donors whose pattern is unique to them cannot be moved at all and keep their own row; they are
+    counted in the digest's own record rather than hidden.
+
+    Returns the permuted block and the sha256 of the permutation itself, so the run's output records
+    which permutation it trained under rather than only that one happened.
+    """
+    ids = list(block)
+    bits = list(layout.bit_index)
+    patterns: dict[tuple[int, ...], list[int]] = {}
+    for i, sid in enumerate(ids):
+        key = tuple(int(v) for v in block[sid][bits].tolist())
+        patterns.setdefault(key, []).append(i)
+
+    rng = np.random.default_rng(seed)
+    target_of = list(range(len(ids)))          # target_of[i] = row index donor i receives
+    for key in sorted(patterns):
+        rows = patterns[key]
+        if len(rows) < 2:
+            continue
+        order = list(rng.permutation(rows))
+        # A rotation of a shuffled group is a derangement of that group for any size >= 2.
+        rotated = order[1:] + order[:1]
+        for dst, src in zip(order, rotated):
+            target_of[dst] = src
+
+    comps = layout.component_columns
+    out: dict[str, torch.Tensor] = {}
+    for i, sid in enumerate(ids):
+        v = block[sid].clone()
+        v[comps] = block[ids[target_of[i]]][comps]
+        out[sid] = v
+
+    digest = hashlib.sha256(
+        np.asarray(target_of, dtype=np.int64).tobytes()
+        + b"|" + "\x00".join(ids).encode("utf-8")
+    ).hexdigest()
+    return out, digest
 
 
 def serum_field_names(k: int) -> list[str]:

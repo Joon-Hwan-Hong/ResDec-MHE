@@ -70,12 +70,19 @@ class PairwiseCrossAttention(nn.Module):
         query: torch.Tensor,   # [B, N_q, d_model]
         kv: torch.Tensor,      # [B, N_kv, d_model]
         return_attention: bool = False,
+        attn_mask: torch.Tensor | None = None,  # bool, broadcastable to [B, H, N_q, N_kv]
     ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         """
         Args:
             query: Query branch embeddings [B, N_q, d_model]
             kv: Key-value branch embeddings [B, N_kv, d_model]
             return_attention: If True, return attention weights alongside output.
+            attn_mask: Optional boolean mask broadcastable to [B, n_heads, N_q, N_kv].
+                True means the key PARTICIPATES, matching what
+                ``F.scaled_dot_product_attention`` takes natively. A row with no
+                True entry has no softmax and would return NaN, so the caller owns
+                the guarantee that every query row keeps at least one key; the
+                fusion layer provides it by never masking a branch token.
 
         Returns:
             attended: [B, N_q, d_model]
@@ -83,6 +90,11 @@ class PairwiseCrossAttention(nn.Module):
         """
         B, N_q, _ = query.shape
         N_kv = kv.shape[1]
+        if attn_mask is not None and attn_mask.dtype != torch.bool:
+            raise TypeError(
+                f"attn_mask must be a bool tensor where True means the key participates; got "
+                f"{attn_mask.dtype}. A float mask is read as an ADDITIVE bias by SDPA, so a 0/1 "
+                f"float would leave every masked key in the softmax at a near-identical weight.")
 
         # Pre-LayerNorm
         q = self.q_norm(query)
@@ -101,16 +113,24 @@ class PairwiseCrossAttention(nn.Module):
         # reverse/blend modes (standard mode uses SDPA, which exposes none).
         attn_for_return = None
 
+        # A masked position is excluded by pushing its score to -inf BEFORE the softmax, which is
+        # what SDPA does internally for the standard mode. The reverse mode's softmax runs over
+        # NEGATED scores, so the exclusion has to be applied to the negated tensor: masking scores
+        # first and negating afterwards turns -inf into +inf and hands the absent platform all of
+        # the weight, which is the opposite of excluding it.
+        def _excluded(t: torch.Tensor) -> torch.Tensor:
+            return t if attn_mask is None else t.masked_fill(~attn_mask, float("-inf"))
+
         if self.mode == "standard":
             # Standard softmax attention via SDPA
             attended = F.scaled_dot_product_attention(
-                q, k, v, dropout_p=drop_p,
+                q, k, v, attn_mask=attn_mask, dropout_p=drop_p,
             )
         elif self.mode == "reverse":
             # CrossFuse: softmax(-scores) — attend to LEAST similar (complementary)
             # SDPA doesn't support negated scores directly, so compute manually
             scores = torch.einsum("bhqd,bhkd->bhqk", q, k) / (self.d_head ** 0.5)
-            attn_weights_r = F.softmax(-scores, dim=-1)
+            attn_weights_r = F.softmax(_excluded(-scores), dim=-1)
             if return_attention:
                 attn_for_return = attn_weights_r.float().detach()
             if drop_p > 0 and self.training:
@@ -119,8 +139,8 @@ class PairwiseCrossAttention(nn.Module):
         elif self.mode == "blend":
             # Learnable blend: α·softmax(scores) + (1-α)·softmax(-scores)
             scores = torch.einsum("bhqd,bhkd->bhqk", q, k) / (self.d_head ** 0.5)
-            attn_standard = F.softmax(scores, dim=-1)
-            attn_reverse = F.softmax(-scores, dim=-1)
+            attn_standard = F.softmax(_excluded(scores), dim=-1)
+            attn_reverse = F.softmax(_excluded(-scores), dim=-1)
             # α per head: sigmoid(blend_logits) ∈ (0, 1)
             alpha = torch.sigmoid(self.blend_logits).view(1, self.n_heads, 1, 1)
             attn_blended = alpha * attn_standard + (1 - alpha) * attn_reverse
@@ -136,10 +156,13 @@ class PairwiseCrossAttention(nn.Module):
 
         if return_attention:
             if self.mode == "standard":
-                # SDPA exposes no weights, so recompute the softmax here.
+                # SDPA exposes no weights, so recompute the softmax here — under the SAME mask,
+                # otherwise the reported attention describes a different computation than the one
+                # that produced `attended`, and the blood-token mass read off it would count weight
+                # the model never spent.
                 with torch.no_grad():
                     scores = torch.einsum("bhqd,bhkd->bhqk", q, k) / (self.d_head ** 0.5)
-                    attn_weights = F.softmax(scores.float(), dim=-1)
+                    attn_weights = F.softmax(_excluded(scores.float()), dim=-1)
             else:
                 # Reverse/blend already materialized the pre-dropout softmax.
                 attn_weights = attn_for_return
@@ -230,6 +253,8 @@ class CrossAttentionFusionLayer(nn.Module):
         self,
         hgt_emb: torch.Tensor,          # [B, 31, d_embed]
         cell_emb: torch.Tensor,         # [B, 31, d_embed]
+        extra_kv: torch.Tensor | None = None,    # [B, P, d_embed]
+        extra_mask: torch.Tensor | None = None,  # [B, P] bool, True = donor carries it
         return_attention: bool = False,
     ) -> torch.Tensor | tuple[torch.Tensor, dict]:
         """
@@ -238,13 +263,21 @@ class CrossAttentionFusionLayer(nn.Module):
         Args:
             hgt_emb: [B, n_cell_types, d_embed]
             cell_emb: [B, n_cell_types, d_embed]
+            extra_kv: optional [B, P, d_embed] tokens appended to the KEY-VALUE set of BOTH
+                pairwise operations. The query side stays the 31 cell types, so the residual,
+                the per-cell-type branch mixing, the output projection and the output shape are
+                all unchanged and P never reaches them.
+            extra_mask: [B, P] bool, True where the donor carries that token. Required whenever
+                ``extra_kv`` is given. The 31 branch positions are always True, so no query row
+                is ever fully masked and the softmax cannot return a NaN.
             return_attention: If True, return dict of attention maps and branch weights.
 
         Returns:
             fused: [B, n_cell_types, d_fused]
             attention_info: dict (only if return_attention=True) with keys:
                 'branch_weights': [2, n_cell_types] softmax-normalized
-                'hgt_from_ct', 'ct_from_hgt': [B, n_heads, 31, 31] attention maps
+                'hgt_from_ct', 'ct_from_hgt': [B, n_heads, 31, 31 + P] attention maps, the
+                    trailing P columns being the extra tokens' share of each cell type's softmax
         """
         # Input validation
         if hgt_emb.dim() != 3:
@@ -264,15 +297,44 @@ class CrossAttentionFusionLayer(nn.Module):
         if self.cell_input_proj is not None:
             cell_emb = self.cell_input_proj(cell_emb)
 
+        # ── Extra key-value tokens (e.g. ante-mortem blood platforms) ────
+        # The mask is True over all C branch positions and equal to extra_mask over the P extra
+        # ones, so a donor missing a platform attends over what they have and renormalises, and a
+        # donor missing every platform gets exactly the C-token computation back.
+        attn_mask = None
+        if extra_kv is not None:
+            if extra_mask is None:
+                raise ValueError(
+                    "extra_kv was given without extra_mask. Without a mask an absent platform's "
+                    "zero-filled slot is spent attention weight, which asserts the donor sits at "
+                    "the cohort centre instead of saying nothing about them.")
+            if extra_kv.dim() != 3 or extra_kv.shape[0] != B or extra_kv.shape[2] != self.d_embed:
+                raise ValueError(
+                    f"extra_kv must be [B={B}, P, d_embed={self.d_embed}]; got "
+                    f"{list(extra_kv.shape)}")
+            if extra_mask.shape != extra_kv.shape[:2]:
+                raise ValueError(
+                    f"extra_mask must be [B, P] matching extra_kv; got {list(extra_mask.shape)} "
+                    f"against {list(extra_kv.shape[:2])}")
+            if extra_mask.dtype != torch.bool:
+                raise TypeError(
+                    f"extra_mask must be bool, True where the donor carries the token; got "
+                    f"{extra_mask.dtype}")
+            branch_ok = torch.ones(
+                B, C, dtype=torch.bool, device=extra_mask.device)
+            attn_mask = torch.cat([branch_ok, extra_mask], dim=1)[:, None, None, :]
+
         attention_maps = {} if return_attention else None
 
         # ── 2 pairwise cross-attention operations ────────────────────────
         def _cross_attn(module, query, kv, name):
+            if extra_kv is not None:
+                kv = torch.cat([kv, extra_kv], dim=1)
             if return_attention:
-                out, attn = module(query, kv, return_attention=True)
+                out, attn = module(query, kv, return_attention=True, attn_mask=attn_mask)
                 attention_maps[name] = attn
                 return out
-            return module(query, kv, return_attention=False)
+            return module(query, kv, return_attention=False, attn_mask=attn_mask)
 
         hgt_from_ct = _cross_attn(self.hgt_from_ct, hgt_emb, cell_emb, "hgt_from_ct")
         ct_from_hgt = _cross_attn(self.ct_from_hgt, cell_emb, hgt_emb, "ct_from_hgt")

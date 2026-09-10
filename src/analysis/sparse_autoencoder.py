@@ -622,6 +622,18 @@ def _decode_numpy(sae: SAEModel, h: np.ndarray) -> np.ndarray:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
+def _blood_block(model, batch_d):
+    """The ante-mortem block this batch carries, or None for an arm that has no blood tokens.
+
+    Read through the training module's own selector rather than re-sliced here, so the columns the
+    encoder receives during extraction are the columns it received during training by construction.
+    An arm without blood tokens gets None and the call is identical to what it was.
+    """
+    if not getattr(model, "_blood_tokens_enabled", False):
+        return None
+    return model._batch_to_encoder_kwargs(batch_d).get("blood_block")
+
+
 def extract_activations(
     checkpoint_paths: list[Path],
     layer: Literal["attended", "fused"],
@@ -631,6 +643,8 @@ def extract_activations(
     batch_size: int = 32,
     metadata_path: str | Path | None = None,
     precomputed_dir: str | Path | None = None,
+    config: str | Path | None = None,
+    seed: int | None = None,
 ) -> ActivationBundle:
     """Forward all subjects through each fold's canonical encoder and persist activations.
 
@@ -706,11 +720,26 @@ def extract_activations(
     # checkpoint itself does not carry a config (verified: no
     # ``full_config`` / ``model_config`` key), so we rely on the canonical
     # config files.
+    # WHICH CONFIG BUILDS THE MODEL IS A PARAMETER, because a checkpoint is not self-describing.
+    # This function hardcoded `canonical.yaml` while its own CLI accepted a `--config` it then
+    # dropped, so an arm trained with any other architecture was either refused by strict loading
+    # or, worse, rebuilt as the deployed model and reported as itself. Default unchanged.
+    arm_cfg = (
+        Path(config) if config is not None
+        else PROJECT_ROOT / "configs" / "resdec_mhe" / "canonical.yaml"
+    )
+    if not Path(arm_cfg).is_absolute():
+        arm_cfg = PROJECT_ROOT / arm_cfg
     cfg = OmegaConf.merge(
         OmegaConf.load(PROJECT_ROOT / "configs" / "default.yaml"),
-        OmegaConf.load(PROJECT_ROOT / "configs" / "resdec_mhe" / "canonical.yaml"),
+        OmegaConf.load(arm_cfg),
     )
     OmegaConf.set_struct(cfg, False)
+    # The run seed, for any arm whose INPUT DATA is drawn from it, such as a content-shuffled
+    # control whose donor-to-blood permutation is seeded. Extracting one of those under the wrong
+    # seed reads the checkpoint against a different re-pairing than it trained on.
+    if seed is not None:
+        cfg.experiment.seed = int(seed)
     # Override sanitized-placeholder data paths (mirrors run_loco_zero_out.py /
     # captum_composite_attribution.py). Required when the checked-in configs carry
     # the "path/to/your/..." placeholders instead of real data-tree paths.
@@ -796,6 +825,7 @@ def extract_activations(
                         cell_offsets=batch_d.get("cell_offsets"),
                         cell_type_mask=batch_d.get("cell_type_mask"),
                         pathology=batch_d.get("pathology"),
+                        blood_block=_blood_block(model, batch_d),
                         return_embeddings=True,
                     )
                     embeddings = enc_out["embeddings"]

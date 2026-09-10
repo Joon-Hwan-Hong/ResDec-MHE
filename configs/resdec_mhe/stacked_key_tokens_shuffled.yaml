@@ -1,0 +1,67 @@
+# The blood-token arm's CONTENT CONTROL: the same tokens, carrying somebody else's blood.
+#
+# WHY THIS IS THE PRIMARY COMPARATOR AND THE DEPLOYED MODEL IS NOT. No encoder-seam entry on record
+# carries a content control, and the sibling base seam is why that matters: there, a
+# content-shuffled 45-column arm gained MORE than the real one and turned a +0.0203 headline into a
+# finding about the block's WIDTH. An arm scored only against the deployed model cannot tell
+# "the donor's own blood helped" from "ten more parameters and five more tokens helped".
+#
+# It also removes the seed. Seed spread at this seam is 0.0142 for the 45-column arm and 0.0113 for
+# the stacked arm, larger than any point estimate the family has produced, so a single-seed delta
+# against a reference trained at another seed is unreadable. Arm minus control at a matched seed
+# takes the seed off both sides.
+#
+# WHAT THE SHUFFLE PRESERVES, WHICH IS EVERYTHING EXCEPT THE PAIRING. `content_shuffle` permutes
+# which donor carries which blood row WITHIN each exact coverage pattern, so a donor carrying
+# metabolome and monocyte receives a row from another donor carrying metabolome and monocyte and
+# their missingness bits are untouched. Token count, mask structure, parameter count and optimiser
+# path are therefore identical to the arm's, and only the correspondence between a donor and their
+# own blood is destroyed. Within a pattern group the permutation is a derangement, so no covered
+# donor keeps their own row by chance.
+#
+# The permutation is drawn from the run's seed and the fold, and its sha256 is written into the
+# fold's `summary.json` as `content_shuffle_digests`, so the control is reproducible and its own
+# artifacts say which permutation it trained under.
+#
+# EVERY OTHER LINE OF THIS FILE MATCHES `stacked_key_tokens.yaml` EXACTLY, including the zeroing of
+# the blood columns before the head's FiLM, so the arm and the control differ in one thing.
+#
+# RUN: CFG=configs/resdec_mhe/stacked_key_tokens_shuffled.yaml ARMNAME=am_tokens_shuffled \
+#      SEED=42 GPU=0 bash scripts/resdec_mhe/resilience_ops/run_serum_film_arm.sh
+
+experiment:
+  run_name: "am_tokens_shuffled_seed42"
+
+model:
+  n_genes: 4785
+  n_cell_types: 31
+  blood_tokens:
+    enabled: true
+    path: outputs/canonical/antemortem_stacked_key_per_fold.npz
+  resdec_head:
+    d_metadata: 18
+    n_heads: 4
+    n_stages: 1
+    aux_lambdas: [1.0]
+    use_diff_attn: false
+
+training:
+  lr: 0.0015
+  weight_decay: 5.6e-6
+  max_epochs: 20
+  early_stopping:
+    patience: 5
+    min_epochs: 3
+    min_delta: 0.0
+    monitor: "val/r2"
+    mode: "max"
+
+data:
+  dataloader:
+    batch_size: 24
+  use_cached_embeddings: false
+  tabpfn_oof_dir: data/canonical
+  tabpfn_outer_dir: data/canonical
+  serum_film:
+    path: outputs/canonical/antemortem_stacked_key_per_fold.npz
+    content_shuffle: true

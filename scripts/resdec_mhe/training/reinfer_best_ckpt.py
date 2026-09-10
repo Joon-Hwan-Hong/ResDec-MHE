@@ -87,6 +87,15 @@ def main(args: argparse.Namespace) -> None:
         cfg.data.tabpfn_oof_dir = args.tabpfn_oof_dir
     if args.tabpfn_outer_dir is not None:
         cfg.data.tabpfn_outer_dir = args.tabpfn_outer_dir
+    # THE RUN'S SEED HAS TO MATCH THE SEED IT WAS TRAINED AT, and until this flag existed it could
+    # not. Re-inference is deterministic given the checkpoint for every arm whose DATA does not
+    # depend on the seed, which is why the omission never showed. A content-shuffled control's data
+    # does: its permutation is drawn from the run's seed, so a checkpoint trained at seed 21 and
+    # re-inferred under the config's default 42 would be read against a DIFFERENT re-pairing of the
+    # validation donors' blood than the one it was trained against, and nothing in the output would
+    # say so.
+    if args.seed is not None:
+        cfg.experiment.seed = int(args.seed)
 
     pl.seed_everything(int(cfg.experiment.seed), workers=True)
     torch.set_float32_matmul_precision("high")
@@ -211,6 +220,10 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description="Re-infer best-epoch predictions.")
     p.add_argument("--config", default="configs/resdec_mhe/canonical.yaml")
     p.add_argument("--fold", type=int, required=True)
+    p.add_argument("--seed", type=int, default=None,
+                   help="Override cfg.experiment.seed. Must match the seed the checkpoint was "
+                        "trained at for any arm whose input data is drawn from it, such as a "
+                        "content-shuffled control.")
     p.add_argument("--output-dir", default="outputs/canonical/p5_phase2_residual")
     p.add_argument("--splits-path", default="outputs/splits.json")
     p.add_argument("--precomputed-dir", default=None)
