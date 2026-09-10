@@ -71,8 +71,19 @@ def main() -> int:
     a = ap.parse_args()
 
     ledger = json.loads(LEDGER.read_text())
+    # Not every entry names an artifact. A literature-sourced value carries a DOI and no key path,
+    # and `__context__` holds the occurrence-scoped bindings as a value-to-list map rather than an
+    # entry. Both belong in the ledger and neither has a sibling structure to audit.
     used = defaultdict(set)
     for value, e in ledger.items():
+        if value == "__context__":
+            for cands in e.values():
+                for c in cands:
+                    if "artifact" in c:
+                        used[c["artifact"]].add(".".join(str(k) for k in c["key"]))
+            continue
+        if "artifact" not in e:
+            continue
         used[e["artifact"]].add(".".join(str(k) for k in e["key"]))
 
     unused = defaultdict(list)
