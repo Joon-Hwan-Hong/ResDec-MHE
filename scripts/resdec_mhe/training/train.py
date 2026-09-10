@@ -318,6 +318,11 @@ def main(args: argparse.Namespace) -> None:
         "max_epochs": int(cfg.training.max_epochs),
         "val_results": val_results,
     }
+    # WHICH permutation a content-shuffled control trained under, not merely that one happened. A
+    # control whose shuffle is unrecorded cannot be re-derived from its own artifacts, and a
+    # re-run that silently drew a different one would be indistinguishable from this one.
+    if getattr(dm, "content_shuffle_digests", None):
+        summary["content_shuffle_digests"] = list(dm.content_shuffle_digests)
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2))
     logger.info("Wrote summary to %s", out_dir / "summary.json")
 

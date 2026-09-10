@@ -1,0 +1,76 @@
+# Ante-mortem blood as TOKENS inside the encoder's cross-attention.
+#
+# WHAT THIS ASKS THAT THE FOUR MEASURED SEAMS DO NOT. FiLM computes gamma and beta as affine
+# functions of the metadata vector and applies them to the FINISHED 64-dim attended vector, so no
+# cell type can read a donor's blood while its own representation is forming. The tabular base puts
+# blood in a TabPFN design, the context seam changes which donors are compared, and the target seam
+# changes what is predicted. All four are bounded nulls about blood arriving AFTER the
+# representation exists. This puts one token per platform on the key-value side of both pairwise
+# cross-attentions, so all 31 cell-type queries read the blood while the representation is built.
+#
+# WHAT DIFFERS FROM `stacked_key_film.yaml`, AND IT IS ONLY THE SEAM. Same block, same five folds,
+# same donors, same optimiser, same stopping rule, same architecture everywhere else. The block is
+# `antemortem_stacked_key_per_fold.npz`, five out-of-fold per-platform ridge predictions plus five
+# missingness bits over the 346 of 516 donors carrying an assay.
+#
+# WHY `d_metadata` IS STILL 18 WHEN THE HEAD MUST NOT SEE THE BLOOD. The block reaches the encoder
+# by being appended to the metadata vector, and the head refuses a vector whose width is not
+# `d_metadata`, so the width has to stay at 8 deployed fields plus the block's 10. The head's FiLM
+# is held blood-free instead by ZEROING columns 8 onward before the head sees them, which
+# `ResDecLightningModule._get_metadata` does whenever `model.blood_tokens.enabled` is set. Zeroed
+# columns are constant across every donor, so they carry no information and take no gradient, and
+# the head keeps the same input dimension and parameter count as the FiLM arm's. Without this the
+# arm would be tokens PLUS FiLM and its contrast against the FiLM arm would answer nothing.
+#
+# THE MASK IS THE POINT AND NOT AN IMPLEMENTATION DETAIL. A platform's missingness bit becomes an
+# attention mask, so a donor missing SomaScan attends over what they have and renormalises. A
+# fixed-width vector has to put a number in that slot, and zero there is the training mean of a
+# standardised column. The 31 branch tokens are never masked, so no query row is ever empty.
+#
+# THE PRIMARY CONTRAST IS AGAINST `stacked_key_tokens_shuffled.yaml` AT THE SAME SEED, not against
+# the deployed model. No encoder-seam entry on record carries a content control, and the seed spread
+# at this seam, 0.0142 for the 45-column arm and 0.0113 for the stacked arm, is larger than any
+# point estimate the family has produced, so a single-seed delta against a reference trained at
+# another seed is unreadable.
+#
+# RUN: CFG=configs/resdec_mhe/stacked_key_tokens.yaml ARMNAME=am_tokens SEED=42 GPU=0 \
+#      bash scripts/resdec_mhe/resilience_ops/run_serum_film_arm.sh
+
+experiment:
+  run_name: "am_tokens_seed42"
+
+model:
+  n_genes: 4785
+  n_cell_types: 31
+  blood_tokens:
+    enabled: true
+    # The layout, how many platforms and which columns each occupies, is read from this file and
+    # never written down. It must name the same artifact as data.serum_film.path, which the module
+    # checks: the first decides how the block is SLICED and the second decides what it CONTAINS.
+    path: outputs/canonical/antemortem_stacked_key_per_fold.npz
+  resdec_head:
+    d_metadata: 18
+    n_heads: 4
+    n_stages: 1
+    aux_lambdas: [1.0]
+    use_diff_attn: false
+
+training:
+  lr: 0.0015
+  weight_decay: 5.6e-6
+  max_epochs: 20
+  early_stopping:
+    patience: 5
+    min_epochs: 3
+    min_delta: 0.0
+    monitor: "val/r2"
+    mode: "max"
+
+data:
+  dataloader:
+    batch_size: 24
+  use_cached_embeddings: false
+  tabpfn_oof_dir: data/canonical
+  tabpfn_outer_dir: data/canonical
+  serum_film:
+    path: outputs/canonical/antemortem_stacked_key_per_fold.npz

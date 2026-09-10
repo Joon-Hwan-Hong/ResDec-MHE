@@ -91,6 +91,12 @@ class CognitiveResilienceDataModule(pl.LightningDataModule):
         self._train_age_mean: float | None = None
         self._train_age_std: float | None = None
 
+        # sha256 of every ante-mortem content-shuffle permutation this datamodule drew, one per
+        # split it built a dataset for, so the run's own output records WHICH permutation its
+        # control trained under rather than only that one happened. Empty for every arm that does
+        # not set data.serum_film.content_shuffle.
+        self.content_shuffle_digests: list[str] = []
+
         # Variant-target override: when cfg.data.residualize_against is set,
         # setup() injects fold-specific residual targets as a synthetic
         # metadata column and stores the column name here so _make_dataset
@@ -446,6 +452,28 @@ class CognitiveResilienceDataModule(pl.LightningDataModule):
             "of its %d platform(s)",
             self.fold_idx, len(names), names, n_covered, len(block), n_bits,
         )
+        # THE CONTENT CONTROL. `content_shuffle` permutes WHICH donor carries WHICH blood row while
+        # holding every donor's coverage pattern fixed, so token count, mask structure, parameter
+        # count and optimiser path are identical to the arm's and only the pairing between a donor
+        # and their own blood is destroyed. It is the control no encoder-seam entry on record
+        # carries, and without it a gain at this seam cannot be told from the width of the block.
+        #
+        # The permutation is drawn from the RUN's seed and the fold, so it is reproducible, and its
+        # own sha256 is handed to the training entry point to be recorded beside the fold's metrics.
+        if bool(cfg.get("content_shuffle", False)):
+            from src.data.serum_film import content_shuffle_block, load_blood_token_layout
+
+            layout = load_blood_token_layout(path)
+            seed = int(self.config.experiment.get("seed", 42)) * 1000 + int(self.fold_idx)
+            block, digest = content_shuffle_block(block, layout, seed=seed)
+            # One dataset is built per split, and the splits are disjoint, so a donor is permuted
+            # only against donors on their own side of the fold and no blood crosses the split.
+            self.content_shuffle_digests.append(f"n={len(block)}:{digest}")
+            logger.info(
+                "Ante-mortem CONTENT SHUFFLE applied: fold=%d seed=%d over %d subjects, coverage "
+                "pattern held fixed, permutation sha256 %s",
+                self.fold_idx, seed, len(block), digest,
+            )
         return block
 
     def _resolve_meta_csv(self) -> Path | None:

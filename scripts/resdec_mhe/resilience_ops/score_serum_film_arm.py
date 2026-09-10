@@ -120,6 +120,13 @@ def main() -> None:
                     help="what the arm's FiLM block IS, for the report's own description. The "
                          "default names the metabolome arm this scorer was written for; a "
                          "five-platform or stacked arm names itself instead of inheriting it.")
+    ap.add_argument("--seam-label", default="conditioning its encoder's FiLM vector",
+                    help="WHERE the arm's block enters the model. This used to be the sentence "
+                         "'conditioning its encoder's FiLM vector' written into every report this "
+                         "scorer produced, which is true of the FiLM arms and false of any other "
+                         "seam scored with the same instrument. A token arm puts the block on the "
+                         "key-value side of the cross-attention and its FiLM never sees it, so a "
+                         "report claiming otherwise describes a model that was not trained.")
     args = ap.parse_args()
     args.out = args.out.resolve()
     width = block_width(args.signature)
@@ -162,12 +169,15 @@ def main() -> None:
     agg_rho = np.mean(np.stack(draws_rho), axis=0)
     d_r2 = float(np.mean([r["delta_r2"] for r in rows]))
     report = {
-        "what": f"the deployed model with {args.arm_label} conditioning its encoder's FiLM vector, "
+        "what": f"the deployed model with {args.arm_label} {args.seam_label}, "
                 f"against {args.reference_label}, paired by fold and by donor",
-        "one_difference": f"d_metadata {len(METADATA_FIELDS)} -> {len(METADATA_FIELDS) + width}: "
-                          f"the FiLM vector gains {width} columns, being {args.arm_label} plus its "
-                          f"missingness bit(s), read per fold from {args.signature.name}. Same "
-                          "architecture, folds, target, optimiser and stopping rule.",
+        "one_difference": f"the metadata vector carries {width} ante-mortem columns beyond the "
+                          f"{len(METADATA_FIELDS)} deployed fields ({len(METADATA_FIELDS)} -> "
+                          f"{len(METADATA_FIELDS) + width}), being {args.arm_label} plus its "
+                          f"missingness bit(s), read per fold from {args.signature.name}, and the "
+                          f"arm reads them by {args.seam_label}. Same architecture, folds, target, "
+                          f"optimiser and stopping rule.",
+        "seam": args.seam_label,
         "signature_file": str(args.signature),
         "arm_dir": str(args.serum),
         "deployed_dir": str(args.deployed),

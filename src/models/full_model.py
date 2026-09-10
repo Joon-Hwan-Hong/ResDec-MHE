@@ -44,6 +44,7 @@ from src.models.branches import CellTransformer
 from src.models.branches.hgt_encoder_tensor import HGTEncoderTensor
 from src.models.components import GeneAttentionGate, RegionHandler
 from src.models.fusion import FusionLayer, PathologyEncoder, PathologyStratifiedAttention
+from src.models.fusion.blood_tokens import BloodPlatformTokens
 from src.models.fusion.cross_attention_fusion import CrossAttentionFusionLayer
 from src.models.fusion.normalized_concat_fusion import NormalizedConcatFusionLayer
 from src.models.heads import BayesianPredictionHead, DeterministicPredictionHead
@@ -133,6 +134,7 @@ class CognitiveResilienceModel(PyroModule):
         fusion_n_heads: int = 4,
         return_attention_in_training: bool = False,
         gene_gate_enabled: bool = True,
+        blood_token_layout=None,
     ):
         super().__init__("cognitive_resilience_model")
 
@@ -275,6 +277,33 @@ class CognitiveResilienceModel(PyroModule):
                 n_pma_seeds=n_pma_seeds,
             )
 
+        # Ante-mortem blood as extra key-value tokens inside the fusion attention.
+        #
+        # WHY THIS IS A SEAM THE FOUR MEASURED ONES DO NOT COVER. FiLM scales the FINISHED attended
+        # vector, so no cell type can read a donor's blood while its own representation forms. A
+        # platform token on the key-value side is read by all 31 cell-type queries during fusion,
+        # and its missingness bit becomes an attention mask rather than a value, so a donor missing
+        # a platform attends over what they have instead of being placed at the cohort centre.
+        #
+        # It is refused outside cross-attention fusion because the concat and plain fusion layers
+        # have no key-value set to add a token to; enabling it there would build the tokens, put
+        # them in the checkpoint and never let them reach the computation.
+        self.blood_tokens = None
+        self.blood_block_width = None
+        if blood_token_layout is not None:
+            if fusion_type not in _xattn_types:
+                raise ValueError(
+                    f"blood tokens need a cross-attention fusion layer to sit in; fusion.type is "
+                    f"{fusion_type!r}, which has no key-value set. Set fusion.type to one of "
+                    f"{sorted(_xattn_types)} or disable model.blood_tokens.")
+            self.blood_tokens = BloodPlatformTokens(
+                platforms=blood_token_layout.platforms,
+                slices=blood_token_layout.slices,
+                bit_index=blood_token_layout.bit_index,
+                d_embed=d_embed,
+            )
+            self.blood_block_width = int(blood_token_layout.width)
+
         # Pathology Encoder (combines pathology with region context)
         self.pathology_encoder = PathologyEncoder(
             n_pathology_features=n_pathology_features,
@@ -403,6 +432,8 @@ class CognitiveResilienceModel(PyroModule):
         # Pathology and target
         pathology: Optional[torch.Tensor] = None,          # [B, 3]
         cognition: Optional[torch.Tensor] = None,          # [B, 1] for training
+        # Ante-mortem blood block, [B, block_width], when the model was built with blood tokens
+        blood_block: Optional[torch.Tensor] = None,
         # Interpretability options
         return_hgt_attention: bool = False,
         return_pma_attention: bool = False,
@@ -469,6 +500,7 @@ class CognitiveResilienceModel(PyroModule):
             "cell_type_mask": cell_type_mask,
             "pathology": pathology,
             "cognition": cognition,
+            "blood_block": blood_block,
         }
         cell_emb = self.compute_cell_emb_only(batch)
         return self.forward_with_cached_cell_emb(
@@ -479,6 +511,43 @@ class CognitiveResilienceModel(PyroModule):
             return_region_attention=return_region_attention,
             return_embeddings=return_embeddings,
         )
+
+    def _blood_tokens_for(
+        self, blood_block: Optional[torch.Tensor]
+    ) -> tuple[Optional[torch.Tensor], Optional[torch.Tensor]]:
+        """Turn the donor's ante-mortem block into tokens, or refuse to run without it.
+
+        A SILENT DROP HERE WOULD BE A DIFFERENT MODEL SCORING THE SAME CHECKPOINT. Every scoring,
+        occlusion and re-inference driver reaches the encoder through
+        ``forward_with_cached_cell_emb`` with a batch dict it assembled itself. If a model built
+        with blood tokens computed without them whenever the block happened to be absent from that
+        dict, the resulting predictions would belong to neither the arm nor its control, and nothing
+        in the output would say so. So the block is required, and a block handed to a model that has
+        no tokens is refused for the mirror-image reason.
+        """
+        if self.blood_tokens is None:
+            if blood_block is not None:
+                raise ValueError(
+                    "a blood block was passed to a model built WITHOUT blood tokens, so it would "
+                    "be ignored. Build the model from a config with model.blood_tokens.enabled, "
+                    "or stop passing the block.")
+            return None, None
+        if blood_block is None:
+            raise ValueError(
+                "this model was built WITH blood tokens and no blood block reached the encoder. "
+                "Dropping the tokens silently would score this checkpoint with a different model "
+                "than the one that was trained. Pass blood_block= to forward(), or put it in the "
+                "batch dict under 'blood_block' for the cached-cell-embedding path.")
+        # EXACT width, not merely wide enough. The block reaches the encoder as the tail of the
+        # metadata vector, so a d_metadata set to more than the 8 deployed fields plus this block's
+        # width would hand over extra columns that no platform's slice reads, and the arm would
+        # train on a block quietly narrower than the one the config declares.
+        if blood_block.shape[-1] != self.blood_block_width:
+            raise ValueError(
+                f"the blood block is {blood_block.shape[-1]} wide and this model's layout describes "
+                f"{self.blood_block_width}. Check that resdec_head.d_metadata equals the deployed "
+                f"metadata field count plus {self.blood_block_width}.")
+        return self.blood_tokens(blood_block)
 
     def compute_cell_emb_only(
         self,
@@ -607,6 +676,7 @@ class CognitiveResilienceModel(PyroModule):
         cell_type_mask = batch.get("cell_type_mask")
         pathology = batch.get("pathology")
         cognition = batch.get("cognition")
+        blood_kv, blood_mask = self._blood_tokens_for(batch.get("blood_block"))
 
         # ─────────────────────────────────────────────────────────────────────
         # Handle single-region vs multi-region input (mirrors forward())
@@ -685,14 +755,23 @@ class CognitiveResilienceModel(PyroModule):
         # ─────────────────────────────────────────────────────────────────────
         # Fusion: combine HGT + Cell branches
         # ─────────────────────────────────────────────────────────────────────
+        # The extra-token arguments are passed ONLY when this model has blood tokens, because the
+        # concat and plain fusion layers have no such parameters and a keyword they do not take is
+        # a TypeError rather than a silent no-op.
         if self.use_gradient_checkpointing and self.training:
-            fused = torch.utils.checkpoint.checkpoint(
-                self.fusion_layer,
-                hgt_emb, cell_emb,
-                use_reentrant=False,
+            fused = (
+                torch.utils.checkpoint.checkpoint(
+                    self.fusion_layer, hgt_emb, cell_emb, use_reentrant=False)
+                if self.blood_tokens is None else
+                torch.utils.checkpoint.checkpoint(
+                    self.fusion_layer, hgt_emb, cell_emb, blood_kv, blood_mask,
+                    use_reentrant=False)
             )
-        else:
+        elif self.blood_tokens is None:
             fused = self.fusion_layer(hgt_emb, cell_emb)
+        else:
+            fused = self.fusion_layer(
+                hgt_emb, cell_emb, extra_kv=blood_kv, extra_mask=blood_mask)
 
         # ─────────────────────────────────────────────────────────────────────
         # Pathology encoding with region context
@@ -761,6 +840,7 @@ class CognitiveResilienceModel(PyroModule):
         cell_offsets=None,
         cell_type_mask=None,
         pathology=None,
+        blood_block=None,
     ) -> dict[str, torch.Tensor]:
         """Run encoder branches + fusion + pathology encoding, stop before attention.
 
@@ -838,7 +918,12 @@ class CognitiveResilienceModel(PyroModule):
             cell_emb = torch.zeros(B, self.n_cell_types, self.n_pma_seeds * self.d_embed, device=device)
 
         # Fusion + pathology
-        fused = self.fusion_layer(hgt_emb, cell_emb)
+        blood_kv, blood_mask = self._blood_tokens_for(blood_block)
+        if self.blood_tokens is None:
+            fused = self.fusion_layer(hgt_emb, cell_emb)
+        else:
+            fused = self.fusion_layer(
+                hgt_emb, cell_emb, extra_kv=blood_kv, extra_mask=blood_mask)
         path_emb = self.pathology_encoder(pathology, region_context)
         return {"fused": fused, "path_emb": path_emb}
 
@@ -854,6 +939,7 @@ class CognitiveResilienceModel(PyroModule):
         cell_offsets=None,
         cell_type_mask=None,
         pathology=None,
+        blood_block=None,
         return_attention_weights: bool | None = None,
     ) -> dict[str, torch.Tensor]:
         """Run encoder branches + fusion + attention, skip prediction head.
@@ -881,6 +967,7 @@ class CognitiveResilienceModel(PyroModule):
             cell_offsets=cell_offsets,
             cell_type_mask=cell_type_mask,
             pathology=pathology,
+            blood_block=blood_block,
         )
         fused = branches["fused"]
         path_emb = branches["path_emb"]
@@ -997,7 +1084,7 @@ def _cfg_get(cfg, key, default, section_name="model"):
     return val
 
 
-def build_model_from_config(model_cfg) -> CognitiveResilienceModel:
+def build_model_from_config(model_cfg, blood_token_layout=None) -> CognitiveResilienceModel:
     """Build a CognitiveResilienceModel from a config dict/DictConfig.
 
     Single source of truth for model construction. Used by both the
@@ -1008,10 +1095,28 @@ def build_model_from_config(model_cfg) -> CognitiveResilienceModel:
         model_cfg: Model config section (config.model) with nested keys
             for hgt, set_transformer, pathology_attention, gene_gate,
             head, and fusion sub-configs.
+        blood_token_layout: optional :class:`src.data.serum_film.BloodTokenLayout`. When omitted
+            and ``model_cfg.blood_tokens.enabled`` is set, the layout is read from
+            ``model_cfg.blood_tokens.path`` so every builder of this model, training, re-inference
+            and interpretability alike, constructs the same submodules from the same config
+            without each having to plumb the layout through itself.
 
     Returns:
         Configured CognitiveResilienceModel instance.
     """
+    bt_cfg = model_cfg.get("blood_tokens", {}) or {}
+    if blood_token_layout is None and bool(bt_cfg.get("enabled", False)):
+        path = bt_cfg.get("path")
+        if path is None:
+            raise ValueError(
+                "model.blood_tokens.enabled is set with no model.blood_tokens.path. The layout, "
+                "how many platforms there are and which columns each occupies, is a property of "
+                "the block's own file and is read from it rather than assumed.")
+        # Local import: the layout lives with the loader that produces the block, and importing it
+        # at module scope would make every model build read the data package.
+        from src.data.serum_film import load_blood_token_layout
+        blood_token_layout = load_blood_token_layout(path)
+
     head_type = model_cfg.get("head", {}).get("type", "deterministic")
     use_bayesian = head_type == "bayesian"
     use_torch_compile = model_cfg.get("use_torch_compile", False)
@@ -1048,4 +1153,5 @@ def build_model_from_config(model_cfg) -> CognitiveResilienceModel:
         fusion_n_heads=fusion_cfg.get("n_heads", 4),
         return_attention_in_training=model_cfg.get("return_attention_in_training", False),
         gene_gate_enabled=model_cfg.get("gene_gate", {}).get("enabled", True),
+        blood_token_layout=blood_token_layout,
     )

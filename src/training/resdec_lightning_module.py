@@ -105,6 +105,27 @@ class ResDecLightningModule(pl.LightningModule):
         # but we ignore its scalar output; the ResDec-MHE head reads `attended`
         # directly.
         model_cfg = config.model
+        # ---- ante-mortem blood as TOKENS inside the encoder's cross-attention ---------------- #
+        # The block reaches the batch exactly as the FiLM arms' does, appended to the 8 deployed
+        # metadata fields by the datamodule, so a token arm and a FiLM arm can be fed element-wise
+        # identical blood. What differs is where it is read: the tokens sit on the key-value side of
+        # both pairwise attentions, so a cell type's representation is built partly out of the
+        # donor's blood rather than scaled by it afterwards.
+        _bt_cfg = (model_cfg.get("blood_tokens", {}) or {})
+        self._blood_tokens_enabled = bool(_bt_cfg.get("enabled", False))
+        if self._blood_tokens_enabled:
+            _sf = (config.get("data", {}) or {}).get("serum_film")
+            if _sf is None:
+                raise ValueError(
+                    "model.blood_tokens.enabled is set with no data.serum_film block, so nothing "
+                    "would put the ante-mortem columns in the batch and the tokens would be built "
+                    "from a block that never arrives.")
+            if str(_sf.get("path")) != str(_bt_cfg.get("path")):
+                raise ValueError(
+                    f"model.blood_tokens.path ({_bt_cfg.get('path')}) and data.serum_film.path "
+                    f"({_sf.get('path')}) name different files. The first decides how the block is "
+                    f"sliced into platforms and the second decides what the block CONTAINS; a "
+                    f"disagreement builds tokens out of the wrong columns.")
         self.encoder = build_model_from_config(model_cfg)
 
         # Encoder's own prediction_head is bypassed under ResDec-MHE: we consume the
@@ -582,10 +603,26 @@ class ResDecLightningModule(pl.LightningModule):
     # ------------------------------------------------------------------ #
     # Forward                                                            #
     # ------------------------------------------------------------------ #
-    @staticmethod
-    def _batch_to_encoder_kwargs(batch: dict) -> dict:
-        """Select encoder-relevant keys from the batch dict."""
-        return {k: batch.get(k) for k in ENCODER_KWARG_KEYS}
+    def _batch_to_encoder_kwargs(self, batch: dict) -> dict:
+        """Select encoder-relevant keys from the batch dict, plus the blood block when armed.
+
+        ``batch["metadata"]`` is the 8 deployed fields with the fold's ante-mortem block
+        concatenated on (``_build_metadata_vectors``), so columns ``len(METADATA_FIELDS)`` onward
+        ARE the block. The width is read from that constant rather than written as 8, because a
+        change to the deployed field list would otherwise silently re-slice the block.
+        """
+        kwargs = {k: batch.get(k) for k in ENCODER_KWARG_KEYS}
+        if self._blood_tokens_enabled:
+            md = batch.get("metadata")
+            if md is None:
+                raise ValueError(
+                    "the blood-token arm found no batch['metadata'], so there is no ante-mortem "
+                    "block to build tokens from. The datamodule populates it whenever "
+                    "data.serum_film is configured.")
+            if md.dim() == 1:
+                md = md.unsqueeze(0)
+            kwargs["blood_block"] = md[:, len(METADATA_FIELDS):]
+        return kwargs
 
     def _get_metadata(self, batch: dict, batch_size: int) -> torch.Tensor:
         """Return [B, d_metadata] FiLM conditioning vector.
@@ -598,6 +635,14 @@ class ResDecLightningModule(pl.LightningModule):
         it is NOT the true all-missing encoding, which sets the missingness
         bits. The fallback is for tests and legacy callers that build minimal
         batches; the production datamodule always populates metadata.
+
+        THE BLOOD-TOKEN ARM ZEROES THE APPENDED BLOCK HERE, AND THAT IS THE POINT. The block has to
+        stay in the batch for the encoder to read, which means ``d_metadata`` stays at 8 plus the
+        block width and the head's FiLM keeps the same input dimension and parameter count as the
+        FiLM arm's. But if FiLM also SAW the block, the arm would be tokens plus FiLM and its
+        contrast against a FiLM arm would answer nothing. Zeroed columns are constant across every
+        donor, so they carry no information and their FiLM weights take no gradient, in the arm and
+        in its content-shuffled control alike.
         """
         md = batch.get("metadata")
         if md is None:
@@ -609,6 +654,9 @@ class ResDecLightningModule(pl.LightningModule):
             raise ValueError(
                 f"Metadata last-dim mismatch: expected {self._d_metadata}, got {md.shape[-1]}"
             )
+        if self._blood_tokens_enabled and md.shape[-1] > len(METADATA_FIELDS):
+            md = md.clone()
+            md[:, len(METADATA_FIELDS):] = 0.0
         return md
 
     def forward(self, batch: dict) -> dict:

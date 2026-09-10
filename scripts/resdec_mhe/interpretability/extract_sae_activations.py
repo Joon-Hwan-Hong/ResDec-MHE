@@ -82,6 +82,11 @@ def main() -> int:
         default=["attended", "fused"],
         help="Layers to extract.",
     )
+    p.add_argument(
+        "--seed", type=int, default=None,
+        help="Override cfg.experiment.seed. Needed for any arm whose INPUT DATA is drawn from the "
+             "seed, such as a content-shuffled control whose donor-to-blood permutation is seeded.",
+    )
     p.add_argument("--device", default="cuda")
     p.add_argument("--batch-size", type=int, default=32)
     p.add_argument("--n-folds", type=int, default=5)
@@ -129,6 +134,8 @@ def main() -> int:
             batch_size=int(args.batch_size),
             metadata_path=args.metadata_path,
             precomputed_dir=args.precomputed_dir,
+            config=args.config,
+            seed=args.seed,
         )
         n_subj = int(bundle.activations.shape[0])
         n_folds = len({int(f) for f in bundle.fold_indices.tolist()})

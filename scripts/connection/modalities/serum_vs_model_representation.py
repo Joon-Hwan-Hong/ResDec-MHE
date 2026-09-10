@@ -301,6 +301,21 @@ def no_information_pooled_r(Y: np.ndarray, splits) -> float:
     return float(np.corrcoef(pred, y)[0, 1])
 
 
+def _record_path(p: Path) -> str:
+    """Record the probed activations repo-relative when they live in the tree, absolute otherwise.
+
+    The original wrote `SAE.relative_to(ROOT)` and could not fail, because SAE was a constant always
+    inside the repo. A user-supplied path need not be, and `relative_to` RAISES rather than falling
+    back, so an unguarded normalisation would throw away a completed probe at the moment it wrote
+    its artifact.
+    """
+    rp = Path(p).resolve()
+    try:
+        return str(rp.relative_to(ROOT))
+    except ValueError:
+        return str(rp)
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--basis", choices=("within-fold", "pooled"), default="within-fold",
@@ -311,13 +326,19 @@ def build_parser() -> argparse.ArgumentParser:
                     help="skip the tissue instrument control; it is on by default because a null "
                          "from this apparatus is unreadable without it")
     ap.add_argument("--n-perm", type=int, default=N_PERM)
+    ap.add_argument("--activations", type=Path, default=SAE,
+                    help="the attended-activation npz to probe. Defaults to the DEPLOYED arm's, "
+                         "which is what this file read when it was the only arm there was. An arm "
+                         "trained with a different encoder has its own activations, and extracting "
+                         "them over the default path would overwrite the deployed arm's rather "
+                         "than add to them.")
     ap.add_argument("--out", type=Path, default=OUT)
     return ap
 
 
 def main() -> None:
     args = build_parser().parse_args()
-    z = np.load(SAE, allow_pickle=True)
+    z = np.load(args.activations, allow_pickle=True)
     val = z["is_val"]
     emb = {str(s): a for s, a in zip(z["subject_ids"][val], z["activations"][val])}
     model_fold = {str(s): int(f) for s, f in zip(z["subject_ids"][val], z["fold_indices"][val])}
@@ -431,7 +452,8 @@ def main() -> None:
                              "almost none of the outcome's, so pooling bases adds noise to the "
                              "target that attenuates an association while leaving a permutation "
                              "null's spread where it was"},
-        "embedding": {"source": str(SAE.relative_to(ROOT)), "layer": "attended",
+        "embedding": {"source": _record_path(args.activations),
+                      "layer": "attended",
                       "out_of_fold": True, "n_dim": n_dim,
                       "note": "the is_val rows are 516, one per donor, each from the fold that "
                               "held that donor out"},
