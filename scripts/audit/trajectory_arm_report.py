@@ -58,7 +58,8 @@ RULES = {
 # value is read against these and never against 1.0.
 REFERENCE_POINTS = {
     "per_donor_line_fitted_on_the_donors_own_outcome": 0.5324,
-    "the_best_cohort_constant_rate_no_donor_information": 0.0913,
+    "cohort_constant_rate_ORACLE_fitted_in_sample_on_all_donors": 0.0913,
+    "cohort_constant_rate_fitted_OUT_OF_FOLD_the_matched_bar": 0.0777,
     "a_zero_rate_for_every_donor": 0.0,
     "per_donor_line_fitted_after_permuting_that_donors_lags": -0.1015,
 }
@@ -206,10 +207,11 @@ def score(arm_root: Path, visit_cache: Path, n_folds: int, npz_name: str) -> dic
             "fold_mean": round(float(np.mean([r["within_donor_r2"] for r in per_fold])), 4),
             "per_fold": [r["within_donor_r2"] for r in per_fold],
             "reference_points": REFERENCE_POINTS,
-            "how_to_read_it": "against the four reference points, never against 1.0. +0.0913 is "
-                              "reachable with a single cohort-wide rate and no information about "
-                              "any individual donor, so it is the level a value clears before it "
-                              "is evidence of donor-specific rate information.",
+            "how_to_read_it": "against the reference points, never against 1.0. A single cohort-wide "
+                              "rate using nothing about any donor reaches +0.0913 fitted IN SAMPLE "
+                              "on all of them and +0.0777 fitted out of fold, and an arm scored as "
+                              "a fold-mean of out-of-fold values is comparable only with the "
+                              "second (EXP-394).",
         },
     }
 

@@ -70,11 +70,18 @@ import torch
 
 from src.training.trajectory_loss import within_donor_r2
 
-# Measured on the 3,952 visits of the 493 donors with two or more dated visits. Carried here so a
+# Measured on the 3,952 visits of the 493 donors with two or more dated visits, carried here so a
 # reader of the artifact gets the scale beside the value.
+#
+# THE CONSTANT-RATE POINT IS TWO NUMBERS AND ONLY ONE OF THEM IS A BAR. +0.0913 is fitted IN
+# SAMPLE on all 516 donors, so it is an ORACLE and an upper bound on what a constant achieves
+# out of sample. An arm scored as a fold-mean of out-of-fold values is comparable only with the
+# constant fitted the same way, which is +0.0777 (EXP-394). Reading the arm against +0.0913
+# set the bar too high in the direction that made the arm look worse.
 REFERENCE_POINTS = {
     "per_donor_line_fitted_on_the_donors_own_outcome": 0.5324,
-    "the_best_cohort_constant_rate_no_donor_information": 0.0913,
+    "cohort_constant_rate_ORACLE_fitted_in_sample_on_all_donors": 0.0913,
+    "cohort_constant_rate_fitted_OUT_OF_FOLD_the_matched_bar": 0.0777,
     "a_zero_rate_for_every_donor": 0.0,
     "per_donor_line_fitted_after_permuting_that_donors_lags": -0.1015,
 }

@@ -330,7 +330,7 @@ def main() -> int:
             "n": len(gaps),
             "within_donor_r2_positive": f"{sum(1 for x in wd if x > 0)} of {len(wd)}",
             "within_donor_r2_above_the_best_cohort_constant_rate":
-                f"{sum(1 for x in wd if x > REFERENCE_POINTS['the_best_cohort_constant_rate_no_donor_information'])} of {len(wd)}",
+                f"{sum(1 for x in wd if x > REFERENCE_POINTS['cohort_constant_rate_fitted_OUT_OF_FOLD_the_matched_bar'])} of {len(wd)}",
             "within_donor_r2_range": [round(min(wd), 4), round(max(wd), 4)],
             "gap_over_floor_positive": f"{sum(1 for x in gaps if x > 0)} of {len(gaps)}",
             "gap_over_floor_range": [round(min(gaps), 4), round(max(gaps), 4)],

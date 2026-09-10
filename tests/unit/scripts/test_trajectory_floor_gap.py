@@ -118,7 +118,13 @@ def test_an_arm_that_knows_the_rate_beats_a_floor_that_does_not(world, tmp_path)
     assert rep["gap"]["estimate"] > 0
     assert rep["arm"]["within_donor_r2_fold_mean"] > rep["floor"]["within_donor_r2_fold_mean"]
     # the reference points travel with the number
-    assert rep["reference_points"]["the_best_cohort_constant_rate_no_donor_information"] == 0.0913
+    # BOTH constants are carried, because only one of them is a bar an out-of-fold arm can be
+    # read against. +0.0913 is fitted in sample on all donors and is an ORACLE (EXP-394).
+    ref = rep["reference_points"]
+    assert ref["cohort_constant_rate_ORACLE_fitted_in_sample_on_all_donors"] == 0.0913
+    assert ref["cohort_constant_rate_fitted_OUT_OF_FOLD_the_matched_bar"] == 0.0777
+    assert "no_donor_information" not in " ".join(ref), (
+        "a key naming the oracle as donor-free is the claim EXP-394 disproved")
     # and the same contrast on the rate correlation, where a shared base would cancel
     rc = rep["rate_correlation_gap"]
     assert rc["arm_fisher_z"] > rc["floor_fisher_z"]
