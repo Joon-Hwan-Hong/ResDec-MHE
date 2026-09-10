@@ -28,6 +28,7 @@ so zeros → no-op at init).
 """
 from __future__ import annotations
 
+import json
 import logging
 import math
 from pathlib import Path
@@ -45,7 +46,14 @@ from src.models.resdec_head.resdec_mhe_head import (
     DEFAULT_N_STAGES,
     ResDecMHEHead,
 )
-from src.training.blood_auxiliary import BloodAuxiliaryHead, masked_signature_loss
+from src.training.blood_auxiliary import (
+    BloodAlignmentProjections,
+    BloodAuxiliaryHead,
+    content_shuffle_block,
+    masked_alignment_loss,
+    masked_signature_loss,
+    retrieval_readout,
+)
 from src.training.losses import mse_loss
 from src.training.trajectory_loss import (
     VALID_REDUCTIONS,
@@ -384,6 +392,210 @@ class ResDecLightningModule(pl.LightningModule):
                 len(self._blood_sig), len(self._blood_all_ids),
             )
 
+        # ------------------------------------------------------------------ #
+        # Ante-mortem blood, as an ALIGNMENT objective                         #
+        # ------------------------------------------------------------------ #
+        # A different question from the auxiliary head above. That head asks the 64-dim vector to
+        # REGENERATE a signature, which is a strictly stronger demand than sharing structure with
+        # it, and it never learned that in four configurations. This term asks only that the two
+        # representations agree about WHICH DONOR IS WHICH: two projections into a common 32-dim
+        # space and a symmetric InfoNCE over the covered donors of each batch.
+        #
+        # THE BLOOD IT READS IS THE FiLM ARM'S OWN BLOCK. `data.serum_film.path` is the same file
+        # the datamodule appends to the metadata vector, read at the same fold through the same
+        # loader, so `batch["metadata"][len(METADATA_FIELDS):]` and this table are the same numbers.
+        # That is asserted on every training batch rather than assumed, because an arm whose block
+        # differs from the FiLM arm's is not the comparison anybody asked for.
+        #
+        # Both projections are owned here rather than by the encoder, so no inference path can
+        # construct or reach them, and `on_load_checkpoint` drops their keys for a module that has
+        # none.
+        self.blood_align = None
+        self._align_weight = float(data_cfg.get("blood_align_weight", 0.0) or 0.0)
+        self._align_permuted = bool(data_cfg.get("blood_align_permute", False))
+        self._align_temperature = float(data_cfg.get("blood_align_temperature", 0.0) or 0.0)
+        self._align_dim = int(data_cfg.get("blood_align_dim", 32))
+        self._align_blood: dict[str, torch.Tensor] = {}
+        self._align_paired: dict[str, torch.Tensor] = {}
+        self._align_covered: dict[str, bool] = {}
+        self._align_perm: dict = {"permuted": False}
+        self._align_init_state: dict[str, torch.Tensor] = {}
+        self._align_history: list[dict] = []
+        self._align_train_loss: list[float] = []
+        self._align_train_epoch: float = float("nan")
+        self._val_align: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = []
+        if self._align_weight > 0.0:
+            film_cfg = data_cfg.get("serum_film")
+            if film_cfg is None:
+                raise ValueError(
+                    "data.blood_align_weight is set without data.serum_film. The alignment term "
+                    "reads the same ante-mortem block the FiLM path appends to the metadata "
+                    "vector, so an arm without that block would align the tissue against nothing "
+                    "and would not be comparable with the FiLM arm it is read against."
+                )
+            if fold is None:
+                raise ValueError(
+                    "the alignment objective requires cfg.data.fold so the correct fold's block is "
+                    "used; the block is fitted per fold on training donors only and another "
+                    "fold's would leak."
+                )
+            if not self._align_temperature > 0.0:
+                raise ValueError(
+                    "data.blood_align_temperature must be a positive number. It is a "
+                    "hyperparameter of this arm, so the config states it and the run records what "
+                    "it trained under rather than inheriting a literal from the loss."
+                )
+            self._load_alignment_blood(Path(str(film_cfg.path)), int(fold),
+                                       int(config.experiment.seed))
+
+    def _load_alignment_blood(self, npz_path: Path, fold: int, seed: int) -> None:
+        """The fold's ante-mortem block per donor, the coverage it implies, and the control's map.
+
+        The loader is chosen from the FILE's own schema, exactly as `datamodule._serum_film_block`
+        chooses it, so the two cannot diverge. Coverage is read from the trailing missingness bits
+        the loaders name `*_missing`: a donor is covered when ANY platform is present. Reading only
+        the last bit would count the donors carrying the LAST platform, which on the five-platform
+        block is 136 where the union is 346.
+        """
+        from src.data.serum_film import load_multiassay_film_block, load_serum_film_block
+
+        with np.load(npz_path, allow_pickle=True) as z:
+            multi = "has_platform" in z.files
+            ids = [str(s) for s in z["subject_ids"]]
+        loader = load_multiassay_film_block if multi else load_serum_film_block
+        block, names = loader(npz_path, fold, ids)
+        n_bits = sum(1 for n in names if n.endswith("_missing"))
+        width = len(names)
+        expected = len(METADATA_FIELDS) + width
+        if self._d_metadata != expected:
+            raise ValueError(
+                f"model.resdec_head.d_metadata is {self._d_metadata} but {npz_path.name} at fold "
+                f"{fold} contributes {width} columns on top of {len(METADATA_FIELDS)} deployed "
+                f"fields, which is {expected}. The alignment term slices the block out of the "
+                f"metadata vector at that offset, so a mismatch would align against the wrong "
+                f"columns rather than fail.")
+        self._align_blood = block
+        self._align_covered = {s: float(v[-n_bits:].min()) == 0.0 for s, v in block.items()}
+        absent = torch.zeros(width, dtype=torch.float32)
+        absent[-n_bits:] = 1.0
+        self._align_absent = absent
+        # WHAT THE CONTROL PERMUTES, and it is not the union-covered set. Coverage is
+        # outcome-selected here (SomaScan carriers differ from non-carriers on the fold-0 residual
+        # at Cohen d -0.5695, Mann-Whitney p 2.22e-08 over these 346 donors), so a permutation that
+        # moved a donor's missingness bits would let the ARM beat the control by encoding who was
+        # assayed rather than what their blood says. The shuffle therefore runs inside each exact
+        # bit pattern and copies only the component columns.
+        if self._align_permuted:
+            self._align_paired, meta = content_shuffle_block(
+                block, list(range(width - n_bits, width)), seed=seed, fold=fold)
+            self._align_perm = meta
+        else:
+            self._align_paired = block
+            self._align_perm = {"permuted": False,
+                                "n_covered": sum(self._align_covered.values())}
+        self.blood_align = BloodAlignmentProjections(
+            d_subject=int(self.config.model.d_fused), d_blood=width, d_align=self._align_dim)
+        self._align_init_state = {
+            k: v.detach().clone() for k, v in self.blood_align.state_dict().items()}
+        logger.info(
+            "blood alignment enabled (fold=%d, weight=%.4g, temperature=%.4g, d_align=%d, "
+            "permuted=%s): %d of %d donors carry at least one of the block's %d platform(s); "
+            "permutation %s",
+            fold, self._align_weight, self._align_temperature, self._align_dim,
+            self._align_permuted, sum(self._align_covered.values()), len(block), n_bits,
+            self._align_perm.get("sha256", "identity"),
+        )
+        if self._align_permuted:
+            logger.info(
+                "content shuffle: %d covered donors in %d exact coverage patterns %s, %d donor(s) "
+                "whose pattern is unique to them and therefore keep their own row",
+                self._align_perm["n_covered"], self._align_perm["n_pattern_groups"],
+                self._align_perm["pattern_group_sizes"], self._align_perm["n_fixed_points"],
+            )
+
+    def _align_projections(
+        self, attended: torch.Tensor, batch: dict,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """`(g_t(attended), g_b(blood), covered)` for this batch, with the block checked.
+
+        THE CHECK IS THE POINT OF THIS FUNCTION EXISTING. The arm claims its blood is element-wise
+        the FiLM arm's, and the two arrive by different routes: the datamodule appends the block to
+        the metadata vector, and this module reads the same file itself so the permuted control can
+        pair a donor with ANOTHER donor's row, which a batch-local shuffle could not do at a fixed
+        cohort-wide mapping. Two routes to one quantity is where a silent divergence lives, so the
+        equality is asserted on every batch rather than at construction.
+        """
+        sids = [str(s) for s in batch["subject_ids"]]
+        md = batch.get("metadata")
+        if md is None:
+            raise ValueError(
+                "the alignment objective needs batch['metadata'], which carries the ante-mortem "
+                "block from column {} onward. A batch without it would leave the FiLM path on a "
+                "zero vector while this term read the real block, so the two would not be the same "
+                "arm.".format(len(METADATA_FIELDS)))
+        seen = md[:, len(METADATA_FIELDS):]
+        want = torch.stack([self._align_blood.get(s, self._align_absent) for s in sids]).to(
+            seen.device, seen.dtype)
+        if seen.shape != want.shape or not torch.equal(seen, want):
+            raise RuntimeError(
+                f"the ante-mortem block this term read does not match the one in the batch "
+                f"(batch {tuple(seen.shape)}, table {tuple(want.shape)}). The FiLM path and the "
+                f"alignment term would then be conditioned on different numbers, and the arm would "
+                f"not be the FiLM arm plus one loss.")
+        rows = [self._align_paired.get(s, self._align_absent) for s in sids]
+        # float32 rather than `attended.dtype`: under bf16-mixed the attended vector is bf16, and a
+        # round trip through it would round the standardised block to about three decimal digits
+        # before `g_b` (whose own weights stay fp32) ever sees it. The projection casts to its own
+        # weight dtype, so this only avoids a lossy detour.
+        blood = torch.stack(rows).to(device=attended.device, dtype=torch.float32)
+        covered = torch.tensor([self._align_covered.get(s, False) for s in sids],
+                               dtype=torch.bool, device=attended.device)
+        t_proj, b_proj = self.blood_align(attended, blood)
+        return t_proj, b_proj, covered
+
+    def _align_true_blood_projection(
+        self, subject_ids, device: torch.device,
+    ) -> torch.Tensor:
+        """`g_b` of the donors' OWN blood, whatever pairing the run was trained under.
+
+        WHY THE CONTROL NEEDS TWO READOUTS AND THE ARM ONLY ONE. Under the permuted pairing the
+        model is trained to match a donor's tissue to ANOTHER donor's blood, so "did the objective
+        train" and "does this representation find a donor's own blood" are different questions and
+        only the second is the one the arm claims. For the arm the two projections are the same
+        tensor, which is asserted rather than assumed.
+        """
+        rows = [self._align_blood.get(str(s), self._align_absent) for s in subject_ids]
+        blood = torch.stack(rows).to(device=device, dtype=torch.float32)
+        return self.blood_align.g_b(blood.to(self.blood_align.g_b.weight.dtype))
+
+    def _blood_alignment_loss(self, attended: torch.Tensor, batch: dict) -> torch.Tensor:
+        """The masked symmetric InfoNCE for this batch, or a differentiable zero when disabled."""
+        if self.blood_align is None:
+            return attended.sum() * 0.0
+        t_proj, b_proj, covered = self._align_projections(attended, batch)
+        return masked_alignment_loss(t_proj, b_proj, covered, self._align_temperature)
+
+    def _alignment_drift(self) -> dict[str, float]:
+        """How far each projection moved from its own initialisation, relative to that init's norm.
+
+        A retrieval accuracy at chance has two very different explanations and this separates them:
+        a projection still sitting on its initialisation means the objective never trained, which
+        is a statement about the configuration, while one that moved and still cannot retrieve is a
+        statement about the representation. EXP-359's auxiliary head sat at 0.980 of a fresh init
+        and its null was read as being about blood.
+        """
+        out: dict[str, float] = {}
+        if self.blood_align is None or not self._align_init_state:
+            return out
+        now = self.blood_align.state_dict()
+        for name in ("g_t.weight", "g_b.weight"):
+            w0 = self._align_init_state[name].to(now[name].device, torch.float32)
+            w1 = now[name].detach().float()
+            denom = float(w0.norm())
+            out[f"drift_{name.split('.')[0]}"] = (
+                float((w1 - w0).norm() / denom) if denom > 0 else float("nan"))
+        return out
+
     def on_load_checkpoint(self, checkpoint: dict) -> None:
         """Drop the auxiliary blood head's weights when this module does not have one.
 
@@ -400,6 +612,13 @@ class ResDecLightningModule(pl.LightningModule):
             return
         if self.blood_head is None:
             for key in [k for k in state if k.startswith("blood_head.")]:
+                del state[key]
+        # Same shape, same reason, for the alignment projections. They are training-only in exactly
+        # the sense the auxiliary head is: owned here, never constructed by an inference path, and
+        # still walked into the checkpoint by `state_dict()`. The drop is conditional on what THIS
+        # module is, so resuming an alignment run keeps `g_t` and `g_b`.
+        if self.blood_align is None:
+            for key in [k for k in state if k.startswith("blood_align.")]:
                 del state[key]
         # Same shape, same reason, for the trajectory arm's rate readout. A trajectory checkpoint
         # carries `head.rate_readout.*`; a module built from a config with no trajectory key has no
@@ -784,6 +1003,20 @@ class ResDecLightningModule(pl.LightningModule):
             loss = loss + self._blood_weight * L_blood
             self.log("train/L_blood", L_blood, prog_bar=False, batch_size=bs, sync_dist=True)
 
+        # The alignment term, added on the same contract as the auxiliary one: last, gated on the
+        # config, and a differentiable zero when the arm does not ask for it.
+        if self.blood_align is not None:
+            L_align = self._blood_alignment_loss(out["attended"], batch)
+            loss = loss + self._align_weight * L_align
+            self.log("train/L_align", L_align, prog_bar=True, batch_size=bs, sync_dist=True)
+            # KEPT ON THE MODULE, not only logged. The drift figures say the projections MOVED;
+            # this says whether the objective is being FIT, and the two answer different halves of
+            # "did the treatment take". A held-out retrieval at chance beside a training loss stuck
+            # at ln(candidates) is an optimiser routing around the term; the same retrieval beside
+            # a training loss that fell is an objective that fits the donors it saw and does not
+            # generalise, which is a statement about the representation rather than the run.
+            self._align_train_loss.append(float(L_align.detach()))
+
         return loss
 
     def _trajectory_outputs(
@@ -841,6 +1074,18 @@ class ResDecLightningModule(pl.LightningModule):
         self._val_targets.append(target.cpu())
         if "subject_ids" in batch:
             self._val_subject_ids.extend(list(batch["subject_ids"]))
+
+        # The alignment arm's gating readout is computed on HELD-OUT donors, so the projections are
+        # collected here and scored once the whole val set is in hand. Scoring per batch instead
+        # would fix the candidate set at the batch size and throw away the fold-wide retrieval,
+        # which is the harder and more informative of the two.
+        if self.blood_align is not None:
+            attended = out["attended"].detach()
+            t_proj, b_proj, covered = self._align_projections(attended, batch)
+            b_true = self._align_true_blood_projection(batch["subject_ids"], attended.device)
+            self._val_align.append((t_proj.detach().float().cpu(),
+                                    b_proj.detach().float().cpu(), covered.cpu(),
+                                    b_true.detach().float().cpu()))
 
         if self._trajectory:
             level, rate = self._trajectory_outputs(out, batch, which="val")
@@ -974,11 +1219,136 @@ class ResDecLightningModule(pl.LightningModule):
                     "Failed to persist val predictions",
                 )
 
+        if self.blood_align is not None and self._val_align:
+            self._write_alignment_readout()
+
         self._val_preds.clear()
         self._val_targets.clear()
         self._val_subject_ids.clear()
         self._val_visit.clear()
         self._val_rate.clear()
+        self._val_align.clear()
+
+    def on_train_epoch_end(self) -> None:
+        """Clear the epoch's alignment losses once the validation readout has consumed them.
+
+        LIGHTNING RUNS VALIDATION BEFORE THIS HOOK, which is why the mean is taken in the readout
+        and only the clearing happens here. Computing it here instead made the value written beside
+        epoch N the mean over epoch N-1: harmless for the final row, which is what gets quoted, and
+        wrong for every row above it. The artifacts from the 2026-09-09 seed-42 pair were written
+        under that version and carry the lag in their per-epoch column.
+        """
+        self._align_train_loss.clear()
+
+    def _write_alignment_readout(self) -> None:
+        """Score held-out retrieval for this epoch, log it, and persist it beside the predictions.
+
+        THIS IS THE GATE ON EVERY OTHER READING OF THIS ARM. If a donor's tissue projection cannot
+        find their own blood among the candidates, the objective did not train and no statement
+        about the representation follows from the run, whatever the accuracy delta says.
+
+        It is written as an ARTIFACT rather than only logged because a number that lives in a log
+        line has no producer: it cannot be re-read, differenced against the control, or checked
+        against the permutation null that was in force when it was computed. The file is rewritten
+        at every validation epoch, so it holds the final epoch exactly as `val_predictions_final`
+        does, and it carries the per-epoch history beside it so a run that peaked early is visible.
+        """
+        try:
+            if bool(self.trainer.sanity_checking):
+                return
+            log_dir: Path | None = Path(self.trainer.log_dir) if self.trainer.log_dir else None
+        except RuntimeError:
+            log_dir = None
+        t = torch.cat([x[0] for x in self._val_align])
+        b = torch.cat([x[1] for x in self._val_align])
+        cov = torch.cat([x[2] for x in self._val_align])
+        b_true = torch.cat([x[3] for x in self._val_align])
+        if not self._align_permuted and not torch.equal(b, b_true):
+            raise RuntimeError(
+                "the arm's trained pairing and its true pairing gave different blood projections, "
+                "which can only mean the identity map is not the identity map")
+        # THE CANDIDATE SET IS THE ONE THE OBJECTIVE TRAINED UNDER, which is not the batch size:
+        # a batch of 24 at a union coverage of 346 of 516 puts about 16 covered donors in the
+        # softmax, so chance is about 1/16 and not 1/24. It is computed from this fold's own
+        # covered fraction rather than a literal, because partial coverage is the sample and each
+        # fold has its own denominator.
+        n_batch = int((self.config.data.get("dataloader", {}) or {}).get("batch_size", 24))
+        frac = float(cov.float().mean()) if len(cov) else 0.0
+        k = max(2, int(round(n_batch * frac)))
+        seed = int(self.config.experiment.get("seed", 42))
+        stats = retrieval_readout(t[cov], b[cov], n_candidates=k, seed=seed)
+        # The SECOND readout, and it is the arm's actual claim: does a donor's tissue find THEIR
+        # OWN blood. Under the identity pairing it is the same numbers; under the permuted control
+        # it is the one that has to sit at chance, while the first says only whether the control
+        # learned the false mapping it was given.
+        stats_true = (stats if not self._align_permuted
+                      else retrieval_readout(t[cov], b_true[cov], n_candidates=k, seed=seed))
+        # The CURRENT epoch's mean, taken before `on_train_epoch_end` clears the list.
+        self._align_train_epoch = (float(np.mean(self._align_train_loss))
+                                   if self._align_train_loss else float("nan"))
+        drift = self._alignment_drift()
+        # ln(candidates) is where a symmetric InfoNCE starts when it knows nothing, so the training
+        # loss is reported beside its own uninformed value rather than as a bare number.
+        self._align_history.append({"epoch": int(self.current_epoch), **stats, **drift,
+                                    "true_pairing_top1": stats_true["top1_in_candidate_set"],
+                                    "true_pairing_p": stats_true["p_vs_permuted_pairing"],
+                                    "train_L_align": round(self._align_train_epoch, 4),
+                                    "train_L_align_at_no_information": round(
+                                        float(np.log(max(k, 2))), 4)})
+
+        if not math.isnan(stats["top1_in_candidate_set"]):
+            self.log("val/align_top1", stats["top1_in_candidate_set"], prog_bar=True,
+                     sync_dist=True)
+            self.log("val/align_percentile_rank", stats["mean_percentile_rank"], prog_bar=False,
+                     sync_dist=True)
+        logger.info(
+            "alignment retrieval, epoch %d: top-1 %.4f over %d candidates against a chance of "
+            "%.4f and a permuted-pairing null of %.4f +/- %.4f, p %.5f, on %d covered held-out "
+            "donors; whole-fold top-1 %.4f against %.4f; mean percentile rank %.4f; drift g_t "
+            "%.4f g_b %.4f",
+            int(self.current_epoch), stats["top1_in_candidate_set"], stats["n_candidates"],
+            stats["chance_in_candidate_set"], stats["null_mean_in_candidate_set"],
+            stats["null_sd_in_candidate_set"], stats["p_vs_permuted_pairing"],
+            stats["n_covered_donors"], stats["top1_whole_fold"], stats["chance_whole_fold"],
+            stats["mean_percentile_rank"], drift.get("drift_g_t", float("nan")),
+            drift.get("drift_g_b", float("nan")),
+        )
+
+        if log_dir is None:
+            return
+        payload = {
+            "what": "out-of-fold retrieval of a donor's own ante-mortem blood by their tissue "
+                    "projection, the positive control that gates every other reading of this arm",
+            "arm": "alignment_permuted_pairing" if self._align_permuted else "alignment",
+            "epoch": int(self.current_epoch),
+            "objective": {
+                "form": "symmetric InfoNCE between g_t(attended) and g_b(the ante-mortem block), "
+                        f"both {self._align_dim}-dimensional",
+                "weight": self._align_weight,
+                "temperature": self._align_temperature,
+                "restricted_to": "the covered donors in each batch; uncovered donors are indexed "
+                                 "out so their gradient is exactly zero",
+            },
+            "permutation": self._align_perm,
+            "retrieval_trained_pairing": stats,
+            "retrieval_true_pairing": stats_true,
+            "what_each_readout_is": (
+                "trained pairing: the blood this run was trained to match, which for the arm is "
+                "the donor's own and for the control is another donor's. True pairing: the "
+                "donor's own blood in both. The arm's claim is the second one, and for the arm the "
+                "two are the same numbers by construction"),
+            "final_epoch": self._align_history[-1],
+            "per_epoch": self._align_history,
+            "how_to_read_it": "at chance, the objective did not train and nothing about blood "
+                              "follows from this run. The drift figures separate an objective that "
+                              "never moved from one that moved and still cannot retrieve.",
+        }
+        try:
+            log_dir.mkdir(parents=True, exist_ok=True)
+            (log_dir / "align_retrieval_final.json").write_text(
+                json.dumps(payload, indent=1) + "\n")
+        except OSError:
+            logger.exception("Failed to persist the alignment retrieval readout")
 
     def _trajectory_val_metrics(self) -> dict[str, float]:
         """Every trajectory reading for this val epoch, over the whole val set at once.

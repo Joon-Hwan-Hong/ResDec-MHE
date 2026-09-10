@@ -1,0 +1,73 @@
+# The deployed model with an ALIGNMENT objective pulling the tissue and blood representations
+# toward a shared space.
+#
+# WHY THIS EXISTS AND WHAT IT IS NOT. The auxiliary route asked a linear head to REGENERATE an
+# 8-component serum signature from the finished 64-dim vector, and it never learned it in four
+# configurations. Reconstruction demands that the vector CONTAIN enough to reproduce specific
+# values, which is far stronger than sharing structure with them. This arm asks only that the two
+# representations agree about WHICH DONOR IS WHICH: g_t projects the attended vector to 32 dims,
+# g_b projects the ante-mortem block to 32 dims, and a symmetric InfoNCE over the covered donors of
+# each batch scores whether a donor's tissue finds their own blood among the batch's candidates.
+# Both projections are trained, so neither side has to be recoverable from the other, and both are
+# owned by the training wrapper so no inference path can construct them.
+#
+# WHAT IS HELD FIXED AGAINST `stacked_key_film.yaml`. Everything: the same architecture, the same
+# folds, the same donors, the same 10-column block appended to the FiLM vector from the same file,
+# and the FiLM path itself untouched. The alignment term is added on top and reads that same block,
+# which the module asserts per batch rather than assumes.
+#
+# THE STOPPING RULE IS DELIBERATE AND IS WHY THERE IS NO `early_stopping` BLOCK. Early stopping
+# monitors val/r2 on the MAIN task, so a heavier auxiliary weight perturbs the main trajectory, the
+# peak arrives sooner, the run stops sooner, and the auxiliary objective trains LESS the more it is
+# weighted: measured at 0.147 drift at weight 0.1 against 0.054 at weight 10. `save_last` compounds
+# it, tracking the best save rather than the last epoch, so no artifact of such a run holds the
+# auxiliary past the main task's peak. This arm therefore runs a fixed 20-epoch budget with every
+# epoch kept (`--save-every-epoch`), and its permuted-pairing control runs the identical regime, so
+# arm minus control is internally consistent. Neither is comparable to a run selected by val/r2,
+# and the deployed comparison is reported separately as the different selection rule it is.
+#
+# PARTIAL COVERAGE IS THE SAMPLE. 346 of 516 donors carry at least one of the five ante-mortem
+# platforms, so a batch of 24 puts about 16 donors in the softmax and chance retrieval is about
+# 6 percent. Uncovered donors are indexed out of the loss, not down-weighted.
+#
+# RUN: CFG=configs/resdec_mhe/stacked_key_align.yaml ARMNAME=stacked_key_align SEED=42 GPU=1 \
+#      bash scripts/resdec_mhe/resilience_ops/run_align_arm.sh
+
+experiment:
+  run_name: "stacked_key_align_seed42"
+
+model:
+  n_genes: 4785
+  n_cell_types: 31
+  resdec_head:
+    d_metadata: 18
+    n_heads: 4
+    n_stages: 1
+    aux_lambdas: [1.0]
+    use_diff_attn: false
+
+training:
+  lr: 0.0015
+  weight_decay: 5.6e-6
+  max_epochs: 20
+  # No early_stopping block here, and that is NOT what disables it: configs/default.yaml
+  # carries one (monitor val_nll, min_epochs 25) and a phase config that omits the key
+  # INHERITS it. The runner removes it explicitly with --es-patience 0.
+
+data:
+  dataloader:
+    batch_size: 24
+  use_cached_embeddings: false
+  tabpfn_oof_dir: data/canonical
+  tabpfn_outer_dir: data/canonical
+  serum_film:
+    path: outputs/canonical/antemortem_stacked_key_per_fold.npz
+  # The alignment term. The weight puts the InfoNCE on the same order as the residual objective it
+  # is added to: the contrastive term starts near ln(16) = 2.77 at this coverage and the deployed
+  # composite loss sits near 1, so a weight of 1 trains the objective rather than leaving it as a
+  # decoration, which is the failure mode this arm exists to avoid rather than repeat. The
+  # temperature is stated here rather than in the loss so a run records what it trained under.
+  blood_align_weight: 1.0
+  blood_align_temperature: 0.1
+  blood_align_dim: 32
+  blood_align_permute: false

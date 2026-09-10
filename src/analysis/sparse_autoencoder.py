@@ -631,6 +631,7 @@ def extract_activations(
     batch_size: int = 32,
     metadata_path: str | Path | None = None,
     precomputed_dir: str | Path | None = None,
+    config_path: str | Path | None = None,
 ) -> ActivationBundle:
     """Forward all subjects through each fold's canonical encoder and persist activations.
 
@@ -702,13 +703,23 @@ def extract_activations(
     from src.training.resdec_lightning_module import ResDecLightningModule
     from src.utils.provenance import git_sha
 
-    # Resolve config — canonical phase config merged on top of default. The
-    # checkpoint itself does not carry a config (verified: no
-    # ``full_config`` / ``model_config`` key), so we rely on the canonical
-    # config files.
+    # Resolve config — the phase config merged on top of default. The checkpoint itself does not
+    # carry a config (verified: no ``full_config`` / ``model_config`` key), so the config files are
+    # what rebuild the module.
+    #
+    # WHICH PHASE CONFIG, AND WHY IT IS AN ARGUMENT. It used to be the canonical one, always. The
+    # calling script accepted a ``--config`` flag and never passed it here, so an arm whose module
+    # differs from canonical could not be extracted at all: a checkpoint from an arm with a wider
+    # FiLM vector rebuilds a head of the deployed width and ``load_from_checkpoint`` raises on the
+    # shape. Extracting the ante-mortem arms is what surfaced it. The default is unchanged, so
+    # every existing caller reads exactly what it read before.
+    phase_cfg = (Path(config_path) if config_path is not None
+                 else PROJECT_ROOT / "configs" / "resdec_mhe" / "canonical.yaml")
+    if not phase_cfg.is_absolute():
+        phase_cfg = PROJECT_ROOT / phase_cfg
     cfg = OmegaConf.merge(
         OmegaConf.load(PROJECT_ROOT / "configs" / "default.yaml"),
-        OmegaConf.load(PROJECT_ROOT / "configs" / "resdec_mhe" / "canonical.yaml"),
+        OmegaConf.load(phase_cfg),
     )
     OmegaConf.set_struct(cfg, False)
     # Override sanitized-placeholder data paths (mirrors run_loco_zero_out.py /

@@ -157,6 +157,10 @@ def _fold_wise(vals: np.ndarray, folds: np.ndarray, fn) -> np.ndarray:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--n-perm", type=int, default=N_PERM)
+    ap.add_argument("--activations", type=Path, default=SAE,
+                    help="the attended-vector .npz to probe. Defaults to the deployed model's, "
+                         "which is where this file's reference numbers came from; point it at "
+                         "another arm's extraction to ask the same question of that arm.")
     ap.add_argument("--out-json", type=Path, default=OUT)
     args = ap.parse_args()
     rng = np.random.default_rng(SEED)
@@ -164,7 +168,7 @@ def main() -> int:
     # so the null differs from the observation only in the donor pairing and not in the split.
     rng_inner = np.random.default_rng(SEED + 7)
 
-    z = np.load(SAE, allow_pickle=True)
+    z = np.load(args.activations, allow_pickle=True)
     val = z["is_val"]
     emb = {str(s): a for s, a in zip(z["subject_ids"][val], z["activations"][val])}
 

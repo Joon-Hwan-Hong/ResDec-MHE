@@ -311,13 +311,20 @@ def build_parser() -> argparse.ArgumentParser:
                     help="skip the tissue instrument control; it is on by default because a null "
                          "from this apparatus is unreadable without it")
     ap.add_argument("--n-perm", type=int, default=N_PERM)
+    ap.add_argument("--activations", type=Path, default=SAE,
+                    help="the attended-vector .npz to probe. Defaults to the deployed model's, "
+                         "which is what the reference numbers were read from; point it at another "
+                         "arm's extraction to ask the same question of that arm's representation. "
+                         "The instrument control runs on whichever file is given, because a probe "
+                         "that cannot clear on an arm's own activations proves nothing about that "
+                         "arm.")
     ap.add_argument("--out", type=Path, default=OUT)
     return ap
 
 
 def main() -> None:
     args = build_parser().parse_args()
-    z = np.load(SAE, allow_pickle=True)
+    z = np.load(args.activations, allow_pickle=True)
     val = z["is_val"]
     emb = {str(s): a for s, a in zip(z["subject_ids"][val], z["activations"][val])}
     model_fold = {str(s): int(f) for s, f in zip(z["subject_ids"][val], z["fold_indices"][val])}
@@ -431,7 +438,7 @@ def main() -> None:
                              "almost none of the outcome's, so pooling bases adds noise to the "
                              "target that attenuates an association while leaving a permutation "
                              "null's spread where it was"},
-        "embedding": {"source": str(SAE.relative_to(ROOT)), "layer": "attended",
+        "embedding": {"source": str(args.activations), "layer": "attended",
                       "out_of_fold": True, "n_dim": n_dim,
                       "note": "the is_val rows are 516, one per donor, each from the fold that "
                               "held that donor out"},

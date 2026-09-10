@@ -53,9 +53,19 @@ def fisher_mean(rs) -> float:
     return float(np.tanh(np.mean(z)))
 
 
-def fold_arrays(root: Path, fold: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """`(subject_ids, prediction, target)` at the fold's BEST checkpoint."""
-    p = root / f"fold{fold}" / "val_predictions_best.npz"
+def fold_arrays(root: Path, fold: int,
+                name: str = "val_predictions_best.npz") -> tuple[np.ndarray, np.ndarray,
+                                                                 np.ndarray]:
+    """`(subject_ids, prediction, target)` from one fold's prediction dump.
+
+    THE DEFAULT IS THE BEST-BY-val/r2 RE-INFERENCE and every existing consumer reads it. An arm
+    trained under a FIXED epoch budget with no early stopping has no monitored best, by design:
+    selecting on val/r2 there would read an auxiliary objective at the main task's peak, which is
+    the cap this project measured at 0.147 drift against 0.054. Such an arm is read at its final
+    epoch through `--predictions-name`, and its control must be read the same way, which is why the
+    name is one argument for both sides rather than a per-arm default.
+    """
+    p = root / f"fold{fold}" / name
     if not p.exists():
         raise FileNotFoundError(
             f"{p} is missing. Train the fold, then re-infer it: "
@@ -110,6 +120,10 @@ def main() -> None:
     ap.add_argument("--folds", type=int, nargs="+", default=[0, 1, 2, 3, 4])
     ap.add_argument("--signature", type=Path, default=SIGNATURE,
                     help="the arm's own signature file, for the coverage column")
+    ap.add_argument("--predictions-name", default="val_predictions_best.npz",
+                    help="which per-fold prediction dump to read on BOTH sides. The default is the "
+                         "best-by-val/r2 re-inference. Use val_predictions_final.npz for an arm "
+                         "trained on a fixed epoch budget with no monitored best.")
     ap.add_argument("--out", type=Path, default=OUT)
     ap.add_argument("--reference-label", default="the deployed model",
                     help="what --deployed IS. It is the deployed arm by default, but pointing it "
@@ -128,8 +142,8 @@ def main() -> None:
         int.from_bytes(hashlib.sha256(b"serum_film_vs_deployed").digest()[:8], "big"))
     rows, draws_r2, draws_rho = [], [], []
     for fold in args.folds:
-        ids_d, pred_d, y_d = fold_arrays(args.deployed, fold)
-        ids_s, pred_s, y_s = fold_arrays(args.serum, fold)
+        ids_d, pred_d, y_d = fold_arrays(args.deployed, fold, args.predictions_name)
+        ids_s, pred_s, y_s = fold_arrays(args.serum, fold, args.predictions_name)
         if list(ids_d) != list(ids_s):
             raise RuntimeError(f"fold {fold}: the two arms scored different donors or a different "
                                f"order ({len(ids_d)} vs {len(ids_s)}); the comparison would not be "
@@ -171,6 +185,7 @@ def main() -> None:
         "signature_file": str(args.signature),
         "arm_dir": str(args.serum),
         "deployed_dir": str(args.deployed),
+        "predictions_read": args.predictions_name,
         "never_pooled": "the target is cognition minus that fold's own TabPFN out-of-fold base, so "
                         "it is refit per fold; every statistic is computed inside a fold and "
                         "correlations combine through Fisher's z",
