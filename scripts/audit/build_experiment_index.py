@@ -57,9 +57,14 @@ EXP_ID = re.compile(r"EXP-(\d+)")
 PATH = re.compile(r"(?:outputs|data|scripts)/(?:\{[^{}]*\}|[A-Za-z0-9_./*<>-])+")
 
 # Verbs that make one entry supersede another. Paired with an id inside WINDOW characters.
+# QUALIFIES was missing until 2026-09-10, and it is the verb the two entries most likely to leave
+# stale copies behind actually used. EXP-396 qualifies EXP-388's reinstatement and EXP-397 qualifies
+# EXP-373's interval; neither linked, so EXP-388 kept reading as a live full reinstatement in an
+# index whose stated job is to be checked before asserting a result does not exist.
 AMEND_VERB = re.compile(
     r"\b(RETRACTION|RETRACTS|RETRACTED|RETRACTING|CORRECTION|CORRECTS|CORRECTED|"
-    r"SUPERSEDES|SUPERSEDED|OVERTURNS|OVERTURNED|WITHDRAWN|WITHDRAWS|REPLACES)\b",
+    r"SUPERSEDES|SUPERSEDED|OVERTURNS|OVERTURNED|WITHDRAWN|WITHDRAWS|REPLACES|"
+    r"QUALIFIES|QUALIFIED|QUALIFY|QUALIFYING)\b",
     re.IGNORECASE)
 WINDOW = 60
 

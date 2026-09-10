@@ -21,16 +21,30 @@ THE BASIS DISCIPLINE IS THE SAME ONE EXP-388 ESTABLISHED. Dimension d of fold 0'
 dimension d of fold 4's are different coordinates, so the fit and the evaluation happen inside one
 fold and never across folds.
 
+**WHICH REPRESENTATION IS A PARAMETER, AND READING THE WRONG ONE MAKES THE CEILING ANSWER A
+DIFFERENT QUESTION.** The alignment term is added to the training loss with no detach, so gradients
+reach the encoder and the arm reshapes the attended vector it is scored on. A ceiling measured on
+the DEPLOYED vector therefore bounds what a linear objective could have found in a representation
+the arm was free to leave, which is not the same statement as bounding the arm. `--activations`
+takes the arm's own extraction; the default is the deployed file, so the recorded reading is
+reproduced by running this with no arguments.
+
 THE CONTROL. The same computation with donors permuted within the fold's held-out set, which
 destroys the pairing and leaves every marginal in place. A held-out canonical correlation is a
 maximum over directions and is therefore biased upward, so it must be read against this null and
 never against zero.
 
-RUN: .venv/bin/python -u scripts/audit/tissue_blood_alignment_ceiling.py
+**THE NULL REUSES THE TRAINING FIT.** `Wx` and `Wy` come from the fold's training donors and no
+permutation of the held-out rows touches them, and `transform` is row-wise, so permuting the block's
+rows and transforming equals transforming and permuting the rows of the result. The projection is
+therefore computed once per fold and the null permutes its rows.
+
+RUN: .venv/bin/python -u scripts/audit/tissue_blood_alignment_ceiling.py [--activations PATH]
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -56,12 +70,16 @@ def _standardise(tr: np.ndarray, te: np.ndarray):
     return (tr[:, keep] - mu[keep]) / sd[keep], (te[:, keep] - mu[keep]) / sd[keep]
 
 
-def held_out_canonical(Xtr, Ytr, Xte, Yte, n_comp: int, seed: int) -> list[float]:
-    """Canonical correlations of the TRAINING-fitted projections, evaluated out of sample."""
+def fit_canonical(Xtr, Ytr, n_comp: int) -> CCA:
+    """The projection pair, fitted on TRAINING donors alone."""
     k = min(n_comp, Xtr.shape[1], Ytr.shape[1], max(1, Xtr.shape[0] - 2))
     cca = CCA(n_components=k, max_iter=1000)
     cca.fit(Xtr, Ytr)
-    U, V = cca.transform(Xte, Yte)
+    return cca
+
+
+def canonical_r(U, V) -> list[float]:
+    """Correlation of each projected pair, column by column."""
     out = []
     for j in range(U.shape[1]):
         a, b = U[:, j], V[:, j]
@@ -69,8 +87,21 @@ def held_out_canonical(Xtr, Ytr, Xte, Yte, n_comp: int, seed: int) -> list[float
     return out
 
 
+def held_out_canonical(Xtr, Ytr, Xte, Yte, n_comp: int) -> list[float]:
+    """Canonical correlations of the TRAINING-fitted projections, evaluated out of sample."""
+    return canonical_r(*fit_canonical(Xtr, Ytr, n_comp).transform(Xte, Yte))
+
+
 def main() -> int:
-    z = np.load(ACTS, allow_pickle=True)
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--activations", type=Path, default=ACTS,
+                    help="the attended-activation npz whose ceiling is measured. Defaults to the "
+                         "deployed arm's. An arm trained with an alignment term reshapes its own "
+                         "attended vector, so bounding THAT arm needs its own extraction here.")
+    ap.add_argument("--out", type=Path, default=OUT)
+    args = ap.parse_args()
+
+    z = np.load(args.activations, allow_pickle=True)
     val = z["is_val"]
     acts = np.asarray(z["activations"])[val].astype(float)
     sids = [str(s) for s in np.asarray(z["subject_ids"])[val]]
@@ -103,12 +134,11 @@ def main() -> int:
         Xtr, Xte = _standardise(Xtr, Xte)
         Btr, Bte = _standardise(Btr, Bte)
 
-        r = held_out_canonical(Xtr, Btr, Xte, Bte, N_COMP, SEED)
-        nulls = []
-        for _ in range(N_PERM):
-            perm = rng.permutation(len(Bte))
-            nulls.append(held_out_canonical(Xtr, Btr, Xte, Bte[perm], N_COMP, SEED)[0])
-        nulls = np.abs(np.array(nulls))
+        cca = fit_canonical(Xtr, Btr, N_COMP)
+        U, V = cca.transform(Xte, Bte)
+        r = canonical_r(U, V)
+        nulls = np.abs(np.array([canonical_r(U, V[rng.permutation(len(Bte))])[0]
+                                 for _ in range(N_PERM)]))
         p = float((np.sum(nulls >= abs(r[0])) + 1) / (N_PERM + 1))
         per_fold[str(f)] = {
             "n_train_covered": len(tr_c), "n_heldout_covered": len(te_c),
@@ -128,7 +158,8 @@ def main() -> int:
     print(f"  folds clearing their own p95      : "
           f"{sum(1 for o, n in zip(obs_first, null_first) if o > n)} of {len(obs_first)}")
 
-    OUT.write_text(json.dumps({
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps({
         "what": ("the out-of-sample CEILING on linear alignment between the 64-dim attended vector "
                  "and the five-platform blood block, fitted and evaluated inside one encoder basis"),
         "why": ("the alignment arm's null is about its OBJECTIVE, which trained equally hard on a "
@@ -136,6 +167,7 @@ def main() -> int:
         "not_a_null": ("a ceiling bounds a LINEAR objective on THIS representation and THIS block at "
                        "THIS n. It says nothing about a nonlinear alignment, a wider blood "
                        "representation, or the out-of-cohort donors, each a task with a price"),
+        "activations": str(args.activations),
         "n_perm": N_PERM, "n_components": N_COMP, "seed": SEED,
         "mean_heldout_first_canonical_r": round(mean_obs, 4),
         "mean_fold_null_p95": round(mean_bar, 4),
@@ -143,7 +175,7 @@ def main() -> int:
         "n_folds": len(obs_first),
         "per_fold": per_fold,
     }, indent=2) + "\n")
-    print(f"[WROTE] {OUT.relative_to(ROOT)}")
+    print(f"[WROTE] {args.out}")
     return 0
 
 
