@@ -61,6 +61,36 @@ def r2(pairs) -> float:
     return float(1 - ((t - p) ** 2).sum() / ((t - t.mean()) ** 2).sum())
 
 
+def base_pairs() -> dict[str, tuple[float, float]]:
+    """The tabular base's own out-of-fold prediction and truth, per donor.
+
+    The base carries no seed: TabPFN predictions are read from a cache rather than trained, so its
+    five folds cover the 516 donors once where the model's nested arm covers them twice, once per
+    seed. That is why the base is compared POOLED against POOLED, and never a fold-mean of one
+    against a pooled figure of the other.
+    """
+    pairs = {}
+    for k in range(5):
+        f = ROOT / f"data/canonical/tabpfn_outer_fold{k}.npz"
+        if not f.exists():
+            continue
+        z = np.load(f, allow_pickle=True)
+        for sid, pr, tr in zip(z["val_subject_ids"], z["y_tabpfn"], z["y_true"]):
+            pairs[str(sid)] = (float(pr), float(tr))
+    return pairs
+
+
+def base_fold_r2() -> list[float]:
+    out = []
+    for k in range(5):
+        f = ROOT / f"data/canonical/tabpfn_outer_fold{k}.npz"
+        if not f.exists():
+            continue
+        z = np.load(f, allow_pickle=True)
+        out.append(r2(list(zip(z["y_tabpfn"].astype(float), z["y_true"].astype(float)))))
+    return out
+
+
 def efficacy() -> dict:
     """The nested and oracle figures, and the premium between them."""
     n21, n42 = NESTED / "seed21", NESTED / "seed42"
@@ -107,7 +137,20 @@ def efficacy() -> dict:
             "note": "HIGHER than the reported figure and a different estimand, recorded so the "
                     "adopted construction is visible as a choice rather than an accident",
         },
+        "tabular_base_pooled_oof": {
+            "value": r2(list(base_pairs().values())),
+            "how": "R2 over the five data/canonical/tabpfn_outer_fold*.npz caches concatenated, "
+                   "516 rows, y_tabpfn against y_true",
+            "note": "the base carries no seed, so this is the matched comparator for "
+                    "nested_pooled_oof: pooled against pooled, 516 rows against 1032",
+        },
+        "tabular_base_fold_mean": {
+            "value": st.mean(base_fold_r2()),
+            "how": "mean of the five per-fold R2 computed inside each base cache",
+            "note": "the fold-paired comparator for nested_fold_mean",
+        },
         "per_fold_r2": {"nested_seed21": f21, "nested_seed42": f42,
+                        "tabular_base": base_fold_r2(),
                         "canonical_seed21": canonical["seed21"],
                         "canonical_seed42": canonical["seed42"]},
     }
