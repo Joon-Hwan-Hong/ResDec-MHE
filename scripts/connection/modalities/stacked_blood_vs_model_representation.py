@@ -154,6 +154,24 @@ def _fold_wise(vals: np.ndarray, folds: np.ndarray, fn) -> np.ndarray:
     return np.tanh(z.mean(axis=0))
 
 
+def fixed_inner_partition(folds, rng, k: int, min_fold: int = 20):
+    """Each fold's inner split, drawn ONCE so every draw of the null reuses it.
+
+    The null must differ from the observation in the donor pairing and in nothing else. Drawing the
+    split where it is used advances `rng` on every one of the thousands of calls, which puts a
+    different split under each permuted draw AND under each of the two observed statistics, so the
+    null then carries split variance the observation does not. The split depends on nothing but a
+    fold's own donor indices, so drawing it here is what the design says and never an approximation.
+
+    A fold under `min_fold` donors returns None, which the caller scores as zero.
+    """
+    out = {}
+    for f in sorted(set(folds.tolist())):
+        idx = np.flatnonzero(folds == f)
+        out[f] = None if len(idx) < min_fold else np.array_split(rng.permutation(idx), k)
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--n-perm", type=int, default=N_PERM)
@@ -164,8 +182,6 @@ def main() -> int:
     ap.add_argument("--out-json", type=Path, default=OUT)
     args = ap.parse_args()
     rng = np.random.default_rng(SEED)
-    # A FIXED inner partition, drawn once and reused for the observation and every permuted draw,
-    # so the null differs from the observation only in the donor pairing and not in the split.
     rng_inner = np.random.default_rng(SEED + 7)
 
     z = np.load(args.activations, allow_pickle=True)
@@ -196,6 +212,8 @@ def main() -> int:
     folds = np.array([fold_of[d] for d in donors])
     E = np.vstack([emb[d] for d in donors]).astype(float)
     R = np.array([resid[d] for d in donors], dtype=float)
+
+    INNER = fixed_inner_partition(folds, rng_inner, INNER_K)
     # THE SCORE IS THE KEY'S SECOND STAGE, FITTED HERE, NOT A MEAN OF ITS COLUMNS. The file stores
     # the FIRST-stage per-platform predictions; the construction it belongs to is a stack, "one
     # ridge per assay, out-of-fold on the training donors, then a second ridge on those
@@ -308,10 +326,10 @@ def main() -> int:
         proj = np.empty(len(y))
         for f in sorted(set(folds.tolist())):
             idx = np.flatnonzero(folds == f)
-            if len(idx) < 20:
+            inner = INNER[f]
+            if inner is None:
                 proj[idx] = 0.0
                 continue
-            inner = np.array_split(rng_inner.permutation(idx), INNER_K)
             for held in inner:
                 tr = np.setdiff1d(idx, held, assume_unique=False)
                 if len(tr) < 10 or len(held) == 0:
