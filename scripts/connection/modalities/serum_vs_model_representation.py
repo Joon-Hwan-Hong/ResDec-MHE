@@ -327,11 +327,13 @@ def build_parser() -> argparse.ArgumentParser:
                          "from this apparatus is unreadable without it")
     ap.add_argument("--n-perm", type=int, default=N_PERM)
     ap.add_argument("--activations", type=Path, default=SAE,
-                    help="the attended-activation npz to probe. Defaults to the DEPLOYED arm's, "
-                         "which is what this file read when it was the only arm there was. An arm "
-                         "trained with a different encoder has its own activations, and extracting "
-                         "them over the default path would overwrite the deployed arm's rather "
-                         "than add to them.")
+                    help="the attended-vector npz to probe. Defaults to the DEPLOYED arm's, "
+                         "which is what the reference numbers were read from. An arm trained with "
+                         "a different encoder has its own activations, so point this at that arm's "
+                         "extraction and never over the default path, which would overwrite the "
+                         "deployed arm's. The instrument control runs on whichever file is given, "
+                         "because a probe that cannot clear on an arm's own activations proves "
+                         "nothing about that arm.")
     ap.add_argument("--out", type=Path, default=OUT)
     return ap
 

@@ -1,0 +1,62 @@
+# The permuted-pairing CONTROL for the alignment arm.
+#
+# ONE VARIABLE DIFFERS FROM `stacked_key_align.yaml`: `blood_align_permute`. Which donor carries
+# which blood row is shuffled with the coverage pattern preserved exactly, so the same donors are
+# covered, the same number of donors enter each batch's softmax, the parameter count, the gradient
+# traffic and the optimiser path are identical, and only the correspondence between a donor and
+# their own blood is destroyed. The permutation is drawn from the run seed and the fold, and its
+# sha256 is written into the run's own retrieval artifact so the run records which permutation it
+# trained under.
+#
+# THE FiLM PATH IS NOT PERMUTED, IN EITHER ARM. Both arms condition the encoder on the donor's own
+# ante-mortem block through the FiLM vector, exactly as `stacked_key_film.yaml` does. Permuting
+# that as well would move two things at once and the contrast would answer neither. What this
+# control removes is the alignment objective's access to the true pairing, which is the one thing
+# the arm claims to add.
+#
+# WHY A CONTENT CONTROL AND NOT THE DEPLOYED MODEL. No encoder-seam entry on record carries one.
+# The base seam is the reason: a content-shuffled 45-column arm there gained MORE than the real one
+# and turned a +0.0203 headline into a width finding. Seed spread at this seam is 0.0142 and 0.0113
+# for the two arms measured, larger than any point estimate the family has produced, so a
+# single-seed delta against a reference trained at another seed is unreadable and a matched-seed
+# arm-minus-control pair is what removes the seed from both sides.
+#
+# THE STOPPING RULE IS IDENTICAL to the arm's, deliberately: a fixed 20-epoch budget, no early
+# stopping, every epoch kept. A control selected by a different rule than its arm cannot be
+# differenced against it.
+#
+# RUN: CFG=configs/resdec_mhe/stacked_key_align_permuted.yaml ARMNAME=stacked_key_align_permuted \
+#      SEED=42 GPU=1 bash scripts/resdec_mhe/resilience_ops/run_align_arm.sh
+
+experiment:
+  run_name: "stacked_key_align_permuted_seed42"
+
+model:
+  n_genes: 4785
+  n_cell_types: 31
+  resdec_head:
+    d_metadata: 18
+    n_heads: 4
+    n_stages: 1
+    aux_lambdas: [1.0]
+    use_diff_attn: false
+
+training:
+  lr: 0.0015
+  weight_decay: 5.6e-6
+  max_epochs: 20
+  # No early_stopping block here, matching the arm, and removed the same way: the runner
+  # passes --es-patience 0, because omitting the key inherits the default config's block.
+
+data:
+  dataloader:
+    batch_size: 24
+  use_cached_embeddings: false
+  tabpfn_oof_dir: data/canonical
+  tabpfn_outer_dir: data/canonical
+  serum_film:
+    path: outputs/canonical/antemortem_stacked_key_per_fold.npz
+  blood_align_weight: 1.0
+  blood_align_temperature: 0.1
+  blood_align_dim: 32
+  blood_align_permute: true

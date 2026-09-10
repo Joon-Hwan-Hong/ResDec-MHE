@@ -643,7 +643,7 @@ def extract_activations(
     batch_size: int = 32,
     metadata_path: str | Path | None = None,
     precomputed_dir: str | Path | None = None,
-    config: str | Path | None = None,
+    config_path: str | Path | None = None,
     seed: int | None = None,
 ) -> ActivationBundle:
     """Forward all subjects through each fold's canonical encoder and persist activations.
@@ -716,23 +716,18 @@ def extract_activations(
     from src.training.resdec_lightning_module import ResDecLightningModule
     from src.utils.provenance import git_sha
 
-    # Resolve config — canonical phase config merged on top of default. The
-    # checkpoint itself does not carry a config (verified: no
-    # ``full_config`` / ``model_config`` key), so we rely on the canonical
-    # config files.
-    # WHICH CONFIG BUILDS THE MODEL IS A PARAMETER, because a checkpoint is not self-describing.
-    # This function hardcoded `canonical.yaml` while its own CLI accepted a `--config` it then
-    # dropped, so an arm trained with any other architecture was either refused by strict loading
-    # or, worse, rebuilt as the deployed model and reported as itself. Default unchanged.
-    arm_cfg = (
-        Path(config) if config is not None
-        else PROJECT_ROOT / "configs" / "resdec_mhe" / "canonical.yaml"
-    )
-    if not Path(arm_cfg).is_absolute():
-        arm_cfg = PROJECT_ROOT / arm_cfg
+    # Resolve config: the phase config merged on top of default. The checkpoint carries no config
+    # of its own (no ``full_config`` / ``model_config`` key), so the config files are what rebuild
+    # the module, and WHICH phase config is a parameter: an arm whose module differs from canonical
+    # rebuilds at the deployed width and ``load_from_checkpoint`` raises on the shape. The default
+    # is canonical, so every existing caller reads what it read.
+    phase_cfg = (Path(config_path) if config_path is not None
+                 else PROJECT_ROOT / "configs" / "resdec_mhe" / "canonical.yaml")
+    if not phase_cfg.is_absolute():
+        phase_cfg = PROJECT_ROOT / phase_cfg
     cfg = OmegaConf.merge(
         OmegaConf.load(PROJECT_ROOT / "configs" / "default.yaml"),
-        OmegaConf.load(arm_cfg),
+        OmegaConf.load(phase_cfg),
     )
     OmegaConf.set_struct(cfg, False)
     # The run seed, for any arm whose INPUT DATA is drawn from it, such as a content-shuffled
