@@ -1,0 +1,105 @@
+[
+ {
+  "heldout": "refit",
+  "drop": null,
+  "pooled_r": 0.1572,
+  "fold_wise_r": 0.1841,
+  "per_fold": [
+   0.0528,
+   0.1684,
+   0.1794,
+   0.1203,
+   0.3851
+  ],
+  "z": 3.17,
+  "col_ratio_range": [
+   0.025,
+   6.922
+  ],
+  "seconds": 880.8
+ },
+ {
+  "heldout": "inner-single",
+  "drop": null,
+  "pooled_r": 0.2306,
+  "fold_wise_r": 0.2452,
+  "per_fold": [
+   0.2662,
+   0.1626,
+   0.3519,
+   0.1444,
+   0.2927
+  ],
+  "z": 4.52,
+  "col_ratio_range": [
+   0.409,
+   1.212
+  ],
+  "seconds": 218.6
+ },
+ {
+  "heldout": "inner-mean",
+  "drop": null,
+  "pooled_r": 0.2428,
+  "fold_wise_r": 0.2626,
+  "per_fold": [
+   0.3999,
+   0.1777,
+   0.2099,
+   0.1415,
+   0.3676
+  ],
+  "z": 4.91,
+  "col_ratio_range": [
+   0.012,
+   0.934
+  ],
+  "seconds": 210.8
+ },
+ {
+  "heldout": "refit",
+  "drop": [
+   "leiden",
+   "monocyte",
+   "somascan"
+  ],
+  "pooled_r": 0.0099,
+  "fold_wise_r": 0.0266,
+  "per_fold": [
+   -0.1927,
+   0.0596,
+   0.0149,
+   0.044,
+   0.2064
+  ],
+  "z": 0.04,
+  "col_ratio_range": [
+   0.025,
+   6.922
+  ],
+  "seconds": 130.4
+ },
+ {
+  "heldout": "inner-single",
+  "drop": [
+   "leiden",
+   "monocyte",
+   "somascan"
+  ],
+  "pooled_r": -0.0337,
+  "fold_wise_r": -0.0193,
+  "per_fold": [
+   -0.2107,
+   0.023,
+   -0.0014,
+   -0.0385,
+   0.1335
+  ],
+  "z": -0.67,
+  "col_ratio_range": [
+   0.409,
+   1.212
+  ],
+  "seconds": 225.0
+ }
+]
