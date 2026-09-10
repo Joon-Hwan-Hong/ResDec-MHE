@@ -41,6 +41,7 @@ of the 253-donor arms reported exactly that before the guard was widened to `len
 from __future__ import annotations
 
 import json
+import pathlib
 
 import numpy as np
 import pandas as pd
@@ -220,6 +221,28 @@ def test_every_bin_reports_the_row_the_reading_needs(monkeypatch):
     assert "detectable_r_80pct" in w["prediction_vs_the_donors_own_decline_slope"]
 
 
+def test_the_composition_control_states_what_it_can_resolve_at_every_depth(monkeypatch):
+    """The fixed-donor curve is the control on composition, so its own power has to be readable.
+
+    The intersection over every bin is set by the DEEPEST bin, which is the thinnest, so a single
+    number can be a control that could not see the partials it is aimed at. Reporting the cost curve
+    with each depth's detectable correlation is what lets a reader decide whether composition was
+    bounded or merely left open.
+    """
+    ids, md, death_cog, score, fold, vis = _world()
+    _patch_visits(monkeypatch, vis)
+    rep = m.arm_report(META, score, fold, set(ids), md, death_cog, n_null=5)
+    depths = rep["fixed_donor_curve"]["by_depth"]
+    assert depths, "the composition control reports no cost curve"
+    for row in depths:
+        assert {"deepest_bin_included", "n_bins", "n_donors", "detectable_r_80pct"} <= set(row)
+        assert row["detectable_r_80pct"] > 0
+    # dropping the deepest bin can only add donors, so the curve runs deepest-first and upward
+    assert [r["n_bins"] for r in depths] == sorted((r["n_bins"] for r in depths), reverse=True)
+    counts = [r["n_donors"] for r in depths]
+    assert counts == sorted(counts), "dropping the deepest bin lost donors, which is impossible"
+
+
 def test_the_pass_through_column_is_the_product_it_claims_to_be(monkeypatch):
     ids, md, death_cog, score, fold, vis = _world()
     _patch_visits(monkeypatch, vis)
@@ -248,7 +271,8 @@ def test_every_arm_meta_carries_the_four_fields_the_report_reads():
     That branch does not fire on today's donors, so a missing name in it would sit undetected
     until the day it does. Naming all four here fails at import instead.
     """
-    for meta in (m.BRAIN_META, m.BLOOD_META, m.BLOOD_ALL_META, m.BRAIN_RESTRICTED_META):
+    for meta in (m.BRAIN_META, m.BLOOD_META, m.BLOOD_ALL_META, m.BRAIN_RESTRICTED_META,
+                 m.BLOOD_STACKED_META):
         assert {"question", "why_it_matters", "companion", "prediction_source"} == set(meta)
         assert all(isinstance(v, str) and v for v in meta.values())
 
@@ -263,6 +287,47 @@ def test_the_brain_arms_prose_is_the_prose_the_stored_artifact_carries():
     assert stored["prediction_source"] == m.BRAIN_META["prediction_source"]
     assert stored["the_trap"] == m.THE_TRAP
     assert stored["scoring"] == m.SCORING
+
+
+def test_each_blood_artifact_carries_ITS_OWN_arms_prose():
+    """THE DEFECT: the stacked artifact described itself as the 253-donor metabolome score.
+
+    `main` built the paired `arms` dict correctly and then rebuilt a second, differently-argued copy
+    inline in `report`, passing `BLOOD_META` where the first passed `meta_blood`. The guard checked
+    the first and the artifact carried the second, so all four prose fields of the stacked arm named
+    the wrong score and the wrong CSV while its numbers were the stacked ones. A reproducer following
+    `prediction_source` landed on the metabolome arm's +0.2424 at n 155 instead of +0.2807 at n 187.
+
+    The brain arm had this test and the blood arms did not, which is why it survived.
+    """
+    for out, meta, source_must_contain in (
+        (m.OUT_BLOOD, m.BLOOD_META, "blood_defined_resilience/"),
+        (m.OUT_BLOOD_STACKED, m.BLOOD_STACKED_META, "blood_defined_resilience_stacked/"),
+    ):
+        if not out.exists():
+            pytest.skip(f"{out.name} is not present in this checkout")
+        stored = json.loads(out.read_text())["arms"]["blood"]
+        for field in ("question", "why_it_matters", "companion", "prediction_source"):
+            assert stored[field] == meta[field], (
+                f"{out.name} arms.blood.{field} is not this arm's own prose")
+        assert source_must_contain in stored["prediction_source"], (
+            f"{out.name} names a prediction source that is not its own")
+
+
+def test_the_two_paired_arms_are_built_from_one_donor_set():
+    """The guard only means something if both sides can actually diverge in the shipped object.
+
+    It compares the blood arm's donor count against the brain-restricted arm's. Both are built from
+    `shared`, so it passes today by construction; it fires the moment an edit hands one side a
+    different set, which is the edit that already happened once and shipped.
+    """
+    src = pathlib.Path(m.__file__).read_text()
+    body = src.split("def main(")[1]
+    assert body.count("arm_report(") == 5, (
+        "main should build each arm exactly once: the brain-only branch's one, the three paired "
+        "arms, and the conditional arm for serum donors with no model prediction. A sixth is how "
+        "the guard and the artifact came apart, because the extra copy took different arguments.")
+    assert '"arms": arms,' in body, "the report must ship the dict the guard checked"
 
 
 # ---------------------------------------------------------------- the partial's own guard

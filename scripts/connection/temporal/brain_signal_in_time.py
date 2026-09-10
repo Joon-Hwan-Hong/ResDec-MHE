@@ -749,10 +749,31 @@ def arm_report(meta: dict, pred: dict[str, float], fold: dict[str, int], donors:
               f"  partial CI {row['partial_r_interval']['ci95']}"
               f"  z vs its null {row['no_information_null_of_the_partial']['z_of_the_partial_over_this_null']}")
 
-    # The same curve on the donors present in EVERY bin, which removes composition at the cost of
-    # donors. Reported beside the full curve rather than instead of it.
+    # The same curve on the donors present in every bin, which removes composition at the cost of
+    # donors. The intersection over ALL bins is set by the DEEPEST one, so it is reported as a cost
+    # curve: the deepest bin is dropped one at a time and each surviving set carries the correlation
+    # it could resolve. A single intersection cannot say whether it bounds the partials it is aimed
+    # at, and this control exists to bound them.
+    report["fixed_donor_curve"] = {
+        "what": ("the curve on donors present in every bin, at each depth of follow-up. The "
+                 "intersection is set by the deepest bin included, so the whole cost curve is "
+                 "reported and the reader picks the depth"),
+        "how_to_read": ("this control bounds composition only where its detectable correlation is "
+                        "smaller than the partial in question; where it is larger, composition is "
+                        "an open alternative and not an excluded one"),
+        "by_depth": [], "n_donors": None, "bins": []}
+    for cut in range(len(per_bin_ids), 1, -1):
+        inter = set.intersection(*per_bin_ids[:cut])
+        report["fixed_donor_curve"]["by_depth"].append(
+            {"deepest_bin_included": list(BINS[cut - 1]), "n_bins": cut, "n_donors": len(inter),
+             "detectable_r_80pct": round(float(detectable(len(inter))), 4)})
+    for row in report["fixed_donor_curve"]["by_depth"]:
+        lo, hi = row["deepest_bin_included"]
+        print(f"    through {lo:>4.1f} to {hi:>4.1f} y ({row['n_bins']} bins)  "
+              f"n {row['n_donors']:3d}  detects {row['detectable_r_80pct']:.4f}")
+
     fixed = set.intersection(*per_bin_ids) if per_bin_ids else set()
-    report["fixed_donor_curve"] = {"n_donors": len(fixed), "bins": []}
+    report["fixed_donor_curve"]["n_donors"] = len(fixed)
     print(f"\n  donors present in every bin: {len(fixed)}")
     for lo, hi in BINS:
         pick = bin_pick(vis[vis["ID"].isin(fixed)], lo, hi)
@@ -901,6 +922,13 @@ def main() -> None:
             arms["blood_all_its_own_donors"] = arm_report(
                 BLOOD_ALL_META, blood, bfold, set(blood), md, death_cog, args.n_null,
                 label="[blood|every serum donor] ")
+        # THE GUARD BINDS THE DICT THAT SHIPS, and until 2026-09-09 it did not. `arms` was built
+        # here correctly and then a SECOND, differently-argued copy was built inline in `report`,
+        # so the guard checked an object nobody read while the artifact carried the other one. The
+        # shipped copy passed `set(blood)` where this one passes `set(shared)`, which is the exact
+        # asymmetry the comment above says building both from one variable prevents, and
+        # `BLOOD_META` where this one passes `meta_blood`, so the stacked arm's artifact described
+        # itself as the 253-donor metabolome score. There is now one dict and `report` uses it.
         if (arms["blood"]["n_donors_with_a_prediction"]
                 != arms["brain_on_the_blood_donors"]["n_donors_with_a_prediction"]):
             raise RuntimeError("the two paired arms ended on different donor counts; the "
@@ -966,15 +994,7 @@ def main() -> None:
                          "both": len(shared),
                          "serum_score_without_a_model_prediction": len(uncovered)},
             "contrast": contrast,
-            "arms": {
-                "blood": arm_report(BLOOD_META, blood, bfold, set(blood), md, death_cog,
-                                    args.n_null, label="[blood] "),
-                "brain_on_the_blood_donors": arm_report(BRAIN_RESTRICTED_META, pred, fold,
-                                                        set(shared), md, death_cog, args.n_null,
-                                                        label="[brain|blood donors] "),
-                "brain_all_donors": arm_report(BRAIN_META, pred, fold, set(pred), md, death_cog,
-                                               args.n_null, label="[brain] "),
-            },
+            "arms": arms,
         }
         out = args.out or (OUT_BLOOD_STACKED if args.score == "blood_stacked" else OUT_BLOOD)
 
