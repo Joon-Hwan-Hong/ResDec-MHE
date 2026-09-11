@@ -88,3 +88,9 @@ configs/*
 baselines/*/repo/
 analysis/**/parts_*/
 analysis/**/repro/
+
+# The working root. Probes, one-off checks, run scratch and fetched source material live here, the
+# same status `outputs/` and `docs/` already have in this file. A producer belongs in `scripts/` and
+# load-bearing evidence in `src/`, so nothing here should need tracking. Files already committed
+# under `analysis/` stay tracked: this governs untracked paths only.
+analysis/*

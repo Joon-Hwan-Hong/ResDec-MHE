@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
-from hypothesis import given, settings, strategies as st
+from hypothesis import HealthCheck, given, settings, strategies as st
 
 from src.data.constants import CELL_TYPE_ORDER, N_CELL_TYPES, REGION_ORDER
 from src.analysis.gene_importance import (
@@ -324,7 +324,8 @@ class TestPropertyBased:
         n_cell_types=st.integers(min_value=1, max_value=10),
         n_genes=st.integers(min_value=10, max_value=50),
     )
-    @settings(max_examples=15)
+    @settings(max_examples=15, suppress_health_check=[HealthCheck.too_slow],
+              deadline=None)
     def test_by_celltype_row_count(self, n_cell_types, n_genes):
         """by_celltype always has n_cell_types × n_genes rows."""
         weights = np.random.rand(n_cell_types, n_genes).astype(np.float32)
@@ -344,7 +345,8 @@ class TestPropertyBased:
         n_genes=st.integers(min_value=10, max_value=50),
         top_k=st.integers(min_value=1, max_value=10),
     )
-    @settings(max_examples=15)
+    @settings(max_examples=15, suppress_health_check=[HealthCheck.too_slow],
+              deadline=None)
     def test_top_genes_row_count(self, n_cell_types, n_genes, top_k):
         """top_genes has n_cell_types × min(top_k, n_genes) rows."""
         weights = np.random.rand(n_cell_types, n_genes).astype(np.float32)

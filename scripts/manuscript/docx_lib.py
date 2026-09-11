@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 import shutil
 import sys
+import copy
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime
@@ -22,6 +23,7 @@ from pathlib import Path
 from lxml import etree
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
 SP = "{http://www.w3.org/XML/1998/namespace}space"
 OM = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
 DOC_PART = "word/document.xml"
@@ -426,6 +428,90 @@ class Docx:
         anchor.addnext(node)
         self.paras = list(self.doc.iter(W + "p"))
         return self.paras.index(node)
+
+    def split_paragraph(self, index: int, at: str) -> int:
+        """Split one paragraph in two at the start of `at`, returning the new paragraph's index.
+
+        WHY THE CHILDREN MOVE RATHER THAN THE TEXT BEING DELETED. A Discussion paragraph carrying
+        four claims has to become several, and its tail holds citation fields whose result text is
+        Word's own rendering. `replace_span` refuses to write there, correctly, so a split built out
+        of two deletions cannot work on any paragraph that cites anything. This moves the paragraph's
+        CHILD ELEMENTS instead: every run, hyperlink, field and equation after the split point is
+        reparented into a new paragraph, so each arrives whole.
+
+        The paragraph's own properties are copied to the new one, so both halves keep the style. `at`
+        must appear exactly once, and a split point falling inside a field is refused rather than
+        splitting that field across two paragraphs.
+        """
+        if not (0 <= index < len(self.paras)):
+            raise EditRefused(f"no paragraph at index {index}")
+        if not at.strip():
+            raise EditRefused("a split point cannot be blank")
+        node = self.paras[index]
+        text = _text(node)
+        if text.count(at) != 1:
+            raise EditRefused(
+                f"split {index}: {text.count(at)} occurrences of {at[:48]!r}; a split point has to "
+                f"be unique in the paragraph")
+        cut = text.index(at)
+
+        protected = field_result_nodes(node)
+        seen, split_child, offset = 0, None, 0
+        for child in list(node):
+            if child.tag == W + "pPr":
+                continue
+            length = sum(len(t.text or "") for t in child.iter(W + "t"))
+            if seen + length > cut:
+                split_child, offset = child, cut - seen
+                break
+            seen += length
+        if split_child is None:
+            raise EditRefused(f"split {index}: the split point is at the very end of the paragraph")
+
+        if offset > 0:
+            if any(t in protected for t in split_child.iter(W + "t")):
+                raise EditRefused(
+                    f"split {index}: the split point falls inside a field, which would leave half a "
+                    f"field on each side. Move it to a sentence boundary outside the citation.")
+            if split_child.tag != W + "r":
+                raise EditRefused(
+                    f"split {index}: the split point falls inside a {split_child.tag.split('}')[-1]}"
+                    f", which this cannot divide. Move it to a run boundary.")
+            head = copy.deepcopy(split_child)
+            run_seen = 0
+            for t in list(head.iter(W + "t")):
+                n = len(t.text or "")
+                if run_seen >= offset:
+                    t.getparent().remove(t)
+                elif run_seen + n > offset:
+                    t.text = (t.text or "")[: offset - run_seen]
+                    t.set(XML_SPACE, "preserve")
+                run_seen += n
+            run_seen = 0
+            for t in list(split_child.iter(W + "t")):
+                n = len(t.text or "")
+                if run_seen + n <= offset:
+                    t.getparent().remove(t)
+                elif run_seen < offset:
+                    t.text = (t.text or "")[offset - run_seen:]
+                    t.set(XML_SPACE, "preserve")
+                run_seen += n
+            split_child.addprevious(head)
+
+        tail = etree.SubElement(node.getparent(), W + "p")
+        node.addnext(tail)
+        pPr = node.find(W + "pPr")
+        if pPr is not None:
+            tail.append(copy.deepcopy(pPr))
+        moving = False
+        for child in list(node):
+            if child is split_child:
+                moving = True
+            if moving and child.tag != W + "pPr":
+                node.remove(child)
+                tail.append(child)
+        self.paras = list(self.doc.iter(W + "p"))
+        return self.paras.index(tail)
 
     def drop_paragraph(self, index: int) -> str:
         """Remove one paragraph, returning its text so the caller can report what went."""
