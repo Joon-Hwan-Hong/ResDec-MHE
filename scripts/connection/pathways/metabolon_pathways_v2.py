@@ -17,22 +17,14 @@ from sklearn.linear_model import Ridge
 from sklearn.model_selection import KFold
 ROOT=Path("/host/milan/tank/Joon/proj_ml_snrna"); sys.path.insert(0,str(ROOT))
 from src.data.residualization import apply_residual, binarize_axes, fit_pathology_residual, missingness_indicators
+from scripts.connection.modalities.serum_heldout_corrected import fitpred as _fitpred
 B=Path("/host/milan/tank/Joon/__datasets/ROSMAP"); CACHE=ROOT/"outputs/canonical/cogn_residual/copath_all/cache"
 AXES=["gpath","cvda_4gp2","caa_4gp","arteriol_scler","tdp_st4","ci_num2_gct","ci_num2_mct"]
 ALPHAS=np.logspace(-1,6,29); N_NULL=200; SEED=42; MIN_N=8; MIN_DETECT=0.50; MIN_SD=0.10
 
-def fitpred(Xtr,ytr,Xte,seed=SEED):
-    mu,sd=Xtr.mean(0),Xtr.std(0); sd[sd==0]=1.0
-    a_,b_=(Xtr-mu)/sd,(Xte-mu)/sd; ymu=ytr.mean()
-    inner=list(KFold(5,shuffle=True,random_state=seed).split(a_))
-    best_a,best=ALPHAS[0],np.inf
-    for al in ALPHAS:
-        s=0.0
-        for itr,iva in inner:
-            m=Ridge(alpha=al).fit(a_[itr],ytr[itr]-ytr[itr].mean())
-            s+=float(((m.predict(a_[iva])+ytr[itr].mean()-ytr[iva])**2).sum())
-        if s<best: best,best_a=s,al
-    return Ridge(alpha=best_a).fit(a_,ytr-ymu).predict(b_)+ymu
+def fitpred(Xtr, ytr, Xte, seed=SEED):
+    """The shared inner-CV ridge, kept under this module's own name for its callers."""
+    return _fitpred(Xtr, ytr, Xte, seed)[0]
 
 def bh(ps):
     ps=np.asarray(ps); m=len(ps); o=np.argsort(ps); q=np.empty(m); prev=1.0

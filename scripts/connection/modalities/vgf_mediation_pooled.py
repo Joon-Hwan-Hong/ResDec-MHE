@@ -57,19 +57,12 @@ ARMS = [("M_VGF", ["VGF"], "PRE-SPECIFIED external"),
         ("M_6IRRELEVANT", ["SV2B", "CD44", "SYT1", "STX4", "GSTP1", "VAPB"], "NEGATIVE CONTROL")]
 
 
-def fitpred(Xtr, ytr, Xte):
-    mu, sd = Xtr.mean(0), Xtr.std(0); sd[sd == 0] = 1.0
-    a_, b_ = (Xtr - mu) / sd, (Xte - mu) / sd; ymu = ytr.mean()
-    inner = list(KFold(5, shuffle=True, random_state=42).split(a_))
-    ba, bs_ = ALPHAS[0], np.inf
-    for al in ALPHAS:
-        s = 0.0
-        for itr, iva in inner:
-            m = Ridge(alpha=al).fit(a_[itr], ytr[itr] - ytr[itr].mean())
-            s += float(((m.predict(a_[iva]) + ytr[itr].mean() - ytr[iva]) ** 2).sum())
-        if s < bs_: bs_, ba = s, al
-    return Ridge(alpha=ba).fit(a_, ytr - ymu).predict(b_) + ymu
+from scripts.connection.modalities.serum_heldout_corrected import fitpred as _fitpred
 
+
+def fitpred(Xtr, ytr, Xte):
+    """The shared inner-CV ridge, kept under this module's own name for its callers."""
+    return _fitpred(Xtr, ytr, Xte)[0]
 
 def z(v):
     s = v.std(ddof=1); return (v - v.mean()) / (s if s > 0 else 1.0)

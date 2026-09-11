@@ -39,6 +39,7 @@ import numpy as np, pandas as pd
 from scipy import stats
 from sklearn.linear_model import Ridge
 from sklearn.model_selection import KFold
+from scripts.connection.modalities.serum_heldout_corrected import fitpred as _fitpred
 ROOT=Path("/host/milan/tank/Joon/proj_ml_snrna"); sys.path.insert(0,str(ROOT))
 B=Path("/host/milan/tank/Joon/__datasets/ROSMAP")
 CACHE=ROOT/"outputs/canonical/cogn_residual/copath_all/cache"
@@ -47,18 +48,10 @@ SYN={"SV2B","SV2A","SV2C","SYT1","SYT11","SYT12","SNAP25","SNAP91","STX1A","STX1
      "STX12","STXBP1","STXBP5","SYN1","SYN2","SYN3","VAMP1","VAMP2","VAMP3","CPLX1","CPLX2","NRGN",
      "RAB3A","RAB3B","SYP","SYPL1","VGF","NPTX2","VSNL1","VAPB","VAPA","NSF","NAPA","AP2M1","AP2B1",
      "DNM1","AMPH","SYNGR1","SYNJ1","PCLO","BSN","RIMS1","UNC13A","CADPS","ATP6V1A","SYNPO"}
-def fitpred(Xtr,ytr,Xte):
-    mu,sd=Xtr.mean(0),Xtr.std(0); sd[sd==0]=1.0
-    a_,b_=(Xtr-mu)/sd,(Xte-mu)/sd; ymu=ytr.mean()
-    inner=list(KFold(5,shuffle=True,random_state=42).split(a_))
-    ba,bs_=ALPHAS[0],np.inf
-    for al in ALPHAS:
-        s=0.0
-        for itr,iva in inner:
-            m=Ridge(alpha=al).fit(a_[itr],ytr[itr]-ytr[itr].mean())
-            s+=float(((m.predict(a_[iva])+ytr[itr].mean()-ytr[iva])**2).sum())
-        if s<bs_: bs_,ba=s,al
-    return Ridge(alpha=ba).fit(a_,ytr-ymu).predict(b_)+ymu
+def fitpred(Xtr, ytr, Xte):
+    """The shared inner-CV ridge, kept under this module's own name for its callers."""
+    return _fitpred(Xtr, ytr, Xte)[0]
+
 def bh(ps):
     ps=np.asarray(ps); m=len(ps); o=np.argsort(ps); q=np.empty(m); prev=1.0
     for rank,i in enumerate(o[::-1]): prev=min(prev, ps[i]*m/(m-rank)); q[i]=prev

@@ -3,6 +3,11 @@ against the SAME canonical per-fold residual target, on the SAME 516 donors, wit
 5-fold scheme and the SAME mean-of-per-fold-R2 reduction the +0.16846 composite figure uses."""
 import json, sys, numpy as np, pandas as pd
 from pathlib import Path
+import os
+for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
+           "NUMEXPR_NUM_THREADS"):
+    os.environ.setdefault(_v, "1")
+
 from scipy import stats
 from sklearn.linear_model import Ridge
 from sklearn.model_selection import KFold

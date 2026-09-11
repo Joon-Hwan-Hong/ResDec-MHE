@@ -100,28 +100,12 @@ N_JOBS = 4
 
 
 # --------------------------------------------------------------------------- primitives
+from scripts.connection.modalities.serum_heldout_corrected import fitpred as _fitpred
+
+
 def fitpred(Xtr, ytr, Xte):
-    """Ridge with the alpha chosen by inner 5-fold CV on the TRAINING rows only.
-
-    Standardisation uses training moments and is applied unchanged to the test rows, so a test
-    row never contributes to any statistic used to transform it.
-    """
-    mu, sd = Xtr.mean(0), Xtr.std(0)
-    sd = np.where(sd == 0, 1.0, sd)
-    a_, b_ = (Xtr - mu) / sd, (Xte - mu) / sd
-    ymu = ytr.mean()
-    inner = list(KFold(5, shuffle=True, random_state=42).split(a_))
-    best_alpha, best_sse = ALPHAS[0], np.inf
-    for al in ALPHAS:
-        sse = 0.0
-        for itr, iva in inner:
-            m = Ridge(alpha=al).fit(a_[itr], ytr[itr] - ytr[itr].mean())
-            sse += float(((m.predict(a_[iva]) + ytr[itr].mean() - ytr[iva]) ** 2).sum())
-        if sse < best_sse:
-            best_sse, best_alpha = sse, al
-    pred = Ridge(alpha=best_alpha).fit(a_, ytr - ymu).predict(b_) + ymu
-    return pred, float(best_alpha)
-
+    """The shared inner-CV ridge, kept under this module's own name for its callers."""
+    return _fitpred(Xtr, ytr, Xte)
 
 def williams_t(r_jk, r_jh, r_kh, n):
     """Williams' test for two dependent correlations sharing the criterion j.

@@ -36,23 +36,15 @@ import numpy as np, pandas as pd
 from scipy import stats
 from sklearn.linear_model import Ridge, LinearRegression
 from sklearn.model_selection import KFold
+from scripts.connection.modalities.serum_heldout_corrected import fitpred as _fitpred
 ROOT=Path("/host/milan/tank/Joon/proj_ml_snrna"); sys.path.insert(0,str(ROOT))
 B=Path("/host/milan/tank/Joon/__datasets/ROSMAP"); DS=B/"metadata/from_proj_molecular_determinants"
 CACHE=ROOT/"outputs/canonical/cogn_residual/copath_all/cache"
 ALPHAS=np.logspace(-1,6,29); N_NULL=200; SEED=42; MIN_DETECT=0.50; MIN_SD=0.10; MIN_VISITS=3
 
-def fitpred(Xtr,ytr,Xte,seed=SEED):
-    mu,sd=Xtr.mean(0),Xtr.std(0); sd[sd==0]=1.0
-    a_,b_=(Xtr-mu)/sd,(Xte-mu)/sd; ymu=ytr.mean()
-    inner=list(KFold(5,shuffle=True,random_state=seed).split(a_))
-    best_a,best=ALPHAS[0],np.inf
-    for al in ALPHAS:
-        s=0.0
-        for itr,iva in inner:
-            m=Ridge(alpha=al).fit(a_[itr],ytr[itr]-ytr[itr].mean())
-            s+=float(((m.predict(a_[iva])+ytr[itr].mean()-ytr[iva])**2).sum())
-        if s<best: best,best_a=s,al
-    return Ridge(alpha=best_a).fit(a_,ytr-ymu).predict(b_)+ymu, best_a
+def fitpred(Xtr, ytr, Xte, seed=SEED):
+    """The shared inner-CV ridge, kept under this module's own name for its callers."""
+    return _fitpred(Xtr, ytr, Xte, seed)
 
 def partial_r(x,y,C):
     if C is None: return float(stats.pearsonr(x,y)[0])

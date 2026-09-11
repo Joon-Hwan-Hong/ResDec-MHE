@@ -140,12 +140,18 @@ def _partial(x: np.ndarray, y: np.ndarray, z: np.ndarray) -> float:
     return float(np.corrcoef(rx, ry)[0, 1])
 
 
+# The smallest fold a per-fold correlation is read from. It is a module constant because the
+# permutation loop below precomputes its own fold masks and must use the SAME set: a null taken over
+# a different fold set than the observation is not that observation's null.
+MIN_FOLD_N = 6
+
+
 def _fold_wise(vals: np.ndarray, folds: np.ndarray, fn) -> np.ndarray:
     """Fisher-z mean over folds of a per-fold statistic, never pooled."""
     per = []
     for f in sorted(set(folds.tolist())):
         m = folds == f
-        if int(m.sum()) < 6:
+        if int(m.sum()) < MIN_FOLD_N:
             continue
         per.append(fn(m))
     if not per:
@@ -284,25 +290,48 @@ def main() -> int:
     null_max_par = np.empty(args.n_perm)
     null_max_instr = np.empty(args.n_perm)
     null_single_par = np.empty((args.n_perm, n_dim))
+    # Everything a permuted draw does NOT change is computed once. The fold masks, the design that
+    # residualises on R, the residualised embedding and each fold's per-dimension spread do not
+    # depend on the permutation; only Sp and Rp do. The per-dimension correlations then go through
+    # one column-wise Pearson instead of `n_dim` calls to `np.corrcoef`.
+    _fs = [f for f in sorted(set(folds.tolist())) if int((folds == f).sum()) >= MIN_FOLD_N]
+    _masks = [folds == f for f in _fs]
+    _Z = [np.column_stack([np.ones(int(m.sum())), R[m]]) for m in _masks]
+    _ERX = [E[m] - _Z[i] @ np.linalg.lstsq(_Z[i], E[m], rcond=None)[0]
+            for i, m in enumerate(_masks)]
+    _ESTD = [E[m].std(0) for m in _masks]
+    _ERXSTD = [a.std(0) for a in _ERX]
+
+    def _colwise_pearson(A: np.ndarray, b: np.ndarray) -> np.ndarray:
+        """Pearson r of every column of `A` against `b`, as one pass rather than `A.shape[1]`."""
+        Ac = A - A.mean(0)
+        bc = b - b.mean()
+        den = np.sqrt((Ac * Ac).sum(0)) * np.sqrt((bc * bc).sum())
+        out = np.zeros(A.shape[1])
+        ok = den > 0
+        out[ok] = (Ac[:, ok] * bc[:, None]).sum(0) / den[ok]
+        return out
+
+    def _fisher_mean(rows: list) -> np.ndarray:
+        z = np.arctanh(np.clip(np.asarray(rows), -0.999999, 0.999999))
+        return np.tanh(z.mean(axis=0))
+
     for i in range(args.n_perm):
         p = rng.permutation(len(donors))
         Sp, Rp = S[p], R[p]
-
-        def instr_p(m, Rp=Rp):
-            return [float(np.corrcoef(E[m, j], Rp[m])[0, 1])
-                    if E[m, j].std() > 0 and Rp[m].std() > 0 else 0.0 for j in range(n_dim)]
-
-        null_max_instr[i] = np.max(np.abs(_fold_wise(E, folds, instr_p)))
-
-        def raw_p(m, Sp=Sp):
-            return [float(np.corrcoef(E[m, j], Sp[m])[0, 1]) if E[m, j].std() > 0 and Sp[m].std() > 0
-                    else 0.0 for j in range(n_dim)]
-
-        def par_p(m, Sp=Sp):
-            return [_partial(E[m, j], Sp[m], R[m]) for j in range(n_dim)]
-
-        null_max_raw[i] = np.max(np.abs(_fold_wise(E, folds, raw_p)))
-        pr = np.abs(_fold_wise(E, folds, par_p))
+        r_instr, r_raw, r_par = [], [], []
+        for k, m in enumerate(_masks):
+            sm, rm = Sp[m], Rp[m]
+            r_instr.append(np.where((_ESTD[k] > 0) & (rm.std() > 0),
+                                    _colwise_pearson(E[m], rm), 0.0))
+            r_raw.append(np.where((_ESTD[k] > 0) & (sm.std() > 0),
+                                  _colwise_pearson(E[m], sm), 0.0))
+            sy = sm - _Z[k] @ np.linalg.lstsq(_Z[k], sm, rcond=None)[0]
+            v = _colwise_pearson(_ERX[k], sy) if sy.std() > 0 else np.zeros(n_dim)
+            r_par.append(np.where(_ERXSTD[k] > 0, v, 0.0))
+        null_max_instr[i] = np.max(np.abs(_fisher_mean(r_instr)))
+        null_max_raw[i] = np.max(np.abs(_fisher_mean(r_raw)))
+        pr = np.abs(_fisher_mean(r_par))
         null_single_par[i] = pr
         null_max_par[i] = pr.max()
 

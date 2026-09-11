@@ -103,6 +103,11 @@ pt = load_subject_pt('{DATA_DIR}', '{first_sid}')
 cells = pt['cell_data'].numpy()[:100].astype(np.float32)
 print(f'Loaded cells: {{cells.shape}}')
 # Quick PCA + mixture forward
+import os
+for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
+           "NUMEXPR_NUM_THREADS"):
+    os.environ.setdefault(_v, "1")
+
 from sklearn.decomposition import PCA
 pca = PCA(n_components=10).fit(cells)
 reduced = pca.transform(cells).astype(np.float32)

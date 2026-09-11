@@ -45,6 +45,7 @@ from scipy import stats
 from sklearn.linear_model import Ridge, LinearRegression
 from sklearn.decomposition import PCA
 from sklearn.model_selection import KFold
+from scripts.connection.modalities.serum_heldout_corrected import fitpred as _fitpred
 ROOT=Path("/host/milan/tank/Joon/proj_ml_snrna"); sys.path.insert(0,str(ROOT))
 B=Path("/host/milan/tank/Joon/__datasets/ROSMAP")
 CACHE=ROOT/"outputs/canonical/cogn_residual/copath_all/cache"
@@ -54,18 +55,10 @@ SRM_META={"sample_id","sample_num","plate","plate_row","plate_col","plate_well",
 M1=["SV2B","SYT12","CD44","SYT1","STX4","GSTP1","VGF","VAPB"]
 SYN18={"SV2B","SYT1","SYT12","SNAP25","STX1A","STX1B","STX4","STX7","STX12","STXBP1","SYN1","SYN2",
        "VAMP1","CPLX2","NRGN","VSNL1","VAPB","VGF"}
-def fitpred(Xtr,ytr,Xte):
-    mu,sd=Xtr.mean(0),Xtr.std(0); sd[sd==0]=1.0
-    a_,b_=(Xtr-mu)/sd,(Xte-mu)/sd; ymu=ytr.mean()
-    inner=list(KFold(5,shuffle=True,random_state=42).split(a_))
-    ba,bs_=ALPHAS[0],np.inf
-    for al in ALPHAS:
-        s=0.0
-        for itr,iva in inner:
-            m=Ridge(alpha=al).fit(a_[itr],ytr[itr]-ytr[itr].mean())
-            s+=float(((m.predict(a_[iva])+ytr[itr].mean()-ytr[iva])**2).sum())
-        if s<bs_: bs_,ba=s,al
-    return Ridge(alpha=ba).fit(a_,ytr-ymu).predict(b_)+ymu
+def fitpred(Xtr, ytr, Xte):
+    """The shared inner-CV ridge, kept under this module's own name for its callers."""
+    return _fitpred(Xtr, ytr, Xte)[0]
+
 def z(v): 
     s=v.std(ddof=1); return (v-v.mean())/(s if s>0 else 1.0)
 def main():

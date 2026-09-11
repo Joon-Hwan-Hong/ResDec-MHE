@@ -109,11 +109,41 @@ def score_constant(ids: list[str], c: float, visits: dict, fold_of: dict) -> flo
     return float(_score(ids, arm, visits))
 
 
+def oracle_rates(ids: list[str], visits: dict, rng: np.random.Generator | None = None) -> dict:
+    """Each donor's OWN least-squares rate, fitted on that donor's own outcome.
+
+    The ceiling the trajectory design is read against: a per-donor straight line that has seen the
+    donor it predicts. Passing `rng` permutes each donor's own lags before fitting, which is the
+    design's companion floor and lands below zero because a line fitted to a scrambled design
+    overfits in the wrong direction. The sign convention is `best_constant_rate`'s.
+    """
+    out = {}
+    for sid in ids:
+        lag, tgt = np.asarray(visits[sid][0], float), np.asarray(visits[sid][1], float)
+        if lag.size < 2:
+            out[sid] = 0.0
+            continue
+        if rng is not None:
+            lag = rng.permutation(lag)
+        dl, dt = lag - lag.mean(), tgt - tgt.mean()
+        den = float((dl * dl).sum())
+        out[sid] = 0.0 if den <= 0 else -float((dl * dt).sum()) / den
+    return out
+
+
+def score_per_donor(ids: list[str], rates: dict, visits: dict, fold_of: dict) -> float:
+    """Score a predictor carrying one rate PER DONOR with the arm's own metric, unchanged."""
+    arm = {s: (0.0, rates[s], fold_of[s]) for s in ids}
+    return float(_score(ids, arm, visits))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--arm", type=Path, required=True)
     ap.add_argument("--visit-cache", type=Path, required=True)
     ap.add_argument("--n-folds", type=int, default=5)
+    ap.add_argument("--n-perm", type=int, default=200,
+                    help="permuted-lag draws behind the oracle floor")
     ap.add_argument("--npz-name", default="val_predictions_final.npz")
     ap.add_argument("--out-json", type=Path,
                     default=ROOT / "outputs/canonical/trajectory_cohort_constant_reference.json")
@@ -135,6 +165,23 @@ def main() -> int:
           f"{PUBLISHED_IN_SAMPLE_R2:+.4f})")
     ok = abs(r2_in - PUBLISHED_IN_SAMPLE_R2) <= 0.0051
     print(f"  {'REPRODUCES' if ok else 'DOES NOT REPRODUCE'} the published in-sample value\n")
+
+    # ---- the oracle ceiling and its permuted floor, the two constants the design quotes ------- #
+    with_two = [s for s in ids_all if len(v0[s][0]) >= 2]
+    oracle_r2 = score_per_donor(with_two, oracle_rates(with_two, v0), v0, fold_of)
+    # One permuted draw is not a floor. The design document records -0.1015 from a single draw; at
+    # this many donors the draw-to-draw spread is what says whether that number means anything.
+    perms = [score_per_donor(with_two, oracle_rates(with_two, v0, np.random.default_rng(i)),
+                             v0, fold_of)
+             for i in range(args.n_perm)]
+    n_visits = sum(len(v0[s][0]) for s in with_two)
+    print("THE ORACLE CEILING, a per-donor line fitted on that donor's own outcome")
+    print(f"  {len(with_two)} donors with two or more visits, {n_visits} visits")
+    print(f"  oracle line on the true lags        {oracle_r2:+.4f}   "
+          f"(the design document records +0.5324)")
+    print(f"  the same line on permuted lags      {np.mean(perms):+.4f} "
+          f"[{np.min(perms):+.4f}, {np.max(perms):+.4f}] over {args.n_perm} draws   "
+          f"(the design document records -0.1015 from one draw)\n")
 
     # ---- the matched reference: fitted out of fold, scored on held-out donors ----------------- #
     per_fold, rows = {}, []
@@ -160,6 +207,24 @@ def main() -> int:
     print(f"  difference                                       : {fold_mean - PUBLISHED_IN_SAMPLE_R2:+.4f}")
 
     out = {
+        "oracle_ceiling": {
+            "what": ("a per-donor straight line fitted on that donor's own outcome, scored with the "
+                     "arm's own within-donor metric. It is what the design document quotes as the "
+                     "ceiling; before this producer the figure existed only as prose."),
+            "n_donors_with_two_or_more_visits": len(with_two),
+            "n_visits": n_visits,
+            "within_donor_r2": round(oracle_r2, 4),
+            "within_donor_r2_permuted_lags": {
+                "mean": round(float(np.mean(perms)), 4),
+                "min": round(float(np.min(perms)), 4),
+                "max": round(float(np.max(perms)), 4),
+                "n_draws": args.n_perm,
+                "why_not_one_draw": ("a single permuted draw is one sample of the floor, and the "
+                                     "spread across draws is what says whether its value carries"),
+            },
+            "recorded_in_the_design_document": {"oracle": 0.5324,
+                                                "permuted_from_one_draw": -0.1015},
+        },
         "what_this_is": ("the best cohort-constant rate as a bar the arm can be read against: "
                          "fitted on each fold's TRAINING donors under that fold's own target and "
                          "scored on that fold's HELD-OUT donors, then fold-averaged, which is the "
@@ -178,7 +243,7 @@ def main() -> int:
     }
     args.out_json.parent.mkdir(parents=True, exist_ok=True)
     args.out_json.write_text(json.dumps(out, indent=2) + "\n")
-    print(f"\n[WROTE] {args.out_json.relative_to(ROOT)}")
+    print(f"\n[WROTE] {args.out_json.relative_to(ROOT) if args.out_json.is_absolute() and args.out_json.is_relative_to(ROOT) else args.out_json}")
     return 0
 
 

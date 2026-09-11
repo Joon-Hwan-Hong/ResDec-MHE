@@ -78,6 +78,11 @@ import json
 import sys
 import time
 from pathlib import Path
+import os
+for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
+           "NUMEXPR_NUM_THREADS"):
+    os.environ.setdefault(_v, "1")
+
 
 import numpy as np
 from sklearn.model_selection import KFold
@@ -130,8 +135,17 @@ def alpha_preds(Xtr: np.ndarray, Xte: np.ndarray, alphas: np.ndarray):
     ANY target matrix at that alpha, so selecting alpha per target and permuting the targets both
     cost matrix products rather than refits.
     """
-    U, s, Vt = np.linalg.svd(Xtr, full_matrices=False)
-    XteV = Xte @ Vt.T
+    # THE FACTORISATION IS TAKEN IN THE SMALLER SPACE. An economy SVD of an [n, p] block costs
+    # O(n^2 p) and this block is 148,335 columns against tens of rows, where `Xtr Xtr^T` is [n, n].
+    # Its eigendecomposition gives the same U and s^2, and the right factor is recovered as
+    # `Xte Vt^T = (Xte Xtr^T) U / s`, so V is never formed. Directions whose singular value is
+    # numerically zero are dropped: `s / (s^2 + a)` is already zero there to machine precision.
+    K = Xtr @ Xtr.T
+    w, U = np.linalg.eigh(K)
+    s = np.sqrt(np.clip(w, 0.0, None))
+    good = s > 1e-12
+    s, U = s[good], U[:, good]
+    XteV = (Xte @ Xtr.T) @ U / s
     return [XteV @ ((s / (s ** 2 + a))[:, None] * U.T) for a in alphas]
 
 
@@ -171,13 +185,36 @@ def oof_r(fold_Hs, splits, sel, Y: np.ndarray) -> np.ndarray:
     per_fold = np.empty((len(splits), Y.shape[1]))
     for f, ((tr, te), Hs) in enumerate(zip(splits, fold_Hs)):
         per_alpha = {i: apply_H(Hs[i], Y[tr]) for i in set(sel.tolist())}
-        for t in range(Y.shape[1]):
-            a, b = per_alpha[sel[t]][:, t], Y[te, t]
-            per_fold[f, t] = (0.0 if a.std() == 0 or b.std() == 0
-                              else float(np.corrcoef(a, b)[0, 1]))
+        per_fold[f] = _colwise_pearson(
+            _gather_selected(per_alpha, sel, len(te), Y.shape[1]), Y[te])
     z = np.arctanh(np.clip(per_fold, -0.999999, 0.999999))
     out[:] = np.tanh(z.mean(axis=0))
     return out
+
+
+def _colwise_pearson(A: np.ndarray, B: np.ndarray) -> np.ndarray:
+    """Pearson r of column j of `A` against column j of `B`, as one pass over the block.
+
+    The loops this replaces called `np.corrcoef` once per target, which rebuilds a 2x2 covariance
+    and its normalisation for every one of them. A column with no spread on either side scores 0.0,
+    which is what the loops did.
+    """
+    Ac = A - A.mean(0)
+    Bc = B - B.mean(0)
+    den = np.sqrt((Ac * Ac).sum(0)) * np.sqrt((Bc * Bc).sum(0))
+    out = np.zeros(A.shape[1])
+    ok = den > 0
+    out[ok] = (Ac[:, ok] * Bc[:, ok]).sum(0) / den[ok]
+    return out
+
+
+def _gather_selected(per_alpha: dict, sel: np.ndarray, n_rows: int, n_targets: int) -> np.ndarray:
+    """The prediction each target's OWN selected alpha produced, as one block."""
+    A = np.empty((n_rows, n_targets))
+    for i in set(sel.tolist()):
+        cols = np.flatnonzero(sel == i)
+        A[:, cols] = per_alpha[i][:, cols]
+    return A
 
 
 def prep_tissue(raw_tr: np.ndarray, raw_te: np.ndarray, _dolog: bool = False):
@@ -236,12 +273,8 @@ def run_apparatus(RAW: np.ndarray, Y: np.ndarray, groups: list[np.ndarray], prep
             Yuse = Yg[rng.permutation(len(Yg))] if perm_within else Yg
             for (tr, te), Hs in zip(splits, fold_Hs):
                 per_alpha = {i: apply_H(Hs[i], Yuse[tr]) for i in set(sel.tolist())}
-                r = np.empty(Yg.shape[1])
-                for t in range(Yg.shape[1]):
-                    a, b = per_alpha[sel[t]][:, t], Yuse[te, t]
-                    r[t] = (0.0 if a.std() == 0 or b.std() == 0
-                            else float(np.corrcoef(a, b)[0, 1]))
-                rows.append(r)
+                rows.append(_colwise_pearson(
+                    _gather_selected(per_alpha, sel, len(te), Yg.shape[1]), Yuse[te]))
         z = np.arctanh(np.clip(np.vstack(rows), -0.999999, 0.999999))
         return np.tanh(z.mean(axis=0))
 

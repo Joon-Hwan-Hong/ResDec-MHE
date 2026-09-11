@@ -29,6 +29,7 @@ from sklearn.linear_model import Ridge
 from sklearn.model_selection import KFold
 ROOT=Path("/host/milan/tank/Joon/proj_ml_snrna"); sys.path.insert(0,str(ROOT))
 from src.data.residualization import apply_residual, binarize_axes, fit_pathology_residual, missingness_indicators
+from scripts.connection.modalities.serum_heldout_corrected import fitpred as _fitpred
 B=Path("/host/milan/tank/Joon/__datasets/ROSMAP"); D=B/"brain_proteomics_srm"; DS=B/"metadata/from_proj_molecular_determinants"
 CACHE=ROOT/"outputs/canonical/cogn_residual/copath_all/cache"
 AXES=["gpath","cvda_4gp2","caa_4gp","arteriol_scler","tdp_st4","ci_num2_gct","ci_num2_mct"]
@@ -36,18 +37,10 @@ ALPHAS=np.logspace(-1,6,29); N_NULL=200
 META_COLS={"sample_id","sample_num","plate","plate_row","plate_col","plate_well","subject.id",
            "isControl","sample.type","Unnamed: 0","Replicate.Name"}
 PRED_SLOPE=0.990; PRED_INT=-0.0243
-def fitpred(Xtr,ytr,Xte):
-    mu,sd=Xtr.mean(0),Xtr.std(0); sd[sd==0]=1.0
-    a_,b_=(Xtr-mu)/sd,(Xte-mu)/sd; ymu=ytr.mean()
-    inner=list(KFold(5,shuffle=True,random_state=42).split(a_))
-    ba,bs_=ALPHAS[0],np.inf
-    for al in ALPHAS:
-        s=0.0
-        for itr,iva in inner:
-            m=Ridge(alpha=al).fit(a_[itr],ytr[itr]-ytr[itr].mean())
-            s+=float(((m.predict(a_[iva])+ytr[itr].mean()-ytr[iva])**2).sum())
-        if s<bs_: bs_,ba=s,al
-    return Ridge(alpha=ba).fit(a_,ytr-ymu).predict(b_)+ymu
+def fitpred(Xtr, ytr, Xte):
+    """The shared inner-CV ridge, kept under this module's own name for its callers."""
+    return _fitpred(Xtr, ytr, Xte)[0]
+
 def main():
     rng=np.random.default_rng(42)
     coh=set(str(s) for s in np.load(CACHE/"residual_target_fold0.npz",allow_pickle=True)["subject_ids"])
