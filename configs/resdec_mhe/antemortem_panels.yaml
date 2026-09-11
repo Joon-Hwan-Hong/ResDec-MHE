@@ -1,0 +1,65 @@
+# RUNG 2: the full ante-mortem panels as tokens, through a learned per-platform encoder.
+#
+# WHAT DIFFERS FROM `stacked_key_tokens.yaml`, AND IT IS ONLY THE BLOCK. Rung 1 fed the seam a
+# fixed compression, five out-of-fold per-platform ridge predictions, ten columns in all. EXP-386
+# measured what that costs: the eight-component signature reaches the target at 0.0372 against a
+# detectable 0.1501 where the full panels reach 0.1841 at z 3.17. So every seam in this family was
+# offered a representation that does not carry what the panels carry, and the token module's own
+# `nn.Linear(k_p, d_embed)` per platform is already the learned encoder rung 2 asks for: it just
+# had ten columns to learn from.
+#
+# THE BLOCK IS NOW 723 COMPONENTS AND FIVE BITS, one full-rank rotation per platform: metabolon 191,
+# baker 157, leiden 137, somascan 132, monocyte 106. Each k is the smaller of that platform's
+# surviving QC features and its smallest per-fold training count minus one, which is the ceiling a
+# linear encoder can use: a panel fitted on N donors spans at most N directions, so beyond that
+# there is nothing further for a Linear to read. The builder reports 100.0 percent of each panel's
+# variance retained in its components.
+#
+# THE SEAM, THE MASK AND THE BLOOD-FREE HEAD ARE UNCHANGED from rung 1, so the contrast is the block
+# and nothing else. The head still sees columns 8 onward zeroed, so this is tokens and not tokens
+# plus FiLM.
+#
+# THE PRIMARY CONTRAST IS AGAINST `antemortem_panels_shuffled.yaml` AT THE SAME SEED. A
+# single-seed delta against a reference trained at another seed is unreadable at this seam: the seed
+# spread is 0.0142 for the 45-column arm and 0.0113 for the stacked one, larger than any point
+# estimate this family has produced.
+#
+# RUN: CFG=configs/resdec_mhe/antemortem_panels.yaml ARMNAME=am_panels SEED=42 GPU=0 \
+#      REQUIRE_NPZ=outputs/canonical/antemortem_panels_per_fold.npz \
+#      bash scripts/resdec_mhe/resilience_ops/run_serum_film_arm.sh
+
+experiment:
+  run_name: "am_panels_seed42"
+
+model:
+  n_genes: 4785
+  n_cell_types: 31
+  blood_tokens:
+    enabled: true
+    path: outputs/canonical/antemortem_panels_per_fold.npz
+  resdec_head:
+    d_metadata: 736
+    n_heads: 4
+    n_stages: 1
+    aux_lambdas: [1.0]
+    use_diff_attn: false
+
+training:
+  lr: 0.0015
+  weight_decay: 5.6e-6
+  max_epochs: 20
+  early_stopping:
+    patience: 5
+    min_epochs: 3
+    min_delta: 0.0
+    monitor: "val/r2"
+    mode: "max"
+
+data:
+  dataloader:
+    batch_size: 24
+  use_cached_embeddings: false
+  tabpfn_oof_dir: data/canonical
+  tabpfn_outer_dir: data/canonical
+  serum_film:
+    path: outputs/canonical/antemortem_panels_per_fold.npz

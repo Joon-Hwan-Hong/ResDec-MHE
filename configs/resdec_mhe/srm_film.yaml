@@ -1,0 +1,50 @@
+# The deployed model, conditioned on the 67-protein targeted brain panel.
+#
+# WHY THIS ARM. EXP-164 measured this panel out-of-fold on these folds over 487 of the 516 donors: it
+# reaches the residual at +0.3106 alone, the model reaches +0.4193, the two predictions correlate
+# only +0.4650, and the panel adds to the model at a partial +0.1438, z +3.20. It is the one modality
+# in this project measured to carry resilience signal the model's prediction does not. EXP-408 gave
+# it the tabular seam and the gain was a bounded null, so this asks the same of the encoder seam,
+# where the donor representation is FORMED knowing the panel rather than receiving it afterwards.
+#
+# WHAT DIFFERS FROM `multiassay_film.yaml`: the block is 67 columns, being 66 components of a
+# full-rank rotation of the panel plus one missingness bit. `d_metadata` is 8 deployed fields + 67.
+# The panel is already on a centred log scale, so its signature is built with the below-detection
+# floor off; through the blood rule only 28 of its 67 proteins survive.
+#
+# RUN: CFG=configs/resdec_mhe/srm_film.yaml ARMNAME=srm_film \
+#      REQUIRE_NPZ=outputs/canonical/srm_signature_per_fold.npz SEED=42 GPU=0 \
+#      bash scripts/resdec_mhe/resilience_ops/run_serum_film_arm.sh
+
+experiment:
+  run_name: "srm_film_seed42"
+
+model:
+  n_genes: 4785
+  n_cell_types: 31
+  resdec_head:
+    d_metadata: 75
+    n_heads: 4
+    n_stages: 1
+    aux_lambdas: [1.0]
+    use_diff_attn: false
+
+training:
+  lr: 0.0015
+  weight_decay: 5.6e-6
+  max_epochs: 20
+  early_stopping:
+    patience: 5
+    min_epochs: 3
+    min_delta: 0.0
+    monitor: "val/r2"
+    mode: "max"
+
+data:
+  dataloader:
+    batch_size: 24
+  use_cached_embeddings: false
+  tabpfn_oof_dir: data/canonical
+  tabpfn_outer_dir: data/canonical
+  serum_film:
+    path: outputs/canonical/srm_signature_per_fold.npz

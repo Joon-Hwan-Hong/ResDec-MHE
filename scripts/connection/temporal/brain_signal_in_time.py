@@ -288,6 +288,44 @@ def visits(donors: set[str]) -> pd.DataFrame:
     return v.dropna(subset=["lag", "composite"])[["ID", "fu_year", "lag", "composite"]]
 
 
+def burden_stratified_residual(p, y_resid, folds, burden, edges):
+    """`r(prediction, residual-at-this-lag)` inside each tertile of DEATH-TIME pathology burden.
+
+    WHY THIS EXISTS. The residual at a lag subtracts the burden measured at DEATH, because that is
+    the only burden this cohort assays. Pathology accumulates, so the subtraction is too large at
+    long lags and the raw curve falls for that reason as well as for any real one. **The bias is not
+    uniform**: it is the gap between a donor's death-time burden and their burden at the lag, which
+    is near zero for a donor who died with little pathology and large for one who accumulated most.
+    Conditioning on burden therefore separates the arithmetic from the signal, and calling the two
+    inseparable was wrong (EXP-405 addendum).
+
+    A tertile that contributes fewer than three folds is reported with its fold count rather than
+    silently averaged over one fold, since `fold_scored` drops a fold under five donors.
+    """
+    # `burden` here is the cognition PREDICTED FROM pathology, so it runs the other way: a donor
+    # carrying heavy pathology has a LOW value. The strata are named for the pathology, not for the
+    # number, because naming them for the number inverts every reading taken from them.
+    out = []
+    lo, hi = edges
+    for name, m in (("high_pathology", burden <= lo),
+                    ("mid_pathology", (burden > lo) & (burden <= hi)),
+                    ("low_pathology", burden > hi)):
+        n = int(m.sum())
+        row = {"stratum": name, "n": n,
+               "detectable_r_80pct": round(float(detectable(n)), 4),
+               # range restriction is the competing explanation for any collapse inside a stratum,
+               # so the spread of what is being predicted is reported beside the correlation
+               "composite_sd": None if n == 0 else round(float(np.std(y_resid[m])), 4),
+               "burden_mean": None if n == 0 else round(float(np.mean(burden[m])), 4)}
+        if n < 15:
+            out.append({**row, "r": None, "n_folds": 0})
+            continue
+        r, per = fold_scored(p[m], y_resid[m], folds[m])
+        out.append({**row, "r": None if not np.isfinite(r) else round(float(r), 4),
+                    "n_folds": len(per)})
+    return out
+
+
 def fold_scored(pred: np.ndarray, y: np.ndarray, folds: np.ndarray) -> tuple[float, list[float]]:
     """Pearson r within each fold, Fisher-z aggregated. Never pooled across folds."""
     rs = []
@@ -672,6 +710,11 @@ def arm_report(meta: dict, pred: dict[str, float], fold: dict[str, int], donors:
         "bins": [],
     }
 
+    # Tertile edges are taken ONCE over every scored donor, so a stratum means the same burden in
+    # every lag bin. Cutting inside each bin would let the same donor change stratum with lag.
+    _all_beta = np.array([beta[i] for i in sorted(donors)], float)
+    burden_edges = (float(np.quantile(_all_beta, 1 / 3)), float(np.quantile(_all_beta, 2 / 3)))
+
     per_bin_ids: list[set[str]] = []
     for lo, hi in BINS:
         pick = bin_pick(vis, lo, hi)
@@ -688,6 +731,8 @@ def arm_report(meta: dict, pred: dict[str, float], fold: dict[str, int], donors:
         r_at, per_fold = fold_scored(p, y, f)
         r_death, _ = fold_scored(p, y_death, f)
         r_res, _ = fold_scored(p, y_resid, f)
+        burden_b = np.array([beta[i] for i in ids_b])
+        r_res_by_burden = burden_stratified_residual(p, y_resid, f, burden_b, burden_edges)
         r_auto, _ = fold_scored(y_death, y, f)
         dpart = partial_r_detail(p, y, y_death, f)
         dpart_dem = partial_r_detail(p, y, y_death, f, extra=demo.loc[ids_b].to_numpy(float))
@@ -715,6 +760,7 @@ def arm_report(meta: dict, pred: dict[str, float], fold: dict[str, int], donors:
             "per_fold": per_fold,
             "slope_of_composite_on_prediction": round(fold_slope(p, y, f), 4),
             "r_prediction_vs_residual_at_this_lag": round(r_res, 4),
+            "r_vs_residual_by_death_time_burden": r_res_by_burden,
             "composition_control_r_vs_death_composite_same_donors": round(r_death, 4),
             "cognition_autocorrelation_death_vs_this_lag": round(r_auto, 4),
             "r_a_pure_pass_through_would_give": round(r_death * r_auto, 4),

@@ -1,0 +1,55 @@
+# A PLUMBING CONTROL on the token seam. This block contains the outcome.
+#
+# WHAT IT ASKS. Six ante-mortem seams returned bounded nulls, and a brain panel measured to add to
+# this model behaved the same way at two of them. Every one of those readings assumes the seam COULD
+# have converted a signal into accuracy. This offers the same seam, at the same width, the same
+# donors and the same missingness mask, a block whose component slots hold the donor's own target.
+#
+# HOW TO READ IT, AND HOW NOT TO. If accuracy rises, the seam carries information to the prediction
+# and every bounded null at it is about what was offered. If accuracy does not rise, the seam is
+# inert and six nulls say much less than they appear to. **This arm is never an ante-mortem result
+# and its accuracy is never quoted as the model's.** It exists to bound the other readings.
+#
+# EVERYTHING ELSE IS RUNG 1's. Same layout, same ten columns, same five platforms, same bits, same
+# optimiser and stopping rule, so the contrast against `stacked_key_tokens.yaml` is the block's
+# content.
+#
+# RUN: CFG=configs/resdec_mhe/seam_plumbing_control.yaml ARMNAME=seam_plumbing SEED=42 GPU=0 \
+#      REQUIRE_NPZ=outputs/canonical/seam_plumbing_control_per_fold.npz \
+#      bash scripts/resdec_mhe/resilience_ops/run_serum_film_arm.sh
+
+experiment:
+  run_name: "seam_plumbing_seed42"
+
+model:
+  n_genes: 4785
+  n_cell_types: 31
+  blood_tokens:
+    enabled: true
+    path: outputs/canonical/seam_plumbing_control_per_fold.npz
+  resdec_head:
+    d_metadata: 18
+    n_heads: 4
+    n_stages: 1
+    aux_lambdas: [1.0]
+    use_diff_attn: false
+
+training:
+  lr: 0.0015
+  weight_decay: 5.6e-6
+  max_epochs: 20
+  early_stopping:
+    patience: 5
+    min_epochs: 3
+    min_delta: 0.0
+    monitor: "val/r2"
+    mode: "max"
+
+data:
+  dataloader:
+    batch_size: 24
+  use_cached_embeddings: false
+  tabpfn_oof_dir: data/canonical
+  tabpfn_outer_dir: data/canonical
+  serum_film:
+    path: outputs/canonical/seam_plumbing_control_per_fold.npz
