@@ -80,6 +80,7 @@ sys.path.insert(0, str(ROOT))
 from scripts.connection.modalities.blood_assay_fusion import (  # noqa: E402
     load_monocyte, prepared,
 )
+from scripts.connection.discovery.common import load_srm  # noqa: E402
 from scripts.connection.modalities.serum_heldout_corrected import load  # noqa: E402
 from src.data.splits import load_splits  # noqa: E402
 
@@ -97,6 +98,14 @@ PLATFORM_DESCRIPTION = {
     "leiden": "serum oxylipins, Leiden",
     "somascan": "plasma proteome, SomaScan 7k, already log10",
     "monocyte": "monocyte transcriptome, log2 TPM",
+    "srm": "brain SRM targeted proteomic panel, post-mortem tissue, already log-scale",
+}
+# Whether a value at or below zero means below the assay's detection floor. It does for an
+# abundance; the SRM panel is already centred on a log scale, where half its cells are negative and
+# its median is zero.
+PLATFORM_FLOORS_NONPOSITIVE = {
+    "metabolon": True, "baker": True, "leiden": True, "somascan": True, "monocyte": True,
+    "srm": False,
 }
 SERUM_SIGNATURE = ROOT / "outputs/canonical/serum_signature_per_fold.npz"
 
@@ -108,6 +117,9 @@ def load_platform(name: str, monocyte_batches: str = "deployed"):
     assays and `blood_assay_fusion.load_monocyte` owns the transcriptome, so a change to a deployed
     arm's parsing reaches this producer instead of the two copies drifting apart.
     """
+    if name == "srm":
+        frame, proteins = load_srm()
+        return frame, proteins, False
     if name == "monocyte":
         if monocyte_batches == "deployed":
             return load_monocyte()
@@ -147,8 +159,9 @@ def platform_components(
             f"{name or 'platform'}: {len(train_ids)} training donors carry it against k={k}; a "
             f"signature wider than the donors fitting it is not estimable.")
 
-    train_block, val_block, feature_mask = prepared(frame, feat, dolog, list(train_ids),
-                                                    list(val_ids))
+    train_block, val_block, feature_mask = prepared(
+        frame, feat, dolog, list(train_ids), list(val_ids),
+        PLATFORM_FLOORS_NONPOSITIVE.get(name, True))
     if train_block.shape[1] < k:
         raise RuntimeError(
             f"{name or 'platform'}: {train_block.shape[1]} features survive the training QC "
@@ -321,6 +334,12 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--monocyte-batches", choices=("deployed", "all"), default="deployed",
                     help="'deployed' keeps the 76 bp HiSeq batch the monocyte arm restricts to; "
                          "'all' keeps every sequencing batch")
+    ap.add_argument("--platforms", nargs="+", default=list(PLATFORMS),
+                    choices=sorted(PLATFORM_DESCRIPTION),
+                    help="which platforms make up the block. The default is the five ante-mortem "
+                         "blood assays; naming a different set builds a block over those, which is "
+                         "how a panel the seams have never been offered is put through the same "
+                         "per-fold training-only fit as the blood ones.")
     ap.add_argument("--splits", type=Path, default=SPLITS)
     ap.add_argument("--out", type=Path, default=OUT)
     ap.add_argument("--report", type=Path, default=REPORT)
@@ -341,7 +360,8 @@ def resolve_k(args: argparse.Namespace, platforms: tuple[str, ...]) -> dict[str,
 
 def main() -> None:
     args = build_parser().parse_args()
-    k_by = resolve_k(args, PLATFORMS)
+    platforms = tuple(args.platforms)
+    k_by = resolve_k(args, platforms)
 
     splits = load_splits(str(args.splits))
     donors = sorted({s for f in splits["folds"] for s in list(f["train"]) + list(f["val"])})
@@ -349,7 +369,7 @@ def main() -> None:
     n_folds = len(splits["folds"])
 
     frames, have = {}, {}
-    for name in PLATFORMS:
+    for name in platforms:
         frame, feat, dolog = load_platform(name, args.monocyte_batches)
         frames[name] = (frame, feat, dolog)
         have[name] = set(frame.index.astype(str))
@@ -357,19 +377,20 @@ def main() -> None:
               f"{len(have[name] & set(donors)):4d} inside the model cohort, "
               f"{len(feat):6d} raw features", flush=True)
 
-    union = {d for name in PLATFORMS for d in have[name]} & set(donors)
-    print(f"\nunion: {len(union)} of {len(donors)} donors carry at least one ante-mortem assay",
-          flush=True)
+    union = {d for name in platforms for d in have[name]} & set(donors)
+    print(f"\nunion: {len(union)} of {len(donors)} donors carry at least one of "
+          f"{', '.join(platforms)}", flush=True)
 
     # What the other monocyte batch setting would have bought, measured rather than asserted, so the
     # coverage cost of the deployed restriction is on the record beside the artifact it produced.
-    other = "all" if args.monocyte_batches == "deployed" else "deployed"
-    other_frame, other_feat, other_log = load_platform("monocyte", other)
-    other_mono = set(other_frame.index.astype(str))
-    other_union = ({d for name in PLATFORMS if name != "monocyte" for d in have[name]}
-                   | other_mono) & set(donors)
     diagnostic = None
-    if args.monocyte_batches == "deployed":
+    if "monocyte" in platforms:
+        other = "all" if args.monocyte_batches == "deployed" else "deployed"
+        other_frame, other_feat, other_log = load_platform("monocyte", other)
+        other_mono = set(other_frame.index.astype(str))
+        other_union = ({d for name in platforms if name != "monocyte" for d in have[name]}
+                       | other_mono) & set(donors)
+    if "monocyte" in platforms and args.monocyte_batches == "deployed":
         diagnostic = batch_restriction_diagnostic(
             other_frame, other_feat, other_log, splits, have["monocyte"], k_by["monocyte"])
         diagnostic["donors_the_restriction_costs_the_union"] = len(other_union) - len(union)
@@ -385,13 +406,13 @@ def main() -> None:
                   f"{r['n_kept_training']} donors; "
                   f"{r['n_excluded_above_the_kept_p95']} above that 95th percentile", flush=True)
 
-    width = signature_columns(PLATFORMS, k_by)["width"]
+    width = signature_columns(platforms, k_by)["width"]
     sig = np.full((n_folds, len(donors), width), np.nan, dtype=np.float32)
-    has = np.zeros((n_folds, len(donors), len(PLATFORMS)), dtype=bool)
+    has = np.zeros((n_folds, len(donors), len(platforms)), dtype=bool)
 
     report = {
         "what": "per-fold ante-mortem signature over every blood platform the cohort carries",
-        "platforms": {n: PLATFORM_DESCRIPTION[n] for n in PLATFORMS},
+        "platforms": {n: PLATFORM_DESCRIPTION[n] for n in platforms},
         "k_per_platform": k_by,
         "block_layout": "[each platform's components in order] then [one missingness bit per "
                         "platform, in the same order]; width = sum(k) + one bit per platform",
@@ -404,14 +425,16 @@ def main() -> None:
                         "standardisations are functions of the donors they are fitted on, so one "
                         "fit over everybody would put the held-out fold inside the representation "
                         "the encoder is trained toward",
-        "monocyte_batches": args.monocyte_batches,
+        "platforms_selected": list(platforms),
+        "monocyte_batches": args.monocyte_batches if "monocyte" in platforms else None,
         "coverage": {
             "model_cohort_donors": len(donors),
-            "per_platform_inside_the_cohort": {n: len(have[n] & set(donors)) for n in PLATFORMS},
-            "per_platform_on_disk": {n: len(have[n]) for n in PLATFORMS},
+            "per_platform_inside_the_cohort": {n: len(have[n] & set(donors)) for n in platforms},
+            "per_platform_on_disk": {n: len(have[n]) for n in platforms},
             "union_inside_the_cohort": len(union),
             "donors_with_no_antemortem_assay": len(donors) - len(union),
-            "union_under_the_other_monocyte_setting": {other: len(other_union)},
+            "union_under_the_other_monocyte_setting": (
+                {other: len(other_union)} if "monocyte" in platforms else None),
         },
         "monocyte_batch_restriction": diagnostic,
         "folds": [],
@@ -420,7 +443,7 @@ def main() -> None:
     for f, fold in enumerate(splits["folds"]):
         fold_row = {"fold": f, "per_platform": {}}
         per_platform_rows = {}
-        for name in PLATFORMS:
+        for name in platforms:
             train_ids = [d for d in fold["train"] if d in have[name]]
             val_ids = [d for d in fold["val"] if d in have[name]]
             out = platform_components(*frames[name], train_ids, val_ids, k_by[name], name=name)
@@ -430,21 +453,21 @@ def main() -> None:
                 ("n_train", "n_val", "n_features_raw", "n_features_after_training_qc",
                  "variance_explained", "cumulative_variance_explained")}
 
-        block, fold_has = assemble_fold(donors, PLATFORMS, k_by, per_platform_rows)
+        block, fold_has = assemble_fold(donors, platforms, k_by, per_platform_rows)
         sig[f], has[f] = block, fold_has
 
         fold_row["union"] = {
-            "train": int(sum(any(d in have[n] for n in PLATFORMS) for d in fold["train"])),
-            "val": int(sum(any(d in have[n] for n in PLATFORMS) for d in fold["val"])),
+            "train": int(sum(any(d in have[n] for n in platforms) for d in fold["train"])),
+            "val": int(sum(any(d in have[n] for n in platforms) for d in fold["val"])),
             "total": int(fold_has.any(1).sum()),
         }
         fold_row["donors_by_number_of_platforms"] = {
-            int(c): int((fold_has.sum(1) == c).sum()) for c in range(len(PLATFORMS) + 1)}
+            int(c): int((fold_has.sum(1) == c).sum()) for c in range(len(platforms) + 1)}
         report["folds"].append(fold_row)
 
         print(f"\nfold {f}: {fold_row['union']['train']} train / {fold_row['union']['val']} val "
               f"donors carry at least one assay ({fold_row['union']['total']} in total)", flush=True)
-        for name in PLATFORMS:
+        for name in platforms:
             r = fold_row["per_platform"][name]
             print(f"  {name:10s} {r['n_train']:4d} train / {r['n_val']:4d} val | "
                   f"{r['n_features_after_training_qc']:6d} of {r['n_features_raw']:6d} features "
@@ -455,11 +478,11 @@ def main() -> None:
     if not (has == has[0]).all():
         raise RuntimeError("platform presence differs between folds; presence is a property of the "
                            "donor and the assay, not of the split")
-    layout = signature_columns(PLATFORMS, k_by)
-    if sig.shape[2] != sum(k_by.values()) + len(PLATFORMS):
+    layout = signature_columns(platforms, k_by)
+    if sig.shape[2] != sum(k_by.values()) + len(platforms):
         raise RuntimeError(f"block width {sig.shape[2]} against sum(k) + one bit per platform "
-                           f"{sum(k_by.values()) + len(PLATFORMS)}")
-    for p, name in enumerate(PLATFORMS):
+                           f"{sum(k_by.values()) + len(platforms)}")
+    for p, name in enumerate(platforms):
         lo, hi = layout["component_slices"][name]
         present = np.isfinite(sig[:, :, lo:hi]).all(2)
         if not (present == has[:, :, p]).all():
@@ -478,25 +501,25 @@ def main() -> None:
         has_platform=has,
         has_any=has.any(2),
         subject_ids=np.array(donors, dtype=object),
-        platforms=np.array(list(PLATFORMS), dtype=object),
-        k_per_platform=np.array([k_by[n] for n in PLATFORMS], dtype=np.int64),
-        component_slices=np.array([layout["component_slices"][n] for n in PLATFORMS],
+        platforms=np.array(list(platforms), dtype=object),
+        k_per_platform=np.array([k_by[n] for n in platforms], dtype=np.int64),
+        component_slices=np.array([layout["component_slices"][n] for n in platforms],
                                   dtype=np.int64),
-        bit_index=np.array([layout["bit_index"][n] for n in PLATFORMS], dtype=np.int64),
+        bit_index=np.array([layout["bit_index"][n] for n in platforms], dtype=np.int64),
         absent_is_nan=np.array(True),
     )
 
     # --- does the metabolome slice reproduce the deployed serum signature? ---
     # Same donors, same order, same QC, same PCA, same per-component standardisation, so where the
     # k match this is pure code motion and the two are compared for equality rather than closeness.
-    if SERUM_SIGNATURE.exists() and k_by["metabolon"] == 8:
+    if "metabolon" in platforms and SERUM_SIGNATURE.exists() and k_by["metabolon"] == 8:
         old = np.load(SERUM_SIGNATURE, allow_pickle=True)
         if list(old["subject_ids"]) == donors and int(old["k"]) == k_by["metabolon"]:
             lo, hi = layout["component_slices"]["metabolon"]
             mine = sig[:, :, lo:hi]
             theirs = old["signature"]
             m = old["has_serum"]
-            same_mask = bool((m == has[:, :, PLATFORMS.index("metabolon")]).all())
+            same_mask = bool((m == has[:, :, platforms.index("metabolon")]).all())
             d = np.abs(mine[m] - theirs[m])
             report["metabolome_slice_vs_deployed_serum_signature"] = {
                 "same_donor_mask": same_mask,
@@ -511,9 +534,10 @@ def main() -> None:
                   f"max abs difference {d.max() if d.size else float('nan'):.3e} over "
                   f"{int(m.sum())} donor-folds", flush=True)
 
-    report["coverage"]["what_the_other_monocyte_setting_would_give"] = (
-        f"{len(other_union)} donors in the union under --monocyte-batches {other}, against "
-        f"{len(union)} here")
+    if "monocyte" in platforms:
+        report["coverage"]["what_the_other_monocyte_setting_would_give"] = (
+            f"{len(other_union)} donors in the union under --monocyte-batches {other}, against "
+            f"{len(union)} here")
     args.report.write_text(json.dumps(report, indent=1) + "\n")
     print(f"\n[WROTE] {args.out}  signature {sig.shape}  has_platform {has.shape}")
     print(f"[WROTE] {args.report}")

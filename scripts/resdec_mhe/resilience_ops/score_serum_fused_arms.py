@@ -56,6 +56,9 @@ from sklearn.metrics import r2_score
 _ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(_ROOT))
 
+from scripts.resdec_mhe.resilience_ops.cluster_bootstrap import (  # noqa: E402
+    cluster_aggregate_paired,
+)
 from scripts.resdec_mhe.resilience_ops.build_serum_fused_base import (  # noqa: E402
     donor_subsets,
     load_serum_signature,
@@ -291,23 +294,35 @@ def aggregate(
     point_by_fold: list[dict],
     arms: tuple[str, ...],
     contrasts: tuple[tuple[str, str], ...],
+    cluster_rng: np.random.Generator,
 ) -> dict:
     """Combine folds: correlations on the Fisher-z scale, R2 as the fold mean.
 
     A draw is aggregated ACROSS folds before any contrast is read, so the interval describes the
-    fold-mean quantity that is reported, not a single fold's. Folds whose draw counts differ are
-    truncated to the shortest, since a draw has to pair across folds to be averaged within itself.
+    fold-mean quantity that is reported, not a single fold's. Folds are drawn WITH REPLACEMENT and a
+    donor resample read within each, through one pattern shared by every arm, so a contrast still
+    differences inside a draw while the interval carries between-fold variance.
     """
     probe = f"{arms[0]}_z"
-    usable = [d for d in per_fold_draws if d[probe].size > 0]
-    if not usable:
+    # A fold whose subset was too small or too degenerate to score carries None in its point row and
+    # an empty draw array. Both lists are filtered by one predicate so a fold never contributes a
+    # point without its draws, which is how a 487-of-516 signature reached `np.clip(None)`.
+    keep = [
+        i for i, d in enumerate(per_fold_draws)
+        if d[probe].size > 0
+        and all(point_by_fold[i][a]["spearman"] is not None
+                and point_by_fold[i][a]["r2"] is not None for a in arms)
+    ]
+    if not keep:
         return {"n_folds": 0}
+    usable = [per_fold_draws[i] for i in keep]
+    point_by_fold = [point_by_fold[i] for i in keep]
     width = min(d[probe].size for d in usable)
-    agg_draws = {
-        f"{arm}_{stat}": np.mean(
-            np.stack([d[f"{arm}_{stat}"][:width] for d in usable]), axis=0
-        )
-        for arm in arms for stat in ("z", "r2")
+    keys = [f"{arm}_{stat}" for arm in arms for stat in ("z", "r2")]
+    agg_draws = cluster_aggregate_paired(
+        [{k: d[k] for k in keys} for d in usable], cluster_rng, width)
+    within_draws = {
+        k: np.mean(np.stack([d[k][:width] for d in usable]), axis=0) for k in keys
     }
     point_z = {arm: float(np.mean([
         np.arctanh(np.clip(p[arm]["spearman"], -0.999999, 0.999999)) for p in point_by_fold
@@ -316,7 +331,12 @@ def aggregate(
 
     out = {
         "n_folds": len(point_by_fold),
+        "n_folds_offered": len(per_fold_draws),
         "n_boot_used": int(width),
+        "interval_instrument": (
+            "a two-stage cluster bootstrap: folds drawn with replacement and a donor resample read "
+            "within each, through one pattern shared by every arm. The donors-only interval every "
+            "earlier report quoted sits beside each contrast as within_fold_only_ci95."),
         "arms": {
             arm: {
                 # tanh of the mean z, which is the correlation the folds combine to. The raw mean of
@@ -345,6 +365,11 @@ def aggregate(
             "mean_dz_spearman_ci95": _ci95(dz),
             "mean_d_r2": round(point_r2[a] - point_r2[b], 4),
             "mean_d_r2_ci95": _ci95(dr2),
+            "within_fold_only_ci95": {
+                "mean_dz_spearman": _ci95(
+                    within_draws[f"{a}_z"] - within_draws[f"{b}_z"]),
+                "mean_d_r2": _ci95(within_draws[f"{a}_r2"] - within_draws[f"{b}_r2"]),
+            },
             "folds_positive_dz": f"{sum(v > 0 for v in per_fold_dz)}/{len(per_fold_dz)}",
             "folds_positive_d_r2": f"{sum(v > 0 for v in per_fold_dr2)}/{len(per_fold_dr2)}",
             "per_fold_dz_spearman": [round(v, 4) for v in per_fold_dz],
@@ -483,7 +508,8 @@ def main(args) -> None:
         "n_boot_per_fold": args.n_boot,
         "per_fold": per_fold_rows,
         "aggregate": {
-            subset: aggregate(v["draws"], v["points"], arms, contrasts)
+            subset: aggregate(v["draws"], v["points"], arms, contrasts,
+                              np.random.default_rng(args.seed + 9001))
             for subset, v in by_subset.items()
         },
     }

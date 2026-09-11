@@ -39,6 +39,10 @@ from scipy import stats
 _ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(_ROOT))
 
+from scripts.resdec_mhe.resilience_ops.cluster_bootstrap import (  # noqa: E402
+    cluster_aggregate,
+    within_fold_aggregate,
+)
 from src.data.tabpfn_input import METADATA_FIELDS  # noqa: E402  (after the sys.path insert)
 
 DEPLOYED = _ROOT / "outputs/canonical/p5_canonical_seed42"
@@ -51,6 +55,13 @@ N_BOOT = 2000
 def fisher_mean(rs) -> float:
     z = np.arctanh(np.clip(np.asarray(rs, float), -0.999999, 0.999999))
     return float(np.tanh(np.mean(z)))
+
+
+def _show(root: Path) -> str:
+    """A path for the error message, whether or not it sits under the repo root."""
+    root = Path(root)
+    return str(root.relative_to(_ROOT)) if root.is_absolute() and root.is_relative_to(_ROOT) \
+        else str(root)
 
 
 def fold_arrays(root: Path, fold: int,
@@ -70,7 +81,7 @@ def fold_arrays(root: Path, fold: int,
         raise FileNotFoundError(
             f"{p} is missing. Train the fold, then re-infer it: "
             f"`.venv/bin/python scripts/resdec_mhe/training/reinfer_best_ckpt.py "
-            f"--config <arm yaml> --fold {fold} --output-dir {root.relative_to(_ROOT)}`")
+            f"--config <arm yaml> --fold {fold} --output-dir {_show(root)}`")
     d = np.load(p, allow_pickle=True)
     return (np.array([str(s) for s in d["subject_ids"]]),
             np.asarray(d["predictions"], float).ravel(),
@@ -169,8 +180,8 @@ def main() -> None:
         rows[-1]["delta_r2"] = round(rows[-1]["serum_r2"] - rows[-1]["deployed_r2"], 4)
         rows[-1]["delta_spearman"] = round(
             rows[-1]["serum_spearman"] - rows[-1]["deployed_spearman"], 4)
-        # Donors are resampled INSIDE the fold; the draws are aggregated across folds the same way
-        # the point estimates are, which is what keeps a per-fold target from being pooled.
+        # Donors are resampled INSIDE the fold and the folds are then resampled over those draws,
+        # so the aggregate interval carries both components at a design of five clusters.
         b_r2, b_rho = [], []
         for _ in range(N_BOOT):
             i = rng.integers(0, len(ids_d), len(ids_d))
@@ -179,8 +190,10 @@ def main() -> None:
                          - stats.spearmanr(pred_d[i], y_d[i]).statistic)
         draws_r2.append(np.asarray(b_r2)); draws_rho.append(np.asarray(b_rho))
 
-    agg_r2 = np.mean(np.stack(draws_r2), axis=0)
-    agg_rho = np.mean(np.stack(draws_rho), axis=0)
+    agg_r2 = cluster_aggregate(draws_r2, rng)
+    agg_rho = cluster_aggregate(draws_rho, rng)
+    within_r2 = within_fold_aggregate(draws_r2)
+    within_rho = within_fold_aggregate(draws_rho)
     d_r2 = float(np.mean([r["delta_r2"] for r in rows]))
     report = {
         "what": f"the deployed model with {args.arm_label} {args.seam_label}, "
@@ -213,6 +226,17 @@ def main() -> None:
                                     round(float(np.percentile(agg_rho, 97.5)), 4)],
             "n_folds_serum_higher_r2": int(sum(r["delta_r2"] > 0 for r in rows)),
             "n_folds": len(rows),
+            "interval_instrument": (
+                "a two-stage cluster bootstrap: folds are drawn with replacement and a donor "
+                "resample is drawn within each, so the interval carries between-fold variance at "
+                "five clusters. The donors-only interval every earlier report quoted is kept "
+                "below under within_fold_only_ci95."),
+            "within_fold_only_ci95": {
+                "delta_r2": [round(float(np.percentile(within_r2, 2.5)), 4),
+                             round(float(np.percentile(within_r2, 97.5)), 4)],
+                "delta_spearman": [round(float(np.percentile(within_rho, 2.5)), 4),
+                                   round(float(np.percentile(within_rho, 97.5)), 4)],
+            },
         },
         "read_it_as_biology": "the count of folds moving the same way carries as much as the "
                               "interval at this sample size; a consistent direction at a modest "

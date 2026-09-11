@@ -83,7 +83,8 @@ def test_correlations_are_combined_through_fisher_z_and_not_averaged_raw():
         for rho in (0.30, 0.90)
     ]
     draws = [paired_draws(*_preds(seed=s), n_boot=40, seed=s) for s in (1, 2)]
-    agg = aggregate(draws, per_fold, ("deployed", "fused", "shuffled"), BASE_CONTRASTS)
+    agg = aggregate(draws, per_fold, ("deployed", "fused", "shuffled"), BASE_CONTRASTS,
+                    np.random.default_rng(0))
 
     combined = agg["arms"]["fused"]["spearman_fisher_z_combined"]
     assert combined == round(float(np.tanh(np.mean(np.arctanh([0.30, 0.90])))), 4)
@@ -102,7 +103,8 @@ def test_the_aggregate_reports_directional_consistency_per_fold():
          "shuffled": {"n": 50, "spearman": 0.52, "r2": 0.33}},
     ]
     draws = [paired_draws(*_preds(seed=s), n_boot=40, seed=s) for s in (1, 2)]
-    agg = aggregate(draws, per_fold, ("deployed", "fused", "shuffled"), BASE_CONTRASTS)
+    agg = aggregate(draws, per_fold, ("deployed", "fused", "shuffled"), BASE_CONTRASTS,
+                    np.random.default_rng(0))
 
     assert agg["contrasts"]["fused_minus_deployed"]["folds_positive_d_r2"] == "1/2"
     assert agg["contrasts"]["fused_minus_deployed"]["folds_positive_dz"] == "1/2"
@@ -236,7 +238,8 @@ def test_the_aggregate_runs_on_an_arm_set_without_the_serum_arms():
         for _ in range(2)
     ]
     draws = [paired_draws(*_retrieval_preds(seed=s), n_boot=40, seed=s) for s in (1, 2)]
-    agg = aggregate(draws, per_fold, RETRIEVAL_SET, contrasts_for(RETRIEVAL_SET))
+    agg = aggregate(draws, per_fold, RETRIEVAL_SET, contrasts_for(RETRIEVAL_SET),
+                    np.random.default_rng(0))
 
     assert agg["n_folds"] == 2
     assert "difference_of_differences" not in agg

@@ -141,27 +141,43 @@ def load_monocyte(batches: tuple[str, ...] | None = ("B_hiseq_76bp",),
 
 
 def prepared(frame: pd.DataFrame, feat: list[str], dolog: bool,
-             tr: list[str], te: list[str]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+             tr: list[str], te: list[str],
+             floor_nonpositive: bool = True) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """The EXP-151 pipeline: below-detection to half-min from TRAINING donors, log, training QC.
 
     Returns the training block, the held-out block, and the BOOLEAN MASK over `feat` saying which
     columns survived. The mask is returned rather than left for the caller to re-derive: a caller
     that needs to know which features a column is (to group them by pathway, say) would otherwise
     reimplement the detection, half-min and variance thresholds, and the two copies would drift.
+
+    `floor_nonpositive` says whether a value at or below zero means below detection. It does for an
+    abundance, raw or logged from a positive scale, which is every platform this was written for. It
+    does not for a panel already centred on a log scale, where a negative number is a legitimate low
+    reading: flooring those to a half-minimum overwrites the lower half of the panel and then drops
+    the columns for failing a detection rate computed the same way. With it False the detection rate
+    is the finite fraction and no value is substituted.
     """
     RAWtr = frame.loc[tr, feat].to_numpy(float)
     RAWte = frame.loc[te, feat].to_numpy(float)
-    detect = np.array([np.mean(np.isfinite(RAWtr[:, j]) & (RAWtr[:, j] > 0))
-                       for j in range(RAWtr.shape[1])])
+    below = (lambda A: (~np.isfinite(A)) | (A <= 0)) if floor_nonpositive else \
+        (lambda A: ~np.isfinite(A))
+    detect = np.array([np.mean(~below(RAWtr[:, j])) for j in range(RAWtr.shape[1])])
+    # What a below-detection cell becomes. Half the training minimum stands for "under the assay's
+    # floor", which is what a non-positive abundance means. On a centred log panel the only cells
+    # this touches are non-finite ones, where the reading is absent rather than low, so the training
+    # median is the fill and the standardisation below carries it to the centre.
     halfmin = np.empty(RAWtr.shape[1])
     for j in range(RAWtr.shape[1]):
-        g = RAWtr[:, j][np.isfinite(RAWtr[:, j]) & (RAWtr[:, j] > 0)]
-        halfmin[j] = (g.min() / 2.0) if g.size else 1.0
+        g = RAWtr[:, j][~below(RAWtr[:, j])]
+        if not g.size:
+            halfmin[j] = 1.0
+        else:
+            halfmin[j] = (g.min() / 2.0) if floor_nonpositive else float(np.median(g))
 
     def prep(X: np.ndarray) -> np.ndarray:
         X = X.copy()
         for j in range(X.shape[1]):
-            bad = (~np.isfinite(X[:, j])) | (X[:, j] <= 0)
+            bad = below(X[:, j])
             if bad.any():
                 X[bad, j] = halfmin[j]
         return np.log(X) if dolog else X
