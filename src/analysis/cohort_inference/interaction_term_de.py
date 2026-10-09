@@ -22,7 +22,7 @@ from joblib import Parallel, delayed
 from numpy.typing import NDArray
 
 from src.analysis.cohort_inference._design import is_ill_conditioned
-from src.analysis.cohort_inference._helpers import consensus_sign
+from src.analysis.cohort_inference._helpers import consensus_sign, covariate_blocks
 from src.analysis.cohort_inference._parallel import resolve_inner_n_jobs
 from src.analysis.cohort_inference.fdr import (
     _bh_style_adjust,
@@ -65,6 +65,7 @@ def _fit_one_pair(
     cogn: NDArray,
     path: NDArray,
     gene_vec: NDArray,
+    covariates: NDArray | None = None,
 ) -> _RowDict:
     """Fit OLS-HC3 interaction model for a single (CT, gene) pair.
 
@@ -73,10 +74,19 @@ def _fit_one_pair(
     row dict matching the helper's output schema. Hoisted out of
     ``fit_interaction_term_de`` so the per-pair work can be dispatched via
     ``joblib.Parallel``.
+
+    ``covariates`` (``Z``, shape ``(n_subj, k)``) are appended as main effects
+    after the four named columns, so the interaction stays at index 3; the
+    conditioning guard sees the design that is actually fit. ``None`` builds
+    exactly the unadjusted four-column design.
     """
     valid = (
         np.isfinite(cogn) & np.isfinite(path) & np.isfinite(gene_vec)
     )
+    n_cov = 0
+    if covariates is not None:
+        valid &= np.all(np.isfinite(covariates), axis=1)
+        n_cov = int(covariates.shape[1])
     n_used = int(valid.sum())
     row: _RowDict = {
         "cell_type": ct_name,
@@ -93,14 +103,19 @@ def _fit_one_pair(
     }
     # OLS has 4 parameters; df_residual = n - 4. Need n >= 5 so that
     # df_residual >= 1, otherwise the t-distribution and HC3 SE are
-    # undefined.
-    if n_used < 5:
+    # undefined. Each covariate adds one parameter.
+    if n_used < 5 + n_cov:
         return row
     cogn_i = cogn[valid]
     path_i = path[valid]
     gene_i = gene_vec[valid]
     interaction = path_i * gene_i
-    X = np.column_stack([np.ones(n_used), path_i, gene_i, interaction])
+    if covariates is None:
+        X = np.column_stack([np.ones(n_used), path_i, gene_i, interaction])
+    else:
+        X = np.column_stack(
+            [np.ones(n_used), path_i, gene_i, interaction, covariates[valid]]
+        )
     # Ill-conditioning guard (shared with quantile_regression): a gene that is
     # near-constant within this CT makes the `gene` column near-parallel to the
     # intercept ⇒ technically full-rank but near-singular design ⇒ diverged
@@ -148,6 +163,8 @@ def fit_interaction_term_de(
     pathology_col: str = "gpath",
     n_jobs: int = -1,
     seed: int = 42,  # noqa: ARG001 -- accepted for wrapper-passed kwarg parity (helper is deterministic)
+    covariate_cols: tuple[str, ...] | list[str] = (),
+    ct_covariate_cols: dict[str, list[str]] | None = None,
 ) -> pd.DataFrame:
     """Per-(CT, gene) OLS interaction-term test with HC3 robust SEs.
 
@@ -204,6 +221,14 @@ def fit_interaction_term_de(
         set (the driver passes ``seed`` along with ``n_jobs`` after filtering
         through :func:`inspect.signature`). The OLS-HC3 fit is deterministic
         given inputs, so ``seed`` is unused here.
+    covariate_cols
+        Donor-level columns of ``cohort_df`` added as main effects:
+        ``cogn ~ [1, gpath, gene, gpath*gene, Z]``. Used as given; standardize
+        before passing. Default empty, which reproduces the unadjusted fit
+        exactly.
+    ct_covariate_cols
+        ``{cell_type_name: [columns]}`` appended after ``covariate_cols`` for
+        that cell type only.
 
     Returns
     -------
@@ -261,6 +286,10 @@ def fit_interaction_term_de(
             f"len(gene_names)={len(gene_names)} != n_gene={n_gene}"
         )
 
+    cov_by_ct = covariate_blocks(
+        cohort_df, cell_type_names,
+        covariate_cols=covariate_cols, ct_covariate_cols=ct_covariate_cols,
+    )
     pair_args: list[dict] = []
     for ct_idx, ct_name in enumerate(cell_type_names):
         for g_idx, gene_name in enumerate(gene_names):
@@ -271,6 +300,7 @@ def fit_interaction_term_de(
                     "cogn": cogn_arr,
                     "path": path_arr,
                     "gene_vec": pseudobulk_arr[:, ct_idx, g_idx],
+                    "covariates": cov_by_ct[ct_idx],
                 }
             )
 

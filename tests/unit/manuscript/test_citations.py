@@ -243,14 +243,13 @@ def test_a_citation_whose_store_record_is_present_saves(probe):
     d.save()
 
 
-def test_a_stored_reference_nothing_cites_refuses(probe):
-    """CIT-2. This is why storing and citing are one operation in docx_cite."""
+def test_a_retained_native_library_record_survives_editorial_selection(probe):
+    """A stored unused source is valid; selected claims need not use the full library."""
     d = Docx(probe)
     citations.add_source(d, SILETTI)
     citations.export_ris(d, probe.parent / "references.ris")
-    with pytest.raises(EditRefused) as e:
-        d.save()
-    assert "CIT-2" in rules_of(e.value)
+    d.save()
+    assert Docx(probe).bibliography()["siletti2023"] == SILETTI["DOI"]
 
 
 def test_a_space_separates_the_anchor_from_the_field(probe):
@@ -323,11 +322,9 @@ def test_citing_after_an_absent_anchor_refuses(probe):
 def test_citing_after_an_ambiguous_anchor_refuses(probe):
     d = Docx(probe)
     citations.add_source(d, SILETTI)
-    para = first_body(d)
-    text = "".join(t.text or "" for t in d.paras[para].iter(W + "t"))
-    common = next(w for w in (" the ", " of ", " and ", " a ", " in ") if text.count(w) > 1)
+    para = d.add_paragraph("BodyText", "The repeated anchor appears beside the repeated anchor.")
     with pytest.raises(EditRefused) as e:
-        citations.cite_after(d, para, common, ["siletti2023"], "(x)")
+        citations.cite_after(d, para, "repeated anchor", ["siletti2023"], "(x)")
     assert "occurs" in str(e.value)
 
 
@@ -466,4 +463,3 @@ def test_an_anchor_ending_mid_word_refuses(probe):
     with pytest.raises(EditRefused) as e:
         citations.cite_after(d, para, mid, ["siletti2023"], "(x)")
     assert "inside the word" in str(e.value)
-

@@ -1,551 +1,103 @@
-# ResDec-MHE
+# Cell-type-resolved post-mortem brain gene expression and ante-mortem blood profiles predict cognition and cognitive resilience
 
-**Res**idual **Dec**omposition + **M**ulti-**H**ead **E**nsemble.
+Research code for a manuscript in preparation, using ResDec-MHE for cell-resolved model interrogation and paired brain/blood molecular analyses. Updated **7 October 2026** for the applied framework-led manuscript and six-figure portfolio.
 
-Hybrid graph-tabular model for predicting cognitive resilience from single-nucleus RNA-seq, with a multi-method interpretability suite.
+## Scientific questions
 
-## Overview
+Cognition varies among people carrying Alzheimer's disease neuropathology. This project asks which brain cell populations inform cognitive prediction, how their expression relates to pathology and cognition, and which measurements collected during life connect to brain cellular and protein profiles. Repeated cognitive assessments characterize the level and timing of the information carried by those measurements.
 
-- **Task.** Continuous regression of `cogn_global` from per-subject snRNA-seq features, ROSMAP cohort, N=516.
-- **Architecture.** Heterogeneous graph transformer + set transformer + fusion encoder, with a multi-head residual head over a frozen TabPFN-2.6 prediction. Composite output: `ŷ = ŷ_TabPFN + f_residual`.
-- **Headline.** Oracle-epoch ceiling R² = 0.4550 ± 0.0996 (per-fold std, ddof=1); **nested deployable R² = +0.4266** (pooled out-of-fold, both seeds). Quote both, each labelled: 0.4550 selects the epoch on the fold it scores, 0.4266 selects on an inner split (D607/EXP-217). Pooled R² = 0.4601. (Efficacy headline on tabpfn v8, adopted 2026-06-26, MINIMAL scope; deep-model-derived analyses below remain on the 7.1.1 base.)
-- **Permutation null.** N=50 full-pipeline label-shuffle re-trains. z = 9.30, one-sided p = 0.0196 (= 1/51).
+The tissue analyses combine the original ROSMAP DLPFC single-nucleus RNA-sequencing dataset and the **111-donor multiregion dataset** into a shared cell-type vocabulary. The modelling cohort contains **516 donors**, with a fixed panel of **4,785 genes across 31 cell types**. The merged sources cover six broad brain regions. Original DLPFC BA9 and multiregion frontal-pole BA10 samples share the prefrontal model group; Methods retains their source distinction. Independent cohort analyses use the Seattle Alzheimer's Disease Brain Cell Atlas (SEA-AD) and PsychAD's Mount Sinai collection. Circulating-assay analyses retain each assay's own fitting and held-out scoring donors.
 
-Manuscript in preparation.
+## Outcomes and model
 
-## Results
+Three quantities have distinct roles:
 
-![Figure 1 — predicted vs actual cognition (left) and 50-permutation null collapse (right)](figures/fig2_result.png)
+| Quantity | Definition and use |
+| --- | --- |
+| Global cognition | The ROSMAP cognitive composite nearest death; the primary tissue predictor's outcome. |
+| Encoder training residual | Observed cognition minus the tabular base's training-only out-of-fold prediction; the encoder learns this increment. |
+| Cognitive resilience | Cognition after ordinary least-squares adjustment for measured neuropathologies; the outcome for standalone assay predictors and specified tissue variants. Historical decline and post-draw change are evaluated separately. |
 
-Left: 5-fold cross-validation predictions vs actual `cogn_global`, all 516 subjects pooled. Color = per-subject residual. Right: 50 label-shuffled permutation-null R² values (small dots, KDE underlay) vs canonical R² = 0.4436 (large dot). Null mean = -0.32, std = 0.082. **The figure is rendered on the 7.1.1 base, so its 0.4436 is not the v8 headline above; the permutation-null conclusion is unaffected (0 of 50 null draws reach canonical either way).**
+ResDec-MHE adds a learned encoder prediction to a fixed TabPFN-2.6 base prediction:
 
-### Baselines
-
-One row per method family. R² is mean ± std across the same 5 folds. Full 22-baseline + 13-ablation table at [`tables/baseline_table.md`](tables/baseline_table.md) (also [`tables/baseline_table.csv`](tables/baseline_table.csv) for programmatic use).
-
-| Model                         | R² (5-fold)        |
-| ----------------------------- | ------------------ |
-| **ResDec-MHE (this repo)**    | **0.4550 ± 0.10**  |
-| TabPFN-2.6 standalone         | 0.4189 ± 0.10      |
-| XGBoost (best classical)      | 0.3584 ± 0.05      |
-| RandomForest                  | 0.3136 ± 0.07      |
-| Ridge                         | 0.2697 ± 0.08      |
-| Clinical-only linear regression | 0.2100 ± 0.08    |
-| MixMIL (Engelmann '24)        | 0.1572 ± 0.08      |
-| GPIO                          | 0.1529 ± 0.07      |
-| Perceiver-IO                  | 0.1246 ± 0.05      |
-| scPhase (Wu et al. '26)          | -0.0742 ± 0.05     |
-
-### Statistical tests
-
-- **vs TabPFN-2.6: report a TIE, not a margin (D607/EXP-217).** Under nested epoch selection the difference is **+0.0026, p 0.80**. The older "combined z = 4.02, p = 2.93 × 10⁻⁵" is on the RETIRED 7.1.1 base (that artifact's `tabpfn_mean_r2` is 0.3994, not the v8 0.4189) AND on oracle-epoch selection, which inflates every arm by ~+0.0461. Quote the R² and the external transfer, never a margin over TabPFN.
-- **vs 22 baselines**: all 22 clear when seeds are combined, Stouffer one-sided p **1.56 × 10⁻⁵ to 1.60 × 10⁻³**. Per seed, **101 of 110** comparisons reach p ≤ 0.0625 and **nine sit at 0.09375**, all from the two XGBoost variants at 4 folds won of 5 (EXP-303). Do NOT write "all 22 at p ≤ 0.0625 per seed". With n=5 folds the per-seed p is floored at 0.03125. 22/22 pass BH-FDR at α = 0.05 (worst q = 0.014). Source: [`baseline_fdr_correction.json`](outputs/canonical/interpretability/baseline_fdr_correction.json).
-- **vs clinical-only baseline** (age, sex, education, Braak stage, APOE-ε4 dosage): ΔR² = +0.234 per-fold, 5/5 fold wins, paired Wilcoxon p = 0.03125. Source: [`clinical_baseline_summary.json`](outputs/canonical/clinical_baseline/clinical_baseline_summary.json).
-- **Cross-seed stability**: 5 seeds yield mean R² = 0.4347 ± 0.0075, vs within-seed cross-fold std ≈ 0.10 — train/val split drives variance, not seed.
-
-> **Caveat on validation.** All numbers above are 5-fold cross-validation on N=516 ROSMAP subjects with no held-out 20% test set. **External replication EXISTS and has since 2026-07-13 (EXP-074):** the ROSMAP-trained predictor rank-transfers to SEA-AD DFC, n=77, Spearman **0.441** base / **0.460** full, permutation p **0.0005**, with a clean negative control (label-shuffled fit gives 0.019, CI spanning zero). **Report RANK, not R²** — zero-shot R² is negative in both brackets because the assay scale does not transfer.
-
-## Architecture
-
-```
-Per-subject input:
-  ~70k cells × 31 cell types × 4785 highly variable genes
-  Across 6 brain regions; per-CT cell counts span 4 orders of magnitude
-  Cell-cell communication graph (CellChatDB-derived) per subject
-
-         pseudobulk per (CT, gene)        cell-cell graph
-                  │                              │
-                  ▼                              ▼
-         ┌──────────────────────────────────────────────┐
-         │                Encoder                        │
-         │  ├─ HGT graph transformer                     │
-         │  ├─ Set transformer (cells per type)          │
-         │  └─ Fusion → 64-d subject embedding z         │
-         └──────────────────────────────────────────────┘
-                              │
-                              ▼
-         ┌──────────────────────┐    ┌──────────────────────┐
-         │  ResDec head         │    │ TabPFN-2.6 (frozen)  │
-         │  8 parallel heads    │    │ per-CT gene-mean     │
-         │  → f_residual        │    │ pseudobulk → ŷ_TabPFN│
-         └──────────────────────┘    └──────────────────────┘
-                     │                          │
-                     └──────────┬───────────────┘
-                                ▼
-                       ŷ = ŷ_TabPFN + f_residual
+```text
+predicted global cognition = tabular prediction + encoder prediction of its residual
 ```
 
-Components:
-- **TabPFN-2.6** (Hollmann et al. 2025): pretrained tabular foundation model, frozen, used as a baseline prediction. Inputs: per-cell-type gene-mean pseudobulk.
-- **HGT** (Heterogeneous Graph Transformer): graph attention over the per-subject cell-cell communication graph (CellChatDB ligand-receptor pairs).
-- **Set transformer** (Lee et al. 2019, ISAB variant): permutation-invariant pooling over cells within each cell type.
-- **Fusion**: concatenate HGT and set-transformer outputs, project to a 64-dim subject embedding `z`.
-- **ResDec head**: 8 parallel prediction heads (TabM-style multi-head expansion, k_tabm = 8) over `z`, with a vanilla 4-head multi-head attention block. Output is averaged into `f_residual`.
+The base uses training-selected cell-type expression features. The encoder combines pooled and regional pseudobulk expression, sampled individual nuclei and cell–cell communication features through a heterogeneous graph transformer, a set transformer and cross-attention fusion. Pathology-conditioned pooling uses global pathology, amyloid and tangle measures. The prediction head also receives APOE genotype, sex, age and missingness indicators through an eight-component metadata vector. APOE uses allele-presence bits for ε2, ε3 and ε4.
 
-Ablations (computed on the tabpfn 7.1.1 base; the efficacy headline above is on tabpfn v8):
+[Canonical configuration](configs/resdec_mhe/canonical.yaml), [inherited defaults](configs/default.yaml) and the [Lightning module](src/training/resdec_lightning_module.py) define these inputs and the composite prediction. [Residual-target configurations](configs/resdec_mhe/cogn_residual/) specify the separate pathology-adjusted analyses.
 
-| Variant                                  | R² (5-fold)       |
-| ---------------------------------------- | ----------------- |
-| Canonical (this repo)                    | 0.4436 ± 0.10     |
-| No TabPFN base (deep encoder only)       | 0.2659 ± 0.04     |
-| FiLM with real subject metadata          | 0.4333 ± 0.08     |
-| Diff-attention head (Ye et al. 2025)     | 0.4373 ± 0.09     |
-| n_stages = 2                             | 0.4305 ± 0.09     |
-| n_stages = 3                             | 0.4310 ± 0.09     |
+## Current findings
 
-The canonical configuration uses a FiLM layer with a zero metadata vector (effectively a no-op).
+| Analysis | Result and scope |
+| --- | --- |
+| Cell-population dependence and association | A sparse mapped group with SST/NPY/NOS1 enrichment in the DLPFC input source ranks among the leading three expression-zeroing costs in all five technical training runs. Its native mixtures depend on input source. A separate consensus of partial association, mediation and two interaction procedures involving raw cognition and global AD pathology supports **seven other neuronal populations** against their sampling-depth-preserving donor-reassignment references. Prediction dependence and observed-expression associations identify distinct cellular information. |
+| Molecular identity across cohorts | The sparse mapped group has the highest SST expression in most carrying donors across nine SEA-AD regions. Marker identity and population dependence ordering have distinct cross-cohort behaviour; the R²-effect ordering has mean between-cohort Spearman agreement **−0.0762**. |
+| Paired blood–brain molecular correspondence | In **136 paired donors**, monocyte RNA has its largest same-person correspondence gap with microglial RNA among **31 brain populations**: **0.0209** across **1,633 shared expressed genes**, and **0.0195** across all **1,714 shared genes**. Serum profiles predict **ten of 67 targeted brain proteins** after multiplicity correction, in **194–195 scoring donors** for the supported proteins. |
+| Tissue prediction | Nested pooled out-of-fold **R² = 0.4266** in 516 donors; TabPFN base **0.4229**. Checkpoints are chosen within the training portion of each outer fold. The matched mean-fold ResDec-MHE-minus-base difference is **0.0026, p = 0.80**. |
+| SEA-AD transport | Five frozen ROSMAP full-framework models were evaluated separately in **all ten regions**, with **31–81 scored donors per region**. The **50 stored model–region correlations** span Spearman **0.1804–0.5521**; absolute R² values are negative on the external cognitive scale. Models repeat each region's donors, and regions overlap. These communication-enabled full-roster evaluations are distinct from the older prefrontal-only protocol. |
+| PsychAD transport | The full frozen framework was evaluated in **762 Mount Sinai donors** using source-verified gene identifiers, real communication inputs and observed APOE. The predefined primary pathology-input route gives Spearman **0.5773** for raw CDR and **0.3157** for Braak/CERAD-adjusted CDR, with R² **−0.0872** and **0.0110**, respectively. These measure rank association and accuracy on the external outcome scale. Table S4 retains all twenty model readings and four ensembles, including the zero-pathology-input sensitivities. |
+| Historical cognitive decline | A directly trained pathology-adjusted rate model scores **468 donors** with at least three visits; two technical runs give mean **R² = 0.0698** and Fisher-z Spearman **ρ = 0.2459**. Checkpoints are selected on the scored folds; historical decline is separate from subsequent change after collection. |
+| Serum prediction of cognitive resilience | A serum metabolome ridge predictor fitted on **253 modelling donors** reaches Pearson **r = 0.3897**, out-of-sample **R² = 0.1245**, in **194 held-out ROSMAP donors outside the tissue-modelling cohort**. |
+| Change after serum collection | The level-trained serum score correlates with endpoint-excluded change from the draw onward at unadjusted **r = 0.2380 in 86 held-out donors**. A separate strictly post-draw, baseline-adjusted comparison gives partial **r = 0.1138, p = 0.1394 in 175 donors**. These protocols have different donor rosters and visit windows. |
+| Clinical comparisons | In **113 matched donors** with Braak stage IV–VI, a diagnosis-trained serum classifier has **AUC = 0.7083** and the cached nested tissue score trained on raw cognition has **AUC = 0.8665**. In separate held-out level-target comparisons, adding serum to cognition measured at the draw changes Pearson correlation by **0.0002 in 186 donors**. Post-mortem targeted brain proteins add **0.0111 in 333 donors** over the cognitive composite at the visit nearest three years before death, retained if at least one year earlier. |
 
-Lightning module: [`src/training/resdec_lightning_module.py`](src/training/resdec_lightning_module.py). Training driver: [`scripts/resdec_mhe/training/train.py`](scripts/resdec_mhe/training/train.py). Config: [`configs/resdec_mhe/canonical.yaml`](configs/resdec_mhe/canonical.yaml).
+Expression zeroing is a prediction-time perturbation of pooled and regional pseudobulk rows. Its cost is the loss in raw-cognition composite R² with the tabular base fixed; sampled-nucleus, cell-presence and communication inputs remain. The mixed-method association consensus and external product-term interaction tests measure separate relationships.
 
-## Task framing
+The gene table retains signed original estimates for illustrative SHISA6/MGE, GRM8/CGE and HES4/corticothalamic–6b associations and every other tested pair. Cross-cohort attribution contributions compare **population orderings** based on top-gene attribution magnitudes; the donor-mean contribution uses unrescaled scores. The separate gene-list analysis changes the reference and applies square-root scaling. Expression controls preserve either each row's value multiset or each feature's mean and variance; leader recovery compares each method with its own observed leader.
 
-![Figure 2 — cognition vs global pathology, 516 ROSMAP subjects](figures/fig1_problem.png)
+The blood-routing display shows separate population-query and assay-key contrasts by technical run. Assay signatures use a co-pathology-adjusted outcome defined over assay-covered modelling donors; cross-fitting is conditional on that definition. This within-cohort readout has its own target construction, distinct from the standalone held-out serum-level and brain-protein predictors. All displayed molecular-input R² contrasts score raw cognition, using recomposed predictions for composite-trained neural arms.
 
-Each dot is one subject. Dashed line: OLS fit `cogn_global ~ gpath`. Color: per-subject residual (green = high cognition given pathology; magenta = low). Spearman ρ = -0.461 across 516 subjects.
+Nested accuracy pools the two technical seeds' out-of-fold predictions over the same 516 donors. The earlier **0.4550** reference is a seed-42 five-fold mean with checkpoints chosen on the scored fold. Interpretability analyses use those scored-fold-selected models. Each analysis retains its own checkpoint rule, fold aggregation and control; seed repetitions reuse the frozen donor folds.
 
-- Training target is `cogn_global` (continuous z-scored cognition composite). The model is **not** trained on a pathology-residualized target.
-- "Cognitive resilience" is interpreted post-hoc: subjects above the regression line have cognition higher than their pathology alone would predict.
-- Cohort: ROSMAP, longitudinal study of brain aging at the Rush Alzheimer's Disease Center, gated via Synapse.
+Blood assays are integral alternative and combined model inputs. A separately fitted blood/pathology/demographic encoder predicts cognition above its outcome-shuffled control in **272 donors carrying at least two platforms**. For pathology-adjusted cognition, adding an encoder to the blood tabular base reduces rank correlation by **0.1189**. Combined tissue/blood models expose recorded population-query and platform attention marginals alongside their matched content-shuffled contrasts. These model readouts retain their actual inputs and control definitions; paired molecular measurements provide separate biological evidence.
 
-## Interpretability
+## Code navigation
 
-Eleven methods grouped into three families. Outputs at [`outputs/canonical/interpretability/`](outputs/canonical/interpretability/).
+| Purpose | Source |
+| --- | --- |
+| Cohort inputs and donor batches | [Cohort adapters](src/data/cohorts/), [data module](src/data/datamodule.py), [cohort configurations](configs/cohorts/) |
+| Tissue model | [Encoder](src/models/full_model.py), [fusion](src/models/fusion/), [residual head](src/models/resdec_head/), [training driver](scripts/resdec_mhe/training/train.py) |
+| Tabular caches and residual targets | [TabPFN cache builders](scripts/resdec_mhe/tabpfn/), [residual-target builders](scripts/resdec_mhe/cogn_residual/), [nested split builder](scripts/audit/build_nested_splits.py) |
+| External cohort prediction | [SEA-AD tabular transport](scripts/resdec_mhe/resilience_ops/run_base_transport.py), [SEA-AD full-model transport](scripts/resdec_mhe/resilience_ops/run_fullstack_transport.py), [source-verified PsychAD full-framework evaluation](scripts/resdec_mhe/resilience_ops/psychad_repair_20261007.py) |
+| Expression dependence and attribution | [Expression-zeroing producer](scripts/resdec_mhe/interpretability/run_loco_zero_out.py), [donor-restricted comparison](scripts/audit/loco_donor_restricted_occlusion.py), [interpretability analyses](scripts/resdec_mhe/interpretability/) |
+| Association consensus controls | [Sampling-depth-preserving comparison](scripts/audit/moderation_abundance_floor.py), [consensus diagnostics](scripts/audit/moderation_consensus_vs_abundance.py) |
+| Circulating assays and tissue proteins | [Connection programme](scripts/connection/README.md), [assay producers](scripts/connection/modalities/), [monocyte processing](scripts/connection/monocyte/), [protein and mediation analyses](scripts/connection/mediation/) |
+| Longitudinal and clinical comparisons | [Tissue temporal analysis](scripts/connection/temporal/brain_signal_in_time.py), [clinical benchmarks](scripts/connection/benchmark/) |
+| Manuscript reporting | [Number derivation](scripts/manuscript/derive_manuscript_numbers.py), [supplementary-table builder](scripts/manuscript/build_supplementary_tables.py), [Word editing and checks](scripts/manuscript/) |
+| Validation code | [Unit tests](tests/unit/), [integration tests](tests/integration/) |
 
-| Family                                      | Methods                                                      |
-| ------------------------------------------- | ------------------------------------------------------------ |
-| Gradient-attribution (Captum)               | Integrated Gradients, GradientSHAP, SmoothGrad               |
-| Attention-based                             | AttnLRP, GMAR, GAF AF / AGF / GF                             |
-| Distributional / information / perturbation | Wasserstein-1, Conditional MI, LOCO zero-out                 |
+The tracked [baseline table](tables/baseline_table.csv) retains its historical comparison rows. Current manuscript comparisons additionally specify their checkpoint selection, target and aggregation through local reporting artifacts.
 
-<details>
-<summary>Per-method one-line tooltips</summary>
+## Data access and reproduction
 
-| Method | Family | What it computes |
-|---|---|---|
-| Integrated Gradients (IG) | gradient | path integral of `∂output/∂input` from a baseline to the input |
-| GradientSHAP | gradient | Shapley-value gradient attribution averaged over baselines |
-| SmoothGrad | gradient | Gaussian-noise-averaged input gradient |
-| AttnLRP | attention | layer-wise relevance propagation through attention layers |
-| GMAR | attention | generic multi-head attention rollout |
-| GAF AF / AGF / GF | attention | three variants of generic attention flow (Chefer et al. 2021) |
-| Wasserstein-1 | distributional | per-(CT, gene) earth-mover distance, resilient n=129 vs vulnerable n=129 |
-| Conditional MI | information | per-CT mutual information between pseudobulk and target, on raw N=516 |
-| LOCO zero-out | perturbation | each CT's pseudobulk replaced with zero; measure ΔR² (5-fold inference) |
+ROSMAP data are accessed through the AD Knowledge Portal/Synapse under the relevant data-use terms. The tissue input is a derived merge of the DLPFC resource (**syn31512863**) and the RNA view of a multiregion multiome resource (**syn66271522**). No single deposited ROSMAP release is the merged expression object used here. Clinical and neuropathological tables come from **syn3191087**; assay-specific accessions and transformations are recorded in the local manuscript's Methods.
 
-</details>
+SEA-AD single-nucleus data come from the Allen Institute's public `s3://sea-ad-single-cell-profiling` bucket; clinical and pathology tables come from the SEA-AD portal. PsychAD metadata and expression come from **syn53446136** and **syn68554477**, with the applicable data-use certificates. Cohort and assay providers retain their own access terms.
 
-### Cross-method results — 12 panels, one per method
+Reproduction requires the authorized inputs, the mapped gene/cell-type rosters, frozen donor splits, per-donor tensors and fold-specific tabular caches. The configurations and producers record their expected paths. Common local inputs include `data/precomputed/`, `data/canonical/`, `data/metadata_ROSMAP/` and `outputs/splits.json`; separate assay and external-cohort producers read additional inputs. Some scripts contain project-specific absolute paths that must be reviewed for a new installation.
 
-![Figure 3 — 12-panel methods grid: 3 sunbursts (gradient-attribution) + 5 radial violins (attention) + ridge plot (Wasserstein) + slope chart (CMI) + tornado (LOCO) + size-encoded heatmap (consensus)](figures/fig3_methods_grid.png)
+[requirements.lock.txt](requirements.lock.txt) records the current environment, including Python 3.12-era scientific packages and CUDA-specific dependencies. Historical experiments retain their own run/configuration records. Reproduction should match the intended target, fitting/scoring populations, frozen folds, preprocessing, checkpoint rule and permutation procedure before launching a producer.
 
-Each panel is a method's native visualization, not a unified bar chart:
+The working project keeps the manuscript, supplementary workbook, numeric source ledger and canonical result artifacts under **local-only** `docs/` and `outputs/`. Data, fitted checkpoints and caches are also excluded from the code repository. Local agent configuration (`.agent/`, `.codex/` and `agent.md`) is excluded. A code-only checkout therefore needs those authorized inputs and reporting artifacts to reproduce the complete manuscript.
 
-- **Sunbursts** (Captum IG, GradientSHAP, SmoothGrad): inner ring = top cell types, outer ring = top genes per CT, area ∝ `mean_abs_attribution`. Splatter sector is largest in all three; Fibroblast second.
-- **Radial violins / rainclouds** (AttnLRP, GMAR, GAF AF/AGF/GF): each spoke is a CT, the violin shows the per-subject (n=516) distribution of that method's attribution magnitude. AttnLRP top-1 = Splatter; GMAR/GAF AF top-1 = Fibroblast; GAF GF top-1 = Microglia. The five attention methods diverge below their top-2.
-- **Ridge plot** (Wasserstein-1): top-5 (CT, gene) pairs by W₁ distance, each as a horizontal pair of overlaid resilient (n=129) vs vulnerable (n=129) pseudobulk distributions. Top-1 (CT, gene) is **Fibroblast × ST5** (W₁=0.322), not Splatter; Splatter × CTNNA2 is rank 2 (0.310).
-- **Slope chart** (CMI): per-CT, unconditional MI → conditional MI given pathology (paired). Top-1 by conditional MI = MGE interneuron (0.230); Splatter is rank 5 (0.225). Negative deltas (pathology-conditioning increases MI) suggest pathology-orthogonal information.
-- **Tornado / diverging bars** (LOCO ΔR² zero-out): both load-bearing (negative ΔR²) and adversarial (positive ΔR²) directions visible. Top load-bearing: Splatter (-0.0214); top adversarial: Cerebellar inhibitory (+0.0043).
-- **Size-encoded consensus heatmap** (panel 12): each of the 31 CTs as a dot; color = top-5 frequency across the 10 ranking methods (all 11 are drawn, but conditional MI casts no vote — its per-cell-type ordering is not identifiable at this cohort size), size = (1 − zero_frac) coverage status (sparse-coverage CTs visibly smaller).
+## Current manuscript figures and reporting
 
-Splatter is a [Siletti et al. 2023](https://www.science.org/doi/10.1126/science.add7046) reference cell type identified in our cohort by SST+CHODL+NPY+NOS1 markers. The two CTs reaching top-5 most often are Splatter (8/10) and Fibroblast (8/10), and they co-occur in 7 of the 10; **no cell type is top-5 in all ten methods**. Below those, agreement decays quickly: Miscellaneous 7/10, LAMP5-LHX6 and Chandelier 5/10, then a five-way tie at 3/10 (Astrocyte, Committed oligodendrocyte precursor, Deep-layer corticothalamic and 6b, Microglia, Vascular). **The ranking should therefore not be read past the fourth position.** Only 10 of the 31 CTs receive any top-5 vote at all. Sparse-coverage CTs (high zero_frac) are drawn smaller because a gradient taken at a near-empty slot is a known artifact source, so size should be read alongside colour rather than after it.
+The author-approved portfolio uses **six main figures and six supplementary figures**. The sequence is cohorts/framework, neuronal/gene relationships, independent clinical and anatomical applications, ante-mortem modelling, measured RNA/protein brain–blood correspondence, and cognitive targets/time. Blood-input controls occupy Supplementary Figure 4; paired-RNA details occupy Supplementary Figure 5. Raw foundation-versus-full prediction comparisons have no figure panels. All ten SEA-AD regions and the complete PsychAD full-framework evaluation have saved results with their own outcomes and scoring populations.
 
-<details>
-<summary>Alternative consensus visualizations</summary>
+The default renderer is `scripts/manuscript/figures/build_portfolio.py`. `framework_portfolio.py` dispatches the source-bound empirical builders. Matplotlib plates show all 21 saved focal gene/population coefficients and uncertainty, donor expression–cognition relationships, both full PsychAD clinical outcomes, all ten SEA-AD regional applications, source-specific sampling and marker distributions, assay-availability combinations, the complete 31-population by 136-donor brain–blood correspondence map, all 67 measured proteins and historical-rate predictions. Supplementary Figure 6 adds the existing blood-score/historical-decline correspondence alongside clinical references. Ordinary rendering reads reviewed arrays and stored estimates; model fitting and RNA reconstruction are separate commands. Stable families and reviewed caption/source contracts govern display numbering. `reader_revision_selection_20261007.json` pins the current renderers and portable display bundles; source drift refuses rendering. Panel titles are omitted where axes, legends and captions decode the evidence. The gene/protein/history relationships serve the biological argument.
 
-**Brain-anatomy spatial map** — CTs laid out by their approximate anatomical / lineage origin, color = top-5 frequency, size = coverage:
+Figure 1 is authored in HTML/CSS and inline SVG through `figure1_geometry.json`, inspected in Chrome and exported to SVG and 600-dpi PNG. Its three panels combine cohort anatomy, existing provider UMAPs and brain/blood input matrices; show the model; and illustrate its scientific readouts without direct findings. Medial views show one right atlas hemisphere with a strong outer outline and neutral sampled-region proxies. UMAP colours retain their own class legend, and blood matrices have a local negative/zero/positive key. The brain matrices use a nonwhite sequential scientific colour map, and serum lipids, oxylipins and metabolites appear as offset heatmap sheets. The current editable delivery is `figure1_revised_20261007.pptx`. The original author-edited and preceding PowerPoints are preserved. Ordinary rendering never writes PowerPoint files.
 
-![Brain-anatomy spatial consensus map](figures/fig3alt_brain_anatomy.png)
+Generated PNG/SVG plates and `panel_caption_source_map.json` are local outputs under `outputs/canonical/manuscript_figures/`. The map records panel letters, captions, source paths, hashes and read-time provenance. Supplementary display numbers follow first mention in the manuscript. The companion source modules and retained `legacy_20261003/` renderers are required by the current figure entrypoints and must accompany a source distribution.
 
-**Voronoi treemap** — true power-diagram (Aurenhammer 1987 algorithm; 116 iterations to <5% area error). Each CT is an organic region with area ∝ top-5 frequency, color = the same metric; sparse CTs are hatched:
+The local master is `docs/manuscript/manuscript.docx`, accompanied by the **nine-sheet** `docs/manuscript/supplementary_tables.xlsx`. Tables S1–S9 follow first mention. S1 records actual cohort donor scopes, demographics, missingness and regional coverage. The full-precision `supplementary_table_S3_complete_gene_consensus.csv` retains all 148,335 gene–population pairs and signed constituent estimates. S4 includes the fifty regional model readings, merged-source sampling and annotation records, all one hundred focal regional marker records, ten separate Microglia controls, assignment-confidence summaries, and the twenty PsychAD model readings/four ensembles. The table builder retains the reviewed extensions on regeneration; the six-block S4 extension reads a checksum-bound reporting bundle without opening model inputs or calculating scores. A second bound extension preserves the S2 mixed-group note and the source-qualified conditional protein and historical blood comparisons in S5/S6, with the predecessor-to-final workbook hash chain verified. Immutable source-family CSV copies and prior rendering records are retained separately from current display labels. Native Word editing preserves citation fields, equations and source-bound numbers. Selected claims and omitted analysis families are recorded in `docs/manuscript/findings_selection.json`.
 
-![Voronoi treemap consensus (custom power-diagram)](figures/fig3alt_voronoi.png)
+The experiment record has a source correction for EXP-393: its historical `model_residual` comparator is prediction error. The current manuscript retains the verified blood-score/historical-decline comparisons and uses independent tissue-prediction artifacts for cohort transport. The selected evidence and positive omitted families have source-qualified rationale in `docs/manuscript/findings_selection.json`.
 
-</details>
+The older PNGs under `figures/` and the pre-SEA-AD figure scripts are historical displays; the current manuscript uses the portfolio described above.
 
-![Figure 4 — UpSet plots: top-5 cell types across the 10 ranking methods (top) and top-50 (cell type, gene) pairs across 6 gene-rankable methods (bottom)](figures/fig4_upset.png)
+## License and credit
 
-Top: set-overlap of method top-5 cell-type rankings across the 10 ranking methods. No cell type is top-5 in all ten; Splatter and Fibroblast lead at 8 of 10 each and co-occur in 7 of them.
-
-Bottom: set-overlap of top-50 (CT, gene) pair rankings, restricted to 6 gene-rankable methods (Captum IG, GradientSHAP, SmoothGrad, DE Wilcoxon, DE DESeq2, Wasserstein-1). Within-attribution-family overlaps reach 48/50; cross-family agreement drops to 0–8. 0 pairs in 6/6; 31 of 2332 union genes (collapsing the CT axis) appear in 6/6. Median pairwise Jaccard on (CT, gene) pairs = 0.0; on genes only = 0.16.
-
-Source: [`outputs/canonical/interpretability/cross_method_gene_jaccard.json`](outputs/canonical/interpretability/cross_method_gene_jaccard.json).
-
-### SAE causal patching
-
-![Figure 5 — SAE polar feature wheel (left) and per-feature patch ΔR² raincloud (right)](figures/fig5_sae_main.png)
-
-**Left panel:** 323 SAE features that pass the relaxed-interpretability filter (`non-dead AND mw_p_cognition < 0.05 AND fraction_active ∈ [10⁻⁴, 0.5] AND ct_dominance ≤ 0.7`), arranged on a circle. Each spoke is one feature; spoke length ∝ `ct_dominance`, color ∝ the feature's top cell type (`top_cell_types[0]`). Of these 323, exactly **one** has Splatter as its top cell type — feature 572 (highlighted with a red star). For comparison: 28 features have Microglia as top-CT, 23 OPC, 22 Deep-layer IT; Splatter is the lowest count of any of the 31 CTs.
-
-**Right panel:** raincloud (KDE + strip + box) of patch ΔR² across the 5 cross-validation folds for 11 features: feature 572 (Splatter top-CT) on top, plus 10 randomly sampled control features below. Saturate-mode patch (clamp activation to its 99th-percentile cohort value) on feature 572: ΔR² = +0.000213 ± 0.000666 (5 folds). Random-feature null (10 × 5 = 50 saturate-mode patches): ΔR² = -0.0000728 ± 0.001190. The two distributions overlap.
-
-Source: [`outputs/canonical/sae/feature_xref_consensus.json`](outputs/canonical/sae/feature_xref_consensus.json), [`outputs/canonical/interpretability/sae_causal_patching.json`](outputs/canonical/interpretability/sae_causal_patching.json), [`outputs/canonical/sae/batch_topk/fused/exp32_k64_seed0/feature_report.json`](outputs/canonical/sae/batch_topk/fused/exp32_k64_seed0/feature_report.json).
-
-<details>
-<summary>Alternative SAE visualizations</summary>
-
-**Decoder-weight heatmap** — 11 patched features × 31 CTs, color = decoder weight (PiYG diverging, centered at 0). Loaded from the SAE state_dict (`W_dec` shape `[64, 2048]`); per-CT projection computed as `μ_c @ W_dec[:, j]` where `μ_c` is the per-CT mean encoder activation. Feature 572 (top row) shows broadly positive projection across many CTs with Splatter winning by a small margin (Splatter +1.72, Hippocampal CA1-3 +1.69, Oligodendrocyte +1.67) — consistent with its low ct_dominance (0.155 — polysemantic, not Splatter-axis):
-
-![SAE decoder-weight heatmap](figures/fig5alt_decoder_heatmap.png)
-
-**UMAP point cloud** — 2D UMAP of the 323 relaxed-filter features' 64-dim decoder vectors, with hexbin density backdrop. Splatter feature (red star) and 10 random control features (grey diamonds) highlighted:
-
-![SAE UMAP point cloud](figures/fig5alt_umap.png)
-
-</details>
-
-<details>
-<summary>Appendix β — unified bar-chart view of all 11 methods (for readers who want a clean ranked view)</summary>
-
-A 12-panel grid (one per method, plus consensus) showing top-5 CTs as horizontal bars with method-specific units. Sparse CTs (zero_frac ≥ 0.20) are hatched. Same data as Fig 3 main, different visual encoding. The consensus panel counts appearances across the 10 rank-consensus methods; conditional MI has its own panel but casts no vote, because its per-cell-type ordering is not identifiable at this cohort size:
-
-![Unified bar-chart grid (β)](figures/figbeta_bars.png)
-
-</details>
-
-## Cognitive-residual variants
-
-Beyond the canonical model trained on raw `cogn_global`, two variants train on **pathology-residualized cognition**, asking how much non-pathology-mediated cognitive signal the encoder captures.
-
-- **Variant A (gpath-only):** target = `cogn_global − (α + β·gpath)`, fit per-fold on training subjects only.
-- **Variant B (multi-axis):** target = `cogn_global − (α + β₁·gpath + β₂·tangsqrt + β₃·amylsqrt)`. Sensitivity check.
-
-The **default residual base for both variants is a stacked TabPFN-2.6 + RandomForest average** (per-subject mean prediction; sigma = elementwise max). The stacked base improves the residual-base R² from TabPFN-only 0.181 → 0.219 (Variant A) and lifts the composite ResDec-MHE R² from 0.249 → 0.280. **Across 5 seeds × 5 folds = 25 paired observations**, the stacked-base advantage is **Δ = +0.038 ± 0.036, 23/25 paired wins, n=25 paired Wilcoxon-greater p = 9×10⁻⁶, Stouffer combined p (across the 5 seeds) = 0.0002, 5/5 seeds favor stacked**. Cross-seed std (0.008) is ~10× smaller than within-seed cross-fold std (~0.08) — the +0.038 Δ is a stable effect across seeds, not a single-seed artifact.
-
-**Variant A composite R² across residual-base choices (5-fold mean ± std, best-checkpoint reinfer):**
-
-| Residual base | Composite R² | Encoder marginal Δ (5/5 folds, p=0.031) |
-|---|---:|---:|
-| **Stacked TabPFN+RF (default)** | **0.280 ± 0.066** | +0.061 over base (p=0.031) |
-| TabPFN-only | 0.249 ± 0.095 | +0.068 over base (p=0.031) |
-| RandomForest only | 0.239 ± 0.041 | +0.042 over base (p=0.031) |
-
-| Model on residualized target | Variant A R² (5-fold) | Variant B R² (5-fold) |
-|---|---|---|
-| **ResDec-MHE w/ stacked base (this repo)** | **0.280 ± 0.066** | 0.184 ± 0.073 |
-| ResDec-MHE w/ TabPFN-only base | 0.249 ± 0.095 | 0.168 ± 0.083 |
-| RandomForest               | 0.197 ± 0.034 | 0.149 ± 0.072 |
-| TabPFN-2.6 standalone       | 0.181 ± 0.090 | 0.157 ± 0.090 |
-| SVR (RBF)                   | 0.157 ± 0.040 | 0.129 ± 0.038 |
-| XGBoost (CPU)               | 0.138 ± 0.050 | 0.053 ± 0.102 |
-| Clinical-only (APOE+age+sex+ed+Braak) | 0.020 ± 0.041 | 0.007 ± 0.044 |
-| ElasticNet                  | -0.003 | -0.002 |
-| Ridge                       | -0.164 ± 0.108 | -0.168 ± 0.152 |
-
-For Variant A: stacked-base ResDec-MHE wins the panel by +0.083 over the strongest classical baseline (RandomForest) and +0.099 over TabPFN. The clinical-only baseline at R²≈0.02 confirms residualization is clean — most clinical signal is via pathology and the residual target retains negligible clinical predictivity. The "swap residual base" choice is exposed via the variant config's `data.tabpfn_oof_dir` / `tabpfn_outer_dir` fields; see `configs/resdec_mhe/cogn_residual/{gpath_only,gpath_only_tabpfn_base,gpath_only_rf_base,multi_axis,multi_axis_tabpfn_base}.yaml`.
-
-**Variant A permutation null** (N=50 full-pipeline label-shuffle re-trains, stacked base — matches the canonical N=50 headline; outputs at `outputs/canonical/cogn_residual/gpath_only/permutation_test_n50_stacked/permutation_summary.json`):
-- **z = +8.24 null-std units**, one-sided empirical p = 0.0196 (= 1/51, floor at N=50)
-- null mean = −0.2356 ± 0.0626
-- 0/50 null permutations ≥ canonical R²=+0.280
-- N=20 stacked-base sensitivity check (preserved at `permutation_test_n20_stacked/`): z = +9.79; TabPFN-only N=20 (`permutation_test_n20/`): z = +6.64.
-
-**Variant B permutation null** (N=20 stacked base; `multi_axis/permutation_test_n20_stacked/`): z = +4.81, p = 0.0476, 0/20 null ≥ canonical R²=+0.184, null mean = −0.253 ± 0.091. Confirms multi_axis residualized target is also predictable above null.
-
-**Cross-variant differential analyses (stacked base):**
-- DAE (per CT-gene attribution magnitude paired Wilcoxon): 0/148335 pairs significant at BH-FDR for Captum IG / GradientSHAP / SmoothGrad → variant doesn't redirect per-pair attribution.
-- DCR (per-method CT-rank Spearman): ρ = 0.65-0.96 for 7/8 attribution methods → CT importance ranking preserved. Captum IG ρ=0.88, GAF AF ρ=0.96, GMAR ρ=0.95. One outlier: gradient-free GAF at ρ=-0.07 (mildly improved from -0.20 under TabPFN-only; method-noise rather than biology). Multi-axis Captum IG ρ=0.78.
-- DCCI (CT-CT edge attention paired Wilcoxon): 0/961 edges significant → CCC structure preserved.
-
-**Within-variant binned subgroup** (top vs bottom quartile residualized target; n_resilient = n_vulnerable = 129 each from N=516; stacked-base attribution for variants):
-- DGE Wilcoxon: canonical 4154/148335 sig pairs; Variant A 1239 (≈30 % of canonical); Variant B 261 (≈6 %). Monotonic decrease as residualization removes more variance.
-- DGE DESeq2: 0/148335 sig in all 3 variants. Cross-method disagreement vs Wilcoxon at this N (~258) is dramatic — the deep model captures distributional signal classical DGE cannot recover.
-- Per-CT Captum importance: 0/31 CTs significant in canonical or Variant B; **1/31 in Variant A: Deep-layer corticothalamic and 6b (padj=0.033)** — the same CT that hosts PDE10A/ADAMTSL1/NRXN3/ERBB4 in the gene-level resilience module. Attribution-level convergence with gene-level finding.
-- Differential CCC: 0/961 edges significant in canonical / Variant A.
-
-**Variant A counterfactuals** (Wachter Mode-A literal, B=20 batched on the 148,335-dim PFC slice, two target modes; `interpretability/counterfactuals_{relative,absolute}/`):
-- Top-5 CT overlap relative-vs-absolute: **4/5** (matches canonical CF's 4/5 stability).
-- Top-10 (CT, gene) pair overlap: **8/10** (matches canonical's 8/10).
-- Top-5 CTs (across both modes): Ependymal, Upper rhombic lip, Amygdala excitatory, Medium spiny neuron, Vascular/Lower rhombic lip — sparse / non-cortical compartments. The Splatter dominance of canonical CF is absent under variant residualization, suggesting pathology-residualization re-routes the model's actionable-perturbation surface to different compartments.
-- Variant CF wall is **3.7× faster than canonical** (~150 min vs canonical 548 min per mode); residualized target is more easily perturbed.
-
-**Variant A distributional analyses** (raw pseudobulk; `interpretability/distributional_resilience/wasserstein_per_celltype_pseudobulk.json` + `interpretability/conditional_mi_per_celltype_raw_{max,vector}.json`):
-- **Wasserstein-1 top-5 CTs by mean W₁**: Splatter (mt-genes), **Fibroblast (top gene FKBP5, W₁=0.41)**, Miscellaneous (ROBO2), **Deep-layer corticothalamic and 6b (top gene PDE10A, W₁=0.38)**, Hippocampal CA1-3 (NRG1).
-- **Conditional-MI top-5 CTs**: **Deep-layer corticothalamic and 6b (cond=0.214, #1)**, Bergmann glia, Choroid plexus, Eccentric MSN, Committed OPC. The L6-CT compartment is the only top-5 entry with positive Δ (cond < unc, indicating pathology-mediated info present); the others have cond > unc (pathology-orthogonal residual signal).
-- **Astrocyte's top gene by W₁ is ALDH1A1 (W₁=0.31)** — distributional-level support for the retinoic-acid-arm interpretation.
-
-**Multi-way convergence on Deep-layer corticothalamic and 6b for variant resilience**: binned-subgroup attribution-level (padj=0.033, Variant A only), Wasserstein top-4 with PDE10A as lead gene, Conditional-MI rank-1. This is a 3-way convergence on the L6-CT synaptic-matrisome resilience module (PDE10A + ADAMTSL1 + NRXN3 + ERBB4) — analogous to canonical's 6-way Splatter convergence but localized to a circuit-defined cortical compartment rather than the heterogeneous Splatter pseudobulk.
-
-**Variant A learning curve** (5 seeds × 4 sub-Ns; `outputs/canonical/cogn_residual/gpath_only/learning_curve_k5/`):
-
-| N | Cross-seed mean R² | Range across 5 seeds |
-|---:|---:|---|
-| 100 | +0.145 | [+0.098, +0.176] |
-| 200 | +0.156 | [+0.125, +0.189] |
-| 300 | +0.133 | [+0.074, +0.201] |
-| 400 | +0.169 | [+0.136, +0.213] |
-| **516 (full, EXP-051 stacked seed 42)** | **+0.280** | — |
-
-All pairwise sub-N Wilcoxon (n=25 paired observations each) p > 0.14 — sub-Ns are noise-equivalent. Sub-N vs full-N=516 (paired by fold at seed 42, n=5): 5/5 fold wins for canonical, p=0.0312 (smallest possible at n=5) at every sub-N. **Only robust claim**: N=516 dominates every sub-N. Cross-seed std (~0.03–0.05) is 3–4× smaller than within-seed cross-fold std (~0.09–0.14) — fold-split drives noise, not seed.
-
-Interpretation: residualizing cognition against pathology retains substantial predictive signal that ResDec-MHE captures better than any tested baseline; the model attends to the same per-(CT, gene) features regardless of which scalar cognitive component is the target. Cognitive resilience is a fine-grained gene-by-cell-type phenotype, not a coarse-grained CT-level rewiring. The Variant A perm-null at z=+8.24 (N=50, p=1/51) and the multi-way convergence on Deep-layer corticothalamic and 6b (PDE10A) plus Astrocyte ALDH1A1 plus Fibroblast FKBP5 represent the strongest model-based + model-free cross-validated signals for pathology-orthogonal cognitive resilience at cell-type-by-gene resolution in human PFC to date (per WebSearch as of 2026-05-04 / Sun 2025 *Cell* multi-omic atlas).
-
-Full per-variant artifacts under `outputs/canonical/cogn_residual/{gpath_only,multi_axis}/`. Plan + execution doc: `docs/plans/2026-05-03-cogn-residual-variant-design.md`. Per-experiment registry: `docs/MASTER-INFO.md` EXP-045 through EXP-058.
-
-## Reproducibility
-
-ROSMAP cohort data is gated. Place the inputs at:
-- `data/snRNAseq/adata_ROSMAP_preprocessed.h5ad` (≈70 GB; 516 subjects × 31 CTs × 4785 HVGs)
-- `data/precomputed/R*.pt` (516 files, one per subject: pseudobulk + cell metadata cache)
-- `data/canonical/tabpfn_outer_fold{0..4}.npz`, `tabpfn_oof_fold{0..4}.npz` (per-fold TabPFN caches)
-- `outputs/splits.json` (canonical 5-fold split assignments)
-- `data/metadata_ROSMAP/metadata.csv` (clinical metadata)
-
-Tests:
-```bash
-uv run pytest tests/unit/         # per-module
-uv run pytest tests/integration/  # end-to-end
-uv run pytest tests/              # full suite, ~12 min serial on a quiet host
-```
-
-End-to-end pipeline:
-
-```bash
-# 1. Build TabPFN caches
-uv run python scripts/resdec_mhe/tabpfn/compute_top_k_features.py
-uv run python scripts/resdec_mhe/tabpfn/compute_oof.py
-uv run python scripts/resdec_mhe/tabpfn/compute_outer.py
-
-# 2. Train ResDec-MHE 5-fold (parallel across 2 GPUs)
-CONFIG=configs/resdec_mhe/canonical.yaml \
-OUTROOT=outputs/canonical/p5_canonical_seed42 \
-SEED=42 \
-bash scripts/resdec_mhe/training/run_5fold_parallel.sh
-
-# 3. Aggregate the paper baseline table
-uv run python scripts/resdec_mhe/interpretability/make_baseline_table.py
-
-# 4. Headline interpretability suite
-uv run python scripts/resdec_mhe/interpretability/captum_composite_attribution.py
-uv run python scripts/resdec_mhe/interpretability/run_distributional_resilience.py
-uv run python scripts/resdec_mhe/interpretability/run_loco_zero_out.py
-uv run python scripts/resdec_mhe/interpretability/run_resilience_analyses.py --aggregation raw_max
-
-# 5. SAE distributed-representation suite
-uv run python scripts/resdec_mhe/interpretability/extract_sae_activations.py
-CUDA_VISIBLE_DEVICES=0 GPU_INDEX=0 NUM_GPUS=2 bash scripts/resdec_mhe/run_sae_sweep.sh &
-CUDA_VISIBLE_DEVICES=1 GPU_INDEX=1 NUM_GPUS=2 bash scripts/resdec_mhe/run_sae_sweep.sh &
-wait
-uv run python scripts/resdec_mhe/interpretability/run_sae_causal_patching.py
-
-# 6. Permutation null (N=50, full-pipeline; ~16 hr in tmux)
-tmux new -d -s permnull_n50 'bash scripts/resdec_mhe/_launch_permnull_n50_perm_shard.sh'
-uv run python scripts/resdec_mhe/training/aggregate_permnull_n50_shards.py
-
-# Render the README's figures (10 PNG outputs in figures/)
-uv run python scripts/archive/figures_pre_seaad/make_readme_fig1_problem.py
-uv run python scripts/archive/figures_pre_seaad/make_readme_fig2_result.py
-uv run python scripts/resdec_mhe/interpretability/make_readme_fig3_methods_grid.py
-uv run python scripts/archive/figures_pre_seaad/make_readme_fig3alt_brain_anatomy.py
-uv run python scripts/archive/figures_pre_seaad/make_readme_fig3alt_voronoi.py
-uv run python scripts/resdec_mhe/interpretability/make_readme_fig4_upset.py
-uv run python scripts/archive/figures_pre_seaad/make_readme_fig5_sae_main.py
-uv run python scripts/archive/figures_pre_seaad/make_readme_fig5alt_decoder_heatmap.py
-uv run python scripts/archive/figures_pre_seaad/make_readme_fig5alt_umap.py
-uv run python scripts/resdec_mhe/interpretability/make_readme_figbeta_bars.py
-```
-
-## Repository structure
-
-### Top-level
-
-```
-proj_ml_snrna/
-├── src/             # Production source (importable as src.*)
-├── scripts/         # CLI entrypoints + orchestration
-├── configs/         # OmegaConf YAMLs
-├── tests/           # pytest tree
-├── baselines/       # Vendored or adapted external baselines
-├── tables/          # Tracked baseline + ablation tables (.md, .csv)
-├── figures/         # Tracked README figures (PNG)
-├── tools/           # Standalone tooling (test runners, sweeps)
-├── docs/            # Local-only knowledge base + plans (gitignored)
-├── data/            # Raw + precomputed inputs (gitignored)
-├── outputs/         # Training + interpretability outputs (gitignored)
-├── pytest.ini       # Pytest config (markers, ignore patterns)
-├── README.md        # This file
-└── LICENSE          # GPL-3.0
-```
-
-### `src/` — production code
-
-```
-src/
-├── analysis/                  # Post-hoc analyses
-│   ├── attribution/           # Captum IG, GradientSHAP, SmoothGrad
-│   ├── attention/             # AttnLRP, GMAR, GAF AF/AGF/GF
-│   ├── distributional/        # Wasserstein-1, pseudobulk distributional shifts
-│   ├── information_theory/    # Conditional MI, raw-pseudobulk
-│   ├── perturbation/          # LOCO zero-out, counterfactuals (Wachter Mode-A)
-│   ├── sae/                   # Sparse autoencoders: TopK, BatchTopK, training, inference
-│   ├── ccc/                   # Cell-cell-communication graph analyses
-│   └── statistical/           # Wilcoxon, Stouffer, BH-FDR, bootstrap CI
-├── data/                      # Data IO and pipeline
-│   ├── cohorts/        # AnnData → per-subject pseudobulk + cell metadata
-│   ├── feature_loaders.py # Cached PrecomputedDataset (.pt files)
-│   ├── datamodule.py          # PyTorch Lightning DataModule
-│   ├── feature_loaders.py     # Targets and metadata utilities
-│   ├── splits.py              # Stratified K-fold split logic
-│   └── constants.py           # CT names, region IDs, edge type IDs
-├── models/                    # Encoder + heads
-│   ├── full_model.py          # CognitiveResilienceModel (encoder)
-│   ├── hgt/                   # Heterogeneous Graph Transformer
-│   ├── set_transformer/       # ISAB-based set transformer over cells per CT
-│   ├── fusion/                # Cross-attention fusion of HGT + set-transformer
-│   ├── pathology_attention/   # Pathology-stratified attention pooling
-│   └── resdec_head/           # ResDecMHEHead (canonical head)
-│       ├── film_metadata.py            # FiLM conditioning layer
-│       ├── tabm_wrapper.py            # TabM-style multi-head expansion
-│       ├── differential_attention.py       # Vanilla MHA + diff-attention variant
-│       └── hyper_connections.py       # HyperConn residual link
-├── training/                  # Lightning training
-│   ├── resdec_lightning_module.py  # The LightningModule
-│   ├── callbacks/                  # Custom Lightning callbacks
-│   └── optimizers/                 # OptimizerFactory + LR schedulers
-├── inference/                 # Inference pipelines
-├── visualization/             # Figure-drawing primitives
-│   ├── theme.py               # Project visual standard (palettes, fonts, save_fig)
-│   ├── prediction_plots.py    # Predicted vs actual, per-fold scatters
-│   ├── archive/attribution_plots.py   # Captum / SAE attribution figures
-│   ├── attention_plots.py     # Attention rollout, per-CT magnitudes
-│   ├── archive/distributional_plots.py # Wasserstein, density overlays
-│   ├── archive/architecture_plots.py  # Architecture diagrams
-│   └── ...                    # Additional per-analysis modules
-└── utils/                     # Shared utilities (io, gene names, cell types, reproducibility)
-```
-
-### `scripts/resdec_mhe/` — CLI entrypoints + orchestration
-
-```
-scripts/resdec_mhe/
-├── training/
-│   ├── train.py                              # Main training driver
-│   ├── run_5fold_parallel.sh                 # Train 5 folds across 2 GPUs
-│   ├── run_seed_variation.sh                 # Train across 5 seeds for variance estimate
-│   ├── run_permutation_test.py               # Full-pipeline label-shuffle null
-│   ├── run_permutation_test_inference_only.py # Strategy-A perm null (~1 sec/perm)
-│   ├── aggregate_permnull_n50_shards.py      # Aggregate sharded perm-null shards
-│   └── _launch_permnull_n50_perm_shard.sh    # tmux launcher for sharded perm null
-├── tabpfn/
-│   ├── compute_top_k_features.py             # Build top-K HVG selection for TabPFN
-│   ├── compute_oof.py                        # Inner-OOF predictions (training residual base)
-│   └── compute_outer.py                      # Outer-fold predictions (val residual base)
-├── interpretability/        # ~100 scripts: SAE, Captum, CMI, Wasserstein, figures
-│   ├── captum_composite_attribution.py       # Captum IG over the canonical model
-│   ├── extract_sae_activations.py            # Pull encoder activations for SAE training
-│   ├── run_sae_sweep.sh                      # 60-config SAE sweep
-│   ├── run_sae_causal_patching.py            # SAE feature causal-patching experiment
-│   ├── run_distributional_resilience.py      # Pseudobulk Wasserstein-1
-│   ├── run_loco_zero_out.py                  # LOCO ΔR² ablation
-│   ├── run_resilience_analyses.py            # Conditional MI on raw pseudobulk
-│   ├── make_baseline_table.py                # Aggregate canonical + 22 baselines
-│   ├── make_readme_fig{1,2,3,4,5}_*.py       # README figure orchestrators
-│   └── ...                                   # ~80 additional analysis + figure scripts
-├── eval/                                     # Evaluation utilities
-└── batch_runners/                            # Sweep runners
-```
-
-### `configs/` — OmegaConf YAMLs
-
-```
-configs/
-├── default.yaml                              # Base configuration (anonymized example paths)
-├── resdec_mhe/
-│   ├── canonical.yaml                        # Canonical reproduction config (the actual one)
-│   ├── example_config.yaml                   # Anonymized template — copy + edit
-│   ├── ablations/                            # Per-ablation YAMLs (no-tabpfn, no-film, ...)
-│   ├── diff_test_no_reg_with_flag.yaml       # DiffAttn variant config
-│   └── entropy_reg.yaml                      # Entropy-regularization variant
-├── ablations/                                # Cross-cutting ablation configs
-├── archived/                                 # Pre-canonical configs (kept for diff/history)
-├── hpo_round6.yaml, hpo_round7.yaml          # Optuna HPO sweep configs
-└── MapMyCells/                               # MapMyCells alignment configs
-```
-
-### `tests/` — pytest tree
-
-```
-tests/
-├── unit/                # Per-module unit tests (5,024 tests, ~12 min serial sweep)
-│   ├── analysis/        # SAE, Captum, CMI, Wasserstein
-│   ├── data/            # Datasets, datamodule, splits, loaders
-│   ├── models/          # Encoder + heads
-│   ├── training/        # Lightning module, optimizers, schedulers
-│   ├── visualization/   # Figure-drawing primitives
-│   ├── interpretability/# Interp orchestrator helper tests
-│   └── archive/         # Pre-canonical legacy tests (excluded by pytest.ini)
-├── integration/         # End-to-end pipeline smoke tests
-├── regression/          # Numerical regression checks
-├── smoke/               # Fast sanity checks
-└── negative/            # Negative-controls (intentional failures)
-```
-
-### `baselines/` — vendored or adapted external baselines
-
-```
-baselines/
-├── mixmil/                # MixMIL (Engelmann et al. 2024) — adapted for the 516-split
-├── scPhase/               # scPhase (Wu et al. 2026) — adapted
-├── gpio/                  # GPIO baseline
-├── cloudpred/             # CloudPred (Daum et al. 2024)
-├── perceiver_io/          # Perceiver-IO baseline
-├── set_transformer/       # Set-transformer-only baseline
-└── abmil/                 # Attention-MIL baseline
-```
-
-### `outputs/` (gitignored) — training + interpretability artifacts
-
-```
-outputs/
-├── canonical/                                  # Canonical run artifacts
-│   ├── p5_canonical_seed42/                    # 5-fold canonical training output
-│   ├── p5_ablation_*/                          # Ablation training outputs
-│   ├── permutation_test_n50_full/              # N=50 permutation null shards + summary
-│   ├── clinical_baseline/                      # Clinical-only LinReg + ElasticNet
-│   ├── interpretability/                       # All post-hoc analyses
-│   │   ├── captum_ig/                          # Captum IG attribution outputs
-│   │   ├── captum_robustness/                  # GradientSHAP + SmoothGrad
-│   │   ├── attention_attribution/              # AttnLRP / GMAR / GAF outputs
-│   │   ├── distributional_resilience/          # Wasserstein-1 pseudobulk
-│   │   ├── conditional_mi_*.json               # CMI variants (raw_max, raw_vector)
-│   │   ├── loco_zero_out/                      # LOCO ΔR² per CT
-│   │   ├── counterfactuals_{relative,absolute}/# Wachter counterfactuals
-│   │   ├── ccc/, ccc_heterogeneity/            # Cell-cell-communication analyses
-│   │   ├── seed_variation_wilcoxon.json        # Cross-seed Wilcoxon + Stouffer
-│   │   ├── baseline_fdr_correction.json        # BH-FDR + Bonferroni vs 22 baselines
-│   │   ├── paper_baseline_table.{md,csv}       # Full 22-baseline + 13-ablation table
-│   │   └── ...                                 # ~60 additional analysis JSONs
-│   └── sae/                                    # Sparse autoencoder sweep + causal patching
-│       ├── batch_topk/, topk/                  # Per-architecture sweeps
-│       ├── feature_xref_consensus.json         # Consensus across SAE configs
-│       ├── stability_smaller_m/                # 180-config smaller-m sweep
-│       └── cross_seed_stability/               # Cross-seed feature stability
-└── splits.json                                 # Canonical 5-fold split assignments
-```
-
-### `data/` (gitignored) — inputs
-
-```
-data/
-├── snRNAseq/             # Preprocessed AnnData (h5ad)
-├── precomputed/          # Per-subject pseudobulk + cell metadata cache (R*.pt files)
-├── canonical/            # Per-fold TabPFN OOF + outer caches (tabpfn_*.npz)
-├── metadata_ROSMAP/      # Clinical metadata CSV
-├── database/             # CellChatDB ligand-receptor pairs
-└── liana_cache/          # LIANA-derived cell-cell communication graphs
-```
-
-## Citation
-
-```
-Hong, J.H. (2026). ResDec-MHE: Hybrid Graph-Tabular Model for Cognitive
-Resilience Prediction with Multi-Method Interpretability. GitHub:
-https://github.com/Joon-Hwan-Hong/multi-scale-hybrid-hgt
-```
-
-## License
-
-GPL-3.0. See [LICENSE](LICENSE).
-
-## Acknowledgments
-
-PyTorch, PyTorch Lightning, Pyro, OmegaConf, scanpy, anndata, statsmodels, Captum. Baselines: TabPFN-2.6 (Hollmann et al. 2025), XGBoost, MixMIL (Engelmann et al. 2024), scPhase (Wu et al. 2026), GPIO, CloudPred, Perceiver-IO. SAE methodology: Cunningham et al. 2024, Bussmann 2024, Gao 2024, Paulo & Belrose 2025, Heap et al. 2026. ROSMAP cohort: Religious Orders Study and Memory and Aging Project, Rush Alzheimer's Disease Center.
+Code is licensed under [GPL-3.0](LICENSE). Dataset permissions are governed by the respective providers. This work uses data from the ROSMAP studies at the Rush Alzheimer's Disease Center, the Allen Institute's SEA-AD programme and the PsychAD Consortium, along with the source tissue and assay studies.

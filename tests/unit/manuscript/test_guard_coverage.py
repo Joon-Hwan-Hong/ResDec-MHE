@@ -110,13 +110,14 @@ def test_a_number_in_a_footnote_is_checked(probe):
     """Footnotes are a separate package part and no check read it."""
     d = Docx(probe)
     fx = etree.fromstring(d.payload["word/footnotes.xml"])
-    for fn in fx.iter(W + "footnote"):
-        if fn.get(W + "type") in ("separator", "continuationSeparator"):
-            continue
-        t = next(fn.iter(W + "t"), None)
-        if t is not None:
-            t.text = "A note claiming 0.44444 on 777 donors."
-            break
+    used = [int(fn.get(W + "id")) for fn in fx.iter(W + "footnote")]
+    note_id = str(max([0, *used]) + 1)
+    fn = etree.SubElement(fx, W + "footnote")
+    fn.set(W + "id", note_id)
+    t = etree.SubElement(etree.SubElement(etree.SubElement(fn, W + "p"), W + "r"), W + "t")
+    t.text = "A note claiming 0.44444 on 777 donors."
+    reference = etree.SubElement(etree.SubElement(d.paras[2], W + "r"), W + "footnoteReference")
+    reference.set(W + "id", note_id)
     d.payload["word/footnotes.xml"] = etree.tostring(fx, xml_declaration=True,
                                                      encoding="UTF-8", standalone=True)
     assert any("0.44444" in x for x in d.footnote_text())

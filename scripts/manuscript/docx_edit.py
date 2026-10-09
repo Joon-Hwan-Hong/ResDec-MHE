@@ -66,7 +66,7 @@ def main() -> int:
         # `Docx.field_keys` resolves a Word CITATION tag through the bibliography store to the
         # DOI the .ris records. This module used to carry its own copy that returned the raw
         # tag, so the two answered differently about the same document.
-        findings += check_citations(d.field_keys(), a.ris)
+        findings += check_citations(d.field_keys(), a.ris, d.bibliography().values())
 
     for f in findings:
         print(f, file=sys.stderr)

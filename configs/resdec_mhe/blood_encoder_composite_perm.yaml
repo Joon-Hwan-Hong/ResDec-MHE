@@ -1,0 +1,68 @@
+# PERMUTATION NULL for the full blood composite. The checkpoint is selected on the same fold its
+# metrics are read from, so every val reading carries an inflation this null measures. The paired
+# difference is the quantity; the two raw means are not.
+#
+# This is the deployed model's own shape, base plus encoder residual, with blood in place of
+# tissue at both stages. Without the base the arm's R2 is uncalibrated and only its rank
+# correlation is quotable; with it the R2 is the same quantity as the deployed 0.4266.
+#
+# The sibling `blood_encoder.yaml` targets cogn_global. Every blood arm the manuscript reports is
+# against the residual, so that is the target a comparison needs; the 15 axes and their order are
+# `cogn_residual/copath_all.yaml`'s, and the cache is this arm's own because its splits hold the
+# 272 donors carrying two or more platforms.
+#
+# WHY. Every ante-mortem arm in this project is a ridge, which is a fact about what was built rather
+# than about the problem. The encoder's input contract is a set of entities each carrying a feature
+# vector, and five assay platforms are such a set. `build_blood_precomputed.py` writes the panels
+# into that schema, one directory per fold because each fold's rotation is fitted on its own
+# training donors.
+#
+# WHAT DIFFERS FROM `canonical.yaml`: the entity count is 5 platforms rather than 31 cell types, and
+# the feature width is 191, the widest platform's full-rank rotation, with narrower platforms
+# zero-padded and the mask carrying coverage.
+#
+# TABULAR BASE ON BLOOD. tabpfn_oof_dir / tabpfn_outer_dir hold a TabPFN base fitted on the blood
+# panels, not the tissue base, so no tissue information enters this arm.
+#
+# RUN: CFG=configs/resdec_mhe/blood_encoder.yaml ARMNAME=blood_encoder SEED=42 GPU=0 \
+#      PRECOMPUTED_ROOT=data/blood_precomputed \
+#      bash scripts/resdec_mhe/resilience_ops/run_blood_encoder_arm.sh
+
+experiment:
+  run_name: "blood_encoder_composite_perm_seed42"
+
+model:
+  n_genes: 191
+  n_cell_types: 5
+  resdec_head:
+    d_metadata: 8
+    n_heads: 4
+    n_stages: 1
+    aux_lambdas: [1.0]
+    use_diff_attn: false
+
+training:
+  lr: 0.0015
+  weight_decay: 5.6e-6
+  max_epochs: 20
+  early_stopping:
+    patience: 5
+    min_epochs: 3
+    min_delta: 0.0
+    monitor: "val/r2"
+    mode: "max"
+
+data:
+  metadata_path: data/metadata_ROSMAP/
+  cell_type_order: [metabolon, baker, leiden, somascan, monocyte]
+  dataloader:
+    batch_size: 24
+  use_cached_embeddings: false
+  residualize_against:
+    axes: ["gpath", "cvda_4gp2", "caa_4gp", "arteriol_scler", "tdp_st4",
+           "ci_num2_gct", "ci_num2_mct", "dlbdx_bin", "hspath_typ_bin",
+           "cvda_4gp2_missing", "caa_4gp_missing", "arteriol_scler_missing",
+           "tdp_st4_missing", "dlbdx_bin_missing", "hspath_typ_bin_missing"]
+    cache_dir: "outputs/canonical/blood_encoder_residual_perm/cache"
+  tabpfn_oof_dir: outputs/canonical/blood_tabpfn_base
+  tabpfn_outer_dir: outputs/canonical/blood_tabpfn_base

@@ -3,10 +3,10 @@
 # ═══════════════════════════════════════════════════════════════════════════════
 #
 # Identical to canonical except use_film=False → ResDecMHEHead bypasses FiLM
-# entirely (z_cond = z_encoder, no metadata-derived modulation). Note the
-# canonical run uses zero metadata, so FiLM's actual effect is bounded by
-# near-identity init perturbation. This ablation removes even that
-# perturbation by skipping the module entirely.
+# entirely (z_cond = z_encoder, no metadata-derived modulation). The canonical
+# run conditions on the real donor metadata (train.py requires metadata.csv),
+# and its FiLM weights converge near identity, so this ablation measures what
+# that near-inert modulation contributes.
 
 experiment:
   run_name: "p5_ablation_no_film"

@@ -273,3 +273,65 @@ def test_clearing_the_floor_means_no_draw_reached_it_not_a_median_comparison(rep
     assert report._add_one_p_ge(null, above_mean_below_max) > p_floor
     above_max = 51.0
     assert report._add_one_p_ge(null, above_max) == pytest.approx(p_floor)
+
+
+# --- the covariate-adjusted floor ------------------------------------------------------
+
+
+def test_adjusted_floor_moves_nucleus_count_with_expression_and_holds_donor_covariates(
+    driver, tmp_path, monkeypatch,
+):
+    """Reassignment permutes the expression donor axis. The population nucleus count
+    describes the expression row (how many nuclei were averaged into it), so it must
+    travel with that row; age and the other donor-level covariates belong to the clinical
+    row and must stay. A floor that held the count fixed would pair donor i's expression
+    with donor j's sampling depth, and one that permuted the donor covariates would move
+    the clinical table the floor is defined to hold."""
+    import pandas as pd
+
+    n = 12
+    pb = np.arange(n * 2 * 1, dtype=float).reshape(n, 2, 1)
+    df = pd.DataFrame({
+        "cogn_global": np.linspace(-1, 1, n), "gpath": np.linspace(0, 2, n),
+        "age": np.arange(n, dtype=float), "nuc_a": 100 + np.arange(n, dtype=float),
+        "nuc_b": 200 + np.arange(n, dtype=float),
+    })
+    seen = {}
+
+    def fake_run_one_method(*, method, pseudobulk, cohort_df, cell_type_names, gene_names,
+                            covariate_cols, ct_covariate_cols, **_kw):
+        seen[method] = (pseudobulk.copy(), cohort_df.copy(), list(covariate_cols),
+                        dict(ct_covariate_cols))
+        main = pd.DataFrame({"cell_type": ["A", "B"], "gene": ["g", "g"],
+                             "p": [0.5, 0.5], "effect_sign": [1.0, 1.0]})
+        return {"main": main}, None, 0.0
+
+    monkeypatch.setattr(driver, "_run_one_method", fake_run_one_method)
+    payload = driver.run_draw(
+        draw=3, pseudobulk=pb, cohort_df=df, cell_type_names=["A", "B"], gene_names=["g"],
+        out_dir=tmp_path, n_jobs=1, covariate_cols=["age"],
+        ct_covariate_cols={"A": ["nuc_a"], "B": ["nuc_b"]},
+    )
+    perm = driver.donor_permutation(n, 3)
+    assert not np.array_equal(perm, np.arange(n))
+    for method, (pb_seen, df_seen, cov, ct_cov) in seen.items():
+        assert np.array_equal(pb_seen, pb[perm]), method
+        assert np.array_equal(df_seen["nuc_a"].to_numpy(), df["nuc_a"].to_numpy()[perm])
+        assert np.array_equal(df_seen["nuc_b"].to_numpy(), df["nuc_b"].to_numpy()[perm])
+        assert np.array_equal(df_seen["age"].to_numpy(), df["age"].to_numpy())
+        assert np.array_equal(df_seen["cogn_global"].to_numpy(), df["cogn_global"].to_numpy())
+        assert cov == ["age"] and ct_cov == {"A": ["nuc_a"], "B": ["nuc_b"]}
+    assert len(seen) == 4
+    assert payload["expression_bound_covariate_cols"] == ["nuc_a", "nuc_b"]
+    # the caller's frame is untouched
+    assert np.array_equal(df["nuc_a"].to_numpy(), 100 + np.arange(n, dtype=float))
+
+
+def test_adjusted_floor_refuses_the_unadjusted_draws_directory(driver, monkeypatch):
+    """Completed draws are skipped, so an adjusted run pointed at the unadjusted tree
+    would return the unadjusted floor under an adjusted label."""
+    import sys
+
+    monkeypatch.setattr(sys, "argv", ["x", "--covariates", "meta_review_20261008"])
+    with pytest.raises(SystemExit):
+        driver.main()

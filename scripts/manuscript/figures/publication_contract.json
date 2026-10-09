@@ -1,0 +1,1334 @@
+{
+  "version": "2026-10-09-review-cycle",
+  "design_plan": "docs/plans/2026-10-08-meta-review-framing.md",
+  "source_kind": "Reviewed caption/panel/estimand specification; numbers refer to 20261008b display labels",
+  "figures": [
+    {
+      "key": "figure1",
+      "number": 1,
+      "display_number": 1,
+      "caption": "Figure 1 | Inputs, model and scientific readouts. A) ROSMAP combines DLPFC snRNA-seq with the 111-donor multiregion resource across six broad brain regions. SEA-AD supplies ten regional inputs and PsychAD supplies DLPFC. Medial cutaways show coloured right-hemisphere atlas proxies for sampled regions; A/P indicate anterior/posterior. SEA-AD MEC and LEC denote distinct sampled regions sharing one entorhinal atlas proxy. UMAPs retain provider coordinates and colours for eight broad cell classes. ROSMAP's embedding covers its multiregion source; PsychAD uses the 762-donor input roster. Brain matrices show actual population-average and individual-nucleus normalized log expression on a shared dark-to-light lajolla_r scale. Blood matrices show encoded assay features from sixteen complete-assay ROSMAP donors, standardized independently by feature for display; the local purple–orange key identifies negative, zero and positive values. The three offset serum matrices represent lipids, oxylipins and metabolites; plasma proteins and monocyte RNA are separate. B) The framework combines population profiles, expression-derived cell–cell communication and within-population nucleus information. Blood variants encode assay profiles, and combined-input variants retain both measurement types. Applications use their specified pathology and donor inputs, integrating foundation prediction where prescribed. Brain and blood variants predict cognitive level, with resilience defined as pathology-adjusted cognition; the brain historical-rate application uses its own decline target. C) Schematic cellular/gene, brain–blood correspondence and cognitive-change readouts. OPC, oligodendrocyte precursor. PFC (prefrontal cortex), AG/AnG (angular gyrus), MTC/MTG (middle temporal cortex/gyrus), EC (entorhinal cortex), MEC (medial entorhinal cortex), LEC (lateral entorhinal cortex), HC/HIP (hippocampus), TH (anterior thalamus), DFC/DLPFC (dorsolateral frontal/prefrontal cortex), FI (frontoinsula), ITG/STG (inferior/superior temporal gyrus) and V1C (primary visual cortex).",
+      "panels": {
+        "A": "Inputs",
+        "B": "Model",
+        "C": "Schematic scientific readouts"
+      },
+      "sources": [
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/asset_sources.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/blood_baker_features.png",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/blood_leiden_features.png",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/blood_metabolon_features.png",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/blood_monocyte_features.png",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/blood_somascan_features.png",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/brain_nuclei_bilbao.png",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/brain_nuclei_lajolla_r.png",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/brain_population_bilbao.png",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/brain_population_lajolla_r.png",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/palettes/bilbao.txt",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/palettes/lajolla.txt",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/palettes/source_manifest.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_anatomy.png",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_anatomy_lateral.png",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_anatomy_medial.plotly.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_anatomy_medial.png",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_anatomy_medial.svg",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_existing_umap.png",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_logo.png",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/rosmap_anatomy.png",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/rosmap_anatomy_lateral.png",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/rosmap_anatomy_medial.plotly.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/rosmap_anatomy_medial.png",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/rosmap_anatomy_medial.svg",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/rosmap_existing_umap.png",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_anatomy.png",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_anatomy_lateral.png",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_anatomy_medial.plotly.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_anatomy_medial.png",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_anatomy_medial.svg",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_existing_umap.png",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_logo.png",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/cohort_anatomy_meshes.npz",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/display_refinement_manifest.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/orientation_legibility_closure.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/palette_display_readback.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/psychad_anatomy.plotly.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/psychad_anatomy_lateral.plotly.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/psychad_existing_umap.npz",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/rosmap_anatomy.plotly.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/rosmap_anatomy_lateral.plotly.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/rosmap_existing_umap.npz",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/seaad_anatomy.plotly.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/seaad_anatomy_lateral.plotly.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/seaad_existing_umap.npz",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/anatomy_manifest.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/asset_readback.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/atlas_catalogue.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/cohort_order_refinement_20261007.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/consumed_anatomy_maps.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/display_source_manifest.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/distinct_entorhinal_refinement_20261007.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/green2024_primary_fulltext.txt",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/historical_neutral_medial_anatomy_manifest_20261007.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/liu2025_primary_fulltext.txt",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/medial_anatomy_manifest.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/pre_cohort_order_geometry_20261007.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/pre_distinct_entorhinal_geometry_20261007.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/producer_idempotence_validation.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/psychad_roster_filter_readback.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/region_colour_label_refinement_20261007.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/region_labels_medial_anatomy_browser.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/region_labels_scene_audit.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/reviewed_cohort_order_stage_audit.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/reviewed_distinct_entorhinal_stage_audit.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/reviewed_stage_colour_vision_audit.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/reviewed_stage_region_label_audit.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/right_hemisphere_source_meshes.npz",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/rosmap_primary_region_audit.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/rosmap_primary_region_audit.md",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/umap_manifest.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_scripts/build_figure1_cohort_order_20261007.py",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_scripts/build_figure1_distinct_entorhinal_20261007.py",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_scripts/build_figure1_region_labels_20261007.py",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_scripts/publish_figure1_cohort_order_20261007.py",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_scripts/publish_figure1_distinct_entorhinal_20261007.py",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_scripts/publish_figure1_region_labels_20261007.py",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_scripts/render_medial_anatomy_assets_20261007.mjs",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/plotly.min.js",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/psychad_anatomy.html",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/psychad_anatomy_lateral.html",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/psychad_anatomy_medial.html",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/rosmap_anatomy.html",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/rosmap_anatomy_lateral.html",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/rosmap_anatomy_medial.html",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/seaad_anatomy.html",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/seaad_anatomy_lateral.html",
+        "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/seaad_anatomy_medial.html",
+        "/host/milan/tank/Joon/proj_ml_snrna/scripts/manuscript/figures/figure1_design.py",
+        "/host/milan/tank/Joon/proj_ml_snrna/scripts/manuscript/figures/figure1_framework.html",
+        "/host/milan/tank/Joon/proj_ml_snrna/scripts/manuscript/figures/figure1_geometry.json",
+        "/host/milan/tank/Joon/proj_ml_snrna/scripts/manuscript/figures/figure1_html.py",
+        "/host/milan/tank/Joon/proj_ml_snrna/scripts/manuscript/figures/png_resolution.mjs",
+        "/host/milan/tank/Joon/proj_ml_snrna/scripts/manuscript/figures/render_figure1_html.mjs",
+        "/host/milan/tank/Joon/proj_ml_snrna/scripts/manuscript/figures/style.py",
+        "outputs/canonical/manuscript_figures/framework_display/reader_revision_20261007/published_display_data/figure1.data.json",
+        "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_story_revision_20261007/figure1_source_contract.json"
+      ],
+      "panel_source_contracts": {
+        "A": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_story_revision_20261007/figure1_source_contract.json",
+          "sources": [
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/asset_sources.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/blood_baker_features.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/blood_leiden_features.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/blood_metabolon_features.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/blood_monocyte_features.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/blood_somascan_features.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/brain_nuclei_bilbao.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/brain_nuclei_lajolla_r.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/brain_population_bilbao.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/brain_population_lajolla_r.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/palettes/bilbao.txt",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/palettes/lajolla.txt",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/palettes/source_manifest.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_anatomy.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_anatomy_lateral.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_anatomy_medial.plotly.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_anatomy_medial.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_anatomy_medial.svg",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_existing_umap.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_logo.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/rosmap_anatomy.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/rosmap_anatomy_lateral.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/rosmap_anatomy_medial.plotly.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/rosmap_anatomy_medial.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/rosmap_anatomy_medial.svg",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/rosmap_existing_umap.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_anatomy.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_anatomy_lateral.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_anatomy_medial.plotly.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_anatomy_medial.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_anatomy_medial.svg",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_existing_umap.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_logo.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/cohort_anatomy_meshes.npz",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/display_refinement_manifest.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/orientation_legibility_closure.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/palette_display_readback.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/psychad_anatomy.plotly.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/psychad_anatomy_lateral.plotly.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/psychad_existing_umap.npz",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/rosmap_anatomy.plotly.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/rosmap_anatomy_lateral.plotly.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/rosmap_existing_umap.npz",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/seaad_anatomy.plotly.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/seaad_anatomy_lateral.plotly.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/seaad_existing_umap.npz",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/anatomy_manifest.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/asset_readback.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/atlas_catalogue.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/cohort_order_refinement_20261007.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/consumed_anatomy_maps.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/display_source_manifest.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/distinct_entorhinal_refinement_20261007.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/green2024_primary_fulltext.txt",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/historical_neutral_medial_anatomy_manifest_20261007.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/liu2025_primary_fulltext.txt",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/medial_anatomy_manifest.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/pre_cohort_order_geometry_20261007.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/pre_distinct_entorhinal_geometry_20261007.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/producer_idempotence_validation.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/psychad_roster_filter_readback.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/region_colour_label_refinement_20261007.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/region_labels_medial_anatomy_browser.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/region_labels_scene_audit.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/reviewed_cohort_order_stage_audit.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/reviewed_distinct_entorhinal_stage_audit.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/reviewed_stage_colour_vision_audit.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/reviewed_stage_region_label_audit.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/right_hemisphere_source_meshes.npz",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/rosmap_primary_region_audit.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/rosmap_primary_region_audit.md",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/umap_manifest.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_scripts/build_figure1_cohort_order_20261007.py",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_scripts/build_figure1_distinct_entorhinal_20261007.py",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_scripts/build_figure1_region_labels_20261007.py",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_scripts/publish_figure1_cohort_order_20261007.py",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_scripts/publish_figure1_distinct_entorhinal_20261007.py",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_scripts/publish_figure1_region_labels_20261007.py",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_scripts/render_medial_anatomy_assets_20261007.mjs",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/plotly.min.js",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/psychad_anatomy.html",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/psychad_anatomy_lateral.html",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/psychad_anatomy_medial.html",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/rosmap_anatomy.html",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/rosmap_anatomy_lateral.html",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/rosmap_anatomy_medial.html",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/seaad_anatomy.html",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/seaad_anatomy_lateral.html",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/seaad_anatomy_medial.html",
+            "/host/milan/tank/Joon/proj_ml_snrna/scripts/manuscript/figures/figure1_design.py",
+            "/host/milan/tank/Joon/proj_ml_snrna/scripts/manuscript/figures/figure1_framework.html",
+            "/host/milan/tank/Joon/proj_ml_snrna/scripts/manuscript/figures/figure1_geometry.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/scripts/manuscript/figures/figure1_html.py",
+            "/host/milan/tank/Joon/proj_ml_snrna/scripts/manuscript/figures/png_resolution.mjs",
+            "/host/milan/tank/Joon/proj_ml_snrna/scripts/manuscript/figures/render_figure1_html.mjs",
+            "/host/milan/tank/Joon/proj_ml_snrna/scripts/manuscript/figures/style.py",
+            "outputs/canonical/manuscript_figures/framework_display/reader_revision_20261007/published_display_data/figure1.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_story_revision_20261007/figure1_source_contract.json"
+          ],
+          "fields": [],
+          "contract": "Inputs",
+          "figure_estimand_and_decoding": "Figure 1 | Inputs, model and scientific readouts. A) ROSMAP combines DLPFC snRNA-seq with the 111-donor multiregion resource across six broad brain regions. SEA-AD supplies ten regional inputs and PsychAD supplies DLPFC. Medial cutaways show coloured right-hemisphere atlas proxies for sampled regions; A/P indicate anterior/posterior. SEA-AD MEC and LEC denote distinct sampled regions sharing one entorhinal atlas proxy. UMAPs retain provider coordinates and colours for eight broad cell classes. ROSMAP's embedding covers its multiregion source; PsychAD uses the 762-donor input roster. Brain matrices show actual population-average and individual-nucleus normalized log expression on a shared dark-to-light lajolla_r scale. Blood matrices show encoded assay features from sixteen complete-assay ROSMAP donors, standardized independently by feature for display; the local purple–orange key identifies negative, zero and positive values. The three offset serum matrices represent lipids, oxylipins and metabolites; plasma proteins and monocyte RNA are separate. B) The framework combines population profiles, expression-derived cell–cell communication and within-population nucleus information. Blood variants encode assay profiles, and combined-input variants retain both measurement types. Applications use their specified pathology and donor inputs, integrating foundation prediction where prescribed. Brain and blood variants predict cognitive level, with resilience defined as pathology-adjusted cognition; the brain historical-rate application uses its own decline target. C) Schematic cellular/gene, brain–blood correspondence and cognitive-change readouts. OPC, oligodendrocyte precursor. PFC (prefrontal cortex), AG/AnG (angular gyrus), MTC/MTG (middle temporal cortex/gyrus), EC (entorhinal cortex), MEC (medial entorhinal cortex), LEC (lateral entorhinal cortex), HC/HIP (hippocampus), TH (anterior thalamus), DFC/DLPFC (dorsolateral frontal/prefrontal cortex), FI (frontoinsula), ITG/STG (inferior/superior temporal gyrus) and V1C (primary visual cortex)."
+        },
+        "B": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_story_revision_20261007/figure1_source_contract.json",
+          "sources": [
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/asset_sources.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/blood_baker_features.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/blood_leiden_features.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/blood_metabolon_features.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/blood_monocyte_features.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/blood_somascan_features.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/brain_nuclei_bilbao.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/brain_nuclei_lajolla_r.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/brain_population_bilbao.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/brain_population_lajolla_r.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/palettes/bilbao.txt",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/palettes/lajolla.txt",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/palettes/source_manifest.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_anatomy.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_anatomy_lateral.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_anatomy_medial.plotly.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_anatomy_medial.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_anatomy_medial.svg",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_existing_umap.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_logo.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/rosmap_anatomy.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/rosmap_anatomy_lateral.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/rosmap_anatomy_medial.plotly.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/rosmap_anatomy_medial.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/rosmap_anatomy_medial.svg",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/rosmap_existing_umap.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_anatomy.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_anatomy_lateral.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_anatomy_medial.plotly.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_anatomy_medial.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_anatomy_medial.svg",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_existing_umap.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_logo.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/cohort_anatomy_meshes.npz",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/display_refinement_manifest.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/orientation_legibility_closure.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/palette_display_readback.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/psychad_anatomy.plotly.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/psychad_anatomy_lateral.plotly.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/psychad_existing_umap.npz",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/rosmap_anatomy.plotly.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/rosmap_anatomy_lateral.plotly.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/rosmap_existing_umap.npz",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/seaad_anatomy.plotly.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/seaad_anatomy_lateral.plotly.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/seaad_existing_umap.npz",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/anatomy_manifest.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/asset_readback.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/atlas_catalogue.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/cohort_order_refinement_20261007.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/consumed_anatomy_maps.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/display_source_manifest.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/distinct_entorhinal_refinement_20261007.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/green2024_primary_fulltext.txt",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/historical_neutral_medial_anatomy_manifest_20261007.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/liu2025_primary_fulltext.txt",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/medial_anatomy_manifest.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/pre_cohort_order_geometry_20261007.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/pre_distinct_entorhinal_geometry_20261007.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/producer_idempotence_validation.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/psychad_roster_filter_readback.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/region_colour_label_refinement_20261007.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/region_labels_medial_anatomy_browser.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/region_labels_scene_audit.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/reviewed_cohort_order_stage_audit.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/reviewed_distinct_entorhinal_stage_audit.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/reviewed_stage_colour_vision_audit.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/reviewed_stage_region_label_audit.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/right_hemisphere_source_meshes.npz",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/rosmap_primary_region_audit.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/rosmap_primary_region_audit.md",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/umap_manifest.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_scripts/build_figure1_cohort_order_20261007.py",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_scripts/build_figure1_distinct_entorhinal_20261007.py",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_scripts/build_figure1_region_labels_20261007.py",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_scripts/publish_figure1_cohort_order_20261007.py",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_scripts/publish_figure1_distinct_entorhinal_20261007.py",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_scripts/publish_figure1_region_labels_20261007.py",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_scripts/render_medial_anatomy_assets_20261007.mjs",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/plotly.min.js",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/psychad_anatomy.html",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/psychad_anatomy_lateral.html",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/psychad_anatomy_medial.html",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/rosmap_anatomy.html",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/rosmap_anatomy_lateral.html",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/rosmap_anatomy_medial.html",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/seaad_anatomy.html",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/seaad_anatomy_lateral.html",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/seaad_anatomy_medial.html",
+            "/host/milan/tank/Joon/proj_ml_snrna/scripts/manuscript/figures/figure1_design.py",
+            "/host/milan/tank/Joon/proj_ml_snrna/scripts/manuscript/figures/figure1_framework.html",
+            "/host/milan/tank/Joon/proj_ml_snrna/scripts/manuscript/figures/figure1_geometry.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/scripts/manuscript/figures/figure1_html.py",
+            "/host/milan/tank/Joon/proj_ml_snrna/scripts/manuscript/figures/png_resolution.mjs",
+            "/host/milan/tank/Joon/proj_ml_snrna/scripts/manuscript/figures/render_figure1_html.mjs",
+            "/host/milan/tank/Joon/proj_ml_snrna/scripts/manuscript/figures/style.py",
+            "outputs/canonical/manuscript_figures/framework_display/reader_revision_20261007/published_display_data/figure1.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_story_revision_20261007/figure1_source_contract.json"
+          ],
+          "fields": [],
+          "contract": "Model",
+          "figure_estimand_and_decoding": "Figure 1 | Inputs, model and scientific readouts. A) ROSMAP combines DLPFC snRNA-seq with the 111-donor multiregion resource across six broad brain regions. SEA-AD supplies ten regional inputs and PsychAD supplies DLPFC. Medial cutaways show coloured right-hemisphere atlas proxies for sampled regions; A/P indicate anterior/posterior. SEA-AD MEC and LEC denote distinct sampled regions sharing one entorhinal atlas proxy. UMAPs retain provider coordinates and colours for eight broad cell classes. ROSMAP's embedding covers its multiregion source; PsychAD uses the 762-donor input roster. Brain matrices show actual population-average and individual-nucleus normalized log expression on a shared dark-to-light lajolla_r scale. Blood matrices show encoded assay features from sixteen complete-assay ROSMAP donors, standardized independently by feature for display; the local purple–orange key identifies negative, zero and positive values. The three offset serum matrices represent lipids, oxylipins and metabolites; plasma proteins and monocyte RNA are separate. B) The framework combines population profiles, expression-derived cell–cell communication and within-population nucleus information. Blood variants encode assay profiles, and combined-input variants retain both measurement types. Applications use their specified pathology and donor inputs, integrating foundation prediction where prescribed. Brain and blood variants predict cognitive level, with resilience defined as pathology-adjusted cognition; the brain historical-rate application uses its own decline target. C) Schematic cellular/gene, brain–blood correspondence and cognitive-change readouts. OPC, oligodendrocyte precursor. PFC (prefrontal cortex), AG/AnG (angular gyrus), MTC/MTG (middle temporal cortex/gyrus), EC (entorhinal cortex), MEC (medial entorhinal cortex), LEC (lateral entorhinal cortex), HC/HIP (hippocampus), TH (anterior thalamus), DFC/DLPFC (dorsolateral frontal/prefrontal cortex), FI (frontoinsula), ITG/STG (inferior/superior temporal gyrus) and V1C (primary visual cortex)."
+        },
+        "C": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_story_revision_20261007/figure1_source_contract.json",
+          "sources": [
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/asset_sources.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/blood_baker_features.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/blood_leiden_features.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/blood_metabolon_features.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/blood_monocyte_features.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/blood_somascan_features.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/brain_nuclei_bilbao.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/brain_nuclei_lajolla_r.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/brain_population_bilbao.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/brain_population_lajolla_r.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/palettes/bilbao.txt",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/palettes/lajolla.txt",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/palettes/source_manifest.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_anatomy.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_anatomy_lateral.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_anatomy_medial.plotly.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_anatomy_medial.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_anatomy_medial.svg",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_existing_umap.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_logo.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/rosmap_anatomy.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/rosmap_anatomy_lateral.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/rosmap_anatomy_medial.plotly.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/rosmap_anatomy_medial.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/rosmap_anatomy_medial.svg",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/rosmap_existing_umap.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_anatomy.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_anatomy_lateral.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_anatomy_medial.plotly.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_anatomy_medial.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_anatomy_medial.svg",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_existing_umap.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_logo.png",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/cohort_anatomy_meshes.npz",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/display_refinement_manifest.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/orientation_legibility_closure.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/palette_display_readback.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/psychad_anatomy.plotly.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/psychad_anatomy_lateral.plotly.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/psychad_existing_umap.npz",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/rosmap_anatomy.plotly.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/rosmap_anatomy_lateral.plotly.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/rosmap_existing_umap.npz",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/seaad_anatomy.plotly.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/seaad_anatomy_lateral.plotly.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/seaad_existing_umap.npz",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/anatomy_manifest.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/asset_readback.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/atlas_catalogue.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/cohort_order_refinement_20261007.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/consumed_anatomy_maps.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/display_source_manifest.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/distinct_entorhinal_refinement_20261007.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/green2024_primary_fulltext.txt",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/historical_neutral_medial_anatomy_manifest_20261007.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/liu2025_primary_fulltext.txt",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/medial_anatomy_manifest.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/pre_cohort_order_geometry_20261007.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/pre_distinct_entorhinal_geometry_20261007.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/producer_idempotence_validation.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/psychad_roster_filter_readback.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/region_colour_label_refinement_20261007.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/region_labels_medial_anatomy_browser.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/region_labels_scene_audit.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/reviewed_cohort_order_stage_audit.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/reviewed_distinct_entorhinal_stage_audit.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/reviewed_stage_colour_vision_audit.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/reviewed_stage_region_label_audit.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/right_hemisphere_source_meshes.npz",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/rosmap_primary_region_audit.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/rosmap_primary_region_audit.md",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/umap_manifest.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_scripts/build_figure1_cohort_order_20261007.py",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_scripts/build_figure1_distinct_entorhinal_20261007.py",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_scripts/build_figure1_region_labels_20261007.py",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_scripts/publish_figure1_cohort_order_20261007.py",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_scripts/publish_figure1_distinct_entorhinal_20261007.py",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_scripts/publish_figure1_region_labels_20261007.py",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_scripts/render_medial_anatomy_assets_20261007.mjs",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/plotly.min.js",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/psychad_anatomy.html",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/psychad_anatomy_lateral.html",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/psychad_anatomy_medial.html",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/rosmap_anatomy.html",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/rosmap_anatomy_lateral.html",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/rosmap_anatomy_medial.html",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/seaad_anatomy.html",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/seaad_anatomy_lateral.html",
+            "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/seaad_anatomy_medial.html",
+            "/host/milan/tank/Joon/proj_ml_snrna/scripts/manuscript/figures/figure1_design.py",
+            "/host/milan/tank/Joon/proj_ml_snrna/scripts/manuscript/figures/figure1_framework.html",
+            "/host/milan/tank/Joon/proj_ml_snrna/scripts/manuscript/figures/figure1_geometry.json",
+            "/host/milan/tank/Joon/proj_ml_snrna/scripts/manuscript/figures/figure1_html.py",
+            "/host/milan/tank/Joon/proj_ml_snrna/scripts/manuscript/figures/png_resolution.mjs",
+            "/host/milan/tank/Joon/proj_ml_snrna/scripts/manuscript/figures/render_figure1_html.mjs",
+            "/host/milan/tank/Joon/proj_ml_snrna/scripts/manuscript/figures/style.py",
+            "outputs/canonical/manuscript_figures/framework_display/reader_revision_20261007/published_display_data/figure1.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_story_revision_20261007/figure1_source_contract.json"
+          ],
+          "fields": [],
+          "contract": "Schematic scientific readouts",
+          "figure_estimand_and_decoding": "Figure 1 | Inputs, model and scientific readouts. A) ROSMAP combines DLPFC snRNA-seq with the 111-donor multiregion resource across six broad brain regions. SEA-AD supplies ten regional inputs and PsychAD supplies DLPFC. Medial cutaways show coloured right-hemisphere atlas proxies for sampled regions; A/P indicate anterior/posterior. SEA-AD MEC and LEC denote distinct sampled regions sharing one entorhinal atlas proxy. UMAPs retain provider coordinates and colours for eight broad cell classes. ROSMAP's embedding covers its multiregion source; PsychAD uses the 762-donor input roster. Brain matrices show actual population-average and individual-nucleus normalized log expression on a shared dark-to-light lajolla_r scale. Blood matrices show encoded assay features from sixteen complete-assay ROSMAP donors, standardized independently by feature for display; the local purple–orange key identifies negative, zero and positive values. The three offset serum matrices represent lipids, oxylipins and metabolites; plasma proteins and monocyte RNA are separate. B) The framework combines population profiles, expression-derived cell–cell communication and within-population nucleus information. Blood variants encode assay profiles, and combined-input variants retain both measurement types. Applications use their specified pathology and donor inputs, integrating foundation prediction where prescribed. Brain and blood variants predict cognitive level, with resilience defined as pathology-adjusted cognition; the brain historical-rate application uses its own decline target. C) Schematic cellular/gene, brain–blood correspondence and cognitive-change readouts. OPC, oligodendrocyte precursor. PFC (prefrontal cortex), AG/AnG (angular gyrus), MTC/MTG (middle temporal cortex/gyrus), EC (entorhinal cortex), MEC (medial entorhinal cortex), LEC (lateral entorhinal cortex), HC/HIP (hippocampus), TH (anterior thalamus), DFC/DLPFC (dorsolateral frontal/prefrontal cortex), FI (frontoinsula), ITG/STG (inferior/superior temporal gyrus) and V1C (primary visual cortex)."
+        }
+      },
+      "caption_numbering": "display",
+      "caption_editorial_override": {
+        "source_text": "Figure 1 | Inputs, model and scientific readouts. A) ROSMAP combines DLPFC snRNA-seq with the 111-donor multiregion resource across six broad brain regions. SEA-AD supplies ten regional inputs and PsychAD supplies DLPFC. Medial cutaways show coloured right-hemisphere atlas proxies for sampled regions; A/P indicate anterior/posterior. SEA-AD MEC and LEC denote distinct sampled regions sharing one entorhinal atlas proxy. UMAPs retain provider coordinates and colours for eight broad cell classes. ROSMAP's embedding covers its multiregion source; PsychAD uses the 762-donor input roster. Brain matrices show actual population-average and individual-nucleus normalized log expression on a shared dark-to-light lajolla_r scale. Blood matrices show encoded assay features from sixteen complete-assay ROSMAP donors, standardized independently by feature for display; the local purple–orange key identifies negative, zero and positive values. The three offset serum matrices represent lipids, oxylipins and metabolites; plasma proteins and monocyte RNA are separate. B) The framework combines population profiles, expression-derived cell–cell communication and within-population nucleus information. Blood variants encode assay profiles, and combined-input variants retain both measurement types. Applications use their specified pathology and donor inputs, integrating foundation prediction where prescribed. Brain and blood variants predict cognitive level, with resilience defined as pathology-adjusted cognition; the brain historical-rate application uses its own decline target. C) Schematic cellular/gene, brain–blood correspondence and cognitive-change readouts. OPC, oligodendrocyte precursor. PFC (prefrontal cortex), AG/AnG (angular gyrus), MTC/MTG (middle temporal cortex/gyrus), EC (entorhinal cortex), MEC (medial entorhinal cortex), LEC (lateral entorhinal cortex), HC/HIP (hippocampus), TH (anterior thalamus), DFC/DLPFC (dorsolateral frontal/prefrontal cortex), FI (frontoinsula), ITG/STG (inferior/superior temporal gyrus) and V1C (primary visual cortex).",
+        "source_text_sha256": "914f2f76b6b886a2ba5ef5babe99ce44b7190f8810d5227123661e71c3086498",
+        "published_text": "Figure 1 | Inputs, model and scientific readouts. A) ROSMAP combines DLPFC snRNA-seq with the 111-donor multiregion resource across six broad brain regions. SEA-AD supplies ten regional inputs and PsychAD supplies DLPFC. Medial cutaways show coloured right-hemisphere atlas proxies for sampled regions; A/P indicate anterior/posterior. SEA-AD MEC and LEC denote distinct sampled regions sharing one entorhinal atlas proxy. UMAPs retain provider coordinates and colours for eight broad cell classes. ROSMAP's embedding covers its multiregion source; PsychAD uses the 762-donor input roster. Brain matrices show actual population-average and individual-nucleus normalized log expression on a shared dark-to-light lajolla_r scale. Blood matrices show encoded assay features from sixteen complete-assay ROSMAP donors, standardized independently by feature for display; the local purple–orange key identifies negative, zero and positive values. The three offset serum matrices represent lipids, oxylipins and metabolites; plasma proteins and monocyte RNA are separate. B) The framework combines population profiles, expression-derived cell–cell communication and within-population nucleus information. Blood variants encode assay profiles, and combined-input variants retain both measurement types. Applications use their specified pathology and donor inputs, integrating foundation prediction where prescribed. Brain and blood variants predict cognitive level, with resilience defined as pathology-adjusted cognition; the brain historical-rate application uses its own decline target. C) Schematic cellular/gene, brain–blood correspondence and cognitive-change readouts. OPC, oligodendrocyte precursor. PFC (prefrontal cortex), AG/AnG (angular gyrus), MTC/MTG (middle temporal cortex/gyrus), EC (entorhinal cortex), MEC (medial entorhinal cortex), LEC (lateral entorhinal cortex), HC/HIP (hippocampus), TH (anterior thalamus), DFC/DLPFC (dorsolateral frontal/prefrontal cortex), FI (frontoinsula), ITG/STG (inferior/superior temporal gyrus) and V1C (primary visual cortex).",
+        "published_text_sha256": "914f2f76b6b886a2ba5ef5babe99ce44b7190f8810d5227123661e71c3086498",
+        "reason": "Current source-native caption decodes reviewed region colours and labels; original caption is preserved in archive and source refinement record."
+      },
+      "family_key": "figure1",
+      "scientific_family_id": "framework"
+    },
+    {
+      "key": "figure2",
+      "number": 2,
+      "display_number": 2,
+      "caption": "Figure 2 | Independent clinical and anatomical applications. A) Nested out-of-fold predictions against observed cognition in 516 ROSMAP donors; points are donor means over two technical runs, and the dashed line marks equality. R² pooled over both runs' 1,032 predictions is 0.4266; Pearson r of the plotted means is 0.6652. B) PsychAD scores averaged over five frozen ROSMAP models, with Braak stage and CERAD score as the pathology input, at seven observed ratings oriented toward better cognition (−CDR) in 762 donors. Jittered points are donors; boxes give quartiles and medians. Spearman ρ is 0.5773 and R² −0.0872, without recalibration. C) Braak/CERAD-adjusted −CDR against the score of models trained for the pathology-adjusted target (ρ 0.3157, R² 0.0110). D) Every model reading, by rating scored. Adjusted models were trained on pathology-adjusted cognition; no-pathology rows zero the pathology inputs. Grey points are the five frozen models (matched-target rows) and diamonds the ρ of the five-model mean prediction. Open circles are staging references, each rating's Spearman ρ with −Braak stage and −CERAD score (0.5478 and 0.5418 for −CDR), near zero against the staging-adjusted rating by construction. D and E bars are 2,000-resample donor-bootstrap 95% intervals. E) Five frozen models' Spearman ρ in ten SEA-AD regions (n, scored donors). Filled points use stored pathology inputs, open grey circles set all three to zero, black marks give means, and open black circles are −Braak stage. Regional R² values are negative (Table S4). CDR, clinical dementia rating; DFC, dorsolateral prefrontal; MTG/ITG/STG, middle/inferior/superior temporal; MEC/LEC, medial/lateral entorhinal; AnG, angular; FI, frontoinsular; HIP, hippocampus; V1C, primary visual cortex.",
+      "panels": {
+        "A": "ROSMAP nested out-of-fold predictions (mean of two technical runs) against observed cognition, 516 donors",
+        "B": "PsychAD ensemble model score by observed -CDR rating, 762 donors (primary)",
+        "C": "PsychAD adjusted -CDR against the adjusted models' score",
+        "D": "All PsychAD readings with Braak/CERAD staging references and cross-target readings, bootstrap 95% CI",
+        "E": "Ten SEA-AD regions, five frozen models and their mean"
+      },
+      "sources": [
+        "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure3.data.json",
+        "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure3_source_contract.json"
+      ],
+      "panel_source_contracts": {
+        "A": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure3_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure3.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure3_source_contract.json"
+          ],
+          "estimand": "ROSMAP nested out-of-fold predictions (mean of two technical runs) against observed cognition, 516 donors",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure3.data.json"
+        },
+        "B": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure3_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure3.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure3_source_contract.json"
+          ],
+          "estimand": "PsychAD ensemble model score by observed -CDR rating, 762 donors (primary)",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure3.data.json"
+        },
+        "C": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure3_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure3.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure3_source_contract.json"
+          ],
+          "estimand": "PsychAD adjusted -CDR against the adjusted models' score",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure3.data.json"
+        },
+        "D": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure3_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure3.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure3_source_contract.json"
+          ],
+          "estimand": "All PsychAD readings with Braak/CERAD staging references and cross-target readings, bootstrap 95% CI",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure3.data.json"
+        },
+        "E": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure3_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure3.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure3_source_contract.json"
+          ],
+          "estimand": "Ten SEA-AD regions, five frozen models and their mean",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure3.data.json"
+        }
+      },
+      "caption_numbering": "display",
+      "renderer": "reader_revision_20261009.py",
+      "family_key": "figure3",
+      "scientific_family_id": "transport",
+      "caption_revision_20261009": {
+        "previous_published_sha256": "19f67a5b12404f01c0b5b72378bb467ba1bb1ad00ff9ab1471ae90cfedea31df",
+        "published_sha256": "a066fcb5aec3c397856d3fc1766c3fb80c251daa7f4dacebd9d1f5b68ff2d3bf",
+        "spans": [
+          [
+            "D) Every model reading, grouped by the rating scored.",
+            "D) Every model reading, by rating scored."
+          ],
+          [
+            "Bars are donor-bootstrap 95% intervals from 2,000 resamples.",
+            "D and E bars are 2,000-resample donor-bootstrap 95% intervals."
+          ],
+          [
+            "open grey circles below set all three to zero, and black marks give each set's mean. Regional absolute-scale R² values are negative (Table S4).",
+            "open grey circles set all three to zero, black marks give means, and open black circles are −Braak stage. Regional R² values are negative (Table S4)."
+          ],
+          [
+            "AnG, angular gyrus;",
+            "AnG, angular;"
+          ]
+        ],
+        "spans_file": {
+          "path": "outputs/canonical/review_cycle_20261009/figures/caption_edits.json",
+          "sha256": "41b666c26846226ae680f55e3ad2c90b9d0517a80713c587ed25a735b1f702d1"
+        },
+        "reason": "Review cycle of 9 October 2026 (docs/reviews/review_20261008_round3/verified_figures_tables_refs.md): figure fixes re-rendered from saved artifacts; the caption decodes the new marks. The renderer emits this published text.",
+        "superseded_editorial_override": {
+          "source_text_sha256": "a1b82ef17f3e8006b2f91adaa98ffe47cddbfb107c163caa94b1c4b3857e42dd",
+          "published_text_sha256": "19f67a5b12404f01c0b5b72378bb467ba1bb1ad00ff9ab1471ae90cfedea31df",
+          "reason": "Fidelity review of 8 October 2026: wording corrected against the source artifacts; plate unchanged. Review cycle of 9 October 2026 (docs/reviews/review_20261008_round3/checked_captions.json): wording verified against the figures and their source data; plate unchanged."
+        }
+      },
+      "caption_editorial_override": {
+        "source_text": "Figure 2 | Independent clinical and anatomical applications. A) Nested out-of-fold predictions against observed cognition in 516 ROSMAP donors; points are donor means over two technical runs, and the dashed line marks equality. R² pooled over both runs' 1,032 predictions is 0.4266; Pearson r of the plotted means is 0.6652. B) PsychAD scores averaged over five frozen ROSMAP models, with Braak stage and CERAD score as the pathology input, at seven observed ratings oriented toward better cognition (−CDR) in 762 donors. Jittered points are donors; boxes give quartiles and medians. Spearman ρ is 0.5773 and R² −0.0872, without recalibration. C) Braak/CERAD-adjusted −CDR against the score of models trained for the pathology-adjusted target (ρ 0.3157, R² 0.0110). D) Every model reading, by rating scored. Adjusted models were trained on pathology-adjusted cognition; no-pathology rows zero the pathology inputs. Grey points are the five frozen models (matched-target rows) and diamonds the recorded ensemble ρ, not the points' mean. Open circles are staging references, each rating's Spearman ρ with −Braak stage and −CERAD score (0.5478 and 0.5418 for −CDR), near zero against the staging-adjusted rating by construction. D and E bars are 2,000-resample donor-bootstrap 95% intervals. E) Five frozen models' Spearman ρ in ten SEA-AD regions (n, scored donors). Filled points use stored pathology inputs, open grey circles set all three to zero, black marks give means, and open black circles are −Braak stage. Regional R² values are negative (Table S4). CDR, clinical dementia rating; DFC, dorsolateral prefrontal; MTG/ITG/STG, middle/inferior/superior temporal; MEC/LEC, medial/lateral entorhinal; AnG, angular; FI, frontoinsular; HIP, hippocampus; V1C, primary visual cortex.",
+        "source_text_sha256": "a066fcb5aec3c397856d3fc1766c3fb80c251daa7f4dacebd9d1f5b68ff2d3bf",
+        "published_text": "Figure 2 | Independent clinical and anatomical applications. A) Nested out-of-fold predictions against observed cognition in 516 ROSMAP donors; points are donor means over two technical runs, and the dashed line marks equality. R² pooled over both runs' 1,032 predictions is 0.4266; Pearson r of the plotted means is 0.6652. B) PsychAD scores averaged over five frozen ROSMAP models, with Braak stage and CERAD score as the pathology input, at seven observed ratings oriented toward better cognition (−CDR) in 762 donors. Jittered points are donors; boxes give quartiles and medians. Spearman ρ is 0.5773 and R² −0.0872, without recalibration. C) Braak/CERAD-adjusted −CDR against the score of models trained for the pathology-adjusted target (ρ 0.3157, R² 0.0110). D) Every model reading, by rating scored. Adjusted models were trained on pathology-adjusted cognition; no-pathology rows zero the pathology inputs. Grey points are the five frozen models (matched-target rows) and diamonds the ρ of the five-model mean prediction. Open circles are staging references, each rating's Spearman ρ with −Braak stage and −CERAD score (0.5478 and 0.5418 for −CDR), near zero against the staging-adjusted rating by construction. D and E bars are 2,000-resample donor-bootstrap 95% intervals. E) Five frozen models' Spearman ρ in ten SEA-AD regions (n, scored donors). Filled points use stored pathology inputs, open grey circles set all three to zero, black marks give means, and open black circles are −Braak stage. Regional R² values are negative (Table S4). CDR, clinical dementia rating; DFC, dorsolateral prefrontal; MTG/ITG/STG, middle/inferior/superior temporal; MEC/LEC, medial/lateral entorhinal; AnG, angular; FI, frontoinsular; HIP, hippocampus; V1C, primary visual cortex.",
+        "published_text_sha256": "da3ddc1f8f3fa77b1aec746d25b5c464cc04eab9bb363186f47239492850485f",
+        "reason": "Review cycle of 9 October 2026 (docs/reviews/review_20261008_round3/checked_captions.json and checked_captions6.json): wording verified against the figures and their source data; plate unchanged."
+      }
+    },
+    {
+      "key": "figure3",
+      "number": 3,
+      "display_number": 3,
+      "caption": "Figure 3 | Gene relationships with cognition and encoder population dependence. A) HES4 partial-association scores in seven neuronal populations, 516 ROSMAP donors. The score is the mean product of cognition and HES4 residuals on global pathology, over its SD. Circles are original scores with donor-bootstrap 95% intervals. Squares adjust for age at death, sex, education, post-mortem interval, input source and log(1 + nucleus count) (515 donors; no interval). Filled marks have partial-association Storey q<0.10. B) Expression×pathology coefficients per expression SD, with robust 95% intervals; positive means a milder pathology slope at higher expression. Circles are original and squares covariate-adjusted, both per original SD; fill marks mean-interaction q<0.10. C) Cognition and global pathology in 516 donors, shaded by thirds of MGE-interneuron SHISA6 expression. Lines give B's fitted cognition at the predeclared 25th, 50th and 75th expression percentiles over each third's pathology range. One absent input enters as zero expression. D) R² loss when a population's pooled and regional mean expression is zeroed in the encoder, with the TabPFN tabular-base prediction fixed, in sixteen populations; edges, masks and individual-nucleus inputs (only at fifty or more nuclei per donor) remain. Grey points are five technical runs, black marks their mean, and bands the mean of each run's detectable drop, 1.682 across-fold SDs (Table S2 gives one run's). Count-matched rows retrain with that population thinned to the SST-enriched group's per-donor nucleus counts; rows under that group give its cost in those models. The bold SST-enriched group is sparse and SST-, NPY- and NOS1-enriched in DLPFC. IT/NP/CT, intratelencephalic/near-projecting/corticothalamic; CGE/MGE, caudal/medial ganglionic eminence; OPC, oligodendrocyte precursor.",
+      "panels": {
+        "A": "HES4 partial-association score, original with donor-bootstrap 95% CI and covariate-adjusted (primary)",
+        "B": "Expression x pathology coefficients per expression SD, original and covariate-adjusted, robust 95% CI",
+        "C": "SHISA6/MGE fitted cognition at expression quartiles over points coloured by expression third",
+        "D": "Expression-zeroing cost in sixteen populations with detectable-drop bands"
+      },
+      "sources": [
+        "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure2.data.json",
+        "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure2_source_contract.json"
+      ],
+      "panel_source_contracts": {
+        "A": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure2_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure2.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure2_source_contract.json"
+          ],
+          "estimand": "HES4 partial-association score, original with donor-bootstrap 95% CI and covariate-adjusted (primary)",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure2.data.json"
+        },
+        "B": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure2_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure2.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure2_source_contract.json"
+          ],
+          "estimand": "Expression x pathology coefficients per expression SD, original and covariate-adjusted, robust 95% CI",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure2.data.json"
+        },
+        "C": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure2_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure2.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure2_source_contract.json"
+          ],
+          "estimand": "SHISA6/MGE fitted cognition at expression quartiles over points coloured by expression third",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure2.data.json"
+        },
+        "D": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure2_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure2.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure2_source_contract.json"
+          ],
+          "estimand": "Expression-zeroing cost in sixteen populations with detectable-drop bands",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure2.data.json"
+        }
+      },
+      "caption_numbering": "display",
+      "renderer": "reader_revision_20261009.py",
+      "family_key": "figure2",
+      "scientific_family_id": "neuronal_genes",
+      "caption_revision_20261009": {
+        "previous_published_sha256": "e56679514890e0f6d7ff0b970d360207278f1a7da4cd19bf22f791089b31286e",
+        "published_sha256": "e56679514890e0f6d7ff0b970d360207278f1a7da4cd19bf22f791089b31286e",
+        "spans": [],
+        "spans_file": {
+          "path": "outputs/canonical/review_cycle_20261009/figures/caption_edits.json",
+          "sha256": "41b666c26846226ae680f55e3ad2c90b9d0517a80713c587ed25a735b1f702d1"
+        },
+        "reason": "Review cycle of 9 October 2026 (docs/reviews/review_20261008_round3/verified_figures_tables_refs.md): figure fixes re-rendered from saved artifacts; the caption decodes the new marks. The renderer emits this published text.",
+        "superseded_editorial_override": {
+          "source_text_sha256": "1c9786d06f687779970c96406978f2fcb57f792785246177f8944d933373f9b4",
+          "published_text_sha256": "e56679514890e0f6d7ff0b970d360207278f1a7da4cd19bf22f791089b31286e",
+          "reason": "Fidelity review of 8 October 2026: wording corrected against the source artifacts; plate unchanged. Review cycle of 9 October 2026 (docs/reviews/review_20261008_round3/checked_captions.json): wording verified against the figures and their source data; plate unchanged."
+        }
+      }
+    },
+    {
+      "key": "figure4",
+      "number": 4,
+      "display_number": 4,
+      "caption": "Figure 4 | Ante-mortem molecular inputs and cognitive modelling. A) Availability of five analyzable assay platforms in 516 ROSMAP donors. Each column is one observed combination. Filled dots mark present assays (dark in columns with at least two, grey otherwise) and pale dots absent assays; bars count donors with that exact combination. Dark columns have at least two platforms and form the 272-donor neural application. Row n gives platform coverage, and 346 donors have at least one usable platform. B) The five-assay neural model in 272 donors retains autopsy pathology and donor covariates. Diamonds give mean Spearman correlation differences against outcome-shuffled controls, with donor-level 95% intervals from fold-and-donor resampling. Grey points are five matched fold means over four technical runs. Raw-cognition mean ρ is 0.3382, and its excess over control is 0.3612. The control evaluates joint-input prediction. Each target uses its own neural-only blood encoder, with no tabular base. C) Assay-only Pearson correlations with pathology-adjusted cognition in scoring donors outside the tissue-modelling cohort, with Fisher 95% intervals. Fitting/scoring counts are 253/194, 214/155, 252/192, 173/710 and 136/107 in row order, and local n gives scoring donors. Serum and plasma values use full-panel preprocessing (Methods). The monocyte model uses RNA, age at death and sex from the 76-base sequencing batch. The serum metabolome estimate, marked in A and C, is 0.3897 (95% interval 0.2633 to 0.5030). The two applications have distinct donor sets, inputs and validation procedures.",
+      "panels": {
+        "A": "Exact five-assay availability combinations (compact)",
+        "B": "Joint-input neural model against outcome-shuffled controls, raw and adjusted targets, with donor-level (fold-and-donor cluster bootstrap) 95% intervals",
+        "C": "Standalone assay held-out correlations with Fisher 95% CI"
+      },
+      "sources": [
+        "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure4.data.json",
+        "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure4_source_contract.json"
+      ],
+      "panel_source_contracts": {
+        "A": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure4_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure4.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure4_source_contract.json"
+          ],
+          "estimand": "Exact five-assay availability combinations (compact)",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure4.data.json"
+        },
+        "B": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure4_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure4.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure4_source_contract.json"
+          ],
+          "estimand": "Joint-input neural model against outcome-shuffled controls, raw and adjusted targets, with donor-level (fold-and-donor cluster bootstrap) 95% intervals",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure4.data.json"
+        },
+        "C": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure4_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure4.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure4_source_contract.json"
+          ],
+          "estimand": "Standalone assay held-out correlations with Fisher 95% CI",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure4.data.json"
+        }
+      },
+      "caption_numbering": "display",
+      "family_key": "figure4",
+      "scientific_family_id": "antemortem_inputs",
+      "renderer": "reader_revision_20261009.py",
+      "caption_revision_20261009": {
+        "previous_published_sha256": "ecfd2ca01c0faa6035d97ba52364e14b6717a2a0033f64b0a9658e1d0627845b",
+        "published_sha256": "ecfd2ca01c0faa6035d97ba52364e14b6717a2a0033f64b0a9658e1d0627845b",
+        "spans": [],
+        "spans_file": {
+          "path": "outputs/canonical/review_cycle_20261009/figures/caption_edits.json",
+          "sha256": "41b666c26846226ae680f55e3ad2c90b9d0517a80713c587ed25a735b1f702d1"
+        },
+        "reason": "Review cycle of 9 October 2026 (docs/reviews/review_20261008_round3/verified_figures_tables_refs.md): figure fixes re-rendered from saved artifacts; the caption decodes the new marks. The renderer emits this published text.",
+        "superseded_editorial_override": {
+          "source_text_sha256": "66ec7d84ca3b8d7221fa38f5bd97820c101b26ebc37fc65a341b8545ca8a1da1",
+          "published_text_sha256": "ecfd2ca01c0faa6035d97ba52364e14b6717a2a0033f64b0a9658e1d0627845b",
+          "reason": "Fidelity review of 8 October 2026: wording corrected against the source artifacts; plate unchanged. Review cycle of 9 October 2026 (docs/reviews/review_20261008_round3/checked_captions.json): wording verified against the figures and their source data; plate unchanged."
+        }
+      },
+      "followups_20261009": [
+        {
+          "name": "fig4_donor_intervals",
+          "previous_published_sha256": "ecfd2ca01c0faa6035d97ba52364e14b6717a2a0033f64b0a9658e1d0627845b",
+          "published_sha256": "5b132345eb140508a1c6f6377590647696fed69240f717e535f24a0229e5c1c4",
+          "spans": [
+            [
+              "Diamonds give mean Spearman correlation differences against outcome-shuffled controls, with five-fold bootstrap 95% intervals.",
+              "Diamonds give mean Spearman correlation differences against outcome-shuffled controls, with donor-level 95% intervals from fold-and-donor resampling."
+            ]
+          ],
+          "spans_file": {
+            "path": "outputs/canonical/review_cycle_20261009/figures/caption_edits_fig4_donor_intervals.json",
+            "sha256": "a9f54252c2b76c246d500e411191369e05fd0f232a04b4ce67b089423b3a02b3"
+          },
+          "reason": "Figure 4B's intervals become the donor-level 95% intervals (fold-and-donor cluster bootstrap, 2,000 draws) of outputs/canonical/review_cycle_20261009/readouts/r6_fig4b_donor_intervals.json, which the text quotes; diamonds, fold means and the other panels are unchanged."
+        }
+      ],
+      "caption_editorial_override": {
+        "source_text": "Figure 4 | Ante-mortem molecular inputs and cognitive modelling. A) Availability of five analyzable assay platforms in 516 ROSMAP donors. Each column is one observed combination. Filled dots mark present assays (dark in columns with at least two, grey otherwise) and pale dots absent assays; bars count donors with that exact combination. Dark columns have at least two platforms and form the 272-donor neural application. Row n gives platform coverage, and 346 donors have at least one usable platform. B) The five-assay neural model in 272 donors retains autopsy pathology and donor covariates. Diamonds give mean Spearman correlation differences against outcome-shuffled controls, with donor-level 95% intervals from fold-and-donor resampling. Grey points are five matched fold means over four technical runs. Raw-cognition mean ρ is 0.3382, and its excess over control is 0.3612. The control evaluates joint-input prediction. Each target uses its own neural-only blood encoder, with no tabular base. C) Assay-only Pearson correlations with pathology-adjusted cognition in scoring donors outside the tissue-modelling cohort, with Fisher 95% intervals. Fitting/scoring counts are 253/194, 214/155, 252/192, 173/710 and 136/107 in row order, and local n gives scoring donors. Serum and plasma values use full-panel preprocessing (Methods). The monocyte model uses RNA, age at death and sex from the original 76-base sequencing batch. The serum metabolome estimate, marked in A and C, is 0.3897 (95% interval 0.2633 to 0.5030). The two applications have distinct donor sets, inputs and validation procedures.",
+        "source_text_sha256": "5b132345eb140508a1c6f6377590647696fed69240f717e535f24a0229e5c1c4",
+        "published_text": "Figure 4 | Ante-mortem molecular inputs and cognitive modelling. A) Availability of five analyzable assay platforms in 516 ROSMAP donors. Each column is one observed combination. Filled dots mark present assays (dark in columns with at least two, grey otherwise) and pale dots absent assays; bars count donors with that exact combination. Dark columns have at least two platforms and form the 272-donor neural application. Row n gives platform coverage, and 346 donors have at least one usable platform. B) The five-assay neural model in 272 donors retains autopsy pathology and donor covariates. Diamonds give mean Spearman correlation differences against outcome-shuffled controls, with donor-level 95% intervals from fold-and-donor resampling. Grey points are five matched fold means over four technical runs. Raw-cognition mean ρ is 0.3382, and its excess over control is 0.3612. The control evaluates joint-input prediction. Each target uses its own neural-only blood encoder, with no tabular base. C) Assay-only Pearson correlations with pathology-adjusted cognition in scoring donors outside the tissue-modelling cohort, with Fisher 95% intervals. Fitting/scoring counts are 253/194, 214/155, 252/192, 173/710 and 136/107 in row order, and local n gives scoring donors. Serum and plasma values use full-panel preprocessing (Methods). The monocyte model uses RNA, age at death and sex from the 76-base sequencing batch. The serum metabolome estimate, marked in A and C, is 0.3897 (95% interval 0.2633 to 0.5030). The two applications have distinct donor sets, inputs and validation procedures.",
+        "published_text_sha256": "578581220f50d80fe8002ae41a5ec0510ad6a88e8785726a92a9aa4438e699f3",
+        "reason": "Review cycle of 9 October 2026 (docs/reviews/review_20261008_round3/checked_captions.json and checked_captions6.json): wording verified against the figures and their source data; plate unchanged."
+      }
+    },
+    {
+      "key": "figure5",
+      "number": 5,
+      "display_number": 5,
+      "caption": "Figure 5 | Donor-level molecular correspondence between blood and brain. A) Rows are 31 mapped brain populations and columns 136 matched donors. Colour shows the fully adjusted same-donor profile correlation minus that donor's mean correlation with the other 135 brain donors, over 1,633 shared genes expressed in microglia. Purple is negative and orange positive. Rows follow population-mean order, and columns retain library-depth order. Adjacent mean columns use 1,633 or all 1,714 shared genes, and signs give direction. Donor and mean colour keys have separate labelled ranges, both centred at zero. The marked row is microglia. B) Empirical cumulative distributions for monocyte–microglia (solid) and the oligodendrocyte–microglia brain-input reference (dashed grey), each with 136 donors. Both RNA sides retain adjustment for sex, age, microglial nucleus count and monocyte sequencing depth, followed by across-donor gene standardization. Recorded-zero population profiles remain included. C) All 67 measured proteins: sex-adjusted serum-metabolome prediction in scoring donors outside the tissue sample against association with cross-fitted co-pathology-adjusted cognition within it. Axes use disjoint donors, and protein-specific fitting/scoring/cognitive n=240–250/162–195/467–487. Filled points identify ten serum-prediction Benjamini–Hochberg q<0.05 results, and other proteins are open. D) All 487 measured brain VGF observations and fold-specific cognitive targets, coloured by global pathology; Pearson r is 0.2695. VGF is log₂ relative abundance. SST-enriched group, a sparsely sampled mapped population whose DLPFC component is enriched for SST, NPY and NOS1. IT/NP/CT, intratelencephalic/near-projecting/corticothalamic; OPC, oligodendrocyte precursor; CGE/MGE, caudal/medial ganglionic eminence; Miscellaneous, a mixed, mostly neuronal reference supercluster (Table S4).",
+      "panels": {
+        "A": "31 populations x 136 donors same-minus-other profile correlation, microglia marked",
+        "B": "Monocyte-microglia and oligodendrocyte-microglia ECDFs",
+        "C": "67 proteins serum prediction vs adjusted-cognition association",
+        "D": "487 brain VGF observations coloured by pathology"
+      },
+      "sources": [
+        "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure5.data.json",
+        "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure5_source_contract.json"
+      ],
+      "panel_source_contracts": {
+        "A": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure5_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure5.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure5_source_contract.json"
+          ],
+          "estimand": "31 populations x 136 donors same-minus-other profile correlation, microglia marked",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure5.data.json"
+        },
+        "B": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure5_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure5.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure5_source_contract.json"
+          ],
+          "estimand": "Monocyte-microglia and oligodendrocyte-microglia ECDFs",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure5.data.json"
+        },
+        "C": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure5_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure5.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure5_source_contract.json"
+          ],
+          "estimand": "67 proteins serum prediction vs adjusted-cognition association",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure5.data.json"
+        },
+        "D": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure5_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure5.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure5_source_contract.json"
+          ],
+          "estimand": "487 brain VGF observations coloured by pathology",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure5.data.json"
+        }
+      },
+      "caption_numbering": "display",
+      "renderer": "reader_revision_20261009.py",
+      "family_key": "figure5",
+      "scientific_family_id": "blood_brain_correspondence",
+      "caption_revision_20261009": {
+        "previous_published_sha256": "2420ddc30b599db548d5868eedcfe7f5b1eced019de822aa7ae6b2710f930f4b",
+        "published_sha256": "2420ddc30b599db548d5868eedcfe7f5b1eced019de822aa7ae6b2710f930f4b",
+        "spans": [],
+        "spans_file": {
+          "path": "outputs/canonical/review_cycle_20261009/figures/caption_edits.json",
+          "sha256": "41b666c26846226ae680f55e3ad2c90b9d0517a80713c587ed25a735b1f702d1"
+        },
+        "reason": "Review cycle of 9 October 2026 (docs/reviews/review_20261008_round3/verified_figures_tables_refs.md): figure fixes re-rendered from saved artifacts; the caption decodes the new marks. The renderer emits this published text.",
+        "superseded_editorial_override": {
+          "source_text_sha256": "9648e1c9b033a6a505eae92e07f46c5740ce8fb03cfddb956f1677e20ab66ede",
+          "published_text_sha256": "2420ddc30b599db548d5868eedcfe7f5b1eced019de822aa7ae6b2710f930f4b",
+          "reason": "Review cycle of 9 October 2026 (docs/reviews/review_20261008_round3/checked_captions.json): wording verified against the figures and their source data; plate unchanged."
+        }
+      }
+    },
+    {
+      "key": "figure6",
+      "number": 6,
+      "display_number": 6,
+      "caption": "Figure 6 | Cognitive level, historical decline and molecular sampling time. A) Nested cognitive-level predictions, averaged over two technical runs, versus earlier cognition (filled circles) and correlations adjusted for endpoint cognition (open squares); grey open diamonds and triangles give the same adjusted correlation for −global pathology and −age at death. Bars show within-fold Fisher 95% intervals for the open squares, and available-fold correlations are Fisher-z averaged. Points sit at bin medians; from shortest to longest lag (bins 0–1, 1–2, 2–3, 3–5, 5–7, 7–10, 10–15 and 15–22 years), donor counts are 365/408/400/439/358/278/161/46. The deepest partial scores 42 donors in four folds. B) Separately constructed serum scores versus pathology-adjusted cognitive level across draw-interval thirds: 441 donors (filled circles, 147/third) or 426 below ten years (open squares, 142/third). Points are pooled descriptive Pearson correlations at recorded median intervals. The standardized prediction-by-interval coefficient is −0.1198 (95% interval −0.2114 to −0.0283). Bars are Fisher 95% intervals, and lines guide the eye. C) Exploratory historical-rate predictions from one technical run, with checkpoints selected on scored folds, for 468 donors with at least three dated visits. Both axes measure annual cognitive change after fold-specific adjustment for the measured co-pathologies, so higher values are slower decline. Axes have different scales. The ordinate spans the predictions, and the dashed line marks equal values where visible. Marginal histograms count the same donors over each displayed range. D) Fold-level accuracy of C's model from two technical runs: grey points are fold/run readings and diamonds their summaries, mean R² 0.0698 and Fisher-z Spearman ρ 0.2459. Checkpoints were selected on scored-fold R².",
+      "panels": {
+        "A": "Earlier cognition and endpoint-adjusted correlations by lag (primary)",
+        "B": "Serum-cognition correlation by draw-interval third",
+        "C": "Former D: 468 historical-rate predictions with marginal histograms",
+        "D": "Former E: fold/run R2 and Spearman readings with two-run summaries"
+      },
+      "sources": [
+        "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure6.data.json",
+        "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure6_source_contract.json"
+      ],
+      "panel_source_contracts": {
+        "A": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure6_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure6.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure6_source_contract.json"
+          ],
+          "estimand": "Earlier cognition and endpoint-adjusted correlations by lag (primary)",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure6.data.json"
+        },
+        "B": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure6_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure6.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure6_source_contract.json"
+          ],
+          "estimand": "Serum-cognition correlation by draw-interval third",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure6.data.json"
+        },
+        "C": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure6_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure6.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure6_source_contract.json"
+          ],
+          "estimand": "Former D: 468 historical-rate predictions with marginal histograms",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure6.data.json"
+        },
+        "D": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure6_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure6.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure6_source_contract.json"
+          ],
+          "estimand": "Former E: fold/run R2 and Spearman readings with two-run summaries",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/figure6.data.json"
+        }
+      },
+      "caption_numbering": "display",
+      "renderer": "reader_revision_20261009.py",
+      "family_key": "figure6",
+      "scientific_family_id": "cognitive_time",
+      "caption_revision_20261009": {
+        "previous_published_sha256": "98444154bb5eedc738346b18df81129b876e1a7f5f15fc1006199fb208075bb2",
+        "published_sha256": "f710048f51ee65f2770d4e1eeb0a4fae3601dba4d82852078ccbd0e35ce1e815",
+        "spans": [
+          [
+            "versus earlier cognition (filled circles) and correlations adjusted for endpoint cognition (open squares). Bars show within-fold Fisher 95% intervals for the adjusted correlations,",
+            "versus earlier cognition (filled circles) and correlations adjusted for endpoint cognition (open squares); grey open diamonds and triangles give the same adjusted correlation for −global pathology and −age at death. Bars show within-fold Fisher 95% intervals for the open squares,"
+          ],
+          [
+            "Lines guide the eye.",
+            "Bars are Fisher 95% intervals, and lines guide the eye."
+          ]
+        ],
+        "spans_file": {
+          "path": "outputs/canonical/review_cycle_20261009/figures/caption_edits.json",
+          "sha256": "41b666c26846226ae680f55e3ad2c90b9d0517a80713c587ed25a735b1f702d1"
+        },
+        "reason": "Review cycle of 9 October 2026 (docs/reviews/review_20261008_round3/verified_figures_tables_refs.md): figure fixes re-rendered from saved artifacts; the caption decodes the new marks. The renderer emits this published text.",
+        "superseded_editorial_override": {
+          "source_text_sha256": "8143abc90e6ff427ac3f3973624a45d5bfc20b5afccd35ddf061db55006a54df",
+          "published_text_sha256": "98444154bb5eedc738346b18df81129b876e1a7f5f15fc1006199fb208075bb2",
+          "reason": "Review cycle of 9 October 2026 (docs/reviews/review_20261008_round3/checked_captions.json): wording verified against the figures and their source data; plate unchanged."
+        }
+      }
+    },
+    {
+      "key": "supplementary4",
+      "number": 4,
+      "display_number": 1,
+      "caption": "Supplementary Figure 1 | Constituent and cross-cohort evidence for the SHISA6, HES4 and GRM8 associations. A) All twenty-one combinations of SHISA6, HES4 and GRM8 with the seven supported neuronal populations of Figure 3B. The four left columns show method-specific Storey q-values for partial association, mediation, mean product-term interaction and inter-quantile interaction. The right column shows robust-rank-aggregation consensus q. Shade encodes −log10 q. Outlines mark q<0.10, and the cross marks the one pair without a reported quantile-method q. All procedures use the same 516 modelling donors, observed cognition and global pathology. Constituent procedures estimate different relationships. The mean interaction is the one estimand displayed with direction in Figure 3B. Table S3 retains all 148,335 gene–population results, method coverage, signed estimates and intervals. B) Unpooled expression×pathology interaction estimates for SHISA6/MGE, HES4/CT/6b and GRM8/CGE in ROSMAP and three SEA-AD regions. Colour and shape identify cohorts, and bars span robust 95% intervals. Positive values mean a milder pathology slope at higher expression. Expression, pathology and cognition were standardized separately within each cohort, so ROSMAP values differ from Figure 3B, which scales by expression SD only. ROSMAP used raw global cognition/pathology. SEA-AD used co-pathology-adjusted harmonized cognition and a global-pathology composite built as in ROSMAP. Fits used 516 ROSMAP and 77/81/78 DFC/MTG/MEC donors, and the regional samples overlap. IT/NP/CT, intratelencephalic/near-projecting/corticothalamic; CGE/MGE, caudal/medial ganglionic eminence; DFC, dorsolateral prefrontal; MTG, middle temporal gyrus; MEC, medial entorhinal cortex.",
+      "panels": {
+        "A": "Method-specific and consensus Storey q for 21 pairs",
+        "B": "Unpooled interaction estimates, robust 95% intervals, dictionary cohort colours"
+      },
+      "sources": [
+        "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary4.data.json",
+        "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary4_source_contract.json"
+      ],
+      "panel_source_contracts": {
+        "A": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary4_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary4.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary4_source_contract.json"
+          ],
+          "estimand": "Method-specific and consensus Storey q for 21 pairs",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary4.data.json"
+        },
+        "B": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary4_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary4.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary4_source_contract.json"
+          ],
+          "estimand": "Unpooled interaction estimates, robust 95% intervals, dictionary cohort colours",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary4.data.json"
+        }
+      },
+      "scientific_family_id": "gene_methods",
+      "caption_numbering": "display",
+      "renderer": "reader_revision_20261009.py",
+      "caption_revision_20261009": {
+        "previous_published_sha256": "413664f63a6120312611f0bfc0ba1762f58a444183e72f11b20d270a820f69e1",
+        "published_sha256": "08d83b1f389822ebd00749c00563394958d80e4ba0ae95477f0d6e942bdef3ed",
+        "spans": [
+          [
+            "bars span ±1 robust standard error",
+            "bars span robust 95% intervals"
+          ]
+        ],
+        "spans_file": {
+          "path": "outputs/canonical/review_cycle_20261009/figures/caption_edits.json",
+          "sha256": "41b666c26846226ae680f55e3ad2c90b9d0517a80713c587ed25a735b1f702d1"
+        },
+        "reason": "Review cycle of 9 October 2026 (docs/reviews/review_20261008_round3/verified_figures_tables_refs.md): figure fixes re-rendered from saved artifacts; the caption decodes the new marks. The renderer emits this published text.",
+        "superseded_editorial_override": {
+          "source_text_sha256": "b07b470fee9c22b0de0f4ce40e34bade74611d5b28cb723d70d3a7274326ff9d",
+          "published_text_sha256": "413664f63a6120312611f0bfc0ba1762f58a444183e72f11b20d270a820f69e1",
+          "reason": "Review cycle of 9 October 2026 (docs/reviews/review_20261008_round3/checked_captions.json): wording verified against the figures and their source data; plate unchanged."
+        }
+      }
+    },
+    {
+      "key": "supplementary2",
+      "number": 2,
+      "display_number": 2,
+      "caption": "Supplementary Figure 2 | Sampling, source annotation and marker profiles of the SST-enriched group. A) Empirical distributions of nuclei assigned to the group per donor in all 516 ROSMAP modelling donors, including zeros, by input source. Log1p spacing retains nucleus-count ticks. B) Population-average SST and NOS1 expression in all 437 carrying donors, coloured by NPY on shared scales and separated by the same input sources; all multiregion-only donors sit near zero for all three genes, so their points overlap. Expression (log1p CP10k) is the mean over the group's nuclei of log1p-transformed counts per 10,000 panel-gene counts. Each point is one donor's population-average profile. C) Native neuronal fraction of sixteen mapped populations in the DLPFC (open circles) and multiregion (filled squares) ROSMAP resources. Connectors pair the same population. Colours identify the SST-enriched group (marked), other neurons, glia and other groups. All assigned source nuclei enter without renormalization. D) Fraction of carrying donors in which the group has the highest SST, NPY, NOS1, GAD1 or PLP1 expression among present populations, across ten SEA-AD regions and, above them, the three ROSMAP input-source groups. Local n counts group-input donors, separately from cognitive-scoring counts. Colour shows fractions on a shared 0–1 scale, and tied maxima share rank one. DFC, dorsolateral prefrontal; MTG/ITG/STG, middle/inferior/superior temporal; MEC/LEC, medial/lateral entorhinal; AnG, angular; FI, frontoinsular; HIP, hippocampal; V1C, primary visual cortex; IT/NP/CT, intratelencephalic/near-projecting/corticothalamic; OPC, oligodendrocyte precursor; CGE/MGE, caudal/medial ganglionic eminence; Miscellaneous, a mixed, mostly neuronal reference supercluster (Table S4).",
+      "panels": {
+        "A": "Assigned-nucleus ECDFs by input source",
+        "B": "SST/NOS1/NPY population-average profiles",
+        "C": "Native neuronal fraction, SST-enriched group marked",
+        "D": "Marker-rank fractions: three ROSMAP input-source donor groups and ten SEA-AD regions"
+      },
+      "sources": [
+        "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary2.data.json",
+        "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary2_source_contract.json"
+      ],
+      "panel_source_contracts": {
+        "A": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary2_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary2.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary2_source_contract.json"
+          ],
+          "estimand": "Assigned-nucleus ECDFs by input source",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary2.data.json"
+        },
+        "B": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary2_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary2.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary2_source_contract.json"
+          ],
+          "estimand": "SST/NOS1/NPY population-average profiles",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary2.data.json"
+        },
+        "C": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary2_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary2.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary2_source_contract.json"
+          ],
+          "estimand": "Native neuronal fraction, SST-enriched group marked",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary2.data.json"
+        },
+        "D": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary2_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary2.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary2_source_contract.json"
+          ],
+          "estimand": "Marker-rank fractions: three ROSMAP input-source donor groups and ten SEA-AD regions",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary2.data.json"
+        }
+      },
+      "scientific_family_id": "source_quality",
+      "caption_numbering": "display",
+      "renderer": "reader_revision_20261009.py",
+      "caption_revision_20261009": {
+        "previous_published_sha256": "cdb1ff7bc121d30ddcc2f53fd9bf5b0d79123a53425d05e8b6e0f45bf56761d3",
+        "published_sha256": "ec91960e3bb2abb296e7f9fb8426f45bb4f4f148a2396c369ac602fe45765668",
+        "spans": [
+          [
+            "among present populations, across ten SEA-AD regions.",
+            "among present populations, across ten SEA-AD regions and, above them, the three ROSMAP input-source groups."
+          ]
+        ],
+        "spans_file": {
+          "path": "outputs/canonical/review_cycle_20261009/figures/caption_edits.json",
+          "sha256": "41b666c26846226ae680f55e3ad2c90b9d0517a80713c587ed25a735b1f702d1"
+        },
+        "reason": "Review cycle of 9 October 2026 (docs/reviews/review_20261008_round3/verified_figures_tables_refs.md): figure fixes re-rendered from saved artifacts; the caption decodes the new marks. The renderer emits this published text.",
+        "superseded_editorial_override": {
+          "source_text_sha256": "f258d76a891152ff3f4736569146a48d109b9809ab68cc673f89009a48cf3557",
+          "published_text_sha256": "cdb1ff7bc121d30ddcc2f53fd9bf5b0d79123a53425d05e8b6e0f45bf56761d3",
+          "reason": "Review cycle of 9 October 2026 (docs/reviews/review_20261008_round3/checked_captions.json): wording verified against the figures and their source data; plate unchanged."
+        }
+      },
+      "caption_editorial_override": {
+        "source_text": "Supplementary Figure 2 | Sampling, source annotation and marker profiles of the SST-enriched group. A) Empirical distributions of nuclei assigned to the group per donor in all 516 ROSMAP modelling donors, including zeros, by input source. Log1p spacing retains nucleus-count ticks. B) Population-average SST and NOS1 expression in all 437 carrying donors, coloured by NPY on shared scales and separated by the same input sources; all multiregion-only donors sit near zero for all three genes, so their points overlap. Expression (log1p CP10k) is the mean over the group's nuclei of log1p-transformed counts per 10,000 panel-gene counts. Each point is one donor's population-average profile, not individual-nucleus coexpression. C) Native neuronal fraction of sixteen mapped populations in the DLPFC (open circles) and multiregion (filled squares) ROSMAP resources. Connectors pair the same population. Colours identify the SST-enriched group (marked), other neurons, glia and other groups. All assigned source nuclei enter without renormalization. D) Fraction of carrying donors in which the group has the highest SST, NPY, NOS1, GAD1 or PLP1 expression among present populations, across ten SEA-AD regions and, above them, the three ROSMAP input-source groups. Local n counts group-input donors, separately from cognitive-scoring counts. Colour shows fractions on a shared 0–1 scale, and tied maxima share rank one. DFC, dorsolateral prefrontal; MTG/ITG/STG, middle/inferior/superior temporal; MEC/LEC, medial/lateral entorhinal; AnG, angular; FI, frontoinsular; HIP, hippocampal; V1C, primary visual cortex; IT/NP/CT, intratelencephalic/near-projecting/corticothalamic; OPC, oligodendrocyte precursor; CGE/MGE, caudal/medial ganglionic eminence; Miscellaneous, a mixed, mostly neuronal reference supercluster (Table S4).",
+        "source_text_sha256": "ec91960e3bb2abb296e7f9fb8426f45bb4f4f148a2396c369ac602fe45765668",
+        "published_text": "Supplementary Figure 2 | Sampling, source annotation and marker profiles of the SST-enriched group. A) Empirical distributions of nuclei assigned to the group per donor in all 516 ROSMAP modelling donors, including zeros, by input source. Log1p spacing retains nucleus-count ticks. B) Population-average SST and NOS1 expression in all 437 carrying donors, coloured by NPY on shared scales and separated by the same input sources; all multiregion-only donors sit near zero for all three genes, so their points overlap. Expression (log1p CP10k) is the mean over the group's nuclei of log1p-transformed counts per 10,000 panel-gene counts. Each point is one donor's population-average profile. C) Native neuronal fraction of sixteen mapped populations in the DLPFC (open circles) and multiregion (filled squares) ROSMAP resources. Connectors pair the same population. Colours identify the SST-enriched group (marked), other neurons, glia and other groups. All assigned source nuclei enter without renormalization. D) Fraction of carrying donors in which the group has the highest SST, NPY, NOS1, GAD1 or PLP1 expression among present populations, across ten SEA-AD regions and, above them, the three ROSMAP input-source groups. Local n counts group-input donors, separately from cognitive-scoring counts. Colour shows fractions on a shared 0–1 scale, and tied maxima share rank one. DFC, dorsolateral prefrontal; MTG/ITG/STG, middle/inferior/superior temporal; MEC/LEC, medial/lateral entorhinal; AnG, angular; FI, frontoinsular; HIP, hippocampal; V1C, primary visual cortex; IT/NP/CT, intratelencephalic/near-projecting/corticothalamic; OPC, oligodendrocyte precursor; CGE/MGE, caudal/medial ganglionic eminence; Miscellaneous, a mixed, mostly neuronal reference supercluster (Table S4).",
+        "published_text_sha256": "5b2e3430c2b42f32cb15b27fc6dee3f90ccad881aed7ad58512b54e3e5ecc1ea",
+        "reason": "Review cycle of 9 October 2026 (docs/reviews/review_20261008_round3/checked_captions.json and checked_captions6.json): wording verified against the figures and their source data; plate unchanged."
+      }
+    },
+    {
+      "key": "supplementary3",
+      "number": 3,
+      "display_number": 3,
+      "caption": "Supplementary Figure 3 | Signal recovery and regional population ordering. A) Recovery of signal planted in the SST-enriched group or astrocytes in 516 donors. The abscissa is the achieved mean gene–latent-signal Spearman correlation over each gene's nonzero donors. Planting reorders pooled gene values and copies the planted pooled row into regional inputs; individual-nucleus inputs are unchanged. Populations with fewer than 50 nuclei store no individual-nucleus inputs, so the planted signal fills the SST-enriched group's whole expression input in the 366 carrying donors below that count, while the 71 multiregion donors at or above it keep unplanted nucleus inputs and astrocytes (median 519 nuclei) keep up to 1,000 unplanted nuclei. Each population's three marks are separately trained single-seed models planted at requested correlations 0.1, 0.2 and 0.4, left to right. Numerals give recovered population ranks, and the ordinate standardizes recovery against the other fifteen populations' shifts. B) Unrescaled integrated gradients with the training-donor mean reference across sixteen populations and ten SEA-AD regions. Each value is the observed-minus-gene-shuffled cross-cohort population-ordering agreement with that position included, minus the same margin without it. Scores average absolute attribution over each population's fifty highest-ranked genes. The right column gives regional means and cell-class markers. Signs show direction, and zero marks exact zeros. The marked row is the SST-enriched group. DFC, dorsolateral prefrontal; MTG/ITG/STG, middle/inferior/superior temporal; MEC/LEC, medial/lateral entorhinal; AnG, angular; FI, frontoinsular; HIP, hippocampal; V1C, primary visual cortex. IT/NP/CT, intratelencephalic/near-projecting/corticothalamic; OPC, oligodendrocyte precursor; CGE/MGE, caudal/medial ganglionic eminence; Miscellaneous, a mixed, mostly neuronal reference supercluster (Table S4).",
+      "panels": {
+        "A": "Former B: planted-signal recovery",
+        "B": "Former C: regional population-order contributions"
+      },
+      "sources": [
+        "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary3.data.json",
+        "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary3_source_contract.json"
+      ],
+      "panel_source_contracts": {
+        "A": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary3_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary3.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary3_source_contract.json"
+          ],
+          "estimand": "Former B: planted-signal recovery",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary3.data.json"
+        },
+        "B": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary3_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary3.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary3_source_contract.json"
+          ],
+          "estimand": "Former C: regional population-order contributions",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary3.data.json"
+        }
+      },
+      "scientific_family_id": "attribution_reference",
+      "caption_numbering": "display",
+      "renderer": "reader_revision_20261009.py",
+      "caption_revision_20261009": {
+        "previous_published_sha256": "7b6d473f72069bb163a254e3d1b894cd2020a73cd99d1dfc7b53af897f29f4f2",
+        "published_sha256": "7b6d473f72069bb163a254e3d1b894cd2020a73cd99d1dfc7b53af897f29f4f2",
+        "spans": [],
+        "spans_file": {
+          "path": "outputs/canonical/review_cycle_20261009/figures/caption_edits.json",
+          "sha256": "41b666c26846226ae680f55e3ad2c90b9d0517a80713c587ed25a735b1f702d1"
+        },
+        "reason": "Review cycle of 9 October 2026 (docs/reviews/review_20261008_round3/verified_figures_tables_refs.md): figure fixes re-rendered from saved artifacts; the caption decodes the new marks. The renderer emits this published text.",
+        "superseded_editorial_override": {
+          "source_text_sha256": "e224a0c0d7231ee7dac5dc0692b6fccd25640af31891c6b1e30b8017f0ce6526",
+          "published_text_sha256": "7b6d473f72069bb163a254e3d1b894cd2020a73cd99d1dfc7b53af897f29f4f2",
+          "reason": "Fidelity review of 8 October 2026: wording corrected against the source artifacts; plate unchanged. Review cycle of 9 October 2026 (docs/reviews/review_20261008_round3/checked_captions.json): wording verified against the figures and their source data; plate unchanged."
+        }
+      }
+    },
+    {
+      "key": "supplementary10",
+      "number": 10,
+      "display_number": 5,
+      "caption": "Supplementary Figure 5 | Source details and controls for paired RNA correspondence. A) All 136×136 monocyte–microglia donor pairings across 1,633 shared microglia-expressed genes, in original donor order, so same-donor pairs lie on the diagonal; their advantage is too small to see at this colour range and is quantified in C and Figure 5A. Colour gives cross-gene Pearson correlation after adjustment for sex, age at death, microglial nucleus count and monocyte read depth, followed by gene standardization across donors. B) The 16 largest-absolute transcript contributions to the same-minus-other correlation gap, as signed percentages. All 1,633 terms sum to the gap, and HLA and Y-linked genes contribute 16.9% in total. Each term averages the product of row-centred, row-normalized monocyte expression and its paired-minus-other microglial entry. These are descriptive contributions, with no gene-wise test. C) Monocyte–microglia gaps (diamonds) after raw, demographic and additional nucleus/read-count adjustment in 136 donors, and the 141-donor batch-adjusted sensitivity with its own 1,616-gene filter. The lower rows keep the nucleus/read-count adjustment and remove HLA genes (17 of 1,633), chrX/chrY genes (61), both (78), or the MHC region plus chrX/chrY (94). Bands and ticks give each row's donor-permutation null mean ± one SD from 1,000 permutations. Microglia keeps the largest gap of 31 populations in every exclusion (permutation p=0.001). Genes and matrix entries are dependent features, and donors are the independent units. HLA, human leukocyte antigen; MHC, major histocompatibility complex region of chr6 (28.51–33.48 Mb, GRCh38).",
+      "panels": {
+        "A": "136 x 136 adjusted pairing matrix",
+        "B": "16 largest transcript contributions",
+        "C": "Adjustment stages and identity-gene exclusions with permutation null bands"
+      },
+      "sources": [
+        "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary10.data.json",
+        "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary10_source_contract.json"
+      ],
+      "panel_source_contracts": {
+        "A": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary10_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary10.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary10_source_contract.json"
+          ],
+          "estimand": "136 x 136 adjusted pairing matrix",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary10.data.json"
+        },
+        "B": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary10_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary10.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary10_source_contract.json"
+          ],
+          "estimand": "16 largest transcript contributions",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary10.data.json"
+        },
+        "C": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary10_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary10.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary10_source_contract.json"
+          ],
+          "estimand": "Adjustment stages and identity-gene exclusions with permutation null bands",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary10.data.json"
+        }
+      },
+      "scientific_family_id": "myeloid_sensitivity",
+      "caption_numbering": "display",
+      "renderer": "reader_revision_20261009.py",
+      "caption_revision_20261009": {
+        "previous_published_sha256": "744e94ee213454b43890ec12817459db8890e1ea9c8b945d6318b3c877704dec",
+        "published_sha256": "744e94ee213454b43890ec12817459db8890e1ea9c8b945d6318b3c877704dec",
+        "spans": [],
+        "spans_file": {
+          "path": "outputs/canonical/review_cycle_20261009/figures/caption_edits.json",
+          "sha256": "41b666c26846226ae680f55e3ad2c90b9d0517a80713c587ed25a735b1f702d1"
+        },
+        "reason": "Review cycle of 9 October 2026 (docs/reviews/review_20261008_round3/verified_figures_tables_refs.md): figure fixes re-rendered from saved artifacts; the caption decodes the new marks. The renderer emits this published text.",
+        "superseded_editorial_override": {
+          "source_text_sha256": "cf6fc7be2b71c34c4c974cb882f50e08d82c1f977263df9d4ee6f7e461c920ad",
+          "published_text_sha256": "744e94ee213454b43890ec12817459db8890e1ea9c8b945d6318b3c877704dec",
+          "reason": "Review cycle of 9 October 2026 (docs/reviews/review_20261008_round3/checked_captions.json): wording verified against the figures and their source data; plate unchanged."
+        }
+      },
+      "caption_editorial_override": {
+        "source_text": "Supplementary Figure 5 | Source details and controls for paired RNA correspondence. A) All 136×136 monocyte–microglia donor pairings across 1,633 shared microglia-expressed genes, in original donor order, so same-donor pairs lie on the diagonal; their advantage is too small to see at this colour range and is quantified in C and Figure 5A. Colour gives cross-gene Pearson correlation after adjustment for sex, age at death, microglial nucleus count and monocyte read depth, followed by gene standardization across donors. B) The 16 largest-absolute transcript contributions to the same-minus-other correlation gap, as signed percentages. All 1,633 terms sum to the gap, and HLA and Y-linked genes contribute 16.9% in total. Each term averages the product of row-centred, row-normalized monocyte expression and its paired-minus-other microglial entry. These are descriptive contributions, with no gene-wise test. C) Monocyte–microglia gaps (diamonds) after raw, demographic and additional nucleus/read-count adjustment in 136 donors, and the 141-donor batch-adjusted sensitivity with its own 1,616-gene filter. The lower rows keep the nucleus/read-count adjustment and remove HLA genes (17 of 1,633), chrX/chrY genes (61), both (78), or the MHC region plus chrX/chrY (94). Bands and ticks give each row's donor-permutation null mean ± one SD from 1,000 permutations; bands are null spread rather than confidence intervals. Microglia keeps the largest gap of 31 populations in every exclusion (population-search p=0.001). Genes and matrix entries are dependent features, and donors are the independent units. HLA, human leukocyte antigen; MHC, major histocompatibility complex region of chr6 (28.51–33.48 Mb, GRCh38).",
+        "source_text_sha256": "744e94ee213454b43890ec12817459db8890e1ea9c8b945d6318b3c877704dec",
+        "published_text": "Supplementary Figure 5 | Source details and controls for paired RNA correspondence. A) All 136×136 monocyte–microglia donor pairings across 1,633 shared microglia-expressed genes, in original donor order, so same-donor pairs lie on the diagonal; their advantage is too small to see at this colour range and is quantified in C and Figure 5A. Colour gives cross-gene Pearson correlation after adjustment for sex, age at death, microglial nucleus count and monocyte read depth, followed by gene standardization across donors. B) The 16 largest-absolute transcript contributions to the same-minus-other correlation gap, as signed percentages. All 1,633 terms sum to the gap, and HLA and Y-linked genes contribute 16.9% in total. Each term averages the product of row-centred, row-normalized monocyte expression and its paired-minus-other microglial entry. These are descriptive contributions, with no gene-wise test. C) Monocyte–microglia gaps (diamonds) after raw, demographic and additional nucleus/read-count adjustment in 136 donors, and the 141-donor batch-adjusted sensitivity with its own 1,616-gene filter. The lower rows keep the nucleus/read-count adjustment and remove HLA genes (17 of 1,633), chrX/chrY genes (61), both (78), or the MHC region plus chrX/chrY (94). Bands and ticks give each row's donor-permutation null mean ± one SD from 1,000 permutations. Microglia keeps the largest gap of 31 populations in every exclusion (permutation p=0.001). Genes and matrix entries are dependent features, and donors are the independent units. HLA, human leukocyte antigen; MHC, major histocompatibility complex region of chr6 (28.51–33.48 Mb, GRCh38).",
+        "published_text_sha256": "f498f5f1fd09e247311ba1d1646e5896afb897e42d8d7b9097305f86265276a2",
+        "reason": "Review cycle of 9 October 2026 (docs/reviews/review_20261008_round3/checked_captions.json and checked_captions6.json): wording verified against the figures and their source data; plate unchanged."
+      }
+    },
+    {
+      "key": "supplementary8",
+      "number": 8,
+      "display_number": 4,
+      "caption": "Supplementary Figure 4 | Blood-input function and assay routing. A) Change in raw-cognition accuracy when blood or brain-protein measurements were added to the tissue predictor, each against its matched control, in 516 donors, including 346 blood-covered and 487 brain-protein-covered donors. Added features and assay inputs are compared with content-shuffled inputs, encoder adjustment with the predictor without that adjustment, and paired-donor alignment with shuffled donor pairing. The positive control supplies standardized pathology-adjusted cognition as the added input. Encoder-based rows add their foundation predictions. Checkpoints use the final epoch for alignment and are selected on scored folds otherwise. Points show mean accuracy differences and bars 95% intervals. Seven rows use a two-stage fold-and-donor cluster bootstrap, and the compressed-assay row uses a t procedure over four technical-run means. B–C) Attention, the weight a model position gives to the blood inputs, real minus content-shuffled, for sixteen population positions (B) and five assays (C). In B's Gene / communication step, graph-branch population positions attend to nucleus-branch and blood inputs; in its Nucleus step, nucleus-branch population positions attend to graph-branch and blood inputs. Grey points are four technical runs, each the mean of five matched folds, and black marks are the mean of the four runs. Blood-covered donors per fold are 69/67/65/68/77, and runs reuse frozen donor folds. Population positions persist without individual nucleus input, and missing-platform zeros are retained. Assay inputs are standardized full-panel ridge predictions of pathology-adjusted cognition, with first-stage adjustment fitted on assay-covered modelling donors. IT/NP/CT, intratelencephalic/near-projecting/corticothalamic; OPC, oligodendrocyte precursor; CGE/MGE, caudal/medial ganglionic eminence; Miscellaneous, a mixed, mostly neuronal reference supercluster (Table S4).",
+      "panels": {
+        "A": "Functional input contrasts",
+        "B": "16 population query positions x 2 operations",
+        "C": "5 assay keys"
+      },
+      "sources": [
+        "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary8.data.json",
+        "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary8_source_contract.json"
+      ],
+      "panel_source_contracts": {
+        "A": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary8_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary8.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary8_source_contract.json"
+          ],
+          "estimand": "Functional input contrasts",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary8.data.json"
+        },
+        "B": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary8_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary8.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary8_source_contract.json"
+          ],
+          "estimand": "16 population query positions x 2 operations",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary8.data.json"
+        },
+        "C": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary8_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary8.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary8_source_contract.json"
+          ],
+          "estimand": "5 assay keys",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary8.data.json"
+        }
+      },
+      "scientific_family_id": "input_controls",
+      "caption_numbering": "display",
+      "renderer": "reader_revision_20261009.py",
+      "caption_revision_20261009": {
+        "previous_published_sha256": "b819dc30a371324e9b98d3ad721fcac92687091902ede8f7fb58e7e0a42e9486",
+        "published_sha256": "b819dc30a371324e9b98d3ad721fcac92687091902ede8f7fb58e7e0a42e9486",
+        "spans": [],
+        "spans_file": {
+          "path": "outputs/canonical/review_cycle_20261009/figures/caption_edits.json",
+          "sha256": "41b666c26846226ae680f55e3ad2c90b9d0517a80713c587ed25a735b1f702d1"
+        },
+        "reason": "Review cycle of 9 October 2026 (docs/reviews/review_20261008_round3/verified_figures_tables_refs.md): figure fixes re-rendered from saved artifacts; the caption decodes the new marks. The renderer emits this published text.",
+        "superseded_editorial_override": {
+          "source_text_sha256": "68e7f14b882584f15815f13783360676e6347a99361cf5de685477949ca06520",
+          "published_text_sha256": "b819dc30a371324e9b98d3ad721fcac92687091902ede8f7fb58e7e0a42e9486",
+          "reason": "Review cycle of 9 October 2026 (docs/reviews/review_20261008_round3/checked_captions.json): wording verified against the figures and their source data; plate unchanged."
+        }
+      }
+    },
+    {
+      "key": "supplementary7",
+      "number": 7,
+      "display_number": 6,
+      "caption": "Supplementary Figure 6 | Historical-decline correspondence and clinical reference comparisons. A) Level-trained serum metabolome and combined five-platform blood scores versus the cohort's independently constructed pathology-adjusted historical-decline measure (higher = slower decline than pathology predicts) in 248 and 321 discovery donors. Grey points give five within-fold Spearman correlations and diamonds their n−3-weighted Fisher-z means. Permutation p values, from 2,000 within-fold outcome permutations, are 0.0015 for serum and 0.0045 for the combined score. Each level target was adjusted once across its full assay-covered fitting roster before the ridge folds; these scores differ from the outside-cohort serum score. B) Five paired folds compare the earlier global cognitive composite (squares) with a scored-fold-selected tissue predictor of pathology-adjusted level (diamonds). The visit is closest to three years before death and retained at lag at least one year. Scoring counts are 52/56/55/53/55, totalling 271. Connectors pair same-donor fold estimates; ticks mark fold means. C) Four held-out ridge predictions of pathology-adjusted level. Cognitive assessment uses the global cognitive composite alone (at the serum draw, or B's visit for SRM), and panel only uses the molecular panel alone. Combined inputs fits panel and composite together in one ridge, whereas panel added to cognition fits the panel to the training residual of the cognition-only model and adds both predictions. Serum fits 238/scores 186; SRM fits 256/scores 333. Adding each panel to cognition increased r by 0.0002 for serum and 0.0111 for SRM. Filled circles (serum) and open squares (SRM) sit at small horizontal offsets within each condition, with Fisher 95% intervals. SRM, selected reaction monitoring.",
+      "panels": {
+        "A": "Blood-score/historical-decline correspondence",
+        "B": "Paired earlier-assessment folds",
+        "C": "Four prediction arms per assay"
+      },
+      "sources": [
+        "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary7.data.json",
+        "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary7_source_contract.json"
+      ],
+      "panel_source_contracts": {
+        "A": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary7_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary7.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary7_source_contract.json"
+          ],
+          "estimand": "Blood-score/historical-decline correspondence",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary7.data.json"
+        },
+        "B": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary7_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary7.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary7_source_contract.json"
+          ],
+          "estimand": "Paired earlier-assessment folds",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary7.data.json"
+        },
+        "C": {
+          "source_contract": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary7_source_contract.json",
+          "sources": [
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary7.data.json",
+            "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary7_source_contract.json"
+          ],
+          "estimand": "Four prediction arms per assay",
+          "display_data": "outputs/canonical/manuscript_figures/framework_display/source_contracts/reader_revision_20261009/supplementary7.data.json"
+        }
+      },
+      "scientific_family_id": "clinical_reference",
+      "caption_numbering": "display",
+      "renderer": "reader_revision_20261009.py",
+      "caption_revision_20261009": {
+        "previous_published_sha256": "198c2129cd05d8c33a001ca8af698887fc4c3d75cb6cc3fceba7575078c55bc9",
+        "published_sha256": "27f98e0a1cad12a15b72379574bc38448e364f4d0abb2b52c847add53d290a2c",
+        "spans": [
+          [
+            "Connectors pair fold estimates on the same donors.",
+            "Connectors pair same-donor fold estimates; ticks mark fold means."
+          ],
+          [
+            "sit at small horizontal offsets within each condition.",
+            "sit at small horizontal offsets within each condition, with Fisher 95% intervals."
+          ]
+        ],
+        "spans_file": {
+          "path": "outputs/canonical/review_cycle_20261009/figures/caption_edits.json",
+          "sha256": "41b666c26846226ae680f55e3ad2c90b9d0517a80713c587ed25a735b1f702d1"
+        },
+        "reason": "Review cycle of 9 October 2026 (docs/reviews/review_20261008_round3/verified_figures_tables_refs.md): figure fixes re-rendered from saved artifacts; the caption decodes the new marks. The renderer emits this published text.",
+        "superseded_editorial_override": {
+          "source_text_sha256": "0dab2092c803c4aa6e613d7cae169707a51da30d86d27e30858dea8ff5ecf95f",
+          "published_text_sha256": "198c2129cd05d8c33a001ca8af698887fc4c3d75cb6cc3fceba7575078c55bc9",
+          "reason": "Review cycle of 9 October 2026 (docs/reviews/review_20261008_round3/checked_captions.json): wording verified against the figures and their source data; plate unchanged."
+        }
+      },
+      "caption_editorial_override": {
+        "source_text": "Supplementary Figure 6 | Historical-decline correspondence and clinical reference comparisons. A) Level-trained serum metabolome and combined five-platform blood scores versus the cohort's independently constructed pathology-adjusted historical-decline measure (higher = slower decline than pathology predicts) in 248 and 321 discovery donors. Grey points give five within-fold Spearman correlations and diamonds their n−3-weighted Fisher-z means. Permutation p values, from 2,000 within-fold outcome permutations, are 0.0015 for serum and 0.0045 for the combined score. Each level target was adjusted once across its full assay-covered fitting roster before the ridge folds; these scores differ from the outside-cohort serum score. B) Five paired folds compare the earlier global cognitive composite (squares) with a scoring-fold-selected tissue predictor of pathology-adjusted level (diamonds). The visit is closest to three years before death and retained at lag at least one year. Scoring counts are 52/56/55/53/55, totalling 271. Connectors pair same-donor fold estimates; ticks mark fold means. C) Four held-out ridge predictions of pathology-adjusted level. Cognitive assessment uses the global cognitive composite alone (at the serum draw, or B's visit for SRM), and panel only uses the molecular panel alone. Combined inputs fits panel and composite together in one ridge, whereas panel added to cognition fits the panel to the training residual of the cognition-only model and adds both predictions. Serum fits 238/scores 186; SRM fits 256/scores 333. Adding each panel to cognition increased r by 0.0002 for serum and 0.0111 for SRM. Filled circles (serum) and open squares (SRM) sit at small horizontal offsets within each condition, with Fisher 95% intervals. SRM, selected reaction monitoring.",
+        "source_text_sha256": "27f98e0a1cad12a15b72379574bc38448e364f4d0abb2b52c847add53d290a2c",
+        "published_text": "Supplementary Figure 6 | Historical-decline correspondence and clinical reference comparisons. A) Level-trained serum metabolome and combined five-platform blood scores versus the cohort's independently constructed pathology-adjusted historical-decline measure (higher = slower decline than pathology predicts) in 248 and 321 discovery donors. Grey points give five within-fold Spearman correlations and diamonds their n−3-weighted Fisher-z means. Permutation p values, from 2,000 within-fold outcome permutations, are 0.0015 for serum and 0.0045 for the combined score. Each level target was adjusted once across its full assay-covered fitting roster before the ridge folds; these scores differ from the outside-cohort serum score. B) Five paired folds compare the earlier global cognitive composite (squares) with a scored-fold-selected tissue predictor of pathology-adjusted level (diamonds). The visit is closest to three years before death and retained at lag at least one year. Scoring counts are 52/56/55/53/55, totalling 271. Connectors pair same-donor fold estimates; ticks mark fold means. C) Four held-out ridge predictions of pathology-adjusted level. Cognitive assessment uses the global cognitive composite alone (at the serum draw, or B's visit for SRM), and panel only uses the molecular panel alone. Combined inputs fits panel and composite together in one ridge, whereas panel added to cognition fits the panel to the training residual of the cognition-only model and adds both predictions. Serum fits 238/scores 186; SRM fits 256/scores 333. Adding each panel to cognition increased r by 0.0002 for serum and 0.0111 for SRM. Filled circles (serum) and open squares (SRM) sit at small horizontal offsets within each condition, with Fisher 95% intervals. SRM, selected reaction monitoring.",
+        "published_text_sha256": "6b4aa1ed42de1df2005b14d44c3a23b052b867fbe233bd43859c326ed2563bfa",
+        "reason": "Review cycle of 9 October 2026 (docs/reviews/review_20261008_round3/checked_captions.json and checked_captions6.json): wording verified against the figures and their source data; plate unchanged."
+      }
+    }
+  ],
+  "supplementary_family_to_display": {
+    "gene_methods": 1,
+    "source_quality": 2,
+    "attribution_reference": 3,
+    "input_controls": 4,
+    "myeloid_sensitivity": 5,
+    "clinical_reference": 6
+  },
+  "caption_limit": 260,
+  "max_supplementary_figures": 6,
+  "excluded_figure_families": [
+    "predictive_validation",
+    "timing_controls",
+    "rate_windows",
+    "attention_variation"
+  ],
+  "selection_reason": "Cell-resolved prediction enables neuronal hypotheses, independent clinical/anatomical applications, measured brain–blood correspondence and cognitive-target/time comparisons.",
+  "figure1_design_plan": "docs/plans/2026-10-07-scientific-story-and-visual-revision.md",
+  "reviewer_revision_plan": "docs/plans/2026-10-08-meta-review-framing.md",
+  "reader_refinement_20261007": true,
+  "reader_supplement_data_file": "outputs/canonical/manuscript_figures/framework_display/reader_refinement_20261007/supplementary2.data.json",
+  "render_selection_contract": {
+    "path": "scripts/manuscript/figures/reader_revision_selection_20261009.json",
+    "sha256": "015058f43c083c8dc615f2b984879490a88fc6eac727256c375abbae01ea7eef",
+    "loader": "scripts/manuscript/figures/render_selection_20261008b.py"
+  },
+  "reader_relabel_20261008": true,
+  "promotion": {
+    "script": "scripts/audit/promote_figures_20261009.py",
+    "manifest": "outputs/canonical/review_cycle_20261009/figures/promotion_manifest_20261009.json",
+    "archive": "outputs/canonical/manuscript_figures/archive_20261009",
+    "previous_publication_sha256": "2053184bdf8bc76a73a3c7ff48b715cd799a2325720dd71400297d9f7c3a965c",
+    "previous_version": "2026-10-08b-meta-review",
+    "followups": [
+      {
+        "name": "fig4_donor_intervals",
+        "route": "figure4",
+        "contract_key": "figure4",
+        "script": "scripts/audit/promote_figures_20261009.py",
+        "manifest": "outputs/canonical/review_cycle_20261009/figures/promotion_manifest_20261009_fig4_donor_intervals.json",
+        "archive": "outputs/canonical/manuscript_figures/archive_20261009_fig4_donor_intervals",
+        "previous_publication_sha256": "c6f6854a83d908c63a8a37f64cc68f56b19d7990dfc68476d4ae75503e038833",
+        "reason": "Figure 4B's intervals become the donor-level 95% intervals (fold-and-donor cluster bootstrap, 2,000 draws) of outputs/canonical/review_cycle_20261009/readouts/r6_fig4b_donor_intervals.json, which the text quotes; diamonds, fold means and the other panels are unchanged."
+      }
+    ]
+  },
+  "main_family_to_display": {
+    "framework": 1,
+    "transport": 2,
+    "neuronal_genes": 3,
+    "antemortem_inputs": 4,
+    "blood_brain_correspondence": 5,
+    "cognitive_time": 6
+  },
+  "colour_dictionary": {
+    "path": "scripts/manuscript/figures/colour_dictionary_20261009.json",
+    "sha256": "14d438a992ed4c021a70a43e45415b631c350e25849b60855b5fb93a38396fc6"
+  },
+  "meta_review_20261008": true,
+  "review_cycle_20261009": true,
+  "review_cycle_basis": "docs/reviews/review_20261008_round3/verified_figures_tables_refs.md"
+}

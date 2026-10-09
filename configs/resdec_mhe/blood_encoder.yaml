@@ -1,0 +1,50 @@
+# THE CROSS-ATTENTION ENCODER READING BLOOD, in place of brain tissue.
+#
+# WHY. Every ante-mortem arm in this project is a ridge, which is a fact about what was built rather
+# than about the problem. The encoder's input contract is a set of entities each carrying a feature
+# vector, and five assay platforms are such a set. `build_blood_precomputed.py` writes the panels
+# into that schema, one directory per fold because each fold's rotation is fitted on its own
+# training donors.
+#
+# WHAT DIFFERS FROM `canonical.yaml`: the entity count is 5 platforms rather than 31 cell types, and
+# the feature width is 191, the widest platform's full-rank rotation, with narrower platforms
+# zero-padded and the mask carrying coverage.
+#
+# NO TABULAR BASE. The deployed model is a TabPFN base on tissue plus an encoder residual. Keeping
+# that base here would make a blood arm that is mostly tissue, so this arm is the encoder alone and
+# its comparator is the encoder alone on tissue.
+#
+# RUN: CFG=configs/resdec_mhe/blood_encoder.yaml ARMNAME=blood_encoder SEED=42 GPU=0 \
+#      PRECOMPUTED_ROOT=data/blood_precomputed \
+#      bash scripts/resdec_mhe/resilience_ops/run_blood_encoder_arm.sh
+
+experiment:
+  run_name: "blood_encoder_seed42"
+
+model:
+  n_genes: 191
+  n_cell_types: 5
+  resdec_head:
+    d_metadata: 8
+    n_heads: 4
+    n_stages: 1
+    aux_lambdas: [1.0]
+    use_diff_attn: false
+
+training:
+  lr: 0.0015
+  weight_decay: 5.6e-6
+  max_epochs: 20
+  early_stopping:
+    patience: 5
+    min_epochs: 3
+    min_delta: 0.0
+    monitor: "val/r2"
+    mode: "max"
+
+data:
+  metadata_path: data/metadata_ROSMAP/
+  cell_type_order: [metabolon, baker, leiden, somascan, monocyte]
+  dataloader:
+    batch_size: 24
+  use_cached_embeddings: false

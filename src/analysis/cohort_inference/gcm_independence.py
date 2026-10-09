@@ -51,7 +51,7 @@ from joblib import Parallel, delayed
 from numpy.typing import NDArray
 from scipy.stats import norm
 
-from src.analysis.cohort_inference._helpers import consensus_sign
+from src.analysis.cohort_inference._helpers import consensus_sign, covariate_blocks
 from src.analysis.cohort_inference._parallel import resolve_inner_n_jobs
 from src.analysis.cohort_inference.fdr import bh_fdr, storey_q_value
 
@@ -68,8 +68,14 @@ class _RowDict(TypedDict):
     n_used: int
 
 
-def _ols_residuals(y: NDArray, path: NDArray) -> NDArray | None:
-    """OLS residuals of ``y`` on ``[1, path]`` with HC3 robust SEs.
+def _ols_residuals(
+    y: NDArray, path: NDArray, covariates: NDArray | None = None,
+) -> NDArray | None:
+    """OLS residuals of ``y`` on ``[1, path]`` (or ``[1, path, Z]``) with HC3 robust SEs.
+
+    ``covariates`` (``Z``, shape ``(n, k)``) enter as added main effects, so
+    both cognition and expression are residualized on pathology plus ``Z``.
+    ``None`` builds exactly the unadjusted ``[1, path]`` design.
 
     HC3 cov_type only changes the reported standard errors; the OLS point
     estimates and hence the residuals are identical to default OLS. HC3 is
@@ -88,7 +94,10 @@ def _ols_residuals(y: NDArray, path: NDArray) -> NDArray | None:
     ``formal_mediation._fit_one_pair`` and
     ``quantile_regression._process_one_pair``.
     """
-    X = sm.add_constant(path, has_constant="add")
+    if covariates is None:
+        X = sm.add_constant(path, has_constant="add")
+    else:
+        X = sm.add_constant(np.column_stack([path, covariates]), has_constant="add")
     if np.linalg.matrix_rank(X) < X.shape[1]:
         return None
     try:
@@ -146,10 +155,16 @@ def _process_one_pair(
     cogn: NDArray,
     path: NDArray,
     gene_vec: NDArray,
+    covariates: NDArray | None = None,
 ) -> _RowDict:
     """Compute GCM T-statistic + asymptotic p for one (CT, gene) pair after
-    NaN drop."""
+    NaN drop. ``covariates`` (``(n_subj, k)`` or ``None``) are added to both
+    residualizations; a donor with a non-finite covariate is dropped."""
     valid = np.isfinite(cogn) & np.isfinite(path) & np.isfinite(gene_vec)
+    n_cov = 0
+    if covariates is not None:
+        valid &= np.all(np.isfinite(covariates), axis=1)
+        n_cov = int(covariates.shape[1])
     n_used = int(valid.sum())
     nan = float("nan")
     row: _RowDict = {
@@ -165,16 +180,18 @@ def _process_one_pair(
     # df_residual >= 2 on both fits AND the variance of R is well-defined
     # (variance with n=1 is meaningless even when df_residual=0 case is
     # bypassed). Stricter than statsmodels' minimum to keep T well-defined.
-    if n_used < 4:
+    # Each covariate adds one parameter to both fits, so the floor moves with k.
+    if n_used < 4 + n_cov:
         return row
     cogn_v = cogn[valid]
     path_v = path[valid]
     gene_v = gene_vec[valid]
+    cov_v = covariates[valid] if covariates is not None else None
 
-    r_cogn = _ols_residuals(cogn_v, path_v)
+    r_cogn = _ols_residuals(cogn_v, path_v, cov_v)
     if r_cogn is None:
         return row
-    r_gene = _ols_residuals(gene_v, path_v)
+    r_gene = _ols_residuals(gene_v, path_v, cov_v)
     if r_gene is None:
         return row
 
@@ -206,6 +223,8 @@ def fit_gcm(
     outcome_col: str = "cogn_global",
     pathology_col: str = "gpath",
     n_jobs: int = -1,
+    covariate_cols: tuple[str, ...] | list[str] = (),
+    ct_covariate_cols: dict[str, list[str]] | None = None,
 ) -> pd.DataFrame:
     """Per-(CT, gene) Generalised Covariance Measure (GCM) test of
     ``gene ⊥ cogn | pathology`` (Shah & Peters 2020).
@@ -262,6 +281,15 @@ def fit_gcm(
         this helper to loky by analogy with the IRLS/HC3 helpers. The
         cohort-level cogn / pathology arrays are closure-bound; only the
         per-pair gene_vec slice crosses the worker boundary.
+    covariate_cols
+        Donor-level columns of ``cohort_df`` added as main effects to BOTH
+        residualizations (cognition on ``[1, path, Z]`` and expression on
+        ``[1, path, Z]``). Used as given; standardize before passing. Default
+        empty, which reproduces the unadjusted test exactly.
+    ct_covariate_cols
+        ``{cell_type_name: [columns]}`` appended after ``covariate_cols`` for
+        that cell type only (a property of the population's expression
+        profile, such as its nucleus count per donor).
 
     Returns
     -------
@@ -310,6 +338,10 @@ def fit_gcm(
             f"len(gene_names)={len(gene_names)} != n_gene={n_gene}"
         )
 
+    cov_by_ct = covariate_blocks(
+        cohort_df, cell_type_names,
+        covariate_cols=covariate_cols, ct_covariate_cols=ct_covariate_cols,
+    )
     pair_args = []
     for ct_idx, ct_name in enumerate(cell_type_names):
         for g_idx, gene_name in enumerate(gene_names):
@@ -320,6 +352,7 @@ def fit_gcm(
                     "cogn": cogn_arr,
                     "path": path_arr,
                     "gene_vec": pseudobulk_arr[:, ct_idx, g_idx],
+                    "covariates": cov_by_ct[ct_idx],
                 }
             )
 

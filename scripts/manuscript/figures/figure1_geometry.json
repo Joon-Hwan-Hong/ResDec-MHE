@@ -1,0 +1,6863 @@
+{
+  "width": 1120,
+  "height": 1320,
+  "width_inches": 7.25,
+  "height_inches": 8.544642857142858,
+  "panels": [
+    "A",
+    "B",
+    "C"
+  ],
+  "nodes": [
+    {
+      "kind": "rect",
+      "id": "background",
+      "x": 0,
+      "y": 0,
+      "w": 1120,
+      "h": 1320,
+      "fill": "FFFFFF",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "text",
+      "id": "A-letter",
+      "text": "A",
+      "x": 30,
+      "y": 16,
+      "w": 35,
+      "h": 38.65,
+      "size": 31,
+      "align": "left",
+      "bold": true,
+      "italic": false,
+      "color": "20313D",
+      "rotation": 0
+    },
+    {
+      "kind": "text",
+      "id": "A-title",
+      "text": "Inputs",
+      "x": 77,
+      "y": 16,
+      "w": 650,
+      "h": 37.5,
+      "size": 30,
+      "align": "left",
+      "bold": true,
+      "italic": false,
+      "color": "20313D",
+      "rotation": 0
+    },
+    {
+      "kind": "rect",
+      "id": "A-rosmap-card",
+      "x": 28,
+      "y": 67,
+      "w": 1064,
+      "h": 431,
+      "fill": "FFFFFF",
+      "stroke": "D1D9DE",
+      "r": 8,
+      "sw": 1.2
+    },
+    {
+      "kind": "text",
+      "id": "A-rosmap-name",
+      "text": "ROSMAP",
+      "x": 55,
+      "y": 78,
+      "w": 380,
+      "h": 31.749999999999996,
+      "size": 25,
+      "align": "left",
+      "bold": true,
+      "italic": false,
+      "color": "20313D",
+      "rotation": 0
+    },
+    {
+      "kind": "path",
+      "id": "A-rosmap-split",
+      "points": [
+        [
+          558,
+          117
+        ],
+        [
+          558,
+          478
+        ]
+      ],
+      "stroke": "D1D9DE",
+      "sw": 0.9
+    },
+    {
+      "kind": "image",
+      "id": "A-rosmap-brain",
+      "path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/rosmap_anatomy_medial.png",
+      "sha256": "29317d5950af590a39fcdd476c206c49bb6dba033586836d5e1bd45f1d86396a",
+      "x": 69,
+      "y": 111,
+      "w": 198,
+      "h": 149.98614318706697,
+      "role": "Coloured original right-hemisphere atlas proxies in medial cutaway projection",
+      "crop_bottom": 0,
+      "viewer": "viewers/rosmap_anatomy_medial.html",
+      "viewer_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/rosmap_anatomy_medial.html"
+    },
+    {
+      "kind": "image",
+      "id": "A-rosmap-umap",
+      "path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/rosmap_existing_umap.png",
+      "sha256": "9eba4759ec7ea7416804c27ddc9439a9116d600989ba15472aab185929466bc9",
+      "x": 318,
+      "y": 116,
+      "w": 194,
+      "h": 148,
+      "role": "Unchanged existing provider cell embedding",
+      "crop_bottom": 0
+    },
+    {
+      "kind": "text",
+      "id": "A-rosmap-regions",
+      "text": "6 brain regions",
+      "x": 85,
+      "y": 266,
+      "w": 170,
+      "h": 24.849999999999998,
+      "size": 19,
+      "align": "center",
+      "bold": false,
+      "italic": false,
+      "color": "53616B",
+      "rotation": 0
+    },
+    {
+      "kind": "image",
+      "id": "A-brain-population",
+      "path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/brain_population_lajolla_r.png",
+      "sha256": "5925c4ff6768a3c77a77fca777ce152bfaf29a01116b8f503f877bdd2b75669c",
+      "x": 92,
+      "y": 307,
+      "w": 173,
+      "h": 101,
+      "role": "Exact normalized log-expression population×gene matrix",
+      "crop_bottom": 0
+    },
+    {
+      "kind": "image",
+      "id": "A-brain-nucleus",
+      "path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/brain_nuclei_lajolla_r.png",
+      "sha256": "e7656aa7ff5e9046855fe07bf39c1128fd19b89e0390ce454220d8485c4f4149",
+      "x": 335,
+      "y": 292,
+      "w": 166,
+      "h": 122,
+      "role": "Exact normalized log-expression nucleus×gene matrix",
+      "crop_bottom": 0
+    },
+    {
+      "kind": "text",
+      "id": "A-population-side",
+      "text": "Populations",
+      "x": 18,
+      "y": 343,
+      "w": 100,
+      "h": 23.929999999999996,
+      "size": 18.2,
+      "align": "center",
+      "bold": false,
+      "italic": false,
+      "color": "20313D",
+      "rotation": -90
+    },
+    {
+      "kind": "text",
+      "id": "A-nucleus-side",
+      "text": "Nuclei",
+      "x": 273,
+      "y": 342,
+      "w": 84,
+      "h": 23.929999999999996,
+      "size": 18.2,
+      "align": "center",
+      "bold": false,
+      "italic": false,
+      "color": "20313D",
+      "rotation": -90
+    },
+    {
+      "kind": "text",
+      "id": "A-population-genes",
+      "text": "Genes",
+      "x": 92,
+      "y": 419,
+      "w": 173,
+      "h": 23.929999999999996,
+      "size": 18.2,
+      "align": "center",
+      "bold": false,
+      "italic": false,
+      "color": "20313D",
+      "rotation": 0
+    },
+    {
+      "kind": "text",
+      "id": "A-nucleus-genes",
+      "text": "Genes",
+      "x": 335,
+      "y": 419,
+      "w": 166,
+      "h": 23.929999999999996,
+      "size": 18.2,
+      "align": "center",
+      "bold": false,
+      "italic": false,
+      "color": "20313D",
+      "rotation": 0
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-0",
+      "x": 92.0,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "1A1A01",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-1",
+      "x": 93.44140625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "1B1A02",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-2",
+      "x": 94.8828125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "1C1B03",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-3",
+      "x": 96.32421875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "1E1B04",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-4",
+      "x": 97.765625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "1F1C05",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-5",
+      "x": 99.20703125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "201C06",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-6",
+      "x": 100.6484375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "221D07",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-7",
+      "x": 102.08984375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "231D08",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-8",
+      "x": 103.53125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "241E09",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-9",
+      "x": 104.97265625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "261E0A",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-10",
+      "x": 106.4140625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "271F0B",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-11",
+      "x": 107.85546875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "291F0C",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-12",
+      "x": 109.296875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "2A200D",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-13",
+      "x": 110.73828125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "2B210D",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-14",
+      "x": 112.1796875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "2D210E",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-15",
+      "x": 113.62109375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "2E220F",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-16",
+      "x": 115.0625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "302210",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-17",
+      "x": 116.50390625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "312311",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-18",
+      "x": 117.9453125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "332311",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-19",
+      "x": 119.38671875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "342412",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-20",
+      "x": 120.828125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "362413",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-21",
+      "x": 122.26953125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "372513",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-22",
+      "x": 123.7109375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "392514",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-23",
+      "x": 125.15234375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "3A2615",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-24",
+      "x": 126.59375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "3C2615",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-25",
+      "x": 128.03515625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "3E2716",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-26",
+      "x": 129.4765625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "3F2717",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-27",
+      "x": 130.91796875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "412817",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-28",
+      "x": 132.359375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "422818",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-29",
+      "x": 133.80078125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "442919",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-30",
+      "x": 135.2421875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "45291A",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-31",
+      "x": 136.68359375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "472A1A",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-32",
+      "x": 138.125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "492A1B",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-33",
+      "x": 139.56640625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "4A2B1C",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-34",
+      "x": 141.0078125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "4C2B1D",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-35",
+      "x": 142.44921875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "4E2C1D",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-36",
+      "x": 143.890625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "4F2C1E",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-37",
+      "x": 145.33203125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "512D1F",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-38",
+      "x": 146.7734375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "522E20",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-39",
+      "x": 148.21484375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "542E20",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-40",
+      "x": 149.65625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "562F21",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-41",
+      "x": 151.09765625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "572F22",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-42",
+      "x": 152.5390625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "593023",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-43",
+      "x": 153.98046875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "5B3024",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-44",
+      "x": 155.421875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "5C3124",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-45",
+      "x": 156.86328125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "5E3125",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-46",
+      "x": 158.3046875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "603226",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-47",
+      "x": 159.74609375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "613227",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-48",
+      "x": 161.1875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "633328",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-49",
+      "x": 162.62890625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "653328",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-50",
+      "x": 164.0703125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "673429",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-51",
+      "x": 165.51171875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "68352A",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-52",
+      "x": 166.953125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "6A352B",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-53",
+      "x": 168.39453125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "6C362C",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-54",
+      "x": 169.8359375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "6E362D",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-55",
+      "x": 171.27734375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "6F372D",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-56",
+      "x": 172.71875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "71372E",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-57",
+      "x": 174.16015625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "73382F",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-58",
+      "x": 175.6015625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "743830",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-59",
+      "x": 177.04296875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "763931",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-60",
+      "x": 178.484375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "783931",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-61",
+      "x": 179.92578125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "7A3A32",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-62",
+      "x": 181.3671875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "7B3A33",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-63",
+      "x": 182.80859375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "7D3B34",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-64",
+      "x": 184.25,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "7F3B34",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-65",
+      "x": 185.69140625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "813C35",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-66",
+      "x": 187.1328125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "833D36",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-67",
+      "x": 188.57421875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "843D37",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-68",
+      "x": 190.015625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "863E37",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-69",
+      "x": 191.45703125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "883E38",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-70",
+      "x": 192.8984375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "8A3F39",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-71",
+      "x": 194.33984375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "8B3F3A",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-72",
+      "x": 195.78125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "8D403A",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-73",
+      "x": 197.22265625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "8F403B",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-74",
+      "x": 198.6640625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "91413C",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-75",
+      "x": 200.10546875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "93413C",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-76",
+      "x": 201.546875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "94423D",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-77",
+      "x": 202.98828125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "96423E",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-78",
+      "x": 204.4296875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "98433E",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-79",
+      "x": 205.87109375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "9A433F",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-80",
+      "x": 207.3125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "9C443F",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-81",
+      "x": 208.75390625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "9D4440",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-82",
+      "x": 210.1953125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "9F4541",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-83",
+      "x": 211.63671875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "A14641",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-84",
+      "x": 213.078125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "A34642",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-85",
+      "x": 214.51953125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "A54742",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-86",
+      "x": 215.9609375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "A64743",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-87",
+      "x": 217.40234375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "A84843",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-88",
+      "x": 218.84375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "AA4944",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-89",
+      "x": 220.28515625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "AC4A44",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-90",
+      "x": 221.7265625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "AE4A45",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-91",
+      "x": 223.16796875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "AF4B45",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-92",
+      "x": 224.609375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "B14C46",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-93",
+      "x": 226.05078125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "B34D46",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-94",
+      "x": 227.4921875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "B54D46",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-95",
+      "x": 228.93359375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "B64E47",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-96",
+      "x": 230.375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "B84F47",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-97",
+      "x": 231.81640625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "BA5048",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-98",
+      "x": 233.2578125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "BC5148",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-99",
+      "x": 234.69921875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "BD5248",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-100",
+      "x": 236.140625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "BF5349",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-101",
+      "x": 237.58203125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "C15449",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-102",
+      "x": 239.0234375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "C2554A",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-103",
+      "x": 240.46484375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "C4564A",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-104",
+      "x": 241.90625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "C5574A",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-105",
+      "x": 243.34765625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "C7584B",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-106",
+      "x": 244.7890625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "C8594B",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-107",
+      "x": 246.23046875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "CA5B4B",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-108",
+      "x": 247.671875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "CB5C4B",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-109",
+      "x": 249.11328125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "CD5D4C",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-110",
+      "x": 250.5546875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "CE5E4C",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-111",
+      "x": 251.99609375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "CF5F4C",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-112",
+      "x": 253.4375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "D0614C",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-113",
+      "x": 254.87890625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "D2624D",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-114",
+      "x": 256.3203125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "D3634D",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-115",
+      "x": 257.76171875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "D4654D",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-116",
+      "x": 259.203125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "D5664D",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-117",
+      "x": 260.64453125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "D6674E",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-118",
+      "x": 262.0859375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "D7694E",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-119",
+      "x": 263.52734375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "D86A4E",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-120",
+      "x": 264.96875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "D96B4E",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-121",
+      "x": 266.41015625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "DA6C4E",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-122",
+      "x": 267.8515625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "DA6E4E",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-123",
+      "x": 269.29296875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "DB6F4F",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-124",
+      "x": 270.734375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "DC704F",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-125",
+      "x": 272.17578125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "DD724F",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-126",
+      "x": 273.6171875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "DD734F",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-127",
+      "x": 275.05859375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "DE744F",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-128",
+      "x": 276.5,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "DE764F",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-129",
+      "x": 277.94140625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "DF774F",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-130",
+      "x": 279.3828125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "DF7850",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-131",
+      "x": 280.82421875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "E07950",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-132",
+      "x": 282.265625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "E07B50",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-133",
+      "x": 283.70703125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "E17C50",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-134",
+      "x": 285.1484375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "E17D50",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-135",
+      "x": 286.58984375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "E27E50",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-136",
+      "x": 288.03125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "E28050",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-137",
+      "x": 289.47265625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "E38150",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-138",
+      "x": 290.9140625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "E38251",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-139",
+      "x": 292.35546875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "E38351",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-140",
+      "x": 293.796875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "E48451",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-141",
+      "x": 295.23828125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "E48651",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-142",
+      "x": 296.6796875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "E48751",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-143",
+      "x": 298.12109375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "E58851",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-144",
+      "x": 299.5625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "E58951",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-145",
+      "x": 301.00390625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "E58A51",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-146",
+      "x": 302.4453125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "E68C51",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-147",
+      "x": 303.88671875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "E68D51",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-148",
+      "x": 305.328125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "E68E52",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-149",
+      "x": 306.76953125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "E68F52",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-150",
+      "x": 308.2109375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "E79052",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-151",
+      "x": 309.65234375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "E79152",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-152",
+      "x": 311.09375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "E79352",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-153",
+      "x": 312.53515625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "E79452",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-154",
+      "x": 313.9765625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "E89552",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-155",
+      "x": 315.41796875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "E89652",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-156",
+      "x": 316.859375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "E89752",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-157",
+      "x": 318.30078125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "E99852",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-158",
+      "x": 319.7421875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "E99A53",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-159",
+      "x": 321.18359375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "E99B53",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-160",
+      "x": 322.625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "E99C53",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-161",
+      "x": 324.06640625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "EA9D53",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-162",
+      "x": 325.5078125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "EA9E53",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-163",
+      "x": 326.94921875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "EA9F53",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-164",
+      "x": 328.390625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "EAA153",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-165",
+      "x": 329.83203125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "EBA254",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-166",
+      "x": 331.2734375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "EBA354",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-167",
+      "x": 332.71484375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "EBA454",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-168",
+      "x": 334.15625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "EBA554",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-169",
+      "x": 335.59765625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "ECA754",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-170",
+      "x": 337.0390625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "ECA855",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-171",
+      "x": 338.48046875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "ECA955",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-172",
+      "x": 339.921875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "ECAA55",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-173",
+      "x": 341.36328125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "EDAB55",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-174",
+      "x": 342.8046875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "EDAD56",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-175",
+      "x": 344.24609375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "EDAE56",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-176",
+      "x": 345.6875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "EDAF56",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-177",
+      "x": 347.12890625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "EEB057",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-178",
+      "x": 348.5703125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "EEB257",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-179",
+      "x": 350.01171875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "EEB357",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-180",
+      "x": 351.453125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "EEB458",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-181",
+      "x": 352.89453125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "EFB558",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-182",
+      "x": 354.3359375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "EFB759",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-183",
+      "x": 355.77734375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "EFB859",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-184",
+      "x": 357.21875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "F0B95A",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-185",
+      "x": 358.66015625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "F0BB5B",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-186",
+      "x": 360.1015625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "F0BC5B",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-187",
+      "x": 361.54296875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "F1BD5C",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-188",
+      "x": 362.984375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "F1BF5D",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-189",
+      "x": 364.42578125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "F1C05E",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-190",
+      "x": 365.8671875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "F1C15F",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-191",
+      "x": 367.30859375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "F2C360",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-192",
+      "x": 368.75,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "F2C461",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-193",
+      "x": 370.19140625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "F2C562",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-194",
+      "x": 371.6328125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "F3C763",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-195",
+      "x": 373.07421875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "F3C864",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-196",
+      "x": 374.515625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "F3CA65",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-197",
+      "x": 375.95703125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "F4CB66",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-198",
+      "x": 377.3984375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "F4CC68",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-199",
+      "x": 378.83984375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "F4CE69",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-200",
+      "x": 380.28125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "F5CF6A",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-201",
+      "x": 381.72265625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "F5D06C",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-202",
+      "x": 383.1640625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "F5D26D",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-203",
+      "x": 384.60546875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "F6D36F",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-204",
+      "x": 386.046875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "F6D470",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-205",
+      "x": 387.48828125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "F6D672",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-206",
+      "x": 388.9296875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "F6D774",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-207",
+      "x": 390.37109375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "F7D875",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-208",
+      "x": 391.8125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "F7D977",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-209",
+      "x": 393.25390625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "F7DA79",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-210",
+      "x": 394.6953125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "F8DC7B",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-211",
+      "x": 396.13671875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "F8DD7C",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-212",
+      "x": 397.578125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "F8DE7E",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-213",
+      "x": 399.01953125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "F8DF80",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-214",
+      "x": 400.4609375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "F9E082",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-215",
+      "x": 401.90234375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "F9E184",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-216",
+      "x": 403.34375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "F9E285",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-217",
+      "x": 404.78515625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "F9E387",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-218",
+      "x": 406.2265625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FAE489",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-219",
+      "x": 407.66796875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FAE58B",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-220",
+      "x": 409.109375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FAE68D",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-221",
+      "x": 410.55078125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FAE78F",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-222",
+      "x": 411.9921875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FAE890",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-223",
+      "x": 413.43359375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FBE992",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-224",
+      "x": 414.875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FBEA94",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-225",
+      "x": 416.31640625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FBEA96",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-226",
+      "x": 417.7578125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FBEB98",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-227",
+      "x": 419.19921875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FBEC9A",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-228",
+      "x": 420.640625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FCED9C",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-229",
+      "x": 422.08203125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FCEE9D",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-230",
+      "x": 423.5234375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FCEE9F",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-231",
+      "x": 424.96484375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FCEFA1",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-232",
+      "x": 426.40625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FCF0A3",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-233",
+      "x": 427.84765625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FCF0A5",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-234",
+      "x": 429.2890625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FDF1A6",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-235",
+      "x": 430.73046875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FDF2A8",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-236",
+      "x": 432.171875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FDF3AA",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-237",
+      "x": 433.61328125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FDF3AC",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-238",
+      "x": 435.0546875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FDF4AE",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-239",
+      "x": 436.49609375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FDF5AF",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-240",
+      "x": 437.9375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FDF5B1",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-241",
+      "x": 439.37890625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FEF6B3",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-242",
+      "x": 440.8203125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FEF7B5",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-243",
+      "x": 442.26171875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FEF7B7",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-244",
+      "x": 443.703125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FEF8B8",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-245",
+      "x": 445.14453125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FEF9BA",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-246",
+      "x": 446.5859375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FEF9BC",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-247",
+      "x": 448.02734375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FEFABE",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-248",
+      "x": 449.46875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FEFAC0",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-249",
+      "x": 450.91015625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FEFBC1",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-250",
+      "x": 452.3515625,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FFFCC3",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-251",
+      "x": 453.79296875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FFFCC5",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-252",
+      "x": 455.234375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FFFDC7",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-253",
+      "x": 456.67578125,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FFFEC8",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-254",
+      "x": 458.1171875,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FFFECA",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "A-brain-scale-255",
+      "x": 459.55859375,
+      "y": 466,
+      "w": 1.59140625,
+      "h": 10,
+      "fill": "FFFFCC",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "text",
+      "id": "A-brain-scale-low",
+      "text": "Low",
+      "x": 45,
+      "y": 461,
+      "w": 42,
+      "h": 23.47,
+      "size": 17.8,
+      "align": "right",
+      "bold": false,
+      "italic": false,
+      "color": "53616B",
+      "rotation": 0
+    },
+    {
+      "kind": "text",
+      "id": "A-brain-scale-high",
+      "text": "High",
+      "x": 469,
+      "y": 461,
+      "w": 47,
+      "h": 23.47,
+      "size": 17.8,
+      "align": "left",
+      "bold": false,
+      "italic": false,
+      "color": "53616B",
+      "rotation": 0
+    },
+    {
+      "kind": "text",
+      "id": "A-blood-title",
+      "text": "Ante-mortem blood",
+      "x": 595,
+      "y": 119,
+      "w": 440,
+      "h": 28.874999999999996,
+      "size": 22.5,
+      "align": "left",
+      "bold": true,
+      "italic": false,
+      "color": "20313D",
+      "rotation": 0
+    },
+    {
+      "kind": "text",
+      "id": "A-serum-title",
+      "text": "Serum",
+      "x": 644,
+      "y": 157,
+      "w": 166,
+      "h": 26.575,
+      "size": 20.5,
+      "align": "center",
+      "bold": true,
+      "italic": false,
+      "color": "20313D",
+      "rotation": 0
+    },
+    {
+      "kind": "rect",
+      "id": "A-serum-baker-card",
+      "x": 618,
+      "y": 197,
+      "w": 117,
+      "h": 196,
+      "fill": "FFFFFF",
+      "stroke": "D1D9DE",
+      "r": 2,
+      "sw": 1.6
+    },
+    {
+      "kind": "text",
+      "id": "A-serum-baker-name",
+      "text": "Lipids",
+      "x": 621,
+      "y": 203,
+      "w": 111,
+      "h": 23.929999999999996,
+      "size": 18.2,
+      "align": "center",
+      "bold": false,
+      "italic": false,
+      "color": "20313D",
+      "rotation": 0
+    },
+    {
+      "kind": "image",
+      "id": "A-serum-baker",
+      "path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/blood_baker_features.png",
+      "sha256": "01c228779db3eaf28a8b4397b930120c90fd3ca096ec51725ac55f794d725667",
+      "x": 625,
+      "y": 229,
+      "w": 103,
+      "h": 156,
+      "role": "Original encoded lipids feature display; offset serum sheet",
+      "crop_bottom": 0
+    },
+    {
+      "kind": "rect",
+      "id": "A-serum-leiden-card",
+      "x": 648,
+      "y": 225,
+      "w": 117,
+      "h": 196,
+      "fill": "FFFFFF",
+      "stroke": "D1D9DE",
+      "r": 2,
+      "sw": 1.6
+    },
+    {
+      "kind": "text",
+      "id": "A-serum-leiden-name",
+      "text": "Oxylipins",
+      "x": 651,
+      "y": 231,
+      "w": 111,
+      "h": 23.929999999999996,
+      "size": 18.2,
+      "align": "center",
+      "bold": false,
+      "italic": false,
+      "color": "20313D",
+      "rotation": 0
+    },
+    {
+      "kind": "image",
+      "id": "A-serum-leiden",
+      "path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/blood_leiden_features.png",
+      "sha256": "106f8a73c5dc1825b44117af8e1294f6a3b691d597acdb1a0a107a0a0474cf44",
+      "x": 655,
+      "y": 257,
+      "w": 103,
+      "h": 156,
+      "role": "Original encoded oxylipins feature display; offset serum sheet",
+      "crop_bottom": 0
+    },
+    {
+      "kind": "rect",
+      "id": "A-serum-metabolon-card",
+      "x": 678,
+      "y": 253,
+      "w": 117,
+      "h": 196,
+      "fill": "FFFFFF",
+      "stroke": "D1D9DE",
+      "r": 2,
+      "sw": 1.6
+    },
+    {
+      "kind": "text",
+      "id": "A-serum-metabolon-name",
+      "text": "Metabolites",
+      "x": 681,
+      "y": 259,
+      "w": 111,
+      "h": 23.929999999999996,
+      "size": 18.2,
+      "align": "center",
+      "bold": false,
+      "italic": false,
+      "color": "20313D",
+      "rotation": 0
+    },
+    {
+      "kind": "image",
+      "id": "A-serum-metabolon",
+      "path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/blood_metabolon_features.png",
+      "sha256": "6ecb0652067bbc1842f62a9185da1552982f68cbb8e1ec91c6716af5f4a19b14",
+      "x": 685,
+      "y": 285,
+      "w": 103,
+      "h": 156,
+      "role": "Original encoded metabolites feature display; offset serum sheet",
+      "crop_bottom": 0
+    },
+    {
+      "kind": "text",
+      "id": "A-plasma-title",
+      "text": "Plasma\nproteins",
+      "x": 847,
+      "y": 173,
+      "w": 100,
+      "h": 47.16,
+      "size": 19.2,
+      "align": "center",
+      "bold": false,
+      "italic": false,
+      "color": "20313D",
+      "rotation": 0
+    },
+    {
+      "kind": "image",
+      "id": "A-plasma",
+      "path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/blood_somascan_features.png",
+      "sha256": "8696e2b1a9affc026e196b451304d32d9bc149e2718b6a161bfa2a483c7f0467",
+      "x": 855,
+      "y": 259,
+      "w": 83,
+      "h": 149,
+      "role": "Original encoded plasma-protein feature display",
+      "crop_bottom": 0
+    },
+    {
+      "kind": "text",
+      "id": "A-monocyte-title",
+      "text": "Monocyte\nRNA",
+      "x": 972,
+      "y": 173,
+      "w": 103,
+      "h": 47.16,
+      "size": 19.2,
+      "align": "center",
+      "bold": false,
+      "italic": false,
+      "color": "20313D",
+      "rotation": 0
+    },
+    {
+      "kind": "image",
+      "id": "A-monocyte",
+      "path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/blood_monocyte_features.png",
+      "sha256": "7958a35a1deff68fb452f04ed2c515db8fe6973e743bb7cc449bc1464d2c43ab",
+      "x": 982,
+      "y": 259,
+      "w": 83,
+      "h": 149,
+      "role": "Original encoded monocyte-RNA feature display",
+      "crop_bottom": 0
+    },
+    {
+      "kind": "text",
+      "id": "A-blood-donors",
+      "text": "Donors",
+      "x": 553,
+      "y": 305,
+      "w": 90,
+      "h": 23.929999999999996,
+      "size": 18.2,
+      "align": "center",
+      "bold": false,
+      "italic": false,
+      "color": "20313D",
+      "rotation": -90
+    },
+    {
+      "kind": "text",
+      "id": "A-blood-features",
+      "text": "Features",
+      "x": 648,
+      "y": 444,
+      "w": 403,
+      "h": 23.929999999999996,
+      "size": 18.2,
+      "align": "center",
+      "bold": false,
+      "italic": false,
+      "color": "20313D",
+      "rotation": 0
+    },
+    {
+      "kind": "rect",
+      "id": "A-psychad-card",
+      "x": 579,
+      "y": 524,
+      "w": 513,
+      "h": 216,
+      "fill": "FFFFFF",
+      "stroke": "D1D9DE",
+      "r": 8,
+      "sw": 1.2
+    },
+    {
+      "kind": "image",
+      "id": "A-psychad-logo",
+      "path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_logo.png",
+      "sha256": "35ad7bab7d26610b098307f4f66e45a1e748c03251c124e9d4bd226104558573",
+      "x": 603,
+      "y": 536,
+      "w": 34,
+      "h": 34,
+      "role": "Existing official cohort logo",
+      "crop_bottom": 0
+    },
+    {
+      "kind": "text",
+      "id": "A-psychad-name",
+      "text": "PsychAD",
+      "x": 649,
+      "y": 537,
+      "w": 385,
+      "h": 31.749999999999996,
+      "size": 25,
+      "align": "left",
+      "bold": true,
+      "italic": false,
+      "color": "20313D",
+      "rotation": 0
+    },
+    {
+      "kind": "image",
+      "id": "A-psychad-brain",
+      "path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_anatomy_medial.png",
+      "sha256": "ec050b20c8ac1f850cbc9a8953e5e32c044a4def87a33851f9496da1aa3cb30a",
+      "x": 633,
+      "y": 576,
+      "w": 170,
+      "h": 128.77598152424943,
+      "role": "Coloured original right-hemisphere atlas proxies in medial cutaway projection",
+      "crop_bottom": 0,
+      "viewer": "viewers/psychad_anatomy_medial.html",
+      "viewer_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/psychad_anatomy_medial.html"
+    },
+    {
+      "kind": "image",
+      "id": "A-psychad-umap",
+      "path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_existing_umap.png",
+      "sha256": "fb62d797030813f9adefd8225a2bef1f0a30f8589186e3b092958dd1778a16e0",
+      "x": 853,
+      "y": 572,
+      "w": 194,
+      "h": 134,
+      "role": "Unchanged existing provider cell embedding",
+      "crop_bottom": 0
+    },
+    {
+      "kind": "text",
+      "id": "A-psychad-regions",
+      "text": "",
+      "x": 644,
+      "y": 709,
+      "w": 170,
+      "h": 24.849999999999998,
+      "size": 19,
+      "align": "center",
+      "bold": false,
+      "italic": false,
+      "color": "53616B",
+      "rotation": 0
+    },
+    {
+      "kind": "rect",
+      "id": "A-seaad-card",
+      "x": 28,
+      "y": 524,
+      "w": 513,
+      "h": 216,
+      "fill": "FFFFFF",
+      "stroke": "D1D9DE",
+      "r": 8,
+      "sw": 1.2
+    },
+    {
+      "kind": "image",
+      "id": "A-seaad-logo",
+      "path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_logo.png",
+      "sha256": "a5536fe3b4a7251680a17e6206af12a495ca8cb2be7a0d6445d57951a7069c6c",
+      "x": 52,
+      "y": 536,
+      "w": 34,
+      "h": 34,
+      "role": "Existing official cohort logo",
+      "crop_bottom": 0
+    },
+    {
+      "kind": "text",
+      "id": "A-seaad-name",
+      "text": "SEA-AD",
+      "x": 98,
+      "y": 537,
+      "w": 385,
+      "h": 31.749999999999996,
+      "size": 25,
+      "align": "left",
+      "bold": true,
+      "italic": false,
+      "color": "20313D",
+      "rotation": 0
+    },
+    {
+      "kind": "image",
+      "id": "A-seaad-brain",
+      "path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_anatomy_medial.png",
+      "sha256": "b0758a84e5177fd7143028fc930df83a11ae19ffc08d8f4b6256ce9add51df6e",
+      "x": 82,
+      "y": 576,
+      "w": 170,
+      "h": 128.77598152424943,
+      "role": "Coloured original right-hemisphere atlas proxies in medial cutaway projection",
+      "crop_bottom": 0,
+      "viewer": "viewers/seaad_anatomy_medial.html",
+      "viewer_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/seaad_anatomy_medial.html"
+    },
+    {
+      "kind": "image",
+      "id": "A-seaad-umap",
+      "path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_existing_umap.png",
+      "sha256": "1d32a585d5c6d49f7dae804394f4eb1b9584d7c9d234eec6034430f69e17699e",
+      "x": 302,
+      "y": 572,
+      "w": 194,
+      "h": 134,
+      "role": "Unchanged existing provider cell embedding",
+      "crop_bottom": 0
+    },
+    {
+      "kind": "text",
+      "id": "A-seaad-regions",
+      "text": "10 brain regions",
+      "x": 93,
+      "y": 709,
+      "w": 170,
+      "h": 24.849999999999998,
+      "size": 19,
+      "align": "center",
+      "bold": false,
+      "italic": false,
+      "color": "53616B",
+      "rotation": 0
+    },
+    {
+      "kind": "ellipse",
+      "id": "A-key-dot-0",
+      "x": 50,
+      "y": 771,
+      "w": 12,
+      "h": 12,
+      "fill": "0072B2",
+      "stroke": null,
+      "sw": 1.4
+    },
+    {
+      "kind": "text",
+      "id": "A-key-name-0",
+      "text": "Excitatory",
+      "x": 71,
+      "y": 766,
+      "w": 239,
+      "h": 23.47,
+      "size": 17.8,
+      "align": "left",
+      "bold": false,
+      "italic": false,
+      "color": "20313D",
+      "rotation": 0
+    },
+    {
+      "kind": "ellipse",
+      "id": "A-key-dot-1",
+      "x": 314,
+      "y": 771,
+      "w": 12,
+      "h": 12,
+      "fill": "D55E00",
+      "stroke": null,
+      "sw": 1.4
+    },
+    {
+      "kind": "text",
+      "id": "A-key-name-1",
+      "text": "Inhibitory",
+      "x": 335,
+      "y": 766,
+      "w": 239,
+      "h": 23.47,
+      "size": 17.8,
+      "align": "left",
+      "bold": false,
+      "italic": false,
+      "color": "20313D",
+      "rotation": 0
+    },
+    {
+      "kind": "ellipse",
+      "id": "A-key-dot-2",
+      "x": 578,
+      "y": 771,
+      "w": 12,
+      "h": 12,
+      "fill": "009E73",
+      "stroke": null,
+      "sw": 1.4
+    },
+    {
+      "kind": "text",
+      "id": "A-key-name-2",
+      "text": "Astrocytes",
+      "x": 599,
+      "y": 766,
+      "w": 239,
+      "h": 23.47,
+      "size": 17.8,
+      "align": "left",
+      "bold": false,
+      "italic": false,
+      "color": "20313D",
+      "rotation": 0
+    },
+    {
+      "kind": "ellipse",
+      "id": "A-key-dot-3",
+      "x": 842,
+      "y": 771,
+      "w": 12,
+      "h": 12,
+      "fill": "CC79A7",
+      "stroke": null,
+      "sw": 1.4
+    },
+    {
+      "kind": "text",
+      "id": "A-key-name-3",
+      "text": "Oligodendrocytes",
+      "x": 863,
+      "y": 766,
+      "w": 239,
+      "h": 23.47,
+      "size": 17.8,
+      "align": "left",
+      "bold": false,
+      "italic": false,
+      "color": "20313D",
+      "rotation": 0
+    },
+    {
+      "kind": "ellipse",
+      "id": "A-key-dot-4",
+      "x": 50,
+      "y": 802,
+      "w": 12,
+      "h": 12,
+      "fill": "E69F00",
+      "stroke": null,
+      "sw": 1.4
+    },
+    {
+      "kind": "text",
+      "id": "A-key-name-4",
+      "text": "OPCs",
+      "x": 71,
+      "y": 797,
+      "w": 239,
+      "h": 23.47,
+      "size": 17.8,
+      "align": "left",
+      "bold": false,
+      "italic": false,
+      "color": "20313D",
+      "rotation": 0
+    },
+    {
+      "kind": "ellipse",
+      "id": "A-key-dot-5",
+      "x": 314,
+      "y": 802,
+      "w": 12,
+      "h": 12,
+      "fill": "56B4E9",
+      "stroke": null,
+      "sw": 1.4
+    },
+    {
+      "kind": "text",
+      "id": "A-key-name-5",
+      "text": "Microglia / immune",
+      "x": 335,
+      "y": 797,
+      "w": 239,
+      "h": 23.47,
+      "size": 17.8,
+      "align": "left",
+      "bold": false,
+      "italic": false,
+      "color": "20313D",
+      "rotation": 0
+    },
+    {
+      "kind": "ellipse",
+      "id": "A-key-dot-6",
+      "x": 578,
+      "y": 802,
+      "w": 12,
+      "h": 12,
+      "fill": "7A5195",
+      "stroke": null,
+      "sw": 1.4
+    },
+    {
+      "kind": "text",
+      "id": "A-key-name-6",
+      "text": "Vascular",
+      "x": 599,
+      "y": 797,
+      "w": 239,
+      "h": 23.47,
+      "size": 17.8,
+      "align": "left",
+      "bold": false,
+      "italic": false,
+      "color": "20313D",
+      "rotation": 0
+    },
+    {
+      "kind": "ellipse",
+      "id": "A-key-dot-7",
+      "x": 842,
+      "y": 802,
+      "w": 12,
+      "h": 12,
+      "fill": "808080",
+      "stroke": null,
+      "sw": 1.4
+    },
+    {
+      "kind": "text",
+      "id": "A-key-name-7",
+      "text": "Other glia",
+      "x": 863,
+      "y": 797,
+      "w": 239,
+      "h": 23.47,
+      "size": 17.8,
+      "align": "left",
+      "bold": false,
+      "italic": false,
+      "color": "20313D",
+      "rotation": 0
+    },
+    {
+      "kind": "path",
+      "id": "B-separator",
+      "points": [
+        [
+          28,
+          836
+        ],
+        [
+          1092,
+          836
+        ]
+      ],
+      "stroke": "D1D9DE",
+      "sw": 1.2
+    },
+    {
+      "kind": "text",
+      "id": "B-letter",
+      "text": "B",
+      "x": 30,
+      "y": 854,
+      "w": 35,
+      "h": 38.65,
+      "size": 31,
+      "align": "left",
+      "bold": true,
+      "italic": false,
+      "color": "20313D",
+      "rotation": 0
+    },
+    {
+      "kind": "text",
+      "id": "B-title",
+      "text": "Model",
+      "x": 77,
+      "y": 854,
+      "w": 650,
+      "h": 37.5,
+      "size": 30,
+      "align": "left",
+      "bold": true,
+      "italic": false,
+      "color": "20313D",
+      "rotation": 0
+    },
+    {
+      "kind": "rect",
+      "id": "B-frame",
+      "x": 37,
+      "y": 907,
+      "w": 844,
+      "h": 244,
+      "fill": "F1F7F5",
+      "stroke": "287D72",
+      "r": 12,
+      "sw": 1.8
+    },
+    {
+      "kind": "path",
+      "id": "B-cell-edge-0",
+      "points": [
+        [
+          116,
+          987
+        ],
+        [
+          215,
+          966
+        ]
+      ],
+      "stroke": "0072B2",
+      "sw": 1.7
+    },
+    {
+      "kind": "path",
+      "id": "B-cell-edge-1",
+      "points": [
+        [
+          215,
+          966
+        ],
+        [
+          290,
+          1014
+        ]
+      ],
+      "stroke": "0072B2",
+      "sw": 1.7
+    },
+    {
+      "kind": "path",
+      "id": "B-cell-edge-2",
+      "points": [
+        [
+          290,
+          1014
+        ],
+        [
+          249,
+          1073
+        ]
+      ],
+      "stroke": "0072B2",
+      "sw": 1.7
+    },
+    {
+      "kind": "path",
+      "id": "B-cell-edge-3",
+      "points": [
+        [
+          249,
+          1073
+        ],
+        [
+          142,
+          1076
+        ]
+      ],
+      "stroke": "0072B2",
+      "sw": 1.7
+    },
+    {
+      "kind": "path",
+      "id": "B-cell-edge-4",
+      "points": [
+        [
+          142,
+          1076
+        ],
+        [
+          116,
+          987
+        ]
+      ],
+      "stroke": "0072B2",
+      "sw": 1.7
+    },
+    {
+      "kind": "ellipse",
+      "id": "B-cell-0",
+      "x": 102,
+      "y": 973,
+      "w": 28,
+      "h": 28,
+      "fill": "FFFFFF",
+      "stroke": "0072B2",
+      "sw": 1.6
+    },
+    {
+      "kind": "rect",
+      "id": "B-profile-0-0",
+      "x": 108,
+      "y": 986,
+      "w": 3.5,
+      "h": 8,
+      "fill": "0072B2",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "B-profile-0-1",
+      "x": 113,
+      "y": 981,
+      "w": 3.5,
+      "h": 13,
+      "fill": "0072B2",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "B-profile-0-2",
+      "x": 118,
+      "y": 984,
+      "w": 3.5,
+      "h": 10,
+      "fill": "0072B2",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "ellipse",
+      "id": "B-cell-1",
+      "x": 201,
+      "y": 952,
+      "w": 28,
+      "h": 28,
+      "fill": "FFFFFF",
+      "stroke": "0072B2",
+      "sw": 1.6
+    },
+    {
+      "kind": "rect",
+      "id": "B-profile-1-0",
+      "x": 207,
+      "y": 965,
+      "w": 3.5,
+      "h": 8,
+      "fill": "0072B2",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "B-profile-1-1",
+      "x": 212,
+      "y": 960,
+      "w": 3.5,
+      "h": 13,
+      "fill": "0072B2",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "B-profile-1-2",
+      "x": 217,
+      "y": 963,
+      "w": 3.5,
+      "h": 10,
+      "fill": "0072B2",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "ellipse",
+      "id": "B-cell-2",
+      "x": 276,
+      "y": 1000,
+      "w": 28,
+      "h": 28,
+      "fill": "FFFFFF",
+      "stroke": "0072B2",
+      "sw": 1.6
+    },
+    {
+      "kind": "rect",
+      "id": "B-profile-2-0",
+      "x": 282,
+      "y": 1013,
+      "w": 3.5,
+      "h": 8,
+      "fill": "0072B2",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "B-profile-2-1",
+      "x": 287,
+      "y": 1008,
+      "w": 3.5,
+      "h": 13,
+      "fill": "0072B2",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "B-profile-2-2",
+      "x": 292,
+      "y": 1011,
+      "w": 3.5,
+      "h": 10,
+      "fill": "0072B2",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "ellipse",
+      "id": "B-cell-3",
+      "x": 235,
+      "y": 1059,
+      "w": 28,
+      "h": 28,
+      "fill": "FFFFFF",
+      "stroke": "0072B2",
+      "sw": 1.6
+    },
+    {
+      "kind": "rect",
+      "id": "B-profile-3-0",
+      "x": 241,
+      "y": 1072,
+      "w": 3.5,
+      "h": 8,
+      "fill": "0072B2",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "B-profile-3-1",
+      "x": 246,
+      "y": 1067,
+      "w": 3.5,
+      "h": 13,
+      "fill": "0072B2",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "B-profile-3-2",
+      "x": 251,
+      "y": 1070,
+      "w": 3.5,
+      "h": 10,
+      "fill": "0072B2",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "ellipse",
+      "id": "B-cell-4",
+      "x": 128,
+      "y": 1062,
+      "w": 28,
+      "h": 28,
+      "fill": "FFFFFF",
+      "stroke": "0072B2",
+      "sw": 1.6
+    },
+    {
+      "kind": "rect",
+      "id": "B-profile-4-0",
+      "x": 134,
+      "y": 1075,
+      "w": 3.5,
+      "h": 8,
+      "fill": "0072B2",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "B-profile-4-1",
+      "x": 139,
+      "y": 1070,
+      "w": 3.5,
+      "h": 13,
+      "fill": "0072B2",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "B-profile-4-2",
+      "x": 144,
+      "y": 1073,
+      "w": 3.5,
+      "h": 10,
+      "fill": "0072B2",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "text",
+      "id": "B-population-label",
+      "text": "Population profiles",
+      "x": 65,
+      "y": 1110,
+      "w": 278,
+      "h": 25.08,
+      "size": 19.2,
+      "align": "center",
+      "bold": false,
+      "italic": false,
+      "color": "20313D",
+      "rotation": 0
+    },
+    {
+      "kind": "text",
+      "id": "B-ccc-label",
+      "text": "Cell–cell communication",
+      "x": 58,
+      "y": 919,
+      "w": 294,
+      "h": 25.08,
+      "size": 19.2,
+      "align": "center",
+      "bold": false,
+      "italic": false,
+      "color": "20313D",
+      "rotation": 0
+    },
+    {
+      "kind": "path",
+      "id": "B-nucleus-axis",
+      "points": [
+        [
+          389,
+          1058
+        ],
+        [
+          603,
+          1058
+        ]
+      ],
+      "stroke": "53616B",
+      "sw": 1.2
+    },
+    {
+      "kind": "ellipse",
+      "id": "B-nucleus-0",
+      "x": 387,
+      "y": 1046.6872387220246,
+      "w": 6,
+      "h": 6,
+      "fill": "83B1A7",
+      "stroke": "287D72",
+      "sw": 0.7
+    },
+    {
+      "kind": "ellipse",
+      "id": "B-nucleus-1",
+      "x": 398,
+      "y": 1042.9447982850863,
+      "w": 6,
+      "h": 6,
+      "fill": "83B1A7",
+      "stroke": "287D72",
+      "sw": 0.7
+    },
+    {
+      "kind": "ellipse",
+      "id": "B-nucleus-2",
+      "x": 409,
+      "y": 1037.1572846779347,
+      "w": 6,
+      "h": 6,
+      "fill": "83B1A7",
+      "stroke": "287D72",
+      "sw": 0.7
+    },
+    {
+      "kind": "ellipse",
+      "id": "B-nucleus-3",
+      "x": 420,
+      "y": 1029.1128093168968,
+      "w": 6,
+      "h": 6,
+      "fill": "83B1A7",
+      "stroke": "287D72",
+      "sw": 0.7
+    },
+    {
+      "kind": "ellipse",
+      "id": "B-nucleus-4",
+      "x": 431,
+      "y": 1019.1592988917995,
+      "w": 6,
+      "h": 6,
+      "fill": "83B1A7",
+      "stroke": "287D72",
+      "sw": 0.7
+    },
+    {
+      "kind": "ellipse",
+      "id": "B-nucleus-5",
+      "x": 442,
+      "y": 1008.3814088533715,
+      "w": 6,
+      "h": 6,
+      "fill": "83B1A7",
+      "stroke": "287D72",
+      "sw": 0.7
+    },
+    {
+      "kind": "ellipse",
+      "id": "B-nucleus-6",
+      "x": 453,
+      "y": 998.5144898741835,
+      "w": 6,
+      "h": 6,
+      "fill": "83B1A7",
+      "stroke": "287D72",
+      "sw": 0.7
+    },
+    {
+      "kind": "ellipse",
+      "id": "B-nucleus-7",
+      "x": 464,
+      "y": 991.5292216194174,
+      "w": 6,
+      "h": 6,
+      "fill": "83B1A7",
+      "stroke": "287D72",
+      "sw": 0.7
+    },
+    {
+      "kind": "ellipse",
+      "id": "B-nucleus-8",
+      "x": 475,
+      "y": 989.0,
+      "w": 6,
+      "h": 6,
+      "fill": "83B1A7",
+      "stroke": "287D72",
+      "sw": 0.7
+    },
+    {
+      "kind": "ellipse",
+      "id": "B-nucleus-9",
+      "x": 486,
+      "y": 991.5292216194174,
+      "w": 6,
+      "h": 6,
+      "fill": "83B1A7",
+      "stroke": "287D72",
+      "sw": 0.7
+    },
+    {
+      "kind": "ellipse",
+      "id": "B-nucleus-10",
+      "x": 497,
+      "y": 998.5144898741835,
+      "w": 6,
+      "h": 6,
+      "fill": "83B1A7",
+      "stroke": "287D72",
+      "sw": 0.7
+    },
+    {
+      "kind": "ellipse",
+      "id": "B-nucleus-11",
+      "x": 508,
+      "y": 1008.3814088533715,
+      "w": 6,
+      "h": 6,
+      "fill": "83B1A7",
+      "stroke": "287D72",
+      "sw": 0.7
+    },
+    {
+      "kind": "ellipse",
+      "id": "B-nucleus-12",
+      "x": 519,
+      "y": 1019.1592988917995,
+      "w": 6,
+      "h": 6,
+      "fill": "83B1A7",
+      "stroke": "287D72",
+      "sw": 0.7
+    },
+    {
+      "kind": "ellipse",
+      "id": "B-nucleus-13",
+      "x": 530,
+      "y": 1029.1128093168968,
+      "w": 6,
+      "h": 6,
+      "fill": "83B1A7",
+      "stroke": "287D72",
+      "sw": 0.7
+    },
+    {
+      "kind": "ellipse",
+      "id": "B-nucleus-14",
+      "x": 541,
+      "y": 1037.1572846779347,
+      "w": 6,
+      "h": 6,
+      "fill": "83B1A7",
+      "stroke": "287D72",
+      "sw": 0.7
+    },
+    {
+      "kind": "ellipse",
+      "id": "B-nucleus-15",
+      "x": 552,
+      "y": 1042.9447982850863,
+      "w": 6,
+      "h": 6,
+      "fill": "83B1A7",
+      "stroke": "287D72",
+      "sw": 0.7
+    },
+    {
+      "kind": "ellipse",
+      "id": "B-nucleus-16",
+      "x": 563,
+      "y": 1046.6872387220246,
+      "w": 6,
+      "h": 6,
+      "fill": "83B1A7",
+      "stroke": "287D72",
+      "sw": 0.7
+    },
+    {
+      "kind": "ellipse",
+      "id": "B-nucleus-17",
+      "x": 574,
+      "y": 1048.8754924181158,
+      "w": 6,
+      "h": 6,
+      "fill": "83B1A7",
+      "stroke": "287D72",
+      "sw": 0.7
+    },
+    {
+      "kind": "ellipse",
+      "id": "B-nucleus-18",
+      "x": 585,
+      "y": 1050.03709150608,
+      "w": 6,
+      "h": 6,
+      "fill": "83B1A7",
+      "stroke": "287D72",
+      "sw": 0.7
+    },
+    {
+      "kind": "ellipse",
+      "id": "B-nucleus-19",
+      "x": 596,
+      "y": 1050.5984537110094,
+      "w": 6,
+      "h": 6,
+      "fill": "83B1A7",
+      "stroke": "287D72",
+      "sw": 0.7
+    },
+    {
+      "kind": "path",
+      "id": "B-nucleus-profile",
+      "points": [
+        [
+          390.0,
+          1049.4785567247031
+        ],
+        [
+          395.5,
+          1047.756047310541
+        ],
+        [
+          401.0,
+          1045.555030460171
+        ],
+        [
+          406.5,
+          1042.8135435093393
+        ],
+        [
+          412.0,
+          1039.4874758720282
+        ],
+        [
+          417.5,
+          1035.5604916042078
+        ],
+        [
+          423.0,
+          1031.0537517031983
+        ],
+        [
+          428.5,
+          1026.034022390868
+        ],
+        [
+          434.0,
+          1020.6186198059188
+        ],
+        [
+          439.5,
+          1014.9757523221037
+        ],
+        [
+          445.0,
+          1009.3192189591797
+        ],
+        [
+          450.5,
+          1003.8970912653658
+        ],
+        [
+          456.0,
+          998.9748684164826
+        ],
+        [
+          461.5,
+          994.8145155853338
+        ],
+        [
+          467.0,
+          991.6516033106795
+        ],
+        [
+          472.5,
+          989.6732899916237
+        ],
+        [
+          478.0,
+          989.0
+        ],
+        [
+          483.5,
+          989.6732899916237
+        ],
+        [
+          489.0,
+          991.6516033106795
+        ],
+        [
+          494.5,
+          994.8145155853338
+        ],
+        [
+          500.0,
+          998.9748684164826
+        ],
+        [
+          505.5,
+          1003.8970912653658
+        ],
+        [
+          511.0,
+          1009.3192189591797
+        ],
+        [
+          516.5,
+          1014.9757523221037
+        ],
+        [
+          522.0,
+          1020.6186198059188
+        ],
+        [
+          527.5,
+          1026.034022390868
+        ],
+        [
+          533.0,
+          1031.0537517031983
+        ],
+        [
+          538.5,
+          1035.5604916042078
+        ],
+        [
+          544.0,
+          1039.4874758720282
+        ],
+        [
+          549.5,
+          1042.8135435093393
+        ],
+        [
+          555.0,
+          1045.555030460171
+        ],
+        [
+          560.5,
+          1047.756047310541
+        ],
+        [
+          566.0,
+          1049.4785567247031
+        ],
+        [
+          571.5,
+          1050.793357559374
+        ],
+        [
+          577.0,
+          1051.7726936641536
+        ],
+        [
+          582.5,
+          1052.4848161406142
+        ],
+        [
+          588.0,
+          1052.9904991596
+        ],
+        [
+          593.5,
+          1053.3412752202034
+        ],
+        [
+          599.0,
+          1053.5790240518645
+        ],
+        [
+          604.5,
+          1053.7365085465094
+        ]
+      ],
+      "stroke": "287D72",
+      "sw": 2
+    },
+    {
+      "kind": "text",
+      "id": "B-nuclei-label",
+      "text": "Within-population\nnuclei",
+      "x": 366,
+      "y": 1080,
+      "w": 254,
+      "h": 47.16,
+      "size": 19.2,
+      "align": "center",
+      "bold": false,
+      "italic": false,
+      "color": "20313D",
+      "rotation": 0
+    },
+    {
+      "kind": "path",
+      "id": "B-assay-edge-0",
+      "points": [
+        [
+          746,
+          1007
+        ],
+        [
+          809.0,
+          1007.0
+        ]
+      ],
+      "stroke": "B65E00",
+      "sw": 1.8
+    },
+    {
+      "kind": "ellipse",
+      "id": "B-assay-0",
+      "x": 801.0,
+      "y": 999.0,
+      "w": 16,
+      "h": 16,
+      "fill": "FFFFFF",
+      "stroke": "B65E00",
+      "sw": 1.4
+    },
+    {
+      "kind": "path",
+      "id": "B-assay-edge-1",
+      "points": [
+        [
+          746,
+          1007
+        ],
+        [
+          765.4680706456217,
+          1066.9165605265946
+        ]
+      ],
+      "stroke": "B65E00",
+      "sw": 1.8
+    },
+    {
+      "kind": "ellipse",
+      "id": "B-assay-1",
+      "x": 757.4680706456217,
+      "y": 1058.9165605265946,
+      "w": 16,
+      "h": 16,
+      "fill": "FFFFFF",
+      "stroke": "B65E00",
+      "sw": 1.4
+    },
+    {
+      "kind": "path",
+      "id": "B-assay-edge-2",
+      "points": [
+        [
+          746,
+          1007
+        ],
+        [
+          695.0319293543783,
+          1044.030470894426
+        ]
+      ],
+      "stroke": "B65E00",
+      "sw": 1.8
+    },
+    {
+      "kind": "ellipse",
+      "id": "B-assay-2",
+      "x": 687.0319293543783,
+      "y": 1036.030470894426,
+      "w": 16,
+      "h": 16,
+      "fill": "FFFFFF",
+      "stroke": "B65E00",
+      "sw": 1.4
+    },
+    {
+      "kind": "path",
+      "id": "B-assay-edge-3",
+      "points": [
+        [
+          746,
+          1007
+        ],
+        [
+          695.0319293543783,
+          969.9695291055742
+        ]
+      ],
+      "stroke": "B65E00",
+      "sw": 1.8
+    },
+    {
+      "kind": "ellipse",
+      "id": "B-assay-3",
+      "x": 687.0319293543783,
+      "y": 961.9695291055742,
+      "w": 16,
+      "h": 16,
+      "fill": "FFFFFF",
+      "stroke": "B65E00",
+      "sw": 1.4
+    },
+    {
+      "kind": "path",
+      "id": "B-assay-edge-4",
+      "points": [
+        [
+          746,
+          1007
+        ],
+        [
+          765.4680706456217,
+          947.0834394734053
+        ]
+      ],
+      "stroke": "B65E00",
+      "sw": 1.8
+    },
+    {
+      "kind": "ellipse",
+      "id": "B-assay-4",
+      "x": 757.4680706456217,
+      "y": 939.0834394734053,
+      "w": 16,
+      "h": 16,
+      "fill": "FFFFFF",
+      "stroke": "B65E00",
+      "sw": 1.4
+    },
+    {
+      "kind": "ellipse",
+      "id": "B-assay-hub",
+      "x": 731,
+      "y": 992,
+      "w": 30,
+      "h": 30,
+      "fill": "FFF3E1",
+      "stroke": "B65E00",
+      "sw": 1.4
+    },
+    {
+      "kind": "text",
+      "id": "B-assays-label",
+      "text": "Assay profiles",
+      "x": 632,
+      "y": 1110,
+      "w": 231,
+      "h": 25.08,
+      "size": 19.2,
+      "align": "center",
+      "bold": false,
+      "italic": false,
+      "color": "20313D",
+      "rotation": 0
+    },
+    {
+      "kind": "path",
+      "id": "B-output",
+      "points": [
+        [
+          897,
+          1018
+        ],
+        [
+          927,
+          1018
+        ]
+      ],
+      "stroke": "287D72",
+      "sw": 2.2
+    },
+    {
+      "kind": "polygon",
+      "id": "B-output-head",
+      "points": [
+        [
+          927,
+          1018
+        ],
+        [
+          917.0,
+          1013.5
+        ],
+        [
+          917.0,
+          1022.5
+        ]
+      ],
+      "fill": "287D72",
+      "stroke": null,
+      "sw": 0
+    },
+    {
+      "kind": "text",
+      "id": "B-outcomes",
+      "text": "Cognition\nResilience\nDecline",
+      "x": 940,
+      "y": 978,
+      "w": 149,
+      "h": 75.44999999999999,
+      "size": 21,
+      "align": "center",
+      "bold": true,
+      "italic": false,
+      "color": "20313D",
+      "rotation": 0
+    },
+    {
+      "kind": "text",
+      "id": "B-conditioning",
+      "text": "Pathology + donor information",
+      "x": 219,
+      "y": 1163,
+      "w": 660,
+      "h": 24.849999999999998,
+      "size": 19,
+      "align": "center",
+      "bold": false,
+      "italic": false,
+      "color": "53616B",
+      "rotation": 0
+    },
+    {
+      "kind": "path",
+      "id": "C-separator",
+      "points": [
+        [
+          28,
+          1213
+        ],
+        [
+          1092,
+          1213
+        ]
+      ],
+      "stroke": "D1D9DE",
+      "sw": 1.2
+    },
+    {
+      "kind": "text",
+      "id": "C-letter",
+      "text": "C",
+      "x": 30,
+      "y": 1230,
+      "w": 35,
+      "h": 38.65,
+      "size": 31,
+      "align": "left",
+      "bold": true,
+      "italic": false,
+      "color": "20313D",
+      "rotation": 0
+    },
+    {
+      "kind": "text",
+      "id": "C-label-0",
+      "text": "Cell / gene contributions",
+      "x": 93,
+      "y": 1230,
+      "w": 315,
+      "h": 26.0,
+      "size": 20,
+      "align": "center",
+      "bold": false,
+      "italic": false,
+      "color": "20313D",
+      "rotation": 0
+    },
+    {
+      "kind": "text",
+      "id": "C-label-1",
+      "text": "Brain–blood correspondence",
+      "x": 436,
+      "y": 1230,
+      "w": 315,
+      "h": 26.0,
+      "size": 18.2,
+      "align": "center",
+      "bold": false,
+      "italic": false,
+      "color": "20313D",
+      "rotation": 0
+    },
+    {
+      "kind": "text",
+      "id": "C-label-2",
+      "text": "Cognitive change",
+      "x": 779,
+      "y": 1230,
+      "w": 315,
+      "h": 26.0,
+      "size": 20,
+      "align": "center",
+      "bold": false,
+      "italic": false,
+      "color": "20313D",
+      "rotation": 0
+    },
+    {
+      "kind": "rect",
+      "id": "C-bar-0",
+      "x": 125,
+      "y": 1267,
+      "w": 91,
+      "h": 6,
+      "fill": "6B9E92",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "C-bar-1",
+      "x": 125,
+      "y": 1277,
+      "w": 56,
+      "h": 6,
+      "fill": "6B9E92",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "C-bar-2",
+      "x": 125,
+      "y": 1287,
+      "w": 113,
+      "h": 6,
+      "fill": "6B9E92",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "rect",
+      "id": "C-bar-3",
+      "x": 125,
+      "y": 1297,
+      "w": 44,
+      "h": 6,
+      "fill": "6B9E92",
+      "stroke": null,
+      "r": 0,
+      "sw": 1.2
+    },
+    {
+      "kind": "path",
+      "id": "C-bars-axis",
+      "points": [
+        [
+          124,
+          1266
+        ],
+        [
+          124,
+          1310
+        ],
+        [
+          309,
+          1310
+        ]
+      ],
+      "stroke": "53616B",
+      "sw": 1.1
+    },
+    {
+      "kind": "path",
+      "id": "C-bridge-axis",
+      "points": [
+        [
+          467,
+          1266
+        ],
+        [
+          467,
+          1310
+        ],
+        [
+          652,
+          1310
+        ]
+      ],
+      "stroke": "53616B",
+      "sw": 1.1
+    },
+    {
+      "kind": "ellipse",
+      "id": "C-bridge-dot-0",
+      "x": 484,
+      "y": 1296,
+      "w": 6,
+      "h": 6,
+      "fill": "CD8B4B",
+      "stroke": null,
+      "sw": 1.4
+    },
+    {
+      "kind": "ellipse",
+      "id": "C-bridge-dot-1",
+      "x": 507,
+      "y": 1283,
+      "w": 6,
+      "h": 6,
+      "fill": "CD8B4B",
+      "stroke": null,
+      "sw": 1.4
+    },
+    {
+      "kind": "ellipse",
+      "id": "C-bridge-dot-2",
+      "x": 531,
+      "y": 1291,
+      "w": 6,
+      "h": 6,
+      "fill": "CD8B4B",
+      "stroke": null,
+      "sw": 1.4
+    },
+    {
+      "kind": "ellipse",
+      "id": "C-bridge-dot-3",
+      "x": 558,
+      "y": 1275,
+      "w": 6,
+      "h": 6,
+      "fill": "CD8B4B",
+      "stroke": null,
+      "sw": 1.4
+    },
+    {
+      "kind": "ellipse",
+      "id": "C-bridge-dot-4",
+      "x": 582,
+      "y": 1283,
+      "w": 6,
+      "h": 6,
+      "fill": "CD8B4B",
+      "stroke": null,
+      "sw": 1.4
+    },
+    {
+      "kind": "ellipse",
+      "id": "C-bridge-dot-5",
+      "x": 612,
+      "y": 1295,
+      "w": 6,
+      "h": 6,
+      "fill": "CD8B4B",
+      "stroke": null,
+      "sw": 1.4
+    },
+    {
+      "kind": "ellipse",
+      "id": "C-bridge-dot-6",
+      "x": 631,
+      "y": 1278,
+      "w": 6,
+      "h": 6,
+      "fill": "CD8B4B",
+      "stroke": null,
+      "sw": 1.4
+    },
+    {
+      "kind": "path",
+      "id": "C-time-axis",
+      "points": [
+        [
+          811,
+          1266
+        ],
+        [
+          811,
+          1310
+        ],
+        [
+          996,
+          1310
+        ]
+      ],
+      "stroke": "53616B",
+      "sw": 1.1
+    },
+    {
+      "kind": "path",
+      "id": "C-history-0",
+      "points": [
+        [
+          823,
+          1275
+        ],
+        [
+          857,
+          1282
+        ],
+        [
+          891,
+          1289
+        ],
+        [
+          925,
+          1296
+        ],
+        [
+          959,
+          1277
+        ]
+      ],
+      "stroke": "7A9D91",
+      "sw": 1.6
+    },
+    {
+      "kind": "ellipse",
+      "id": "C-history-0-0",
+      "x": 820.5,
+      "y": 1272.5,
+      "w": 5,
+      "h": 5,
+      "fill": "7A9D91",
+      "stroke": null,
+      "sw": 1.4
+    },
+    {
+      "kind": "ellipse",
+      "id": "C-history-0-1",
+      "x": 854.5,
+      "y": 1279.5,
+      "w": 5,
+      "h": 5,
+      "fill": "7A9D91",
+      "stroke": null,
+      "sw": 1.4
+    },
+    {
+      "kind": "ellipse",
+      "id": "C-history-0-2",
+      "x": 888.5,
+      "y": 1286.5,
+      "w": 5,
+      "h": 5,
+      "fill": "7A9D91",
+      "stroke": null,
+      "sw": 1.4
+    },
+    {
+      "kind": "ellipse",
+      "id": "C-history-0-3",
+      "x": 922.5,
+      "y": 1293.5,
+      "w": 5,
+      "h": 5,
+      "fill": "7A9D91",
+      "stroke": null,
+      "sw": 1.4
+    },
+    {
+      "kind": "ellipse",
+      "id": "C-history-0-4",
+      "x": 956.5,
+      "y": 1274.5,
+      "w": 5,
+      "h": 5,
+      "fill": "7A9D91",
+      "stroke": null,
+      "sw": 1.4
+    },
+    {
+      "kind": "path",
+      "id": "C-history-1",
+      "points": [
+        [
+          823,
+          1286
+        ],
+        [
+          857,
+          1293
+        ],
+        [
+          891,
+          1300
+        ],
+        [
+          925,
+          1281
+        ],
+        [
+          959,
+          1288
+        ]
+      ],
+      "stroke": "6C8EAB",
+      "sw": 1.6
+    },
+    {
+      "kind": "ellipse",
+      "id": "C-history-1-0",
+      "x": 820.5,
+      "y": 1283.5,
+      "w": 5,
+      "h": 5,
+      "fill": "6C8EAB",
+      "stroke": null,
+      "sw": 1.4
+    },
+    {
+      "kind": "ellipse",
+      "id": "C-history-1-1",
+      "x": 854.5,
+      "y": 1290.5,
+      "w": 5,
+      "h": 5,
+      "fill": "6C8EAB",
+      "stroke": null,
+      "sw": 1.4
+    },
+    {
+      "kind": "ellipse",
+      "id": "C-history-1-2",
+      "x": 888.5,
+      "y": 1297.5,
+      "w": 5,
+      "h": 5,
+      "fill": "6C8EAB",
+      "stroke": null,
+      "sw": 1.4
+    },
+    {
+      "kind": "ellipse",
+      "id": "C-history-1-3",
+      "x": 922.5,
+      "y": 1278.5,
+      "w": 5,
+      "h": 5,
+      "fill": "6C8EAB",
+      "stroke": null,
+      "sw": 1.4
+    },
+    {
+      "kind": "ellipse",
+      "id": "C-history-1-4",
+      "x": 956.5,
+      "y": 1285.5,
+      "w": 5,
+      "h": 5,
+      "fill": "6C8EAB",
+      "stroke": null,
+      "sw": 1.4
+    },
+    {
+      "kind": "path",
+      "id": "C-history-2",
+      "points": [
+        [
+          823,
+          1297
+        ],
+        [
+          857,
+          1278
+        ],
+        [
+          891,
+          1285
+        ],
+        [
+          925,
+          1292
+        ],
+        [
+          959,
+          1299
+        ]
+      ],
+      "stroke": "CD8B4B",
+      "sw": 1.6
+    },
+    {
+      "kind": "ellipse",
+      "id": "C-history-2-0",
+      "x": 820.5,
+      "y": 1294.5,
+      "w": 5,
+      "h": 5,
+      "fill": "CD8B4B",
+      "stroke": null,
+      "sw": 1.4
+    },
+    {
+      "kind": "ellipse",
+      "id": "C-history-2-1",
+      "x": 854.5,
+      "y": 1275.5,
+      "w": 5,
+      "h": 5,
+      "fill": "CD8B4B",
+      "stroke": null,
+      "sw": 1.4
+    },
+    {
+      "kind": "ellipse",
+      "id": "C-history-2-2",
+      "x": 888.5,
+      "y": 1282.5,
+      "w": 5,
+      "h": 5,
+      "fill": "CD8B4B",
+      "stroke": null,
+      "sw": 1.4
+    },
+    {
+      "kind": "ellipse",
+      "id": "C-history-2-3",
+      "x": 922.5,
+      "y": 1289.5,
+      "w": 5,
+      "h": 5,
+      "fill": "CD8B4B",
+      "stroke": null,
+      "sw": 1.4
+    },
+    {
+      "kind": "ellipse",
+      "id": "C-history-2-4",
+      "x": 956.5,
+      "y": 1296.5,
+      "w": 5,
+      "h": 5,
+      "fill": "CD8B4B",
+      "stroke": null,
+      "sw": 1.4
+    },
+    {
+      "kind": "text",
+      "id": "A-umap-key-scope",
+      "text": "UMAP classes",
+      "x": 50,
+      "y": 744,
+      "w": 240,
+      "h": 23.47,
+      "size": 17.8,
+      "align": "left",
+      "bold": false,
+      "italic": false,
+      "color": "53616B",
+      "rotation": 0
+    },
+    {
+      "kind": "rect",
+      "id": "A-blood-key-0",
+      "x": 841,
+      "y": 473,
+      "w": 18,
+      "h": 10,
+      "fill": "2D004B",
+      "stroke": "53616B",
+      "r": 0,
+      "sw": 0.6
+    },
+    {
+      "kind": "text",
+      "id": "A-blood-key-label-0",
+      "text": "−",
+      "x": 861,
+      "y": 469,
+      "w": 17,
+      "h": 23.47,
+      "size": 17.8,
+      "align": "left",
+      "bold": false,
+      "italic": false,
+      "color": "53616B",
+      "rotation": 0
+    },
+    {
+      "kind": "rect",
+      "id": "A-blood-key-1",
+      "x": 881,
+      "y": 473,
+      "w": 18,
+      "h": 10,
+      "fill": "F7F7F6",
+      "stroke": "53616B",
+      "r": 0,
+      "sw": 0.6
+    },
+    {
+      "kind": "text",
+      "id": "A-blood-key-label-1",
+      "text": "0",
+      "x": 901,
+      "y": 469,
+      "w": 17,
+      "h": 23.47,
+      "size": 17.8,
+      "align": "left",
+      "bold": false,
+      "italic": false,
+      "color": "53616B",
+      "rotation": 0
+    },
+    {
+      "kind": "rect",
+      "id": "A-blood-key-2",
+      "x": 921,
+      "y": 473,
+      "w": 18,
+      "h": 10,
+      "fill": "7F3B08",
+      "stroke": "53616B",
+      "r": 0,
+      "sw": 0.6
+    },
+    {
+      "kind": "text",
+      "id": "A-blood-key-label-2",
+      "text": "+",
+      "x": 941,
+      "y": 469,
+      "w": 17,
+      "h": 23.47,
+      "size": 17.8,
+      "align": "left",
+      "bold": false,
+      "italic": false,
+      "color": "53616B",
+      "rotation": 0
+    },
+    {
+      "kind": "path",
+      "id": "A-rosmap-region-PFC-leader",
+      "points": [
+        [
+          66,
+          147
+        ],
+        [
+          124.90081048087097,
+          158.65903464112722
+        ]
+      ],
+      "fill": null,
+      "stroke": "53616B",
+      "sw": 1.1
+    },
+    {
+      "kind": "ellipse",
+      "id": "A-rosmap-region-PFC-endpoint",
+      "x": 123.30081048087098,
+      "y": 157.05903464112723,
+      "w": 3.2,
+      "h": 3.2,
+      "fill": "4477AA",
+      "stroke": "475159",
+      "sw": 0.5
+    },
+    {
+      "kind": "text",
+      "id": "A-rosmap-region-PFC",
+      "x": 27,
+      "y": 137,
+      "w": 36,
+      "h": 20.7,
+      "text": "PFC",
+      "size": 18,
+      "family": "Arial",
+      "color": "475159",
+      "bold": false,
+      "italic": false,
+      "align": "right"
+    },
+    {
+      "kind": "path",
+      "id": "A-rosmap-region-TH-leader",
+      "points": [
+        [
+          64,
+          183
+        ],
+        [
+          171.4241835724472,
+          188.39833930782487
+        ]
+      ],
+      "fill": null,
+      "stroke": "53616B",
+      "sw": 1.1
+    },
+    {
+      "kind": "ellipse",
+      "id": "A-rosmap-region-TH-endpoint",
+      "x": 169.8241835724472,
+      "y": 186.79833930782488,
+      "w": 3.2,
+      "h": 3.2,
+      "fill": "475159",
+      "stroke": "475159",
+      "sw": 0.5
+    },
+    {
+      "kind": "text",
+      "id": "A-rosmap-region-TH",
+      "x": 31,
+      "y": 173,
+      "w": 30,
+      "h": 20.7,
+      "text": "TH",
+      "size": 18,
+      "family": "Arial",
+      "color": "475159",
+      "bold": false,
+      "italic": false,
+      "align": "right"
+    },
+    {
+      "kind": "path",
+      "id": "A-rosmap-region-HC-leader",
+      "points": [
+        [
+          65,
+          214
+        ],
+        [
+          172.6335930293462,
+          201.81814400374415
+        ]
+      ],
+      "fill": null,
+      "stroke": "53616B",
+      "sw": 1.1
+    },
+    {
+      "kind": "ellipse",
+      "id": "A-rosmap-region-HC-endpoint",
+      "x": 171.0335930293462,
+      "y": 200.21814400374416,
+      "w": 3.2,
+      "h": 3.2,
+      "fill": "EE7733",
+      "stroke": "475159",
+      "sw": 0.5
+    },
+    {
+      "kind": "text",
+      "id": "A-rosmap-region-HC",
+      "x": 31,
+      "y": 204,
+      "w": 31,
+      "h": 20.7,
+      "text": "HC",
+      "size": 18,
+      "family": "Arial",
+      "color": "475159",
+      "bold": false,
+      "italic": false,
+      "align": "right"
+    },
+    {
+      "kind": "path",
+      "id": "A-rosmap-region-EC-leader",
+      "points": [
+        [
+          64,
+          245
+        ],
+        [
+          157.4700870889081,
+          220.67201692750334
+        ]
+      ],
+      "fill": null,
+      "stroke": "53616B",
+      "sw": 1.1
+    },
+    {
+      "kind": "ellipse",
+      "id": "A-rosmap-region-EC-endpoint",
+      "x": 155.8700870889081,
+      "y": 219.07201692750334,
+      "w": 3.2,
+      "h": 3.2,
+      "fill": "AA3377",
+      "stroke": "475159",
+      "sw": 0.5
+    },
+    {
+      "kind": "text",
+      "id": "A-rosmap-region-EC",
+      "x": 31,
+      "y": 235,
+      "w": 30,
+      "h": 20.7,
+      "text": "EC",
+      "size": 18,
+      "family": "Arial",
+      "color": "475159",
+      "bold": false,
+      "italic": false,
+      "align": "right"
+    },
+    {
+      "kind": "path",
+      "id": "A-rosmap-region-AG-leader",
+      "points": [
+        [
+          267,
+          143
+        ],
+        [
+          195.53058409525138,
+          159.79549442618048
+        ]
+      ],
+      "fill": null,
+      "stroke": "53616B",
+      "sw": 1.1
+    },
+    {
+      "kind": "ellipse",
+      "id": "A-rosmap-region-AG-endpoint",
+      "x": 193.9305840952514,
+      "y": 158.1954944261805,
+      "w": 3.2,
+      "h": 3.2,
+      "fill": "228833",
+      "stroke": "475159",
+      "sw": 0.5
+    },
+    {
+      "kind": "text",
+      "id": "A-rosmap-region-AG",
+      "x": 270,
+      "y": 133,
+      "w": 38,
+      "h": 20.7,
+      "text": "AG",
+      "size": 18,
+      "family": "Arial",
+      "color": "475159",
+      "bold": false,
+      "italic": false,
+      "align": "left"
+    },
+    {
+      "kind": "path",
+      "id": "A-rosmap-region-MTC-leader",
+      "points": [
+        [
+          267,
+          219
+        ],
+        [
+          174.85050667492817,
+          202.10272265532586
+        ]
+      ],
+      "fill": null,
+      "stroke": "53616B",
+      "sw": 1.1
+    },
+    {
+      "kind": "ellipse",
+      "id": "A-rosmap-region-MTC-endpoint",
+      "x": 173.25050667492818,
+      "y": 200.50272265532587,
+      "w": 3.2,
+      "h": 3.2,
+      "fill": "66CCEE",
+      "stroke": "475159",
+      "sw": 0.5
+    },
+    {
+      "kind": "text",
+      "id": "A-rosmap-region-MTC",
+      "x": 270,
+      "y": 209,
+      "w": 44,
+      "h": 20.7,
+      "text": "MTC",
+      "size": 18,
+      "family": "Arial",
+      "color": "475159",
+      "bold": false,
+      "italic": false,
+      "align": "left"
+    },
+    {
+      "kind": "path",
+      "id": "A-seaad-region-DFC-leader",
+      "points": [
+        [
+          82,
+          606
+        ],
+        [
+          125.53042966070757,
+          615.9670158200391
+        ]
+      ],
+      "fill": null,
+      "stroke": "53616B",
+      "sw": 1.1
+    },
+    {
+      "kind": "ellipse",
+      "id": "A-seaad-region-DFC-endpoint",
+      "x": 123.93042966070755,
+      "y": 614.3670158200391,
+      "w": 3.2,
+      "h": 3.2,
+      "fill": "4477AA",
+      "stroke": "475159",
+      "sw": 0.5
+    },
+    {
+      "kind": "text",
+      "id": "A-seaad-region-DFC",
+      "x": 36,
+      "y": 596,
+      "w": 43,
+      "h": 20.7,
+      "text": "DFC",
+      "size": 18,
+      "family": "Arial",
+      "color": "475159",
+      "bold": false,
+      "italic": false,
+      "align": "right"
+    },
+    {
+      "kind": "path",
+      "id": "A-seaad-region-FI-leader",
+      "points": [
+        [
+          81,
+          641
+        ],
+        [
+          151.46030210556933,
+          645.2206967328245
+        ]
+      ],
+      "fill": null,
+      "stroke": "53616B",
+      "sw": 1.1
+    },
+    {
+      "kind": "ellipse",
+      "id": "A-seaad-region-FI-endpoint",
+      "x": 149.8603021055693,
+      "y": 643.6206967328245,
+      "w": 3.2,
+      "h": 3.2,
+      "fill": "CCBB44",
+      "stroke": "475159",
+      "sw": 0.5
+    },
+    {
+      "kind": "text",
+      "id": "A-seaad-region-FI",
+      "x": 55,
+      "y": 631,
+      "w": 23,
+      "h": 20.7,
+      "text": "FI",
+      "size": 18,
+      "family": "Arial",
+      "color": "475159",
+      "bold": false,
+      "italic": false,
+      "align": "right"
+    },
+    {
+      "kind": "path",
+      "id": "A-seaad-region-HIP-leader",
+      "points": [
+        [
+          81,
+          664
+        ],
+        [
+          170.97833744943864,
+          653.9751741446288
+        ]
+      ],
+      "fill": null,
+      "stroke": "53616B",
+      "sw": 1.1
+    },
+    {
+      "kind": "ellipse",
+      "id": "A-seaad-region-HIP-endpoint",
+      "x": 169.37833744943862,
+      "y": 652.3751741446288,
+      "w": 3.2,
+      "h": 3.2,
+      "fill": "EE7733",
+      "stroke": "475159",
+      "sw": 0.5
+    },
+    {
+      "kind": "text",
+      "id": "A-seaad-region-HIP",
+      "x": 38,
+      "y": 654,
+      "w": 40,
+      "h": 20.7,
+      "text": "HIP",
+      "size": 18,
+      "family": "Arial",
+      "color": "475159",
+      "bold": false,
+      "italic": false,
+      "align": "right"
+    },
+    {
+      "kind": "path",
+      "id": "A-seaad-region-AnG-leader",
+      "points": [
+        [
+          253,
+          611
+        ],
+        [
+          202.25876630642995,
+          619.4193211849935
+        ]
+      ],
+      "fill": null,
+      "stroke": "53616B",
+      "sw": 1.1
+    },
+    {
+      "kind": "ellipse",
+      "id": "A-seaad-region-AnG-endpoint",
+      "x": 200.65876630642992,
+      "y": 617.8193211849934,
+      "w": 3.2,
+      "h": 3.2,
+      "fill": "228833",
+      "stroke": "475159",
+      "sw": 0.5
+    },
+    {
+      "kind": "text",
+      "id": "A-seaad-region-AnG",
+      "x": 256,
+      "y": 601,
+      "w": 40,
+      "h": 20.7,
+      "text": "AnG",
+      "size": 18,
+      "family": "Arial",
+      "color": "475159",
+      "bold": false,
+      "italic": false,
+      "align": "left"
+    },
+    {
+      "kind": "path",
+      "id": "A-seaad-region-V1C-leader",
+      "points": [
+        [
+          253,
+          638
+        ],
+        [
+          216.3856089597632,
+          638.9528827294018
+        ]
+      ],
+      "fill": null,
+      "stroke": "53616B",
+      "sw": 1.1
+    },
+    {
+      "kind": "ellipse",
+      "id": "A-seaad-region-V1C-endpoint",
+      "x": 214.78560895976318,
+      "y": 637.3528827294018,
+      "w": 3.2,
+      "h": 3.2,
+      "fill": "44AA99",
+      "stroke": "475159",
+      "sw": 0.5
+    },
+    {
+      "kind": "text",
+      "id": "A-seaad-region-V1C",
+      "x": 256,
+      "y": 628,
+      "w": 40,
+      "h": 20.7,
+      "text": "V1C",
+      "size": 18,
+      "family": "Arial",
+      "color": "475159",
+      "bold": false,
+      "italic": false,
+      "align": "left"
+    },
+    {
+      "kind": "path",
+      "id": "A-seaad-region-STG-leader",
+      "points": [
+        [
+          253,
+          663
+        ],
+        [
+          157.1889337569313,
+          652.1266225155625
+        ]
+      ],
+      "fill": null,
+      "stroke": "53616B",
+      "sw": 1.1
+    },
+    {
+      "kind": "ellipse",
+      "id": "A-seaad-region-STG-endpoint",
+      "x": 155.58893375693128,
+      "y": 650.5266225155625,
+      "w": 3.2,
+      "h": 3.2,
+      "fill": "332288",
+      "stroke": "475159",
+      "sw": 0.5
+    },
+    {
+      "kind": "text",
+      "id": "A-seaad-region-STG",
+      "x": 256,
+      "y": 653,
+      "w": 40,
+      "h": 20.7,
+      "text": "STG",
+      "size": 18,
+      "family": "Arial",
+      "color": "475159",
+      "bold": false,
+      "italic": false,
+      "align": "left"
+    },
+    {
+      "kind": "path",
+      "id": "A-seaad-region-MTG-leader",
+      "points": [
+        [
+          253,
+          686
+        ],
+        [
+          172.88174815524144,
+          654.2195093505323
+        ]
+      ],
+      "fill": null,
+      "stroke": "53616B",
+      "sw": 1.1
+    },
+    {
+      "kind": "ellipse",
+      "id": "A-seaad-region-MTG-endpoint",
+      "x": 171.28174815524142,
+      "y": 652.6195093505323,
+      "w": 3.2,
+      "h": 3.2,
+      "fill": "66CCEE",
+      "stroke": "475159",
+      "sw": 0.5
+    },
+    {
+      "kind": "text",
+      "id": "A-seaad-region-MTG",
+      "x": 256,
+      "y": 676,
+      "w": 40,
+      "h": 20.7,
+      "text": "MTG",
+      "size": 18,
+      "family": "Arial",
+      "color": "475159",
+      "bold": false,
+      "italic": false,
+      "align": "left"
+    },
+    {
+      "kind": "path",
+      "id": "A-seaad-region-ITG-leader",
+      "points": [
+        [
+          253,
+          710
+        ],
+        [
+          174.94001425229544,
+          665.9388467206662
+        ]
+      ],
+      "fill": null,
+      "stroke": "53616B",
+      "sw": 1.1
+    },
+    {
+      "kind": "ellipse",
+      "id": "A-seaad-region-ITG-endpoint",
+      "x": 173.34001425229542,
+      "y": 664.3388467206662,
+      "w": 3.2,
+      "h": 3.2,
+      "fill": "EE99AA",
+      "stroke": "475159",
+      "sw": 0.5
+    },
+    {
+      "kind": "text",
+      "id": "A-seaad-region-ITG",
+      "x": 256,
+      "y": 700,
+      "w": 40,
+      "h": 20.7,
+      "text": "ITG",
+      "size": 18,
+      "family": "Arial",
+      "color": "475159",
+      "bold": false,
+      "italic": false,
+      "align": "left"
+    },
+    {
+      "kind": "path",
+      "id": "A-psychad-region-DLPFC-leader",
+      "points": [
+        [
+          648,
+          622
+        ],
+        [
+          680.995645362364,
+          616.9193731767253
+        ]
+      ],
+      "fill": null,
+      "stroke": "53616B",
+      "sw": 1.1
+    },
+    {
+      "kind": "ellipse",
+      "id": "A-psychad-region-DLPFC-endpoint",
+      "x": 679.395645362364,
+      "y": 615.3193731767253,
+      "w": 3.2,
+      "h": 3.2,
+      "fill": "4477AA",
+      "stroke": "475159",
+      "sw": 0.5
+    },
+    {
+      "kind": "text",
+      "id": "A-psychad-region-DLPFC",
+      "x": 575,
+      "y": 612,
+      "w": 70,
+      "h": 20.7,
+      "text": "DLPFC",
+      "size": 18,
+      "family": "Arial",
+      "color": "475159",
+      "bold": false,
+      "italic": false,
+      "align": "right"
+    },
+    {
+      "kind": "path",
+      "id": "A-seaad-region-MEC-leader",
+      "points": [
+        [
+          81,
+          687
+        ],
+        [
+          91,
+          687
+        ],
+        [
+          91,
+          675
+        ],
+        [
+          157.9591656823958,
+          670.1628428165433
+        ]
+      ],
+      "fill": null,
+      "stroke": "53616B",
+      "sw": 1.1
+    },
+    {
+      "kind": "ellipse",
+      "id": "A-seaad-region-MEC-endpoint",
+      "x": 156.3591656823958,
+      "y": 668.5628428165433,
+      "w": 3.2,
+      "h": 3.2,
+      "fill": "AA3377",
+      "stroke": "475159",
+      "sw": 0.5
+    },
+    {
+      "kind": "text",
+      "id": "A-seaad-region-MEC",
+      "x": 38,
+      "y": 677,
+      "w": 40,
+      "h": 20.7,
+      "text": "MEC",
+      "size": 18,
+      "family": "Arial",
+      "color": "475159",
+      "bold": false,
+      "italic": false,
+      "align": "right"
+    },
+    {
+      "kind": "path",
+      "id": "A-seaad-region-LEC-leader",
+      "points": [
+        [
+          81,
+          712
+        ],
+        [
+          91,
+          712
+        ],
+        [
+          91,
+          675
+        ],
+        [
+          157.9591656823958,
+          670.1628428165433
+        ]
+      ],
+      "fill": null,
+      "stroke": "53616B",
+      "sw": 1.1
+    },
+    {
+      "kind": "ellipse",
+      "id": "A-seaad-region-LEC-endpoint",
+      "x": 156.3591656823958,
+      "y": 668.5628428165433,
+      "w": 3.2,
+      "h": 3.2,
+      "fill": "AA3377",
+      "stroke": "475159",
+      "sw": 0.5
+    },
+    {
+      "kind": "text",
+      "id": "A-seaad-region-LEC",
+      "x": 38,
+      "y": 702,
+      "w": 40,
+      "h": 20.7,
+      "text": "LEC",
+      "size": 18,
+      "family": "Arial",
+      "color": "475159",
+      "bold": false,
+      "italic": false,
+      "align": "right"
+    }
+  ],
+  "local_arrows": [
+    {
+      "id": "B-output",
+      "panel": "B",
+      "points": [
+        [
+          897,
+          1018
+        ],
+        [
+          927,
+          1018
+        ]
+      ]
+    }
+  ],
+  "asset_provenance": {
+    "schema": "distinct-entorhinal-sites-medial-three-panel-20261007",
+    "assets": [
+      {
+        "id": "A-rosmap-brain",
+        "filename": "rosmap_anatomy_medial.png",
+        "sha256": "29317d5950af590a39fcdd476c206c49bb6dba033586836d5e1bd45f1d86396a",
+        "role": "Coloured original right-hemisphere atlas proxies in medial cutaway projection; native labels/leader lines in Figure1 geometry",
+        "original_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/rosmap_anatomy_medial.png",
+        "upstream_original_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_cohort_order_20261007/rosmap_anatomy_medial.png"
+      },
+      {
+        "id": "A-rosmap-umap",
+        "filename": "rosmap_existing_umap.png",
+        "sha256": "9eba4759ec7ea7416804c27ddc9439a9116d600989ba15472aab185929466bc9",
+        "role": "Unchanged existing provider cell embedding",
+        "original_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/rosmap_existing_umap.png",
+        "upstream_original_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_cohort_order_20261007/rosmap_existing_umap.png"
+      },
+      {
+        "id": "A-brain-population",
+        "filename": "brain_population_lajolla_r.png",
+        "sha256": "5925c4ff6768a3c77a77fca777ce152bfaf29a01116b8f503f877bdd2b75669c",
+        "role": "Exact normalized log-expression population×gene matrix",
+        "original_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/brain_population_lajolla_r.png",
+        "upstream_original_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_cohort_order_20261007/brain_population_lajolla_r.png"
+      },
+      {
+        "id": "A-brain-nucleus",
+        "filename": "brain_nuclei_lajolla_r.png",
+        "sha256": "e7656aa7ff5e9046855fe07bf39c1128fd19b89e0390ce454220d8485c4f4149",
+        "role": "Exact normalized log-expression nucleus×gene matrix",
+        "original_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/brain_nuclei_lajolla_r.png",
+        "upstream_original_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_cohort_order_20261007/brain_nuclei_lajolla_r.png"
+      },
+      {
+        "id": "A-serum-baker",
+        "filename": "blood_baker_features.png",
+        "sha256": "01c228779db3eaf28a8b4397b930120c90fd3ca096ec51725ac55f794d725667",
+        "role": "Original encoded lipids feature display; offset serum sheet",
+        "original_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/blood_baker_features.png",
+        "upstream_original_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_cohort_order_20261007/blood_baker_features.png"
+      },
+      {
+        "id": "A-serum-leiden",
+        "filename": "blood_leiden_features.png",
+        "sha256": "106f8a73c5dc1825b44117af8e1294f6a3b691d597acdb1a0a107a0a0474cf44",
+        "role": "Original encoded oxylipins feature display; offset serum sheet",
+        "original_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/blood_leiden_features.png",
+        "upstream_original_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_cohort_order_20261007/blood_leiden_features.png"
+      },
+      {
+        "id": "A-serum-metabolon",
+        "filename": "blood_metabolon_features.png",
+        "sha256": "6ecb0652067bbc1842f62a9185da1552982f68cbb8e1ec91c6716af5f4a19b14",
+        "role": "Original encoded metabolites feature display; offset serum sheet",
+        "original_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/blood_metabolon_features.png",
+        "upstream_original_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_cohort_order_20261007/blood_metabolon_features.png"
+      },
+      {
+        "id": "A-plasma",
+        "filename": "blood_somascan_features.png",
+        "sha256": "8696e2b1a9affc026e196b451304d32d9bc149e2718b6a161bfa2a483c7f0467",
+        "role": "Original encoded plasma-protein feature display",
+        "original_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/blood_somascan_features.png",
+        "upstream_original_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_cohort_order_20261007/blood_somascan_features.png"
+      },
+      {
+        "id": "A-monocyte",
+        "filename": "blood_monocyte_features.png",
+        "sha256": "7958a35a1deff68fb452f04ed2c515db8fe6973e743bb7cc449bc1464d2c43ab",
+        "role": "Original encoded monocyte-RNA feature display",
+        "original_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/blood_monocyte_features.png",
+        "upstream_original_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_cohort_order_20261007/blood_monocyte_features.png"
+      },
+      {
+        "id": "A-psychad-logo",
+        "filename": "psychad_logo.png",
+        "sha256": "35ad7bab7d26610b098307f4f66e45a1e748c03251c124e9d4bd226104558573",
+        "role": "Existing official cohort logo",
+        "original_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_logo.png",
+        "upstream_original_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_cohort_order_20261007/psychad_logo.png"
+      },
+      {
+        "id": "A-psychad-brain",
+        "filename": "psychad_anatomy_medial.png",
+        "sha256": "ec050b20c8ac1f850cbc9a8953e5e32c044a4def87a33851f9496da1aa3cb30a",
+        "role": "Coloured original right-hemisphere atlas proxies in medial cutaway projection; native labels/leader lines in Figure1 geometry",
+        "original_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_anatomy_medial.png",
+        "upstream_original_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_cohort_order_20261007/psychad_anatomy_medial.png"
+      },
+      {
+        "id": "A-psychad-umap",
+        "filename": "psychad_existing_umap.png",
+        "sha256": "fb62d797030813f9adefd8225a2bef1f0a30f8589186e3b092958dd1778a16e0",
+        "role": "Unchanged existing provider cell embedding",
+        "original_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_existing_umap.png",
+        "upstream_original_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_cohort_order_20261007/psychad_existing_umap.png"
+      },
+      {
+        "id": "A-seaad-logo",
+        "filename": "seaad_logo.png",
+        "sha256": "a5536fe3b4a7251680a17e6206af12a495ca8cb2be7a0d6445d57951a7069c6c",
+        "role": "Existing official cohort logo",
+        "original_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_logo.png",
+        "upstream_original_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_cohort_order_20261007/seaad_logo.png"
+      },
+      {
+        "id": "A-seaad-brain",
+        "filename": "seaad_anatomy_medial.png",
+        "sha256": "b0758a84e5177fd7143028fc930df83a11ae19ffc08d8f4b6256ce9add51df6e",
+        "role": "Coloured original right-hemisphere atlas proxies in medial cutaway projection; native labels/leader lines in Figure1 geometry",
+        "original_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_anatomy_medial.png",
+        "upstream_original_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_cohort_order_20261007/seaad_anatomy_medial.png"
+      },
+      {
+        "id": "A-seaad-umap",
+        "filename": "seaad_existing_umap.png",
+        "sha256": "1d32a585d5c6d49f7dae804394f4eb1b9584d7c9d234eec6034430f69e17699e",
+        "role": "Unchanged existing provider cell embedding",
+        "original_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_existing_umap.png",
+        "upstream_original_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_cohort_order_20261007/seaad_existing_umap.png"
+      }
+    ],
+    "curated_sources": [
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/blood_baker_features.png",
+        "sha256": "01c228779db3eaf28a8b4397b930120c90fd3ca096ec51725ac55f794d725667"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/blood_leiden_features.png",
+        "sha256": "106f8a73c5dc1825b44117af8e1294f6a3b691d597acdb1a0a107a0a0474cf44"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/blood_metabolon_features.png",
+        "sha256": "6ecb0652067bbc1842f62a9185da1552982f68cbb8e1ec91c6716af5f4a19b14"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/blood_monocyte_features.png",
+        "sha256": "7958a35a1deff68fb452f04ed2c515db8fe6973e743bb7cc449bc1464d2c43ab"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/blood_somascan_features.png",
+        "sha256": "8696e2b1a9affc026e196b451304d32d9bc149e2718b6a161bfa2a483c7f0467"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/brain_nuclei_bilbao.png",
+        "sha256": "e358529392e4d96c483be3cbf9cee4942536b4db50818d8b079703aad8bddee1"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/brain_nuclei_lajolla_r.png",
+        "sha256": "e7656aa7ff5e9046855fe07bf39c1128fd19b89e0390ce454220d8485c4f4149"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/brain_population_bilbao.png",
+        "sha256": "bb03e99ddd63819dbf2e3862aedaf4b2d6be011412cbb20f22a7aea2e7a38408"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/brain_population_lajolla_r.png",
+        "sha256": "5925c4ff6768a3c77a77fca777ce152bfaf29a01116b8f503f877bdd2b75669c"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/palettes/bilbao.txt",
+        "sha256": "cd8e532c2f57ed1ae27977149475e1efa239c51cfdca04668e64566df5219a77"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/palettes/lajolla.txt",
+        "sha256": "4fc5658a9cf48c28eaa9ef34cbb2203159af354175e68e36e440b3d7f48a3ec3"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/palettes/source_manifest.json",
+        "sha256": "f43e91833c4121f296e3891e1d85ab77096f57c3a4a8217e1c13524631d19c9d"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_anatomy.png",
+        "sha256": "a21b4aa9eaae51661c91e88c69440364d3bc2a3117722d3a883d15e4dbfb7aae"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_anatomy_lateral.png",
+        "sha256": "d91a540582c82594d2f4f6e77ec44e89ef3f1815da45289565711f9e4b951e16"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_anatomy_medial.plotly.json",
+        "sha256": "f4eb05f3ab2fac3d9105cbca44ea6a8c72e1bc4289444518c16fe83b81e9e1dd"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_anatomy_medial.png",
+        "sha256": "ec050b20c8ac1f850cbc9a8953e5e32c044a4def87a33851f9496da1aa3cb30a"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_anatomy_medial.svg",
+        "sha256": "fdf552ea4eede926fb00d96dc64a006e4aa5380f8529c4a6fd8d946a0cde7afb"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_existing_umap.png",
+        "sha256": "fb62d797030813f9adefd8225a2bef1f0a30f8589186e3b092958dd1778a16e0"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/psychad_logo.png",
+        "sha256": "35ad7bab7d26610b098307f4f66e45a1e748c03251c124e9d4bd226104558573"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/rosmap_anatomy.png",
+        "sha256": "2b80a2c7be05b937ad5855de49816ab11846ee579793f7855de88f874f6d4520"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/rosmap_anatomy_lateral.png",
+        "sha256": "c300bcafd91707190e5ed2fa79e8065d523e9e7c8691d6acb24cdf4a73fa4742"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/rosmap_anatomy_medial.plotly.json",
+        "sha256": "de97184cc173022940ecfdeb56808c5939cacd16b9ba581cb24a97feb482aad2"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/rosmap_anatomy_medial.png",
+        "sha256": "29317d5950af590a39fcdd476c206c49bb6dba033586836d5e1bd45f1d86396a"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/rosmap_anatomy_medial.svg",
+        "sha256": "292b61ef18e11b95b7762e6600b60a90ee523bc066ba773973bd08bbddf15f63"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/rosmap_existing_umap.png",
+        "sha256": "9eba4759ec7ea7416804c27ddc9439a9116d600989ba15472aab185929466bc9"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_anatomy.png",
+        "sha256": "fe25443733f7d0ab6100285df90022f2734b3a5524f9767118420d2e75d986cb"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_anatomy_lateral.png",
+        "sha256": "ecb296c32746c9da14c906d383be4a4056a51ccb10d90b2ffae686d3f484494b"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_anatomy_medial.plotly.json",
+        "sha256": "8bda49ee19ffb51d0d630bc3fe0bc2fbdec8290af67fee2003413bc13c87b22e"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_anatomy_medial.png",
+        "sha256": "b0758a84e5177fd7143028fc930df83a11ae19ffc08d8f4b6256ce9add51df6e"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_anatomy_medial.svg",
+        "sha256": "c51c7d577110be219a484a6e7f9c3d89fc8ddbb36fb75eeffca2f608fafcba8c"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_existing_umap.png",
+        "sha256": "1d32a585d5c6d49f7dae804394f4eb1b9584d7c9d234eec6034430f69e17699e"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/seaad_logo.png",
+        "sha256": "a5536fe3b4a7251680a17e6206af12a495ca8cb2be7a0d6445d57951a7069c6c"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/cohort_anatomy_meshes.npz",
+        "sha256": "299f670507cadc85db26bfe2a975e801ca1f99300cbd8c879721bf6e7d0b765e"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/display_refinement_manifest.json",
+        "sha256": "d423cb43b6b44db01ee3267d6ede44924f128c2d95b3d4a17c398d977a2d949f"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/orientation_legibility_closure.json",
+        "sha256": "63f228b2ff13b1ccec71f998e627e71960508f6aff16d72b3e0d969c240d1af2"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/palette_display_readback.json",
+        "sha256": "880a4ad287a286db8cd08253dff6cb9098981192b2187ae5862f5d10d8f147d9"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/psychad_anatomy.plotly.json",
+        "sha256": "eb9a138c9551c0ef176dcfb54fdb25545ba1ebb711155d89627e0feec5ba4c4e"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/psychad_anatomy_lateral.plotly.json",
+        "sha256": "88c3b33958bdac15b6649bd2594cb3db8e14cf9cf4f1a4a0e72f65574680af20"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/psychad_existing_umap.npz",
+        "sha256": "df445a47a23ee2605ab26468a1f80f482f92e4557f05dcd58a7751f97469795a"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/rosmap_anatomy.plotly.json",
+        "sha256": "03dac368154a2d208cc2e6af8c8cd063db76288363d2805f2067fb8e295a58f6"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/rosmap_anatomy_lateral.plotly.json",
+        "sha256": "2ee8c92ecb7bd31b8c636ba09774457d244efa6ab1c654d84ab3b802ac9ffe01"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/rosmap_existing_umap.npz",
+        "sha256": "741dbbfb88fffdb738a08621c8f865a8d089c37d0f931777b6a50ace05062147"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/seaad_anatomy.plotly.json",
+        "sha256": "0e0eb8b28b37ec7647d1062cd8e52caae6329b1e0d1427b444e3b7d290643f69"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/seaad_anatomy_lateral.plotly.json",
+        "sha256": "5cc43ac8230658cac50ec7f0513d6c90899fcaff7338c7658aeb871d302c3ab6"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_arrays/seaad_existing_umap.npz",
+        "sha256": "0f01a69b80c2a00764906603be95e98f58b993f7ffb08d597e3e3a8720ea53b0"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/anatomy_manifest.json",
+        "sha256": "43a6f4b01ae290acae68fe8a2196a5eb46aa2613f98584a4b1af05714d4c2c94"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/asset_readback.json",
+        "sha256": "15db6056d4c3f06e4da9bc191c88b76f6252b73aeddd98cd39c705e4e355a281"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/atlas_catalogue.json",
+        "sha256": "bab25ee4d601cf15dd664a1dded1ef060db9921716bcba1460120062aa8714f3"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/cohort_order_refinement_20261007.json",
+        "sha256": "c179d5aa7f3697382b19622d96223d70876a16e1ed111a81cdd7b1a93fcec34b"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/consumed_anatomy_maps.json",
+        "sha256": "82b2ac3cd3574923c61913d6a8bdb371eddcf8a601a12a3c08c471232089ec4d"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/display_source_manifest.json",
+        "sha256": "c347f282e679b4861aaa55d9604af4a3aa8f0e72aa4f3794fe8e2041c73f9924"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/distinct_entorhinal_refinement_20261007.json",
+        "sha256": "f1c43d10ec28c396c4aee62960a7956e098aeb47bf5bf59eaa1d871b1657931c"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/green2024_primary_fulltext.txt",
+        "sha256": "0519516994303e4222da817f65909f96140e8568adbd674b3c336a5675e8feec"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/historical_neutral_medial_anatomy_manifest_20261007.json",
+        "sha256": "98cd3cda1a2f30c17c51ce122b9c49b9d2fb00627beb004a44348e92605be661"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/liu2025_primary_fulltext.txt",
+        "sha256": "b5fdb5f468e8088730760373281ef7729240ca2b8a82b925b0faa93a4b9d0653"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/medial_anatomy_manifest.json",
+        "sha256": "d438973b3e4b275f6ecd0013c2b2695ce82d8ba2ef5fefdb33f392dcb6affedd"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/pre_cohort_order_geometry_20261007.json",
+        "sha256": "c817e192ef9d22eaf33772d8688aeb92a442279fa9b675fb4f96c18d0498988e"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/pre_distinct_entorhinal_geometry_20261007.json",
+        "sha256": "8c0625c8b469ebc32b4d977ebeddb9ff8b889e869a012948f2d157a7cb10a79b"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/producer_idempotence_validation.json",
+        "sha256": "6188437bee2f83fa4d7d4f6b504a47a6fc5609f68c27259461cb4fcbc0295911"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/psychad_roster_filter_readback.json",
+        "sha256": "a194671b05bfda7ce4846b3c60a0a03cb964a96f0da2f93f521387c592ab6f1f"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/region_colour_label_refinement_20261007.json",
+        "sha256": "5bec1d8069be3e6b087e51ea13776956a143811c9670221487450596bd682043"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/region_labels_medial_anatomy_browser.json",
+        "sha256": "ec124d04f2c5c726841e12cf81bc4c2313d096561eaf6984f7359063ff8abb3e"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/region_labels_scene_audit.json",
+        "sha256": "1f14d8457c3173dd86ae4877d86fbccd1ab6d54345a93ba4b05f8684d1f1e478"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/reviewed_cohort_order_stage_audit.json",
+        "sha256": "0597cc6b4ab35be18774826f94c8b9498996370ab5360c14712eb853f4d4ef9f"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/reviewed_distinct_entorhinal_stage_audit.json",
+        "sha256": "1e889bed83bebfa96ff7da11ff6872e7cd249e4b18573801cac235b03b3794f3"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/reviewed_stage_colour_vision_audit.json",
+        "sha256": "151f546181c7bf9765e830e25eadd6aaf2365ca880ab580be36821556f2aa3df"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/reviewed_stage_region_label_audit.json",
+        "sha256": "75b1224eccd775b305eb6e519834e9c7ce53f065c53f45c5ee5ee6350dfa6dbb"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/right_hemisphere_source_meshes.npz",
+        "sha256": "c15784d90debbe1326c30240d1666c70f841949b1b90b68915877ca469ad9972"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/rosmap_primary_region_audit.json",
+        "sha256": "5813f6107df9e97d4df0fea17df5340775bba254552dc120e131343121dac4b2"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/rosmap_primary_region_audit.md",
+        "sha256": "ba3187b9dc2cc2224dae4dcb1037afebf1027687347b1c02c91f8f6657998d43"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/umap_manifest.json",
+        "sha256": "e1d480c0f9aa334e6446d55522274ad733d874a98fc77beb4935898328d64810"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_scripts/build_figure1_cohort_order_20261007.py",
+        "sha256": "e9291336859a9b27abd5d3c17fc436922445fa714a1036b3fb438f44e7ea1e0c"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_scripts/build_figure1_distinct_entorhinal_20261007.py",
+        "sha256": "744807d1f1759ef98b83eba5f8292ca1c637bd2705e846494926d489dc81b787"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_scripts/build_figure1_region_labels_20261007.py",
+        "sha256": "714e25add1d5b85665361dee0e253445a2293ff192af6014bb0c04d63d261b5f"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_scripts/publish_figure1_cohort_order_20261007.py",
+        "sha256": "2e0baf07361917ad8ed4b074f989016db97b72ec9455faef4db9b0658b48d410"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_scripts/publish_figure1_distinct_entorhinal_20261007.py",
+        "sha256": "b99ee3d5b64e2c8bdc04bd62cca73e1fe341e6d7856eb76023477ad25f95f736"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_scripts/publish_figure1_region_labels_20261007.py",
+        "sha256": "2524ec4ef8a0018df42d1a667e4568d2bb4a883b80a76bba68fe6afdf67562c3"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_scripts/render_medial_anatomy_assets_20261007.mjs",
+        "sha256": "1461a5094a4e19ed921539d8599684d9650388544be3f916ad8849d4db7b396e"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/plotly.min.js",
+        "sha256": "e2b0f77ee8156ff9d525852fe4acb7bfe7d85e8a2e1da0523f6d16209b848968"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/psychad_anatomy.html",
+        "sha256": "b7c3ae1db511162aa0c79c5de6c2d1418bca63665de94edcba92ab11fe85f54f"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/psychad_anatomy_lateral.html",
+        "sha256": "80fa01d142b6a6d1ee1ad212eeebee3863f0151d15e700241f34af2e35c92551"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/psychad_anatomy_medial.html",
+        "sha256": "a6f7ce78346bb001ef8c350c083b561e5cb86563fcbb1656e1957254c1f35a4f"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/rosmap_anatomy.html",
+        "sha256": "b27f1ca95ecc40163487f1e96294184c6326bf725a958d95f113a09e90561d65"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/rosmap_anatomy_lateral.html",
+        "sha256": "3ffa8ae0d1a4fec72cd2abd77c1436012a1aa926325fcceed44750a030713172"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/rosmap_anatomy_medial.html",
+        "sha256": "e7507cb5286729d8b5879c60d0657f70fc9cc5f0575c3826b5cd292ac20435ec"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/seaad_anatomy.html",
+        "sha256": "cfd732130dfa448e38dd9d3c3578322e755d27d51e623e4272db95dc0003e505"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/seaad_anatomy_lateral.html",
+        "sha256": "0a7a54802e30c1c95020775d984171f7eb7795b05df5e2e1ad91d41084f88267"
+      },
+      {
+        "curated_path": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/viewers/seaad_anatomy_medial.html",
+        "sha256": "fde087e63f95b013f68a1094437f0e85b750d26214d3250cd6c15f8002bbe840"
+      }
+    ],
+    "scope": "Display refinement of preserved data/meshes/UMAPs; no new scientific fit",
+    "brain_expression_units": "Original normalized log expression, full lajolla_r palette",
+    "blood_display_units": "Encoded assay features, per-feature ddof0 z-score across16 displayed complete-platform donors",
+    "example_donors": "Brain and blood examples use distinct donor sets",
+    "separate_source_manifests": [
+      "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets/source_manifests/anatomy_manifest.json",
+      "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets/source_manifests/umap_manifest.json",
+      "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets/source_manifests/display_source_manifest.json"
+    ],
+    "anatomy": "Six broad ROSMAP regions, including PFC from both sources; original BA9/BA10 source samples distinguished in Methods. Right-hemisphere medial atlas proxies.",
+    "provider_embedding_scope": "ROSMAP overview is the111-donor multiregion source only",
+    "palette_direction": "Nonwhite zero requested for these illustrative RNA matrices",
+    "anatomy_colour_scope": "Categorical region colours identify broad sampled anatomical proxies. Native abbreviations and leaders decode each group; cell classes have their separate UMAP key.",
+    "hemisphere_scope": "Right hemisphere is illustrative anatomical context, not a statement of specimen laterality.",
+    "current_anatomy_display_record": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/source_manifests/distinct_entorhinal_refinement_20261007.json",
+    "current_anatomy_display_record_sha256": "f1c43d10ec28c396c4aee62960a7956e098aeb47bf5bf59eaa1d871b1657931c",
+    "historical_upstream_bundle": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_cohort_order_20261007",
+    "region_palette": {
+      "PFC": "#4477AA",
+      "AG": "#228833",
+      "MTG": "#66CCEE",
+      "EC": "#AA3377",
+      "HIP": "#EE7733",
+      "TH": "#475159",
+      "FI": "#CCBB44",
+      "ITG": "#EE99AA",
+      "STG": "#332288",
+      "V1C": "#44AA99"
+    },
+    "historical_anatomy_display_record": "/host/milan/tank/Joon/proj_ml_snrna/outputs/canonical/manuscript_figures/framework_display/figure1_assets_cohort_order_20261007/source_manifests/cohort_order_refinement_20261007.json",
+    "cohort_display_order": [
+      "SEA-AD",
+      "PsychAD"
+    ],
+    "entorhinal_display_labels": [
+      "MEC",
+      "LEC"
+    ],
+    "entorhinal_atlas_proxy_name": "EC"
+  },
+  "aria_label": "Merged ROSMAP brain and blood inputs, independent brain cohorts, model and readouts",
+  "asset_directory": "outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007"
+}

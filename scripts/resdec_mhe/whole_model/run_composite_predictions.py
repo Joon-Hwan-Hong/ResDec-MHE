@@ -259,6 +259,7 @@ def _seaad_chunk_batches(
     return [
         build_seaad_region_batch(
             args.region, cohort, donors=chunk, age_mean=age_mean, age_std=age_std,
+            pathology_mode=getattr(args, "pathology_mode", "composite"),
         )
         for chunk in chunks
     ]
@@ -421,6 +422,12 @@ def build_parser() -> argparse.ArgumentParser:
              "outputs/replication/seaad/whole_model/composite_predictions/<region>; "
              "--base-bracket light then appends /light.",
     )
+    p.add_argument(
+        "--pathology-mode", choices=["composite", "zeros"], default="composite",
+        help="SEA-AD pathology input: the global-pathology mirror in the gpath slot "
+             "(composite) or all three slots zero (zeros). A non-default mode requires "
+             "an explicit --out-dir so it cannot land in the primary prediction tree.",
+    )
     p.add_argument("--n-folds", type=int, default=5)
     p.add_argument("--device", default="cuda:0")
     p.add_argument(
@@ -461,6 +468,8 @@ def main(args: argparse.Namespace) -> int:
         Path(args.tabpfn_dir) if args.tabpfn_dir is not None
         else _DEFAULT_TABPFN_ROOT / args.base_bracket / args.region
     )
+    if getattr(args, "pathology_mode", "composite") != "composite" and args.out_dir is None:
+        raise ValueError("--pathology-mode other than composite requires an explicit --out-dir")
     out_dir = _resolve_out_dir(args)
     out_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device(args.device)
@@ -491,6 +500,9 @@ def main(args: argparse.Namespace) -> int:
         for fold in range(n_folds)
     ]
     provenance = build_provenance(args, tabpfn_dir, ckpt_per_fold, folds_written=0)
+    mode_record = ({"pathology_mode": args.pathology_mode}
+                   if getattr(args, "pathology_mode", "composite") != "composite" else {})
+    provenance.update(mode_record)
     assert_out_dir_free_for(out_dir, provenance, n_folds)
     # Written BEFORE the loop: an interrupted run would otherwise leave predictions with
     # no record of the bracket that produced them, the exact loss this sidecar prevents.
@@ -505,7 +517,8 @@ def main(args: argparse.Namespace) -> int:
         path = _write_fold(out_dir, fold, result)
         _write_provenance(
             out_dir,
-            build_provenance(args, tabpfn_dir, ckpt_per_fold, folds_written=fold + 1),
+            {**build_provenance(args, tabpfn_dir, ckpt_per_fold, folds_written=fold + 1),
+             **mode_record},
         )
         logger.info(
             "fold %d: wrote %s (%d donors, %d with a finite outcome)",

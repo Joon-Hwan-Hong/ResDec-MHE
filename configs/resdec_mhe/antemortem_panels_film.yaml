@@ -1,0 +1,50 @@
+# RUNG 2 AT THE CONDITIONING SEAM: the full ante-mortem panels as the FiLM block.
+#
+# WHY THIS EXISTS. EXP-415 put the 723-component full-rank block through the TOKEN seam and returned
+# a bounded null, closing the compression explanation there. The other two seams were left on the
+# eight-component signature, so "the compression was not what bounded the seams" rested on one seam
+# of the three. This is the same block at the conditioning seam, where the modulation applies to the
+# finished 64-dim attended vector.
+#
+# WHAT DIFFERS FROM `multiassay_film.yaml`: the block is 728 columns rather than 45, being 723
+# components of one full-rank rotation per platform plus one missingness bit per platform.
+# `d_metadata` is 8 deployed fields + 728.
+#
+# The loader zero-fills an absent component and the per-platform bit is what marks it, which is the
+# same contract the 45-column arm runs under.
+#
+# RUN: CFG=configs/resdec_mhe/antemortem_panels_film.yaml ARMNAME=am_panels_film SEED=42 \
+#      GPU=0 bash scripts/resdec_mhe/resilience_ops/run_serum_film_arm.sh
+
+experiment:
+  run_name: "am_panels_film_seed42"
+
+model:
+  n_genes: 4785
+  n_cell_types: 31
+  resdec_head:
+    d_metadata: 736
+    n_heads: 4
+    n_stages: 1
+    aux_lambdas: [1.0]
+    use_diff_attn: false
+
+training:
+  lr: 0.0015
+  weight_decay: 5.6e-6
+  max_epochs: 20
+  early_stopping:
+    patience: 5
+    min_epochs: 3
+    min_delta: 0.0
+    monitor: "val/r2"
+    mode: "max"
+
+data:
+  dataloader:
+    batch_size: 24
+  use_cached_embeddings: false
+  tabpfn_oof_dir: data/canonical
+  tabpfn_outer_dir: data/canonical
+  serum_film:
+    path: outputs/canonical/antemortem_panels_per_fold.npz

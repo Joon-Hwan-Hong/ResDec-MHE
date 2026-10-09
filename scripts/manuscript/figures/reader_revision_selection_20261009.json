@@ -1,0 +1,321 @@
+{
+  "schema": "reader-revision-render-selection-v3",
+  "version": "2026-10-09-review-cycle-figure-specifications",
+  "design_plan": "docs/plans/2026-10-08-meta-review-framing.md",
+  "main_family_to_display": {
+    "framework": 1,
+    "transport": 2,
+    "neuronal_genes": 3,
+    "antemortem_inputs": 4,
+    "blood_brain_correspondence": 5,
+    "cognitive_time": 6
+  },
+  "supplementary_family_to_display": {
+    "gene_methods": 1,
+    "source_quality": 2,
+    "attribution_reference": 3,
+    "input_controls": 4,
+    "myeloid_sensitivity": 5,
+    "clinical_reference": 6
+  },
+  "routes": {
+    "figure1": {
+      "family_key": "figure1",
+      "display_key": "figure1",
+      "mode": "proofs",
+      "renderer": "reader_revision_20261008b.py",
+      "output_arg": "--output",
+      "arguments": [
+        "--route",
+        "figure1"
+      ],
+      "contract_file": "figure1.contract.json",
+      "caption_file": "figure1.caption.txt",
+      "asset_stem": "figure1"
+    },
+    "figure2": {
+      "family_key": "figure2",
+      "display_key": "figure3",
+      "mode": "external",
+      "renderer": "reader_revision_20261009.py",
+      "output_arg": "--output",
+      "arguments": [
+        "--route",
+        "figure2"
+      ],
+      "contract_file": "figure3.contract.json",
+      "caption_file": "figure3.caption.txt",
+      "asset_stem": "figure3"
+    },
+    "figure3": {
+      "family_key": "figure3",
+      "display_key": "figure2",
+      "mode": "external",
+      "renderer": "reader_revision_20261009.py",
+      "output_arg": "--output",
+      "arguments": [
+        "--route",
+        "figure3"
+      ],
+      "contract_file": "figure2.contract.json",
+      "caption_file": "figure2.caption.txt",
+      "asset_stem": "figure2"
+    },
+    "figure4": {
+      "family_key": "figure4",
+      "display_key": "figure4",
+      "mode": "external",
+      "renderer": "reader_revision_20261009.py",
+      "output_arg": "--output",
+      "arguments": [
+        "--route",
+        "figure4"
+      ],
+      "contract_file": "figure4.contract.json",
+      "caption_file": "figure4.caption.txt",
+      "asset_stem": "figure4"
+    },
+    "figure5": {
+      "family_key": "figure5",
+      "display_key": "figure5",
+      "mode": "external",
+      "renderer": "reader_revision_20261009.py",
+      "output_arg": "--output",
+      "arguments": [
+        "--route",
+        "figure5"
+      ],
+      "contract_file": "figure5.contract.json",
+      "caption_file": "figure5.caption.txt",
+      "asset_stem": "figure5"
+    },
+    "figure6": {
+      "family_key": "figure6",
+      "display_key": "figure6",
+      "mode": "external",
+      "renderer": "reader_revision_20261009.py",
+      "output_arg": "--output",
+      "arguments": [
+        "--route",
+        "figure6"
+      ],
+      "contract_file": "figure6.contract.json",
+      "caption_file": "figure6.caption.txt",
+      "asset_stem": "figure6"
+    },
+    "supplementary2": {
+      "family_key": "supplementary2",
+      "display_key": "supplementary/figure_S2",
+      "mode": "external",
+      "renderer": "reader_revision_20261009.py",
+      "output_arg": "--output",
+      "arguments": [
+        "--route",
+        "supplementary2"
+      ],
+      "contract_file": "figure_S2.contract.json",
+      "caption_file": "figure_S2.caption.txt",
+      "asset_stem": "figure_S2"
+    },
+    "supplementary3": {
+      "family_key": "supplementary3",
+      "display_key": "supplementary/figure_S3",
+      "mode": "external",
+      "renderer": "reader_revision_20261009.py",
+      "output_arg": "--output",
+      "arguments": [
+        "--route",
+        "supplementary3"
+      ],
+      "contract_file": "figure_S3.contract.json",
+      "caption_file": "figure_S3.caption.txt",
+      "asset_stem": "figure_S3"
+    },
+    "supplementary4": {
+      "family_key": "supplementary4",
+      "display_key": "supplementary/figure_S1",
+      "mode": "external",
+      "renderer": "reader_revision_20261009.py",
+      "output_arg": "--output",
+      "arguments": [
+        "--route",
+        "supplementary4"
+      ],
+      "contract_file": "figure_S1.contract.json",
+      "caption_file": "figure_S1.caption.txt",
+      "asset_stem": "figure_S1"
+    },
+    "supplementary7": {
+      "family_key": "supplementary7",
+      "display_key": "supplementary/figure_S6",
+      "mode": "external",
+      "renderer": "reader_revision_20261009.py",
+      "output_arg": "--output",
+      "arguments": [
+        "--route",
+        "supplementary7"
+      ],
+      "contract_file": "figure_S6.contract.json",
+      "caption_file": "figure_S6.caption.txt",
+      "asset_stem": "figure_S6"
+    },
+    "supplementary8": {
+      "family_key": "supplementary8",
+      "display_key": "supplementary/figure_S4",
+      "mode": "external",
+      "renderer": "reader_revision_20261009.py",
+      "output_arg": "--output",
+      "arguments": [
+        "--route",
+        "supplementary8"
+      ],
+      "contract_file": "figure_S4.contract.json",
+      "caption_file": "figure_S4.caption.txt",
+      "asset_stem": "figure_S4"
+    },
+    "supplementary10": {
+      "family_key": "supplementary10",
+      "display_key": "supplementary/figure_S5",
+      "mode": "external",
+      "renderer": "reader_revision_20261009.py",
+      "output_arg": "--output",
+      "arguments": [
+        "--route",
+        "supplementary10"
+      ],
+      "contract_file": "figure_S5.contract.json",
+      "caption_file": "figure_S5.caption.txt",
+      "asset_stem": "figure_S5"
+    }
+  },
+  "code_sha256": {
+    "scripts/manuscript/figure_reference_order.py": "79113f120f018773c2dca488cb76718019cc06c4f762c31668025c64f9b1d9f0",
+    "scripts/manuscript/figures/biological_story_views.py": "4f81fd8f0fc5b72977b4960fa60af114551f277d5212fe210ff2acd691b4b628",
+    "scripts/manuscript/figures/build_portfolio.py": "1c99aa43b07e24051a481af10a29ff11f63152cb6065a45614c5e01e2b97e6c5",
+    "scripts/manuscript/figures/clinical_anatomical_views_20261007.py": "8ce87d56d7dccbb7dc2153175f41f8b5f5d0391123bee2b0cf67136ef54fac27",
+    "scripts/manuscript/figures/colour_dictionary_20261008b.json": "680dea52854a83065c4ea0a398f6be8252e651307b85ed1554d6dd06c78d9a0d",
+    "scripts/manuscript/figures/colour_dictionary_20261009.json": "14d438a992ed4c021a70a43e45415b631c350e25849b60855b5fb93a38396fc6",
+    "scripts/manuscript/figures/cvd_check.py": "525f9bf1f82debe3a2ce69f3c77f50b2020b2c472089009bc39fe8f07c8e3ad9",
+    "scripts/manuscript/figures/dispatch_20261008b.py": "678910d913a028261e9c0c70e5f062723788a8ad1f31fe21f99a69b6866b1b0e",
+    "scripts/manuscript/figures/empirical_views.py": "b65dd6ed2f8a2b86d2b8b79b220ef9681bf8db410746e893eeb7d8f97de710d6",
+    "scripts/manuscript/figures/fig4_alt_c.py": "e36229c0ba26618bd4c26a3c6d07f59aff64fa29a6cbea284e4acb7162437c32",
+    "scripts/manuscript/figures/framework_blood_bridge_time_20261006.py": "be89a3d35e7c913a29c0a813ec5933da353fbdfeaa7dc309b2aaa0bb665b8fee",
+    "scripts/manuscript/figures/framework_portfolio.py": "0a8021143d126b3a30637048da73b368cae0c17ce02ebffb34fff35e4bf9e58d",
+    "scripts/manuscript/figures/framework_portfolio_20261008b.py": "bff1a8b9c837cb225b32eca24fc62d2b86fde572c8726476d255efe3f02a6975",
+    "scripts/manuscript/figures/gene_interval_view_20261007.py": "47dda56d46c2ca5ef3ae9da721f5295fe27afdfefcb3fc48c922d7681e48000e",
+    "scripts/manuscript/figures/legacy_20261003/fig1.py": "f629268e09252939f8023de248cc33874777bc0d2cf414bac4256207636caa22",
+    "scripts/manuscript/figures/legacy_20261003/fig2.py": "9f1d6d23102c198a8c86b29adbdff97a91aad37ff978d2d43d0a08c5849449f8",
+    "scripts/manuscript/figures/legacy_20261003/fig3.py": "ce0968e68613e78dbf9c06a74af7c88976d9176c527034d7ca2b147753e7f5c9",
+    "scripts/manuscript/figures/legacy_20261003/fig4.py": "1d46ee4bccd958c4d0e4cf0588cd06dc7513d627be3b88ae5f96244b4115d37c",
+    "scripts/manuscript/figures/legacy_20261003/fig5.py": "97c4c91c225f7479682be9838d8ae67502c95aa0f328a818908bf6a08b3f1c8e",
+    "scripts/manuscript/figures/legacy_20261003/fig6.py": "25114825c0d65fcbddb63789111f4e7dac66bb737913645439adc55460ae15dd",
+    "scripts/manuscript/figures/portfolio_captions.py": "de409db209753dc02c0b48eaacc1d8c405c56daa4c0ad8894355f849f5ae59c7",
+    "scripts/manuscript/figures/portfolio_numbering.py": "881a91b6688333b69cb2b80fee1502140683af0414516767d0a8599bac049284",
+    "scripts/manuscript/figures/portfolio_numbering_20261008b.py": "de2fd4734a847c5cdc6cd56643841ae3939a4e7f6ffa6366d6fd61c020161504",
+    "scripts/manuscript/figures/portfolio_sources.py": "f9059589fbad70153092f5cd2ad901dc497174b042d89e599afc395331814124",
+    "scripts/manuscript/figures/reader_refinement_20261007.py": "8aff9e3c5a6591bb2d999a5bd4bb7b2ae4154a38bb16f3c5187c69a7e3d506fc",
+    "scripts/manuscript/figures/reader_revision_20261008.py": "d9803bf82ff91d8db285403cac4260114acdec3815331f95c3c1ba2f47d0a5be",
+    "scripts/manuscript/figures/reader_revision_20261008b.py": "0313b266e53881898bd79b1ad8d05023479242a71afed875e1261f30f2a42ad2",
+    "scripts/manuscript/figures/reader_revision_20261009.py": "c8396b692e27b4a09790a079d65a17ffa7ce9519f505b956c527193416935633",
+    "scripts/manuscript/figures/reader_revision_captions_20261008b.json": "285d91f33bc325edd28bbce694871b159e2a2240dbf5ac7c1e6d041977613a38",
+    "scripts/manuscript/figures/reader_revision_captions_20261009.json": "76763f7ad0d198b8b16b4abfd8ef496c10f392c711be18f98d6b3101fe38832d",
+    "scripts/manuscript/figures/reader_supplement_20261007.py": "7efb60d5133c204280c1f98812933d54af442cce8ab0201f19759ff12a5e07f7",
+    "scripts/manuscript/figures/render_selection_20261007.py": "d5e4005bd1ed275783ce4d239bae29d611ac860f6a59da286c93652d4d145033",
+    "scripts/manuscript/figures/render_selection_20261008b.py": "2a21fdc57fb0ed0291cb9c73b873ac7d860e166cbb28b3a74167571fdb8b0445",
+    "scripts/manuscript/figures/six_figure_support_20261006.py": "06ae749119c38d0a2d9013e7b01cb76faacb50fc3be7f1f02cbee613aad56e2b",
+    "scripts/manuscript/figures/style.py": "e6a865e6501b9e1dad959256a81bdbc734ef57591a4f650876027cbfe5369ba5",
+    "scripts/manuscript/figures/temporal_blood_support_20261007.py": "e099f1d18dff0fa7d5fade8f3c8a11be9455d01815c1cbaf73c49956869bea19"
+  },
+  "source_bundles": {
+    "original_reader": {
+      "path": "outputs/canonical/manuscript_figures/framework_display/reader_refinement_20261007",
+      "manifest_sha256": "57d84c21871756a97ada1b300beea26353b821156e5482d63d04879ed1d85a07"
+    },
+    "clinical_f3": {
+      "path": "outputs/canonical/manuscript_figures/framework_display/reader_revision_20261007/clinical_f3",
+      "manifest_sha256": "b9fbfefa0816c7eafa5881bca89060a9c86360250291459210481b98de1c2f85"
+    },
+    "temporal_s6": {
+      "path": "outputs/canonical/manuscript_figures/framework_display/reader_revision_20261007/temporal_s6",
+      "manifest_sha256": "ab74cf4a443f0d22b44e797b1055bb3898873559350d1c59880957c2130426ad"
+    }
+  },
+  "source_files": {
+    "base_sources": {
+      "path": "outputs/canonical/manuscript_figures/framework_display/reader_revision_20261007/base_sources.json",
+      "sha256": "6e5d05de9dc310f87cce15fcd0f72d7c8a7345ac532cd7b5ce35df56c5210f4e"
+    },
+    "reader_supplement_data": {
+      "path": "outputs/canonical/manuscript_figures/framework_display/reader_refinement_20261007/supplementary2.data.json",
+      "sha256": "2d60d8f446d2acb3b748d3db7f912ddd9d0371f28821face7a83025c13ace455"
+    },
+    "figure1_canonical_png": {
+      "path": "outputs/canonical/manuscript_figures/figure1.png",
+      "sha256": "6c11f216fda3847d453cca47c224549955b0559e1e3278af249a4d9983433306"
+    },
+    "rosmap_nested_predictions": {
+      "path": "outputs/canonical/meta_review_20261008/rosmap_nested_predictions_display.json",
+      "sha256": "7c019ad7cef665ff66cad55704ad1edd0389b439ba49440791ca12906c523b66"
+    },
+    "psychad_specificity": {
+      "path": "outputs/canonical/meta_review_20261008/psychad_specificity.json",
+      "sha256": "2660bf020d97b5b2b30c7a5a3d5a2edfe392be63f55aebe2a00b64ee17cb6917"
+    },
+    "hes4_intervals": {
+      "path": "outputs/canonical/meta_review_20261008/hes4_partial_association_intervals.json",
+      "sha256": "ec4a2e6101009a4346ab6125afc78727703779b0c7160bb9132bdeae823ee3e6"
+    },
+    "gene_covariates_pairs21": {
+      "path": "outputs/canonical/meta_review_20261008/gene_covariates/pairs21_original_vs_adjusted.csv",
+      "sha256": "638fe81bd8da03159dec7546520aa06532994744fc89a755eb264d3469a510e8"
+    },
+    "assay_intervals": {
+      "path": "outputs/canonical/meta_review_20261008/assay_correlation_intervals.json",
+      "sha256": "4466cccba170c1868270fba1f251d43713fb26bd79097a184c7be1109df43381"
+    },
+    "rna_identity_exclusions": {
+      "path": "outputs/canonical/meta_review_20261008/rna_identity/rna_identity_exclusions.json",
+      "sha256": "2a1128e49d9e5d520c897cac1193146919c7861c1a72cb14b4dac644a5e3cef0"
+    },
+    "loco_present_roster_power": {
+      "path": "outputs/canonical/interpretability/loco_present_roster_power.json",
+      "sha256": "98e9a4377bef2700cce38406f63f2f05dff75f96fca222471e1c7fc9ba76a9d9"
+    },
+    "loco_reporting_table": {
+      "path": "outputs/canonical/interpretability/loco_reporting_table.json",
+      "sha256": "67fa7d28b823080a6c54de6650ab643527d328db1fa53630da9d1cbd405c0e5e"
+    },
+    "reference_readouts": {
+      "path": "outputs/canonical/meta_review_20261008/reference_readouts/reference_readouts.json",
+      "sha256": "e5094e55b4a6d0622f1d541752fdcb6dacce322a8a0c1c57e8765fae69c12187"
+    },
+    "component_markers": {
+      "path": "outputs/canonical/interpretability/splatter_marker_identity_deployed_by_component.json",
+      "sha256": "63c8e2c7824560a449988894d335fa5f97064c0f87e95199ae2f22d10baa37d3"
+    },
+    "two_stage_cognition_plus_omics": {
+      "path": "outputs/canonical/modalities_snapshot/two_stage_cognition_plus_omics.json",
+      "sha256": "c1bb1ed3c371b31639f3093ee6950a48fcb4b07a3e74047693e9bba105e97cff"
+    },
+    "fig4b_donor_intervals": {
+      "path": "outputs/canonical/review_cycle_20261009/readouts/r6_fig4b_donor_intervals.json",
+      "sha256": "5c8dd4ce0bca3245b10c6f0e929339f232ea20ccb505e23a8dea2adef466ec8d"
+    }
+  },
+  "proofs_only_families": [
+    "figure1"
+  ],
+  "hooks_pinned_at_render_time": [
+    "outputs/canonical/meta_review_20261008/seaad_zero_pathology.json",
+    "outputs/canonical/meta_review_20261008/countmatched/zeroing_summary.json"
+  ],
+  "scientific_fits": false,
+  "new_intervals": false,
+  "immutable_original_data_preserved": true,
+  "caption_policy": "Captions from reader_revision_captions_20261009.json: the 8 October (b) published captions with the reviewed 9 October spans, then each promoted follow-up's spans (FOLLOWUPS in promote_figures_20261009.py); the renderer emits the published text.",
+  "review_basis": "docs/reviews/review_20261008_round3/verified_figures_tables_refs.md",
+  "supersedes": {
+    "path": "scripts/manuscript/figures/reader_revision_selection_20261008b.json",
+    "sha256": "6f22148a18788e765f482aa145838b1fc2e04307d61eba94d1783b592aa9fdc7"
+  }
+}

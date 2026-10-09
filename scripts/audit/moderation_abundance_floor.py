@@ -51,7 +51,17 @@ FIDELITY. The four methods are dispatched through ``run_cohort_inference._run_on
 the same entry point that produced the canonical inputs, with the same seed, q threshold and
 quantile SE method. The p-matrix is assembled by ``run_moderation_only_consensus``'s own
 loader reading the per-draw CSVs, and the consensus by its own ``build_per_gene_consensus``
-and ``build_per_ct_localization``. Nothing is reimplemented here.
+and ``build_per_ct_localization``. Nothing is reimplemented here; mediation runs its
+stacked bootstrap (``batched_bootstrap``), which keeps the reference resamples and rule.
+
+COVARIATES. ``--covariates meta_review_20261008`` adds the donor-level adjustment set
+(age at death, sex, education, post-mortem interval with a missingness indicator, input
+source) and each population's log1p nucleus count as main effects in all four methods.
+Reassignment still permutes only the expression donor axis and leaves the clinical table,
+donor-level covariates included, where it is. The nucleus count is the exception: it is a
+property of the expression profile (how many nuclei were averaged into that row), so it
+moves with the expression it describes. Holding it fixed would pair donor i's expression
+with donor j's sampling depth and make the floor differ from the arm in a second variable.
 
 DRAW 0 IS THE IDENTITY. It applies the identity permutation and therefore has to reproduce
 the stored per-cell-type table. It is the guard that the re-run path is the same
@@ -97,6 +107,11 @@ CANONICAL_Q_THRESHOLD = 0.10
 CANONICAL_QUANT_SE = "analytic"
 CANONICAL_STABILITY_BOOTSTRAP = 0  # the OUTER loop; 0 in every stored provenance
 
+# A draw keeps only `p` and `effect_sign`, which the mediation jackknife (BCa
+# endpoints only) never touches, so it is skipped. The bootstrap runs as stacked
+# arrays: same resamples and acceptance rule, equal to the reference to rounding.
+HELPER_OVERRIDES = {"formal_mediation": {"bca_ci": False, "batched_bootstrap": True}}
+
 # Permutation seed base. Draw k uses default_rng(PERM_SEED_BASE + k).
 PERM_SEED_BASE = 20260827
 
@@ -139,11 +154,17 @@ def run_draw(
     n_jobs: int,
     outcome_col: str = _DEFAULT_OUTCOME_COL,
     pathology_col: str = _DEFAULT_PATHOLOGY_COL,
+    covariate_cols: tuple[str, ...] | list[str] = (),
+    ct_covariate_cols: dict[str, list[str]] | None = None,
 ) -> dict:
     """Run the four methods on one permuted pseudobulk and build the consensus.
 
     Writes the four per-(CT, gene) CSVs under ``out_dir/draw_XXX/<method>/`` so the
     canonical loader can read them unchanged, then the per-draw summary JSON.
+
+    ``covariate_cols`` stay with the clinical row. The columns named in
+    ``ct_covariate_cols`` describe the expression profile, so their rows are permuted
+    with the same donor permutation as the pseudobulk.
     """
     draw_dir = out_dir / f"draw_{draw:03d}"
     draw_dir.mkdir(parents=True, exist_ok=True)
@@ -151,6 +172,10 @@ def run_draw(
     perm = donor_permutation(pseudobulk.shape[0], draw)
     pb = pseudobulk[perm]
     n_fixed = int((perm == np.arange(len(perm))).sum())
+    expression_bound = sorted({c for cols in (ct_covariate_cols or {}).values() for c in cols})
+    if expression_bound:
+        cohort_df = cohort_df.copy()
+        cohort_df[expression_bound] = cohort_df[expression_bound].to_numpy()[perm]
 
     runtimes: dict[str, float] = {}
     for method in MODERATION_METHODS:
@@ -173,6 +198,9 @@ def run_draw(
             quant_se_method=CANONICAL_QUANT_SE,
             outcome_col=outcome_col,
             pathology_col=pathology_col,
+            covariate_cols=covariate_cols,
+            ct_covariate_cols=ct_covariate_cols,
+            helper_overrides=HELPER_OVERRIDES.get(method),
         )
         main = result["main"]
         # Only the columns the canonical loader reads. _resolve_p_column takes `p`
@@ -200,7 +228,10 @@ def run_draw(
         "n_rows": int(len(consensus)),
         "n_cell_types": int(per_ct["cell_type"].nunique()),
         "methods": list(method_names),
+        "covariate_cols": list(covariate_cols),
+        "expression_bound_covariate_cols": expression_bound,
         "runtimes_sec": runtimes,
+        "helper_overrides": {m: HELPER_OVERRIDES[m] for m in runtimes if m in HELPER_OVERRIDES},
         "produced_at": datetime.now(tz=timezone.utc).isoformat(),
         "per_cell_type": [
             {
@@ -248,9 +279,25 @@ def main() -> int:
     )
     parser.add_argument("--outcome-col", default=_DEFAULT_OUTCOME_COL)
     parser.add_argument("--pathology-col", default=_DEFAULT_PATHOLOGY_COL)
+    parser.add_argument(
+        "--covariates", choices=("none", "meta_review_20261008"), default="none",
+        help="Adjustment set added as main effects to all four methods. "
+             "'meta_review_20261008' = age at death, sex, education, post-mortem interval "
+             "(median-imputed, with a missingness indicator), input source, and the "
+             "population's log1p nucleus count. Requires a non-default --out-dir.",
+    )
+    parser.add_argument(
+        "--component-map", type=Path,
+        default=ROOT / "outputs/canonical/interpretability/loco_donor_component_map.json",
+        help="Per-donor input-source labels (key 'assign'); read only with --covariates.",
+    )
     args = parser.parse_args()
 
     draws = _parse_draws(args.draws)
+    if args.covariates != "none" and args.out_dir.resolve() == OUT_DIR.resolve():
+        # The unadjusted draws live there, and completed draws are skipped, so an adjusted
+        # run into the same tree would silently return the unadjusted floor.
+        parser.error("--covariates needs its own --out-dir")
     args.out_dir.mkdir(parents=True, exist_ok=True)
 
     pseudobulk, cohort_df, cell_type_names, gene_names = _load_inputs(
@@ -261,8 +308,37 @@ def main() -> int:
         outcome_col=args.outcome_col,
         pathology_col=args.pathology_col,
     )
+    covariate_cols: list[str] = []
+    ct_covariate_cols: dict[str, list[str]] | None = None
+    if args.covariates == "meta_review_20261008":
+        from src.analysis.cohort_inference.donor_covariates import (
+            build_donor_covariates,
+            load_component_assign,
+        )
+        from src.analysis.pseudobulk_io import load_pseudobulk_matrix
+
+        cell_counts = load_pseudobulk_matrix(
+            precomputed_dir=ROOT / "data/precomputed",
+            subject_ids=cohort_df["ROSMAP_IndividualID"].astype(str).tolist(),
+            field="cell_counts", n_jobs=args.load_jobs, log_every=0,
+        )
+        cohort_df, covariate_cols, ct_covariate_cols, definitions = build_donor_covariates(
+            cohort_df,
+            component_assign=load_component_assign(args.component_map),
+            cell_counts=cell_counts,
+            cell_type_names=cell_type_names,
+        )
+        (args.out_dir / "covariates.json").write_text(json.dumps({
+            "covariate_set": args.covariates,
+            "covariate_cols": covariate_cols,
+            "ct_covariate_cols": ct_covariate_cols,
+            "reassignment": "expression donor axis permuted; clinical table and donor-level "
+                            "covariates fixed; nucleus-count covariate permuted with expression",
+            "definitions": definitions,
+        }, indent=2, default=str))
     print(
-        f"pseudobulk {pseudobulk.shape}; running draws {draws}",
+        f"pseudobulk {pseudobulk.shape}; running draws {draws}; "
+        f"covariates {args.covariates}",
         flush=True,
     )
 
@@ -282,6 +358,8 @@ def main() -> int:
             n_jobs=args.n_jobs,
             outcome_col=args.outcome_col,
             pathology_col=args.pathology_col,
+            covariate_cols=covariate_cols,
+            ct_covariate_cols=ct_covariate_cols,
         )
         print(f"draw {draw}: {time.time() - t0:.1f}s wall", flush=True)
 

@@ -52,7 +52,7 @@ def check_style(text: str) -> list[Finding]:
                            _ctx(text, m.start())))
     for m in re.finditer(";", marks):
         before, after = _clause_words(marks, m.start())
-        if max(before, after) <= _SHORT_CLAUSE:
+        if max(before, after) <= _SHORT_CLAUSE or _GLOSSARY_ENTRY.match(marks, m.end()):
             continue
         out.append(Finding(WARN, "STY-3",
                            "semicolon welding two long clauses, allowed only where necessary; "
@@ -96,12 +96,17 @@ def check_style(text: str) -> list[Finding]:
 _CITATION_FIELD = re.compile(
     r"\([^()]*?[A-Z][A-Za-z'’\-]+[^()]*?\b(?:19|20)\d{2}[a-z]?[^()]*?\)")
 _URL_SCHEME = re.compile(r"\b[a-z][a-z0-9+.\-]*://\S*")
+# A caption glossary "CDR, clinical dementia rating; DFC, dorsolateral" lists abbreviations.
+_GLOSSARY_ENTRY = re.compile(r"\s+[A-Z][A-Za-z0-9]*(?:[/\-][A-Za-z0-9]+)*, ")
+# "(Fig. 1A; Table S1; Methods, Cohorts)" separates callouts with semicolons by house style.
+_CALLOUT_GROUP = re.compile(
+    r"\((?=[^()]*\b(?:Figs?\.|(?:Figures?|Tables?|Methods|Supplementary)\b))[^()]*\)")
 
 
 def _style_masked(text: str) -> str:
-    """Blank reference fields and addresses IN PLACE, so every offset still matches `text`."""
+    """Blank reference fields, callout groups and addresses IN PLACE, so offsets match `text`."""
     out = text
-    for pat in (_CITATION_FIELD, _URL_SCHEME):
+    for pat in (_CITATION_FIELD, _CALLOUT_GROUP, _URL_SCHEME):
         out = pat.sub(lambda m: " " * len(m.group(0)), out)
     return out
 
@@ -174,8 +179,18 @@ def _ctx(text, i, w=38):
 # Numbers that are not claims. Each is a structural reference, not a measurement.
 _CITATION_PAREN = re.compile(r"\((?:\s*\d+\s*[,;–-]?\s*)+\)")
 _STRUCTURAL = re.compile(
-    r"(?:(?:Figure|Fig\.?|Table|Supplementary\s+(?:Figure|Fig\.?|Table)|Section|Panel|Eq\.?|Equation)"
+    r"(?:(?:Section|Panel|Eq\.?|Equation)"
     r"\s*[A-Za-z]?\s*\d+[a-zA-Z]?)", re.I)
+_FIGURE_TABLE_REFERENCE = re.compile(
+    r"(?<![\w/])(?:Supplementary\s+)?(?:Fig(?:ure)?s?\.?|Tables?)\s+"
+    r"S?\d+[A-Za-z]?(?!\w)(?:(?:\s*[,–-]\s*|\s+(?:and|to|through)\s+)"
+    r"(?:S?\d+[A-Za-z]?|(?-i:[A-Z]))(?!\w))*", re.IGNORECASE)
+
+
+def figure_table_spans(text: str) -> list[tuple[int, int]]:
+    """Only labelled reference lists/ranges; surrounding scientific quantities stay outside."""
+    masked_urls = _URL_SCHEME.sub(lambda match: " " * len(match.group()), text)
+    return [match.span() for match in _FIGURE_TABLE_REFERENCE.finditer(masked_urls)]
 # A four-digit year is a citation, not a measurement. The lookaround is load-bearing: without
 # it this matched the FRACTIONAL part of any number whose decimals begin 19 or 20, so the
 # co-pathology gap 0.1942 was masked down to a bare "0" that then had no source, and a real
@@ -209,7 +224,7 @@ _VERSION = re.compile(r"(?<=[A-Za-z]{2})-\d+(?:\.\d+)*\b")
 # notation. "1e-15" matched as the label "1e", leaving "-15" behind as a number with no source.
 # A digit followed by e or E and then a signed exponent is never a label.
 _LABEL = re.compile(r"(?<![\d.])\b\d+(?![eE][-+]?\d)[a-zA-Z]{1,3}\b")
-_NUMBER = re.compile(r"(?<![\w.])[-+]?\d+(?:[.,]\d+)*(?:[eE][-+]?\d+)?%?")
+_NUMBER = re.compile(r"(?<![\w.])[-+\u2212]?\d+(?:[.,]\d+)*(?:[eE][-+\u2212]?\d+)?%?")
 
 
 # A power of ten set as "1.56 x 10" with a superscript exponent is the SAME NUMBER as
@@ -226,13 +241,15 @@ def _sci_to_e(text: str) -> str:
 def _masked(text: str) -> str:
     """Blank out numbers that are references rather than claims."""
     text = _sci_to_e(text)
+    for start, end in figure_table_spans(text):
+        text = text[:start] + " " * (end - start) + text[end:]
     for pat in (_CITATION_PAREN, _STRUCTURAL, _YEAR, _VERSION, _LABEL, _SUPERSCRIPT):
         text = pat.sub(lambda m: " " * len(m.group(0)), text)
     return text
 
 
 def _norm(tok: str) -> str:
-    return tok.replace(",", "").rstrip("%").lstrip("+")
+    return tok.replace("\u2212", "-").replace(",", "").rstrip("%").lstrip("+")
 
 
 def load_ledger(path) -> dict:
@@ -419,17 +436,19 @@ def ris_keys(ris_path) -> set:
     return {k for rec in ris_records(ris_path) for k in rec}
 
 
-def check_citations(field_keys, ris_path) -> list[Finding]:
+def check_citations(field_keys, ris_path, stored_keys=None) -> list[Finding]:
     """Deterministic sync only. No network, runs on every save.
 
-    This asks whether the .docx and the .ris still describe the same set. It does
-    NOT ask whether a reference is correct; that is /rs-cite-check's job, run once
-    near submission.
+    Every used field must resolve in the RIS. An unused record is valid when its
+    identifier remains in the document's native source library. Removing a claim
+    can leave its library record intact without forcing the claim into the paper.
+    This checks binding, not literature support.
 
     A field may name any one of a record's identifiers, and one record satisfied by
     one field is in step. Both directions are checked per RECORD, never per alias.
     """
     records, want = ris_records(ris_path), set(field_keys)
+    stored = set(stored_keys or ())
     out = []
     if not records and not want:
         return out                     # no citations yet, nothing to be out of step with
@@ -441,7 +460,7 @@ def check_citations(field_keys, ris_path) -> list[Finding]:
     for k in sorted(want - known):
         out.append(Finding(REFUSE, "CIT-1", f"citation field {k!r} has no record in references.ris"))
     for rec in records:
-        if not rec & want:
+        if not rec & (want | stored):
             name = sorted(rec)[0] if rec else "<record with no identifier>"
             out.append(Finding(REFUSE, "CIT-2", f".ris record {name!r} is cited by no field"))
     return out
@@ -449,12 +468,14 @@ def check_citations(field_keys, ris_path) -> list[Finding]:
 
 # CIT-4. What a citation field's cached result is allowed to be.
 #
-# THE STYLE IS AUTHOR-DATE PARENTHETICAL AND THAT IS A DECISION ON THE RECORD, not an
-# assumption. Every one of this manuscript's citation fields renders as a single bracketed
-# group, and 58 of 62 satisfied this pattern on 2026-09-09 while the 4 that did not were all
-# damaged. If the journal's style is ever changed to numeric, this pattern changes with it, and
-# changing it is a deliberate act rather than a hole someone has to notice.
+# The earlier manuscript used parenthetical author-date results. Joon generated Word's native
+# numbered bibliography in the author baseline of 2026-10-04; its intact citation results are
+# bracketed numbers. Accept both complete renderings, while continuing to refuse prose in or
+# after a numeric rendering. Citation identity/source bindings are checked separately.
 _RENDERED_CITATION = re.compile(r"^\s*\([^()]*(?:\([^()]*\)[^()]*)*\)\s*$")
+_RENDERED_NUMERIC_CITATION = re.compile(
+    r"\s*\[\s*[1-9]\d*(?:\s*(?:[,;]|[-–])\s*[1-9]\d*)*\s*\]\s*"
+)
 
 
 def check_field_results(results) -> list[Finding]:
@@ -484,7 +505,10 @@ def check_field_results(results) -> list[Finding]:
                                f"result, so Word renders nothing there until the field refreshes "
                                f"and its brackets are sitting in ordinary text that will then be "
                                f"shown twice"))
-        elif not _RENDERED_CITATION.match(text):
+        elif not (
+            _RENDERED_CITATION.fullmatch(text)
+            or _RENDERED_NUMERIC_CITATION.fullmatch(text)
+        ):
             extra = " ".join(text.split())
             out.append(Finding(REFUSE, "CIT-4",
                                f"citation field {tag!r} in paragraph {index} carries "

@@ -28,6 +28,8 @@ from pathlib import Path
 import matplotlib as mpl
 import matplotlib.pyplot as plt
 from matplotlib.patches import Rectangle
+from matplotlib.colors import ListedColormap
+import numpy as np
 
 ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT / "outputs/canonical/manuscript_figures"
@@ -37,6 +39,14 @@ LEDGER = json.loads((ROOT / "docs/manuscript/number_ledger.json").read_text())
 # and `write` refuses rather than letting a panel arrangement grow past it.
 WIDTH = 7.25
 MAX_HEIGHT = 9.0
+
+
+def sequential_palette(name="bilbao"):
+    """Approved scientific sequential maps from the pinned local colour data."""
+    if name not in {"bilbao", "lajolla"}:
+        raise ValueError(f"Unregistered manuscript sequential palette: {name}")
+    path = ROOT / "outputs/canonical/manuscript_figures/framework_display/figure1_assets/palettes" / f"{name}.txt"
+    return ListedColormap(np.loadtxt(path), name=name)
 
 # Every entity hue is an Okabe-Ito colour. The palette's eighth, #F0E442 yellow, is left out
 # because a thin line or a 3 pt marker in it is unreadable on white, so the six below plus the
@@ -49,6 +59,7 @@ C = {
     "neuron":  "#009E73",   # bluish green, neuronal cell class
     "glia":    "#CC79A7",   # reddish purple, glial cell class
     "alt":     "#56B4E9",   # sky blue, the same object under a second rule or reference point
+    "assay":   "#000000",   # standalone assay prediction or measured assay association
     # Non-entities. Never stand for a cell type or a method.
     "field":   "#8C8C8C",   # a set of comparators drawn as one background field
     "other":   "#B4B4B4",   # a cell type this panel does not single out

@@ -21,6 +21,7 @@ reported, because it is a seed ensemble and a different estimand.
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import statistics as st
 from pathlib import Path
@@ -109,12 +110,12 @@ def efficacy() -> dict:
         "oracle_ceiling_seed42_fold_mean": {
             "value": st.mean(canonical["seed42"]),
             "how": "mean of the five per-fold R2 in outputs/canonical/p5_canonical_seed42",
-            "note": "the labelled oracle-epoch ceiling; the epoch is chosen on the scored fold",
+            "note": "scoring-fold-selected seed-42 accuracy; the epoch is chosen on the scored fold",
         },
         "canonical_two_seed_fold_mean": {
             "value": canon_fold_mean,
             "how": "mean over seeds of each seed's five-fold mean R2, seeds 21 and 42",
-            "note": "the oracle-epoch comparator the selection premium is measured against",
+            "note": "scoring-fold-selected comparator for the matched stopping-rule contrast",
         },
         "nested_fold_mean": {
             "value": nested_fold_mean,
@@ -124,8 +125,14 @@ def efficacy() -> dict:
         "nested_pooled_oof": {
             "value": nested_pooled,
             "how": "R2 over both seeds' out-of-fold predictions concatenated, 1032 rows over 516 donors",
-            "note": "the deployable headline; each donor appears twice, once per seed",
+            "note": "nested out-of-fold headline; each donor appears twice, once per seed",
         },
+        "nested_prediction_rows": {
+            "value": len(p21) + len(p42),
+            "how": "sum of the two stored nested out-of-fold donor prediction counts",
+            "note": "technical reruns of the same donors, not independent donor observations",
+        },
+        "nested_seeds": [int(p.name.removeprefix("seed")) for p in (n21, n42)],
         "selection_premium": {
             "value": canon_fold_mean - nested_fold_mean,
             "how": "canonical_two_seed_fold_mean minus nested_fold_mean",
@@ -157,7 +164,7 @@ def efficacy() -> dict:
 
 
 def prognostic() -> dict:
-    """How well each arm predicts the residual against how well it predicts later decline.
+    """Residual prediction versus association with the shared retrospective slope window.
 
     Five arms fall on a line, and no producer stores the fit: `prognostic_one_outcome.json`
     holds the ten coordinates and nothing else, so the Pearson and its p had no artifact and
@@ -179,8 +186,8 @@ def prognostic() -> dict:
             "value": float(r),
             "how": "Pearson over the five (r_vs_residual, r_vs_slope) pairs in "
                    "outputs/canonical/modalities_snapshot/prognostic_one_outcome.json",
-            "note": "the line is fitted on five points and describes the series; it is not an "
-                    "estimate to extrapolate from",
+            "note": "five assay-level points; slope uses the whole cognitive history with the "
+                    "final assessment removed, not a post-draw forecast window",
         },
         "inheritance_p": {
             "value": pval,
@@ -603,13 +610,7 @@ def differential_expression() -> dict:
 
 
 def versions() -> dict:
-    """Installed versions of the result-critical packages, read from the environment.
-
-    MET-07 asks for versions of result-critical tools and its exception allows a manifest to
-    live in supplementary material. Both are served by reading them here: the prose can name a
-    version that the ledger re-reads from the interpreter that ran the analysis, so a number in
-    the Methods cannot drift from the environment the way a hand-typed one does.
-    """
+    """Installed versions in the reporting interpreter, not reconstructed historical versions."""
     import importlib.metadata as md
     import sys as _sys
 
@@ -617,7 +618,7 @@ def versions() -> dict:
                       "how": "sys.version_info of the project interpreter"}}
     for pkg in ("scanpy", "anndata", "liana", "torch", "torch-geometric", "captum",
                 "scikit-learn", "statsmodels", "scipy", "numpy", "pandas", "pydeseq2",
-                "tabpfn", "pytorch-lightning"):
+                "tabpfn", "pytorch-lightning", "xgboost"):
         try:
             full = md.version(pkg)
             out[pkg.replace("-", "_")] = {
@@ -629,14 +630,385 @@ def versions() -> dict:
                 "how": f"importlib.metadata.version({pkg!r})"}
         except Exception:                                     # noqa: BLE001
             out[pkg.replace("-", "_")] = {"value": None, "how": "not installed in this venv"}
+    records = sorted(ROOT.glob("outputs/monocyte_quant/*/cmd_info.json"))
+    salmon = {json.loads(r.read_text()).get("salmon_version") for r in records}
+    if len(salmon) != 1:
+        raise ValueError(f"monocyte quantification records disagree on the salmon version: {salmon}")
+    out["salmon"] = {"value": salmon.pop(), "n_records": len(records),
+                     "how": "salmon_version in every outputs/monocyte_quant/*/cmd_info.json"}
     return out
+
+
+def blood_encoder_population() -> dict:
+    """Count donors retained by the encoder's observed-platform eligibility rule."""
+    source = CANON / "coverage_selection_by_platform.json"
+    histogram = json.loads(source.read_text())["donors_by_n_platforms"]
+    count = sum(int(n) for platforms, n in histogram.items() if int(platforms) >= 2)
+    return {
+        "effective_donors": {
+            "value": count,
+            "how": "sum donors_by_n_platforms entries with at least two platforms in "
+                   "outputs/canonical/coverage_selection_by_platform.json",
+            "note": "effective population of the blood-panel encoder; the loader retains "
+                    "donors with at least two observed platforms",
+        }
+    }
+
+
+def temporal_and_clinical_reporting() -> dict:
+    """Source-bound counts and exact arithmetic for the promoted existing comparisons.
+
+    The serum artifact rounds its add-one permutation p to four decimals. Recover the
+    unique integer exceedance count compatible with that precision and the producer's
+    literal N_NULL, then apply the original three-assay Bonferroni family. No target,
+    prediction, null draw or fit is recomputed.
+    """
+    serum_rel = "outputs/canonical/modalities_snapshot/resilience_pred_vs_decline.json"
+    producer_rel = "scripts/connection/modalities/resilience_pred_vs_decline.py"
+    serum = json.loads((ROOT / serum_rel).read_text())
+    tree = ast.parse((ROOT / producer_rel).read_text())
+    counts = [node.value.value for node in tree.body if isinstance(node, ast.Assign)
+              and any(isinstance(t, ast.Name) and t.id == "N_NULL" for t in node.targets)
+              and isinstance(node.value, ast.Constant) and isinstance(node.value.value, int)]
+    if len(counts) != 1:
+        raise ValueError("Serum producer must declare one literal N_NULL for this binding")
+    n_null = counts[0]
+    reported_p = float(serum["p"])
+    compatible = [n for n in range(n_null + 1)
+                  if round((n + 1) / (n_null + 1), 4) == round(reported_p, 4)]
+    if len(compatible) != 1:
+        raise ValueError("Rounded serum p does not identify a unique add-one exceedance count")
+    n_ge = compatible[0]
+    exact_p = (n_ge + 1) / (n_null + 1)
+    family_size = 3  # EXP-155 addendum 2: serum metabolome, plasma proteome, lipidome.
+    matched_rel = "outputs/canonical/cogn_residual/matched_clinical_vs_composite.json"
+    matched = json.loads((ROOT / matched_rel).read_text())
+    slope_rel = ("outputs/canonical/cogn_residual/panel_slope_cogn_global/"
+                 "p5_seed42/best_vs_tabpfn_summary.json")
+    slope = json.loads((ROOT / slope_rel).read_text())
+    expected_counts = [row["n"] for row in slope["per_fold"]]
+    direct = json.loads((CANON / "decline_arm_two_seed_score.json").read_text())
+    coverage_sources = []
+    for seed, record in direct["per_seed"].items():
+        source = json.loads((ROOT / record["source"]).read_text())
+        scored = source["provenance"]["scored_donors_per_fold"]
+        if [row[0] for row in scored] != expected_counts:
+            raise ValueError(f"Direct decline seed {seed} has different scored-fold donor counts")
+        coverage_sources.append(record["source"])
+    split_rel = "outputs/splits_slope468.json"
+    split = json.loads((ROOT / split_rel).read_text())
+    if [len(fold["val"]) for fold in split["folds"]] != expected_counts:
+        raise ValueError("Direct decline counts do not match its frozen validation folds")
+    return {
+        "serum_post_draw": {
+            "source": serum_rel,
+            "producer": producer_rel,
+            "n_null": n_null,
+            "n_null_at_or_above": n_ge,
+            "add_one_denominator": n_null + 1,
+            "bonferroni_numerator": family_size * (n_ge + 1),
+            "reported_uncorrected_p": reported_p,
+            "exact_uncorrected_p": exact_p,
+            "family_size": family_size,
+            "family_source": "docs/MASTER-INFO.md, EXP-155 addendum 2; original three assay tests",
+            "bonferroni_p": {
+                "value": family_size * exact_p,
+                "how": "three-assay family times the exact add-one p; exceedance count uniquely "
+                       "recovered from the stored four-decimal p and producer N_NULL",
+                "note": "3 * (2 + 1) / (200 + 1) = 9/201; rounds to 0.0448, not 3 * 0.0149",
+            },
+        },
+        "matched_cognitive_benchmark": {
+            "source": matched_rel,
+            "scoring_donors": {
+                "value": sum(matched["per_fold"]["n_val_cog"]),
+                "how": "sum of the five disjoint n_val_cog counts",
+            },
+            "visit_selection": "cogn_global visit closest to three years before death, "
+                               "with a minimum one-year gap; actual producer rule",
+            "producer": "scripts/connection/benchmark/matched_clinical_vs_composite.py",
+        },
+        "direct_decline": {
+            "scoring_donors": {
+                "value": sum(row["n"] for row in slope["per_fold"]),
+                "how": "sum of disjoint scored-fold donor counts in " + slope_rel,
+            },
+            "source": slope_rel,
+            "coverage_sources": coverage_sources + [split_rel],
+            "stopping": "checkpoint selected on its scored fold; retrospective slope target",
+        },
+    }
+
+
+def reporting_parameters() -> dict:
+    """Expose source-defined display parameters and counts without fitting an estimator."""
+    ci_producer = "scripts/connection/benchmark/clinical_discrimination_model_vs_blood.py"
+    tree = ast.parse((ROOT / ci_producer).read_text())
+    auc_ci = next(node for node in tree.body
+                  if isinstance(node, ast.FunctionDef) and node.name == "auc_ci")
+    bounds = [ast.literal_eval(node.args[1]) for node in ast.walk(auc_ci)
+              if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+              and node.func.attr == "percentile" and len(node.args) > 1
+              and isinstance(node.args[1], ast.List)]
+    if len(bounds) != 1 or len(bounds[0]) != 2:
+        raise ValueError("Clinical interval producer must declare one percentile pair")
+    low, high = bounds[0]
+    bootstrap_producer = "scripts/resdec_mhe/resilience_ops/score_serum_fused_arms.py"
+    bootstrap_tree = ast.parse((ROOT / bootstrap_producer).read_text())
+    bootstrap_ci = next(node for node in bootstrap_tree.body
+                        if isinstance(node, ast.FunctionDef) and node.name == "_ci95")
+    bootstrap_bounds = sorted({node.args[1].value for node in ast.walk(bootstrap_ci)
+                              if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                              and node.func.attr == "percentile" and len(node.args) > 1
+                              and isinstance(node.args[1], ast.Constant)})
+    if len(bootstrap_bounds) != 2:
+        raise ValueError("Fold/donor interval producer must declare two percentile bounds")
+    cox_producer = "scripts/connection/benchmark/prognostic_resilience_signature_cox.py"
+    cox_tree = ast.parse((ROOT / cox_producer).read_text())
+    critical = {node.left.value for node in ast.walk(cox_tree)
+                if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult)
+                and isinstance(node.left, ast.Constant)
+                and isinstance(node.right, ast.Subscript)
+                and isinstance(node.right.value, ast.Attribute)
+                and node.right.value.attr == "bse"}
+    if len(critical) != 1:
+        raise ValueError("Cox Wald interval producer must have one literal critical value")
+    z_wald = next(iter(critical))
+    quality = json.loads((CANON / "interpretability/rna_quality_nuisance.json").read_text())
+    proxies = sorted(quality["quality_vs_target_and_prediction"])
+    if proxies != ["mito_frac", "ribo_frac"]:
+        raise ValueError("RNA quality binding requires the two recorded mito/ribo proxies")
+    columns = json.loads((CANON / "interpretability/celltype_row_vs_technical.json").read_text())
+    split = json.loads((ROOT / "outputs/splits.json").read_text())
+    classifier_producers = [
+        "scripts/connection/benchmark/clinical_discrimination_resilient.py",
+        ci_producer,
+    ]
+    classifier_recipes = []
+    for producer in classifier_producers:
+        source_tree = ast.parse((ROOT / producer).read_text())
+        constants = {target.id: ast.literal_eval(node.value)
+                     for node in source_tree.body if isinstance(node, ast.Assign)
+                     for target in node.targets if isinstance(target, ast.Name)
+                     and target.id in {"SEED", "N_FOLDS"}}
+        serum_c = []
+        if producer == classifier_producers[0]:
+            for node in ast.walk(source_tree):
+                if (isinstance(node, ast.Assign)
+                        and any(isinstance(target, ast.Name) and target.id == "C"
+                                for target in node.targets)
+                        and isinstance(node.value, ast.IfExp)):
+                    test = node.value.test
+                    if (isinstance(test, ast.Compare) and isinstance(test.left, ast.Name)
+                            and test.left.id == "name" and len(test.ops) == 1
+                            and isinstance(test.ops[0], ast.NotEq)
+                            and len(test.comparators) == 1
+                            and isinstance(test.comparators[0], ast.Constant)
+                            and test.comparators[0].value == "base"):
+                        serum_c.append(ast.literal_eval(node.value.body))
+        else:
+            for node in ast.walk(source_tree):
+                if (isinstance(node, ast.For) and isinstance(node.target, ast.Tuple)
+                        and [target.id for target in node.target.elts if isinstance(target, ast.Name)]
+                        == ["key", "X", "C"] and isinstance(node.iter, ast.Tuple)):
+                    serum_c.extend(ast.literal_eval(entry.elts[2]) for entry in node.iter.elts
+                                   if isinstance(entry, ast.Tuple) and len(entry.elts) == 3
+                                   and isinstance(entry.elts[0], ast.Constant)
+                                   and entry.elts[0].value == "serum")
+        split_calls = [node for node in ast.walk(source_tree)
+                       if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                       and node.func.id == "StratifiedKFold"]
+        log_floors = [ast.literal_eval(node.args[0].args[1]) for node in ast.walk(source_tree)
+                      if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                      and node.func.attr == "log" and len(node.args) == 1
+                      and isinstance(node.args[0], ast.Call)
+                      and isinstance(node.args[0].func, ast.Attribute)
+                      and node.args[0].func.attr == "clip" and len(node.args[0].args) == 3
+                      and isinstance(node.args[0].args[1], ast.Constant)]
+        if len(serum_c) != 1 or len(split_calls) != 1 or len(log_floors) != 1:
+            raise ValueError(f"One serum C, log floor and stratified outer split required in {producer}")
+        call = split_calls[0]
+        keywords = {keyword.arg: keyword.value for keyword in call.keywords}
+        if (len(call.args) != 1 or not isinstance(call.args[0], ast.Name)
+                or call.args[0].id != "N_FOLDS"
+                or not isinstance(keywords.get("shuffle"), ast.Constant)
+                or keywords["shuffle"].value is not True
+                or not isinstance(keywords.get("random_state"), ast.Name)
+                or keywords["random_state"].id != "SEED"):
+            raise ValueError(f"Unexpected clinical classifier split contract in {producer}")
+        classifier_recipes.append({"C": serum_c[0], "log_floor": log_floors[0], **constants})
+    if classifier_recipes[0] != classifier_recipes[1]:
+        raise ValueError("The wider and donor-matched serum classifier recipes disagree")
+    classifier_recipe = classifier_recipes[0]
+    return {
+        "clinical_classifier_recipe": {
+            "positive_log_floor": {"value": classifier_recipe["log_floor"],
+                                   "sources": classifier_producers,
+                                   "how": "existing literal lower clipping bound before logarithmic transformation"},
+            "serum_C": {"value": classifier_recipe["C"], "sources": classifier_producers,
+                        "how": "literal serum inverse regularization parameter in both producers"},
+            "outer_folds": {"value": classifier_recipe["N_FOLDS"], "sources": classifier_producers,
+                            "how": "N_FOLDS supplied to the diagnosis-stratified outer split"},
+            "split_seed": {"value": classifier_recipe["SEED"], "sources": classifier_producers,
+                           "how": "SEED supplied to the shuffled StratifiedKFold"},
+        },
+        "interval_level_percent": {
+            "value": high - low,
+            "source": ci_producer,
+            "how": "width of the auc_ci producer's literal bootstrap percentile bounds",
+            "bounds": bounds[0],
+            "note": "nominal interval level; other intervals retain their own estimators",
+        },
+        "fold_donor_bootstrap_level_percent": {
+            "value": bootstrap_bounds[1] - bootstrap_bounds[0],
+            "source": bootstrap_producer,
+            "how": "width of the producer's literal _ci95 percentile bounds",
+            "bounds": bootstrap_bounds,
+        },
+        "cox_wald_level_percent": {
+            "value": 100 * (st.NormalDist().cdf(z_wald) - st.NormalDist().cdf(-z_wald)),
+            "source": cox_producer,
+            "how": "nominal normal probability between the source Wald critical values",
+            "critical_value": z_wald,
+            "note": "the producer's 1.96 critical value implements the nominal95% Wald interval; "
+                    "no confidence bounds are re-estimated",
+        },
+        "technical_columns_before_quality": {
+            "value": columns["n_technical_columns"] - len(proxies),
+            "how": "stored 63-column technical-plus-quality block minus the two named quality "
+                   "proxies; celltype_row_vs_technical.build_technical documents the same block "
+                   "as rna_quality_nuisance and adds only mito/ribo fractions",
+            "sources": ["outputs/canonical/interpretability/celltype_row_vs_technical.json",
+                        "outputs/canonical/interpretability/rna_quality_nuisance.json",
+                        "scripts/audit/celltype_row_vs_technical.py",
+                        "scripts/audit/rna_quality_nuisance.py"],
+            "note": "separate technical block; excludes the 31 composition fractions",
+        },
+        "full_cohort_max_training_donors": {
+            "value": max(len(fold["train"]) for fold in split["folds"]),
+            "how": "maximum original training roster count over outputs/splits.json folds",
+            "per_fold": [len(fold["train"]) for fold in split["folds"]],
+        },
+    }
+
+
+def association_consensus_parameters() -> dict:
+    """Read the executed producer's missing-method encoding without running its tests."""
+    import hashlib
+
+    relative = "scripts/resdec_mhe/resilience_ops/run_moderation_only_consensus.py"
+    path = ROOT / relative
+    source = path.read_bytes()
+    tree = ast.parse(source)
+    calls = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name) and node.func.value.id == "np"
+                and node.func.attr == "where" and len(node.args) == 3):
+            continue
+        condition, value, otherwise = node.args
+        if (isinstance(condition, ast.Call) and isinstance(condition.func, ast.Attribute)
+                and isinstance(condition.func.value, ast.Name)
+                and condition.func.value.id == "np" and condition.func.attr == "isnan"
+                and len(condition.args) == 1 and isinstance(condition.args[0], ast.Name)
+                and condition.args[0].id == "p_matrix" and isinstance(otherwise, ast.Name)
+                and otherwise.id == "p_matrix" and isinstance(value, ast.Constant)):
+            calls.append((node.lineno, ast.literal_eval(value)))
+    if len(calls) != 1:
+        raise ValueError("Consensus producer must have one explicit missing-p encoding")
+    line, value = calls[0]
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        raise TypeError("Missing-method p encoding must be a source numeric literal")
+    return {
+        "missing_method_p_fill": {
+            "value": value, "source": relative, "source_line": line,
+            "source_sha256": hashlib.sha256(source).hexdigest(),
+            "how": "AST literal in np.where(np.isnan(p_matrix), value, p_matrix); "
+                   "n_methods_used is counted before this existing producer step",
+        }
+    }
+
+
+def assay_ridge_parameters() -> dict:
+    """Bind the standalone assay ridges' penalty grid to the ALPHAS constant both producers execute."""
+    import hashlib
+
+    producers = ("scripts/connection/modalities/serum_heldout_corrected.py",
+                 "scripts/connection/monocyte/run_resilience_arm.py")
+    grids, hashes = {}, {}
+    for rel in producers:
+        source = (ROOT / rel).read_bytes()
+        tree = ast.parse(source)
+        calls = [node.value for node in tree.body if isinstance(node, ast.Assign)
+                 and any(isinstance(t, ast.Name) and t.id == "ALPHAS" for t in node.targets)]
+        if len(calls) != 1 or not (isinstance(calls[0], ast.Call)
+                                   and getattr(calls[0].func, "attr", "") == "logspace"):
+            raise ValueError(f"{rel}: ALPHAS must be one np.logspace call")
+        grids[rel] = tuple(ast.literal_eval(a) for a in calls[0].args)
+        hashes[rel] = hashlib.sha256(source).hexdigest()
+    if len(set(grids.values())) != 1:
+        raise ValueError(f"assay ridges use different penalty grids: {grids}")
+    low, high, count = next(iter(grids.values()))
+    return {"penalty_grid_count": {"value": count, "log10_low": low, "log10_high": high,
+                                   "sources": list(producers), "source_sha256": hashes,
+                                   "how": "ALPHAS = np.logspace(low, high, count) in each producer"}}
+
+
+def plotting_parameters() -> dict:
+    """Bind the existing learning-curve boxplot to its executed whisker setting."""
+    import hashlib
+    import inspect
+
+    import matplotlib as mpl
+    from matplotlib.axes import Axes
+
+    relative = "scripts/manuscript/figures/build_portfolio.py"
+    source = (ROOT / relative).read_bytes()
+    tree = ast.parse(source)
+    learning = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "learning")
+    calls = [n for n in ast.walk(learning)
+             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+             and n.func.attr == "boxplot"]
+    if len(calls) != 1:
+        raise ValueError("Learning display must have one explicit boxplot call")
+    explicit = [n.value for n in calls[0].keywords if n.arg == "whis"]
+    value = ast.literal_eval(explicit[0]) if explicit else mpl.rcParams['boxplot.whiskers']
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        raise TypeError("The stated IQR whisker definition needs the executed numeric multiplier")
+    implementation = inspect.getsource(Axes.boxplot)
+    if not explicit and "mpl.rcParams['boxplot.whiskers']" not in implementation:
+        raise ValueError("Inspect the installed boxplot's actual default resolution")
+    return {
+        "learning_boxplot_whisker_iqr_multiplier": {
+            "value": value, "source": relative, "source_line": calls[0].lineno,
+            "source_sha256": hashlib.sha256(source).hexdigest(),
+            "matplotlib_version": mpl.__version__,
+            "how": "learning() leaves whis unset; installed Axes.boxplot reads "
+                   "matplotlib.rcParams['boxplot.whiskers']" if not explicit else
+                   "literal whis keyword in the executed learning boxplot",
+            "implementation": inspect.getsourcefile(inspect.unwrap(Axes.boxplot)),
+            "documentation": "https://matplotlib.org/3.10.8/api/_as_gen/matplotlib.axes.Axes.boxplot.html",
+        }
+    }
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--write", action="store_true", help="write the artifact; otherwise report only")
+    ap.add_argument("--only", choices=["association_consensus_parameters", "plotting_parameters"],
+                    help="refresh only source-parameter metadata, preserving all stored result derivations")
     a = ap.parse_args()
+
+    if a.only:
+        result = globals()[a.only]()
+        print(json.dumps(result, indent=2))
+        if a.write:
+            existing = json.loads(OUT.read_text())
+            existing[a.only] = result
+            OUT.write_text(json.dumps(existing, indent=1) + "\n")
+            print(f"wrote only {a.only} in {OUT}")
+        return 0
 
     derived = {
         "_what": "Numbers the manuscript reports that no producer stores, recomputed here from "
@@ -655,6 +1027,12 @@ def main() -> int:
         "configuration": configuration(),
         "differential_expression": differential_expression(),
         "versions": versions(),
+        "blood_encoder_population": blood_encoder_population(),
+        "temporal_and_clinical_reporting": temporal_and_clinical_reporting(),
+        "reporting_parameters": reporting_parameters(),
+        "association_consensus_parameters": association_consensus_parameters(),
+        "plotting_parameters": plotting_parameters(),
+        "assay_ridge_parameters": assay_ridge_parameters(),
     }
 
     def show(node, at=""):

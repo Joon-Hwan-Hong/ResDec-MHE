@@ -170,6 +170,49 @@ def _rpr_key(t) -> str:
     return ""
 
 
+def retag_field(p, old_tags: list[str], new_tags: list[str], shown: str) -> None:
+    """Point the citation field citing exactly `old_tags` at `new_tags`, showing `shown`.
+
+    The instruction keeps its trailing switches (`\\l 1033`); several sources are joined with
+    Word's `\\m`. Text outside the field must be character-identical afterwards.
+    """
+    def tags_of(instr: str) -> tuple[list[str], str]:
+        words = instr.split()
+        if not words or words[0] != "CITATION":
+            return [], ""
+        tags, k = [words[1]], 2
+        while k + 1 < len(words) and words[k] == "\\m":
+            tags.append(words[k + 1])
+            k += 2
+        return tags, " ".join(words[k:])
+
+    hits = []
+    for sdt in p.iter(W + "sdt"):
+        instr = "".join(x.text or "" for x in sdt.iter(W + "instrText"))
+        tags, switches = tags_of(instr)
+        if tags == list(old_tags):
+            hits.append((sdt, switches))
+    if len(hits) != 1:
+        raise EditRefused(f"no citation field cites exactly {old_tags} ({len(hits)} match)")
+    sdt, switches = hits[0]
+    current = "".join(t.text or "" for t in sdt.iter(W + "t"))
+    was = _text(p)
+    nodes = list(sdt.iter(W + "instrText"))
+    nodes[0].text = " CITATION " + " \\m ".join(new_tags) + (f" {switches} " if switches else " ")
+    nodes[0].set(SP, "preserve")
+    for extra in nodes[1:]:
+        extra.text = ""
+    results = list(sdt.iter(W + "t"))
+    if not results:
+        raise EditRefused(f"the field citing {old_tags} has no result node")
+    results[0].text = shown
+    results[0].set(SP, "preserve")
+    for extra in results[1:]:
+        extra.text = ""
+    if _text(p).replace(shown, "", 1) != was.replace(current, "", 1):
+        raise EditRefused(f"retagging {old_tags} changed text outside the field")
+
+
 def field_result_nodes(p) -> set:
     """Every `w:t` sitting in a field's CACHED RESULT, which Word regenerates on refresh.
 
@@ -594,8 +637,12 @@ class Docx:
         A `.xml` member is covered by the package's Default extension rule and needs no
         override; a member Word looks up by part name does.
         """
-        if name in self.payload:
-            raise EditRefused(f"{name} is already in the package; use replace_part to change it")
+        from docx_validate import opc_name_key
+
+        equivalent = [old for old in self.payload if opc_name_key(old) == opc_name_key(name)]
+        if equivalent:
+            raise EditRefused(f"{name} is equivalent to existing OPC part {equivalent[0]}; "
+                              "use replace_part with that existing name to change it")
         info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
         info.compress_type = zipfile.ZIP_DEFLATED
         info.external_attr = 0o600 << 16
@@ -686,6 +733,7 @@ class Docx:
         builder has since replaced, with nothing saying so.
         """
         from PIL import Image
+        from docx_validate import opc_name_key
 
         path = Path(path)
         if not path.exists():
@@ -699,6 +747,11 @@ class Docx:
         cy = int(round(width_in * px_h / px_w * emu))
 
         member = f"word/media/{path.name}"
+        equivalent = [old for old in self.payload if opc_name_key(old) == opc_name_key(member)]
+        if len(equivalent) > 1:
+            raise EditRefused(f"ambiguous OPC image parts {equivalent}; repair the package first")
+        if equivalent:
+            member = equivalent[0]
         if member in self.payload:
             self.replace_part(member, path.read_bytes())
         else:
@@ -706,7 +759,7 @@ class Docx:
         rid = self._add_relationship(
             "word/_rels/document.xml.rels",
             "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image",
-            f"media/{path.name}")
+            member.removeprefix("word/"))
 
         # Every id in the document has to be unique, and Word silently drops a picture that
         # reuses one, so the counter is taken from what the document already holds.
@@ -888,6 +941,14 @@ class Docx:
                 f"repair must never do:\n  was {was[:120]!r}\n  now {now[:120]!r}")
         return moved
 
+    def retag_citation(self, para_index: int, old_tags: list[str], new_tags: list[str],
+                       shown: str) -> None:
+        """Point one citation field at other sources already in the document's library."""
+        missing = [t for t in new_tags if t not in self.bibliography()]
+        if missing:
+            raise EditRefused(f"{missing} not in the document's source library")
+        retag_field(self.paras[para_index], old_tags, new_tags, shown)
+
     def citation_field_results(self) -> list[tuple[int, str, str]]:
         """(paragraph, tag, cached result) for every Word CITATION field, in document order.
 
@@ -1048,6 +1109,63 @@ class Docx:
             return {"para": para_index, "runs_written": len(new_runs)}
         raise EditRefused(f"{target!r} spans more than one run in paragraph {para_index}; "
                           f"it must sit inside a single run to be formatted")
+
+    def bold_span(self, para_index: int, target: str) -> dict:
+        """Bold a unique text span across plain runs, preserving its neighbours and fields."""
+        from copy import deepcopy
+
+        if not target or not (0 <= para_index < len(self.paras)):
+            raise EditRefused("bold_span requires a nonempty target and an existing paragraph")
+        paragraph = self.paras[para_index]
+        text = _text(paragraph)
+        if text.count(target) != 1:
+            raise EditRefused(f"{target!r} must occur exactly once in paragraph {para_index}")
+        start, end = text.index(target), text.index(target) + len(target)
+        protected = field_result_nodes(paragraph)
+        changes = []
+        position = 0
+        for node in paragraph.iter(W + "t"):
+            content = node.text or ""
+            first, last = position, position + len(content)
+            position = last
+            if last <= start or first >= end:
+                continue
+            if node in protected:
+                raise EditRefused("bold_span cannot format a field's cached result")
+            run = next((r for r in node.iterancestors() if r.tag == W + "r"), None)
+            if run is None or len(run.findall(W + "t")) != 1 or any(
+                child.tag not in {W + "rPr", W + "t"} for child in run
+            ):
+                raise EditRefused("bold_span requires plain text runs without other content")
+            left, right = max(0, start - first), min(len(content), end - first)
+            changes.append((run, content[:left], content[left:right], content[right:]))
+
+        written = 0
+        for run, head, marked, tail in changes:
+            parent = run.getparent()
+            offset = parent.index(run)
+            replacements = []
+            for content, bold in ((head, False), (marked, True), (tail, False)):
+                if not content:
+                    continue
+                replacement = deepcopy(run)
+                replacement.find(W + "t").text = content
+                replacement.find(W + "t").set(SP, "preserve")
+                if bold:
+                    properties = replacement.find(W + "rPr")
+                    if properties is None:
+                        properties = etree.Element(W + "rPr")
+                        replacement.insert(0, properties)
+                    flag = properties.find(W + "b")
+                    if flag is None:
+                        flag = etree.SubElement(properties, W + "b")
+                    flag.set(W + "val", "1")
+                replacements.append(replacement)
+            parent.remove(run)
+            for index, replacement in enumerate(replacements):
+                parent.insert(offset + index, replacement)
+            written += len(replacements)
+        return {"para": para_index, "runs_written": written}
 
     def defined_styles(self) -> set[str]:
         """Paragraph style ids declared in word/styles.xml, whether or not any paragraph uses one."""
@@ -1271,7 +1389,8 @@ class Docx:
                 # path of four. The importer and the stop gate never ran this, so a citation
                 # field could enter the master and never be matched against the library.
                 bad += [f for f in check_citations(edited.field_keys(),
-                                                   dest.parent / "references.ris")
+                                                   dest.parent / "references.ris",
+                                                   edited.bibliography().values())
                         if f.severity == REFUSE]
                 bad += [f for f in check_citation_store(edited.citation_tags(),
                                                         edited.bibliography())

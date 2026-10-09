@@ -1,0 +1,108 @@
+{
+  "schema": "manuscript-colour-dictionary-v1",
+  "revision": "20261008b",
+  "rules": [
+    "Generic data are drawn in neutral ink. The tissue model's own predictions and readings are generic data in this paper, so the model has no hue.",
+    "A hue stands for one named category and nothing else, in every main and supplementary figure.",
+    "A hue is used only where a panel must tell named categories apart; rows already named by tick labels stay neutral.",
+    "Technical replicates (seeds, runs, frozen fold models) are identical grey points beside an ink summary.",
+    "Reference and control bands share one pale grey; reference lines (zero, identity) use the line grey.",
+    "A claim's subject (the population or cohort a Results sentence is about) is a bold tick label in its dictionary colour, or bold ink when it has no hue.",
+    "Ordered quantities use the sequential or diverging maps below, never a categorical hue.",
+    "Other achromatic greys (#000000 outlines and text, #777777 point edges, #BBBBBB connectors) are neutral drawing ink with no category meaning.",
+    "Each figure declares the categorical entries it may use; the renderer refuses any other hue in that figure."
+  ],
+  "neutral": {
+    "ink": {
+      "hex": "#222222",
+      "meaning": "generic data, summaries (means, ensembles, point estimates), intervals, annotation; also ROSMAP where cohorts share a panel"
+    },
+    "replicate": {
+      "hex": "#999999",
+      "meaning": "technical replicates: seeds, runs and frozen fold models drawn beside their summary"
+    },
+    "line": {
+      "hex": "#8C8C8C",
+      "meaning": "reference lines (zero, identity, connectors) and the positive-control row of Supplementary Figure 4A"
+    },
+    "unhighlighted": {
+      "hex": "#B4B4B4",
+      "meaning": "points or rows a panel does not single out (open or pale)"
+    },
+    "band": {
+      "hex": "#DCDCDC",
+      "meaning": "reference and control bands: permutation null mean plus or minus one SD, detectable drop"
+    },
+    "absent": {
+      "hex": "#E4E4E4",
+      "meaning": "absent entries in an availability matrix"
+    }
+  },
+  "categorical": {
+    "neuron": {
+      "hex": "#009E73",
+      "meaning": "neuronal cell class"
+    },
+    "glia": {
+      "hex": "#CC79A7",
+      "meaning": "glial cell class (microglia when it is the claim subject)"
+    },
+    "sst_enriched": {
+      "hex": "#E69F00",
+      "meaning": "the SST-enriched group"
+    },
+    "dfc": {
+      "hex": "#0072B2",
+      "meaning": "SEA-AD dorsolateral prefrontal cortex, where SEA-AD regions are told apart by colour"
+    },
+    "mtg": {
+      "hex": "#D55E00",
+      "meaning": "SEA-AD middle temporal gyrus, where SEA-AD regions are told apart by colour"
+    },
+    "mec": {
+      "hex": "#56B4E9",
+      "meaning": "SEA-AD medial entorhinal cortex, where SEA-AD regions are told apart by colour"
+    }
+  },
+  "ordered": {
+    "lajolla": {
+      "meaning": "ordered magnitudes from zero: expression (Supplementary Figure 1B), donor fraction, pathology (Figure 5D)"
+    },
+    "bilbao_grey_floor": {
+      "meaning": "-log10 q, with a pale grey floor so the matrix edge is visible"
+    },
+    "PuOr_r": {
+      "meaning": "signed quantities centred at zero: profile-correlation gaps, attribution contributions"
+    },
+    "expression_thirds": {
+      "meaning": "the three SHISA6 expression thirds of Figure 3C, low to high, with dotted/dashed/solid lines; greys so no third reads as a named category",
+      "greys": [
+        "#BDBDBD",
+        "#7A7A7A",
+        "#222222"
+      ]
+    }
+  },
+  "retired_meanings": {
+    "#0072B2": [
+      "the encoder or tissue model (Figures 3 and 6 of 8 October)",
+      "donors with at least two assays (Figure 4A)",
+      "serum-significant proteins (Figure 5C)"
+    ],
+    "#56B4E9": [
+      "the training-mean attribution reference (former S3A, removed)"
+    ],
+    "#E69F00": [
+      "SEA-AD MTG (former S2B)"
+    ],
+    "#7B3294": [
+      "SEA-AD MEC (former S2B)"
+    ],
+    "#CC79A7": [
+      "the oligodendrocyte-microglia brain-input reference line (Figure 5B, Supplementary Figure 5D)"
+    ],
+    "#EEB357 and lajolla tones": [
+      "SHISA6 expression thirds (Figure 3C draft), retired because the low tone matched the SST-enriched orange under deuteranopia"
+    ]
+  }
+}

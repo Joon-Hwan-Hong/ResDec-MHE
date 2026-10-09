@@ -129,6 +129,33 @@ def test_CIT_4_is_silent_on_an_intact_field():
     assert cit4(p) == []
 
 
+@pytest.mark.parametrize("rendering", ["[1]", "[3, 4, 5]", " [1–3, 7] ", "[1-3]"])
+def test_CIT_4_accepts_intact_word_numbered_citation_results(rendering):
+    p = paragraph("neuronal populations ", rendering, " were compared.")
+    assert cit4(p) == []
+
+
+@pytest.mark.parametrize("rendering", [
+    "[1]. The serum model predicted cognition.",
+    "The serum model predicted cognition [1]",
+    "[1, 2 and the serum model predicted cognition]",
+    "[0]", "[1,]", "[]",
+])
+def test_CIT_4_still_refuses_contaminated_or_malformed_numeric_results(rendering):
+    p = paragraph("neuronal populations ", rendering, " were compared.")
+    found = cit4(p)
+    assert [f.rule for f in found] == ["CIT-4"]
+    assert found[0].severity == checks.REFUSE
+
+
+def test_fixed_boundary_edit_preserves_native_numbered_citation():
+    p = paragraph("neuronal populations ", "[3, 4, 5]", ", serum was measured.")
+    assert replace_span(p, "[3, 4, 5], serum", "[3, 4, 5]. Serum")
+    assert result_of(p) == "[3, 4, 5]"
+    assert _text(p) == "neuronal populations [3, 4, 5]. Serum was measured."
+    assert cit4(p) == []
+
+
 # --------------------------------------------------------------- the fixed write
 
 def test_the_fixed_write_leaves_a_field_alone_when_the_span_begins_inside_its_rendering():
@@ -245,17 +272,18 @@ def test_a_repaired_master_saves_and_one_corrupting_edit_makes_it_refuse(probe):
 
     def corrupting_edit(doc):
         """The shape that did the damage: a span beginning inside a citation's rendering."""
-        index, tag = next((i, t) for i, t, _x in doc.citation_field_results()
-                          if t == "oneill2024")
+        index, tag, rendering = next((i, t, x) for i, t, x in doc.citation_field_results()
+                                    if t == "oneill2024")
         whole = _text(doc.paras[index])
-        rendering = known[tag]
+        # Word may now render this intact field numerically. The corruption probe must begin
+        # at its current cached rendering, not an obsolete author-date backup's string.
         at = whole.index(rendering)
         old = whole[at:at + len(rendering) + 15]
         assert whole.count(old) == 1
-        return index, tag, old, old[:len(rendering)] + old[len(rendering):].upper()
+        return index, tag, old, old[:len(rendering)] + old[len(rendering):].upper(), rendering
 
     d = Docx(probe)
-    index, tag, old, new = corrupting_edit(d)
+    index, tag, old, new, rendering = corrupting_edit(d)
     legacy_replace_span(d.paras[index], old, new)
     assert [f.rule for f in checks.check_field_results(d.citation_field_results())] == ["CIT-4"], \
         "the defect reproduces on the real document"
@@ -266,10 +294,10 @@ def test_a_repaired_master_saves_and_one_corrupting_edit_makes_it_refuse(probe):
     # The negative twin, on the same document and the same edit: the fixed write makes the same
     # change to the prose and leaves the field intact, so the save is accepted.
     d = Docx(probe)
-    index, tag, old, new = corrupting_edit(d)
+    index, tag, old, new, rendering = corrupting_edit(d)
     d.edit(index, old, new)
     assert checks.check_field_results(d.citation_field_results()) == []
-    assert _text(d.paras[index]).count(known[tag]) == 1
+    assert _text(d.paras[index]).count(rendering) == 1
     d.save()
 
 
@@ -328,3 +356,38 @@ def test_field_result_nodes_finds_the_rendering_and_nothing_else():
     protected = field_result_nodes(p)
     assert [t.text for t in protected] == ["(O'Neill et al., 2024)"]
     assert len([t for t in p.iter(W + "t")]) == 3, "the two prose nodes are not protected"
+
+
+# --------------------------------------------------------------- retagging a field
+def test_retag_points_the_field_at_new_sources_and_leaves_the_prose_alone():
+    from docx_lib import retag_field
+    p = paragraph("least squares in statsmodels ", "[51]", ". Prediction and interval", tag="cox1972")
+    outside = _text(p).replace("[51]", "")
+    retag_field(p, ["cox1972"], ["seabold2010"], "[51]")
+    instr = "".join(x.text for x in p.iter(W + "instrText"))
+    assert instr == " CITATION seabold2010 \\l 1033 "
+    assert result_of(p) == "[51]" and _text(p).replace("[51]", "") == outside
+
+
+def test_retag_writes_a_multi_source_instruction_with_word_separators():
+    from docx_lib import retag_field
+    p = paragraph("ten regions ", "[28]", " of SEA-AD", tag="gabitto2024")
+    retag_field(p, ["gabitto2024"], ["travaglini2026", "gabitto2024"], "[28, 29]")
+    instr = "".join(x.text for x in p.iter(W + "instrText"))
+    assert instr == " CITATION travaglini2026 \\m gabitto2024 \\l 1033 " and result_of(p) == "[28, 29]"
+
+
+def test_retag_refuses_when_no_field_carries_the_old_tags():
+    from docx_lib import retag_field
+    p = paragraph("text ", "[51]", " more", tag="cox1972")
+    with pytest.raises(EditRefused, match="no citation field"):
+        retag_field(p, ["seabold2010"], ["cox1972"], "[51]")
+
+
+def test_retag_citation_refuses_a_tag_the_library_does_not_hold():
+    from types import SimpleNamespace
+    from docx_lib import Docx
+    fake = SimpleNamespace(paras=[paragraph("a ", "[1]", " b", tag="cox1972")],
+                           bibliography=lambda: {"cox1972": "10.1/x"})
+    with pytest.raises(EditRefused, match="not in the document's source library"):
+        Docx.retag_citation(fake, 0, ["cox1972"], ["seabold2010"], "[1]")

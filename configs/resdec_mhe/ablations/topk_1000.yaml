@@ -1,6 +1,6 @@
 # Ablation: TabPFN input reduced from top-2000 → top-1000 XGBoost-importance
 # features. Everything else matches canonical (n_stages=1, vanilla MHA, TabM(k=8),
-# HyperConn, FiLM at zero metadata). Tests whether 2000 is above/below the
+# HyperConn, FiLM on the real donor metadata). Tests whether 2000 is above/below the
 # informative-feature count.
 experiment:
   run_name: "p5_ablation_topk_1000"

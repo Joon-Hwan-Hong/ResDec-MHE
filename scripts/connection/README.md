@@ -1,57 +1,40 @@
-# The ante-mortem connection programme
+# Ante-mortem and cross-tissue analyses
 
-Design: `docs/plans/2026-08-19-antemortem-connection-design.md`.
-Decisions and results: `docs/handoffs/whole-model-goal-decisions.md`, entries D557 to D567.
+These analyses connect measurements collected during life to cognitive phenotypes and post-mortem brain measurements. They include assay-only prediction, serum-to-brain protein correspondence, longitudinal and clinical comparisons, and molecular inputs supplied to the tissue model. The [project overview](../../README.md) describes the manuscript's broader cellular question.
 
-## Why this directory exists
+The primary tissue hybrid predicts **raw global cognition**. Its encoder training residual, observed cognition minus the tabular prediction, differs from **pathology-adjusted cognitive resilience**, the cognitive residual after adjustment for measured neuropathologies. Most standalone assay ridges target the latter. Diagnosis classifiers, slope-trained arms and joint blood/pathology/demographic encoders have their own targets and inputs.
 
-The project's central weakness is that its molecules are measured post-mortem while its outcome,
-cognition, is measured before death. Swapping the input matrix for a blood assay and re-running the
-pipeline does not fix that; it produces a parallel arm. Every script here instead gives the
-post-mortem brain data a **job the blood cannot do**: target, mediator, instrument's outcome,
-discovery instrument, or imputation target.
+## Source navigation
 
-**These scripts write their outputs into `.scratchpad/`, which is gitignored by design.** The code is
-tracked here because it produces registered findings; the outputs are reproducible by re-running it.
-Every path resolves through an absolute `ROOT`, so the scripts run from any working directory.
+| Analysis | Current source entry points | Local reported artifacts |
+|---|---|---|
+| Circulating assay predictions and corrected scale handling | [serum_heldout_corrected.py](modalities/serum_heldout_corrected.py); [monocyte resilience arm](monocyte/run_resilience_arm.py) | `outputs/canonical/modalities_snapshot/serum_heldout_corrected.json`; `outputs/monocyte_quant/resilience_arm.json` |
+| Serum prediction of measured brain proteins; plasma/brain correspondence | [serum_predicts_brain_proteins.py](modalities/serum_predicts_brain_proteins.py); [same_molecule_plasma_brain.py](modalities/same_molecule_plasma_brain.py) | `outputs/canonical/modalities_snapshot/serum_predicts_brain_proteins_sexadj.json`; `same_molecule_plasma_brain.json` in the same directory |
+| VGF and agreement between brain-protein platforms | [vgf_covariate_robustness.py](mediation/vgf_covariate_robustness.py); [srm_vs_tmt_agreement.py](crosstissue/srm_vs_tmt_agreement.py) | `outputs/canonical/modalities_snapshot/vgf_covariate_robustness.json`; `srm_vs_tmt_agreement.json`. These producers retain scratch output paths; the reported snapshots are separate local artifacts. |
+| Targeted brain proteins conditional on the tissue score; addition to prior cognition | [srm_adds_to_brain_model.py](modalities/srm_adds_to_brain_model.py); [two_stage_cognition_plus_omics.py](modalities/two_stage_cognition_plus_omics.py) | Same-named JSONs in `outputs/canonical/modalities_snapshot/` |
+| Earlier cognitive level and blood-draw windows | [brain_signal_in_time.py](temporal/brain_signal_in_time.py); [resilience_pred_vs_decline.py](modalities/resilience_pred_vs_decline.py); [all_arms_vs_decline.py](modalities/all_arms_vs_decline.py) | `outputs/canonical/brain_signal_in_time.json`; `blood_stacked_signal_in_time.json`; the two assay JSONs in `modalities_snapshot/` |
+| Diagnosis and prior-cognitive-assessment comparisons | [clinical_discrimination_resilient.py](benchmark/clinical_discrimination_resilient.py); [clinical_discrimination_model_vs_blood.py](benchmark/clinical_discrimination_model_vs_blood.py); [matched_clinical_vs_composite.py](benchmark/matched_clinical_vs_composite.py) | Same-named JSONs in `outputs/canonical/cogn_residual/` |
+| Adjusted post-draw slope and dementia conversion | [prognostic_cognitive_slope.py](benchmark/prognostic_cognitive_slope.py); [prognostic_resilience_signature_cox.py](benchmark/prognostic_resilience_signature_cox.py) | Same-named JSONs in `outputs/canonical/cogn_residual/` |
+| Assay signatures supplied to model components | [build_serum_signature.py](modalities/build_serum_signature.py); [build_multiassay_signature.py](modalities/build_multiassay_signature.py) | Per-fold NPZs and reports under `outputs/canonical/`; model training/evaluation code is elsewhere under `scripts/resdec_mhe/` |
 
-## What produced what
+The [modalities guide](modalities/README.md) describes output routing and dependencies. Listed results, clinical/assay data, cached predictions and the manuscript are stored in the local research workspace. Local interpretation and provenance records are `docs/MASTER-INFO.md`, `docs/results/EXPERIMENT-INDEX.md`, `docs/manuscript/number_sources.json` and `docs/manuscript/number_ledger.json`; current recovery state is `docs/handoffs/CURRENT.md`.
 
-| script | EXP | registered in | finding |
-|---|---|---|---|
-| `crosstissue/serum_predicts_brain_proteins.py` | EXP-171 | D558, corrected D565 | Ante-mortem serum predicts post-mortem brain protein levels on 195 out-of-cohort donors. **10 of 67 survive BH** (chance 3.4), 7 of 10 synaptic, Fisher odds 9.76, p 0.0026. |
-| `crosstissue/serum_tmt_proteome_v2.py` | EXP-176 | D560, D565 | Proteome-wide version, 8,817 TMT proteins. **0 survive BH, and the null is uninformative**: at n=125 across 8,817 tests a protein needs r about 0.38. |
-| `crosstissue/tmt_synaptic_set_test.py` | EXP-180 | D565 | Set-level and tail-level synaptic enrichment in the unbiased proteome, against a **detection-matched** null on external KEGG definitions. Null on all three definitions. |
-| `crosstissue/srm_vs_tmt_agreement.py` | EXP-181 | D565 | **The measurement that dissolves the apparent non-replication.** SRM and TMT agree about the same protein in the same DLPFC at **median r +0.1653** (62 proteins, 400 donors). Attenuation-adjusted, the TMT values sit where expected (t -0.367, **p 0.7224**). VGF has the second-highest agreement of all 62 (+0.6429). |
-| `crosstissue/same_molecule_plasma_brain.py` | EXP-177 | D562 | The same protein in plasma and brain, 41 proteins, 462 donors, with the **1,640 mismatched pairs as the control**. Diagonal 0.0509 vs off-diagonal 0.0454, p 0.146, 0 of 41 at BH. Excludes brain-to-blood leakage as the mechanism. |
-| `mediation/mediation_serum_brain_resilience.py` | EXP-172 | D560 | First mediation test. Indirect +0.0055, CI [-0.0066,+0.0262]. Later shown to be **mis-specified**, not merely null. |
-| `mediation/readable_vs_relevant.py` | EXP-173 | D561 | Are the brain proteins serum can READ the ones that PREDICT resilience? Measured on **disjoint donor sets**. Largely no: rho +0.0864, p 0.4868. The apparent enrichment is carried entirely by VGF. |
-| `mediation/vgf_mediation.py` | EXP-174 | D561 | Re-test with four pre-declared mediators including a negative control. VGF alone gives an indirect **8x** the eight-protein mediator EXP-172 used. |
-| `mediation/vgf_mediation_pooled.py` | EXP-175 | D561 | Same test at the full n=444. Indirect +0.0222, CI [+0.0050,+0.0457], about 7 percent mediated, **but neither cohort half is significant alone**. Quote as suggestive, never established. |
-| `mediation/vgf_attack.py` | EXP-178 | D564 | Three pre-declared falsification tests on VGF. Not an abundance readout (association *strengthens* to +0.3117 once the panel's global axis is removed), not a residualisation artifact, **but it does read gpath at -0.2929** and so is not the pathology-independent signal the serum arms are. |
-| `pathways/metabolon_pathways_v2.py` | EXP-182 | D566 | Serum pathway analysis, corrected for the permutation-floor defect. **Six of nine** super-pathways survive, not four tied at a floor. Amino Acid leads; Tryptophan is the top sub-pathway at q 0.0001. |
-| `instrument/` (8 scripts) | Build C | D563 | Genotype as an instrument. **Null with a decisive floor**: a perfect instrument at n=405 has MDE 0.244 against a largest real effect of 0.171. A genuine ceiling, not an engineering gap. |
-| `discovery/` (6 scripts + `fetch_kegg.sh`) | Build D | D563 | Brain tissue as the discovery instrument. A 3-metabolite KEGG-named serum set beats **all 2000** size-matched random triples, r +0.2598 on 194 out-of-cohort donors, p 0.0010. Its signal is serotonin. |
-| `../analysis/connection/build_e_*.py` | Build E | D563 | Blood as an imputation source. **Serum used directly beats the measured brain ceiling** (0.4015 vs 0.1939, Williams p 0.0155). Recovery fraction is unresolved, ratio CI [-0.538,+1.501]. |
+## Findings retained in the manuscript
 
-## Two defects these scripts were corrected for, and the signature to watch
+- The serum metabolome predicted pathology-adjusted cognitive level at Pearson r = 0.3897 in 194 donors outside the modelling cohort, after fitting 253 donors. Each assay retains its own fitting and scoring population.
+- The **sex-adjusted** serum-to-brain scan retained 10 of 67 proteins after Benjamini–Hochberg correction in 195 held-out donors. The raw/legacy unsuffixed artifacts retain 8; their filenames identify the variants.
+- A level-trained serum score correlated with endpoint-excluded post-draw slope at unadjusted r = 0.2380 in 86 held-out donors. Separate adjusted serum analyses did not detect an association with strictly post-draw slope in 175 donors or dementia conversion in 213 donors with 45 events. These use distinct score protocols, rosters and windows.
+- Adding serum to cognition measured at the draw changed held-out correlation by 0.0002 in 186 donors; targeted post-mortem brain proteins added 0.0111 in 333 donors. The corrected targeted-protein score also had partial r = 0.1438 conditional on the cached tissue score in 487 donors.
+- The 62-protein SRM/TMT comparison measured median cross-platform r = 0.1653 in 400 donors. Same-molecule plasma/brain correspondence was undetected in the tested 462-donor comparison.
 
-**The permutation floor.** With `N_NULL=200` a permuted p cannot fall below 1/201 = 0.004975. Proteins
-or pathways tied at that value have their BH hit count set by the resolution limit rather than by how
-they rank. This corrupted both EXP-171 (8 hits, really 10) and EXP-151 (four tied pathways, really six
-surviving). **A tie at 1/(N+1) is the signature.** The fix is an analytic Pearson p, valid here because
-the prediction is fixed with respect to the held-out donors.
+## Exploratory and historical branches
 
-**Cross-assay disagreement.** Two mass-spec assays of the same brain protein agree at median r +0.1653.
-Any comparison across assays must carry that attenuation, or a real effect will read as a failed
-replication. See `crosstissue/srm_vs_tmt_agreement.py`.
+The gene-instrument work in [instrument/](instrument/), brain-guided metabolite discovery in [discovery/](discovery/), pathway analyses in [pathways/](pathways/) and earlier mediation/cross-tissue scripts retain their original analyses. Local records document their results and historical design decisions. The imputation branch is at [scripts/analysis/connection](../analysis/connection/), including [build_e_virtual_biopsy.py](../analysis/connection/build_e_virtual_biopsy.py).
 
-## Standing rules inherited by anything added here
+Some question-specific producers coexist with similarly named files in `modalities/`, and some still write `.scratchpad/`. The code and recorded run identify each producer's target, variant and output path. Gene-instrument detectable-effect calculations apply to the recorded cohort and instrument design. Pooled exploratory mediation and model-imputation comparisons retain their own assumptions and donor roles.
 
-1. Check the scale per dataset. Metabolon is raw and needs a log; SRM is already log-scale; TMT is
-   linear and needs a log. Never infer scale from the assay family.
-2. **No absolute variance filter on TMT.** It drops proteins detected in 100 percent of donors that
-   fail only on reporter-ion ratio compression, and destroys the signal monotonically.
-3. Impute from training donors only, fold-wise where predictions are out-of-fold.
-4. Never stratify by a variable measured at the same time as the target's outcome.
-5. Effect size beside every p, n beside every number, and a floor beside every null.
+## Execution and scientific fidelity
+
+For an approved analysis, the execution plan specifies the exact producer, inputs, variant, dependencies and destination. A run can replace an artifact cited by the manuscript. Preserve existing rosters, targets, scales, fitting/scoring roles, folds, seeds, stopping rules and tests. Training-only preprocessing is analysis-specific: raw serum log/fill/filter procedures differ from already centered-log targeted proteins and from the diagnosis classifiers.
+
+Many scripts contain absolute workspace/dataset paths, while others use checkout-relative paths. Invoke the existing project interpreter through `/home/bic/joonh/.local/bin/uv run --no-sync --quiet /host/milan/tank/Joon/proj_ml_snrna/.venv/bin/python` from the repository root.

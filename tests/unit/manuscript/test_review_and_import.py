@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import importlib
 import json
-import re
 import sys
 from pathlib import Path
 
@@ -41,6 +40,7 @@ def terms(tmp_path, monkeypatch):
         "label_mentions_allowed": [SENTENCE],
     }))
     monkeypatch.setattr(review, "TERMS", p)
+    monkeypatch.setattr(review, "SELECTION", tmp_path / "absent-selection.json")
     return p
 
 
@@ -117,14 +117,32 @@ def test_import_still_refuses_a_bracketed_staging_note():
 @pytest.mark.parametrize("value,text,found", [
     ("99.9", "against 99.99 percent for microglia", False),
     ("99.9", "against 99.9 percent for microglia", True),
+    ("99.9", "Purity was 99.9.", True),
+    ("99.9", "The longer token was 99.9.3", False),
     ("0.932", "purity reached 10.932 in that pass", False),
     ("0.932", "purity reached 0.932 in that pass", True),
+    ("0.8118", "The correlation was 0.8118.", True),
+    ("0.8118", "The correlation was 0.8118", True),
+    ("0.8118", "The correlation was 0.81189.", False),
+    ("-0.2929", "The correlation was -0.2929.", True),
+    ("-0.2929", "The correlation was -0.29290.", False),
+    ("0.0001", "The pathway had q 0.0001.", True),
+    ("0.342", "The corrected estimate was 0.3424.", False),
 ])
-def test_coverage_matches_a_whole_number_not_a_substring(value, text, found):
-    """The bound COV-1 now uses. A finding is covered by its own value, never by a longer one
-    that happens to contain it."""
-    hit = re.search(rf"(?<![\d.]){re.escape(value)}(?![\d.])", text)
-    assert bool(hit) is found
+def test_coverage_matches_a_whole_number_not_a_substring(
+        value, text, found, tmp_path, monkeypatch):
+    """Exercise COV-1 itself: sentence punctuation permits an exact match, while
+    longer numeric tokens and differently printed precision remain distinct."""
+    inventory = tmp_path / "findings-inventory.md"
+    inventory.write_text(f"| 1.1 | Control estimate | {value} | REPORTABLE |\n")
+    config = tmp_path / "canonical_terms.json"
+    config.write_text(json.dumps({"deferred_findings": {}, "figures_owed": {}}))
+    monkeypatch.setattr(review, "INVENTORY", inventory)
+    monkeypatch.setattr(review, "TERMS", config)
+    # Exercise the inventory fallback without the real project's selection record.
+    monkeypatch.setattr(review, "SELECTION", tmp_path / "absent-selection.json")
+    findings = review.check_coverage(text)
+    assert [f.rule for f in findings] == ([] if found else ["COV-1"])
 
 
 # --- display equations, added when the Methods gained them -------------------------------
@@ -135,8 +153,7 @@ def _listing(*rows):
 
 
 def test_an_equation_does_not_split_the_paragraph_around_it():
-    """PAR-1 refused seven times on a Methods section whose paragraphs were all long, because
-    a display equation was counted as ending the paragraph it interrupts."""
+    """A display equation preserves the prose unit used for the Results tense check."""
     listing = _listing(("Heading1", "Methods"), ("Heading2", "Resilience target"),
                        ("BodyText", "The target is the least-squares residual"),
                        ("BlockText", "r = y minus P b"),
@@ -146,10 +163,23 @@ def test_an_equation_does_not_split_the_paragraph_around_it():
     assert review.check_paragraph_size([t for _, _, t in units]) == []
 
 
-def test_a_genuinely_thin_paragraph_still_refuses():
-    listing = _listing(("Heading1", "Methods"), ("Heading2", "X"), ("BodyText", "One sentence."))
+def test_a_short_transition_is_allowed_without_certifying_its_intellectual_job():
+    listing = _listing(("Heading1", "Methods"), ("Heading2", "X"),
+                       ("BodyText", "We next tested the same association in SEA-AD."))
     units = review.prose_units(listing)
-    assert [f.rule for f in review.check_paragraph_size([t for _, _, t in units])] == ["PAR-1"]
+    assert review.check_paragraph_size([t for _, _, t in units]) == []
+
+
+@pytest.mark.parametrize("paragraph", ["", "One sentence.", "First fact. Second fact.",
+                                       "A. B. C. D. E. F. G. H."])
+def test_paragraph_length_neither_refuses_nor_certifies_coherence(paragraph):
+    """PAR-01 is a semantic reading requirement, including for long paragraphs."""
+    assert review.check_paragraph_size([paragraph]) == []
+
+
+def test_allowing_short_paragraphs_keeps_the_actual_heading_guard():
+    assert review.check_paragraph_size(["We next assessed blood."]) == []
+    assert [f.rule for f in review.check_headings(["Blood predicts resilience"])] == ["YAS-1"]
 
 
 def test_two_plain_paragraphs_stay_two_units():
@@ -286,3 +316,175 @@ def test_cov3_reports_a_missing_coverage_file_rather_than_passing(tmp_path):
         review.LIT_COVERAGE = was
     assert [f.rule for f in found] == ["COV-3"]
 
+
+def _callout_doc(*runs, section="Results", style="BodyText"):
+    """A real Word paragraph with formatting boundaries independent of the callout text."""
+    from types import SimpleNamespace
+    from lxml import etree
+    from docx_lib import W
+
+    heading = etree.Element(W + "p")
+    hpr = etree.SubElement(heading, W + "pPr")
+    etree.SubElement(hpr, W + "pStyle").set(W + "val", "Heading1")
+    etree.SubElement(etree.SubElement(heading, W + "r"), W + "t").text = section
+    paragraph = etree.Element(W + "p")
+    ppr = etree.SubElement(paragraph, W + "pPr")
+    etree.SubElement(ppr, W + "pStyle").set(W + "val", style)
+    for text, bold in runs:
+        run = etree.SubElement(paragraph, W + "r")
+        if bold is not None:
+            rpr = etree.SubElement(run, W + "rPr")
+            b = etree.SubElement(rpr, W + "b")
+            if not bold:
+                b.set(W + "val", "0")
+        etree.SubElement(run, W + "t").text = text
+    return SimpleNamespace(paras=[heading, paragraph], payload={})
+
+
+@pytest.mark.parametrize("label", ["Methods, Assay analysis", "Fig. S1B,C", "Figure 2A",
+                                    "Table S3", "Supplementary Table 3"])
+def test_bold_callout_can_span_runs_while_its_parentheses_stay_plain(label):
+    pivot = len(label) // 2
+    d = _callout_doc(("See (", None), (label[:pivot], True), (label[pivot:], True),
+                     (").", None))
+    assert review.check_bold_callouts(d) == []
+
+
+def test_plain_panel_letter_is_not_hidden_by_a_bold_callout_prefix():
+    d = _callout_doc(("See (", None), ("Fig. S1", True), ("B,C", None), (").", None))
+    assert [f.rule for f in review.check_bold_callouts(d)] == ["YAS-5"]
+
+
+def test_explicit_bold_off_is_not_read_as_bold():
+    d = _callout_doc(("See (", None), ("Methods, Assay analysis", False), (").", None))
+    assert [f.rule for f in review.check_bold_callouts(d)] == ["YAS-5"]
+
+
+def test_character_style_bold_is_honoured_and_direct_off_overrides_it():
+    from lxml import etree
+    from docx_lib import W
+
+    d = _callout_doc(("(Fig. 1A)", None))
+    styles = etree.Element(W + "styles")
+    strong = etree.SubElement(styles, W + "style", {W + "styleId": "Strong",
+                                                   W + "type": "character"})
+    etree.SubElement(etree.SubElement(strong, W + "rPr"), W + "b")
+    d.payload["word/styles.xml"] = etree.tostring(styles)
+    run = d.paras[1].find(W + "r")
+    rpr = etree.Element(W + "rPr")
+    run.insert(0, rpr)
+    etree.SubElement(rpr, W + "rStyle").set(W + "val", "Strong")
+    assert review.check_bold_callouts(d) == []
+    etree.SubElement(rpr, W + "b").set(W + "val", "false")
+    assert [f.rule for f in review.check_bold_callouts(d)] == ["YAS-5"]
+
+
+def test_see_prefix_stays_plain_while_the_callout_is_bold():
+    assert review.check_bold_callouts(_callout_doc(("(see ", None), ("Table S3", True),
+                                                 (")", None))) == []
+
+
+@pytest.mark.parametrize("label", ["Fig. 2A", "Figure 3B,C", "Supplementary Table 6",
+                                    "Table S3"])
+def test_running_callouts_need_bold_and_can_span_runs(label):
+    assert [f.rule for f in review.check_bold_callouts(
+        _callout_doc(("As shown in ", None), (label, None), (", the result held.", None))
+    )] == ["YAS-5"]
+    assert review.check_bold_callouts(
+        _callout_doc(("As shown in ", None), (label[:-1], True), (label[-1:], True),
+                     (", the result held.", None))
+    ) == []
+
+
+def test_running_parser_does_not_bold_an_unqualified_table_or_a_following_word():
+    text = "The table was checked. As shown in Figure 3, cognition was predictable."
+    spans = review.callout_spans(text)
+    assert [text[a:b] for a, b in spans] == ["Figure 3"]
+
+
+@pytest.mark.parametrize("label", [
+    "Supplementary Figures 7 to 9",
+    "Tables S2–S4 and S7–S8",
+    "Figures 2A to 2C and 3D–F",
+    "Fig. 3A–C, 4D and 5A",
+    "Supplementary Tables 1 through 3 and 5 to 7",
+])
+def test_compound_running_callout_span_includes_ranges_and_connectors(label):
+    text = f"The comparisons appear in {label}, followed by ordinary prose."
+    assert [text[a:b] for a, b in review.callout_spans(text)] == [label]
+    # A bold prefix cannot hide an unbolded connector or final range endpoint.
+    prefix, tail = label.rsplit(" ", 1)
+    incomplete = _callout_doc(("See ", None), (prefix, True), (" " + tail, None), (".", None))
+    assert [finding.rule for finding in review.check_bold_callouts(incomplete)] == ["YAS-5"]
+    complete = _callout_doc(("See ", None), (prefix, True), (" " + tail, True), (".", None))
+    assert review.check_bold_callouts(complete) == []
+
+
+@pytest.mark.parametrize("tail", ["to be revised", "through careful review", "and a donor differed"])
+def test_range_words_do_not_consume_following_prose(tail):
+    text = "Figure 3 " + tail
+    assert [text[a:b] for a, b in review.callout_spans(text)] == ["Figure 3"]
+
+
+@pytest.mark.parametrize("tail", ["a donor differed.", "n = 516."])
+def test_running_parser_does_not_treat_a_following_article_or_sample_size_as_a_panel(tail):
+    text = "As shown in Figure 3, " + tail
+    assert [text[a:b] for a, b in review.callout_spans(text)] == ["Figure 3"]
+
+
+def test_parenthetical_and_running_matches_report_a_callout_once():
+    d = _callout_doc(("See (Fig. 3B,C).", None))
+    assert [f.rule for f in review.check_bold_callouts(d)] == ["YAS-5"]
+
+
+def test_character_style_does_not_inherit_a_paragraph_style():
+    from lxml import etree
+    from docx_lib import W
+
+    d = _callout_doc(("As shown in (Figure 1).", None))
+    styles = etree.Element(W + "styles")
+    paragraph = etree.SubElement(styles, W + "style", {W + "styleId": "BoldParagraph",
+                                                      W + "type": "paragraph"})
+    etree.SubElement(etree.SubElement(paragraph, W + "rPr"), W + "b")
+    character = etree.SubElement(styles, W + "style", {W + "styleId": "InvalidInheritance",
+                                                      W + "type": "character"})
+    etree.SubElement(character, W + "basedOn").set(W + "val", "BoldParagraph")
+    d.payload["word/styles.xml"] = etree.tostring(styles)
+    run = d.paras[1].find(W + "r")
+    rpr = etree.Element(W + "rPr")
+    run.insert(0, rpr)
+    etree.SubElement(rpr, W + "rStyle").set(W + "val", "InvalidInheritance")
+    assert [f.rule for f in review.check_bold_callouts(d)] == ["YAS-5"]
+
+
+@pytest.mark.parametrize("style,section,text", [
+    ("BodyText", "Results", "The address is (https://example.test/Table1)."),
+    ("BlockText", "Methods", "(Table 1)"),
+    ("Caption", "Results", "(Fig. 1A)"),
+    ("BodyText", "Acknowledgements", "The archive includes (Table 1)."),
+])
+def test_callout_check_does_not_read_urls_equations_captions_or_declarations(style, section, text):
+    assert review.check_bold_callouts(_callout_doc((text, None), section=section, style=style)) == []
+
+
+def test_citation_cached_result_is_neither_reformatted_nor_checked_as_a_callout():
+    from lxml import etree
+    from docx_lib import W
+
+    d = _callout_doc(("A source follows: ", None))
+    simple = etree.SubElement(d.paras[1], W + "fldSimple")
+    simple.set(W + "instr", " CITATION example ")
+    etree.SubElement(etree.SubElement(simple, W + "r"), W + "t").text = "(Table 1)"
+    before = etree.tostring(d.paras[1])
+    assert review.check_bold_callouts(d) == []
+    assert etree.tostring(d.paras[1]) == before
+
+
+def test_math_embedded_in_body_prose_is_outside_the_callout_check():
+    from lxml import etree
+    from docx_lib import W, OM
+
+    d = _callout_doc(("The equation is displayed here.", None))
+    equation = etree.SubElement(d.paras[1], OM + "oMath")
+    etree.SubElement(etree.SubElement(equation, OM + "r"), OM + "t").text = "(Table 1)"
+    assert review.check_bold_callouts(d) == []

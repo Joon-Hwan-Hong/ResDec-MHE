@@ -50,7 +50,13 @@ def bh(ps):
     ps=np.asarray(ps); m=len(ps); o=np.argsort(ps); q=np.empty(m); prev=1.0
     for rank,i in enumerate(o[::-1]): prev=min(prev, ps[i]*m/(m-rank)); q[i]=prev
     return q
-def main():
+DEFAULT_OUT_DIR=ROOT/"outputs/canonical/modalities_snapshot"
+
+def main(out_dir: Path | None = None):
+    """`out_dir` defaults to the canonical snapshot directory; any other directory keeps a rerun
+    from replacing the ledger-certified summary. The per-donor table beside the JSON holds every
+    scored donor's serum prediction and measured value for every tested protein."""
+    out_dir=Path(out_dir) if out_dir is not None else DEFAULT_OUT_DIR
     rng=np.random.default_rng(42)
     coh=set(str(s) for s in np.load(CACHE/"residual_target_fold0.npz",allow_pickle=True)["subject_ids"])
     clin=pd.read_csv(B/"metadata/synapse_canonical/ROSMAP_clinical.csv",low_memory=False)
@@ -107,12 +113,13 @@ def main():
         print(f"   SEX-ADJUSTED: serum residualised on msex (train-fit); "
               f"{int(S1.mean()*100)}% male in train, {int(S2.mean()*100)}% male held-out",flush=True)
     print(f"serum features after training-only QC: {L1.shape[1]}",flush=True)
-    rows=[]
+    rows=[]; per_donor=[]
     for c in prot:
         y1=pd.to_numeric(sr.loc[tr,c],errors="coerce").to_numpy(float)
         y2=pd.to_numeric(sr.loc[te,c],errors="coerce").to_numpy(float)
         m1=np.isfinite(y1); m2=np.isfinite(y2)
         if m1.sum()<60 or m2.sum()<40: continue
+        y2_measured=y2.copy()
         if os.environ.get("ADJUST_SEX"):
             from sklearn.linear_model import LinearRegression as _LR2
             _l=_LR2().fit(globals()["_SEXTR"][m1],y1[m1])
@@ -121,6 +128,9 @@ def main():
             y2[m2]=y2[m2]-_l.predict(globals()["_SEXTE"][m2])
         p=fitpred(L1[m1],y1[m1],L2[m2])
         r,p_analytic=stats.pearsonr(y2[m2],p); r=float(r)
+        per_donor.append(pd.DataFrame({"protein":c,"individualID":np.asarray(te,dtype=object)[m2],
+                                       "measured":y2_measured[m2],"measured_as_scored":y2[m2],
+                                       "serum_prediction":p}))
         nr=np.array([float(stats.pearsonr(rng.permutation(y2[m2]),p)[0]) for _ in range(N_NULL)])
         p_perm=(int((nr>=r).sum())+1)/(N_NULL+1)
         # ANALYTIC p IS NOW THE ONE BH USES, AND THE PERMUTED p IS KEPT ONLY AS A CROSS-CHECK.
@@ -155,12 +165,22 @@ def main():
     # shared-surface failure this project has recorded before.
     _adj = bool(os.environ.get("ADJUST_SEX"))
     _stem = "serum_predicts_brain_proteins" + ("_sexadj" if _adj else "_raw")
-    Path(f"outputs/canonical/modalities_snapshot/{_stem}.json").write_text(json.dumps(
+    out_dir.mkdir(parents=True,exist_ok=True)
+    (out_dir/f"{_stem}.json").write_text(json.dumps(
         {"sex_adjusted":_adj,
          "n_train":len(tr),"n_heldout":len(te),"n_serum_feat":int(L1.shape[1]),
          "n_proteins_tested":len(rows),"n_surviving_BH":nsig,"verdict":verdict,"rows":rows},indent=2))
-    print(f"\nwrote outputs/canonical/modalities_snapshot/{_stem}.json  (sex_adjusted={_adj})")
+    # PER-DONOR VALUES, absent from the summary. `measured` is the SRM abundance as read;
+    # `measured_as_scored` is the value r is computed against (sex-residualised on a training fit when
+    # ADJUST_SEX is set, otherwise identical to `measured`).
+    pd.concat(per_donor,ignore_index=True).to_csv(out_dir/f"{_stem}_per_donor.csv",index=False)
+    print(f"\nwrote {out_dir/_stem}.json and {_stem}_per_donor.csv  (sex_adjusted={_adj})")
 
 
 if __name__ == "__main__":
-    main()
+    import argparse
+    _ap=argparse.ArgumentParser(description="Serum metabolome prediction of each SRM brain protein.")
+    _ap.add_argument("--out-dir",type=Path,default=None,
+                     help="directory for the summary JSON and per-donor CSV "
+                          "(default: outputs/canonical/modalities_snapshot)")
+    main(_ap.parse_args().out_dir)

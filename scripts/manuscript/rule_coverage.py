@@ -1,27 +1,18 @@
 #!/usr/bin/env python
-"""Which rules in the three style sources are ENFORCED, and which are only written down.
+"""The scope and severity of mechanical checks, and the requirements that need a reader.
 
-WHY THIS EXISTS, and it is the same failure four times over. Every rule compiled into a check
-held on the first attempt. Every rule left in prose failed, and kept failing until it was
-compiled. The record from one session:
+A passing checker establishes its listed checks only. Artifact values and citation records
+can agree while a sentence names the wrong outcome or makes an unsupported interpretation.
+The four ordered writing-style sources require that argument and evidence be reviewed before
+polish; paragraph coherence and scientific support are not sentence-count properties.
 
-    dashes, number provenance, sentence geometry   encoded first    never violated
-    subheader register, tense, referent, coverage  prose only       all four failed
-    "X rather than Y"                              4 of 6 forms     the 2 dropped were 21 of 21
-    paragraph size 5.63 to 6.80                    prose only       shipped at 3.06
-
-The mechanism is that a green check gets read as compliance with the whole standard, so a
-PARTIAL checker is worse than none: it substitutes a subset for the reading. This makes the
-subset visible. It does not enforce anything and it is not meant to.
-
-Rule text comes from the sources themselves, so a rule added upstream shows up here as
-uncovered rather than being silently missed.
+Rule text comes from the primary Standard. A new rule appears as unclassified until its
+mechanical reach and reading requirement have been assessed. This report itself enforces nothing.
 """
 from __future__ import annotations
 
 import argparse
 import re
-import sys
 import zipfile
 from pathlib import Path
 
@@ -31,77 +22,109 @@ W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 STANDARD = Path("/host/milan/tank/Joon/writing-style/"
                 "Scientific_Manuscript_Writing_and_Editing_Standard.docx")
 
-# What each check actually tests, keyed by the rule it enforces. A rule is COVERED only when a
-# check fails on its violation; "the drafter reads it" is not coverage, which is the whole point.
+# Retain the public name for consumers. Entries describe checked aspects, not certification of
+# an entire Standard rule; a rule can also appear in UNCOVERED for its semantic requirements.
 COVERED = {
     # the Standard
-    "SEN-07": "STY-6, two or more hedge tokens in one sentence",
-    "SEN-09": "NUM-1 and NUM-2, every number re-read from its artifact",
-    "AGT-03": "NUM-2, plus the ledger rebuild on every edit",
-    "AGT-02": "a reference enters only through Crossref, so a DOI that does not resolve "
-              "refuses; CIT-0/1/2/3 then hold the fields, the store and the .ris in step",
-    "RES-05": "YAS-1, a subheader carrying a finite verb",
-    "TER-03": "YAS-3, one surface form per construct",
-    "TER-04": "YAS-3 via canonical_terms.json's define_at_first_use",
-    "PAR-01": "PAR-1, paragraphs of one or two sentences",
-    "ARC-05": "HED-1, a heading asserting a finding its section does not measure",
+    "SEN-07": "WARN STY-6: multiple hedge tokens; a reader decides whether they constrain "
+              "different dimensions",
+    "SEN-09": "REFUSE NUM-1/2/3: checked prose/math numeric tokens bind to reproducing artifacts; "
+              "units, referents, aggregation and direction still need reading",
+    "AGT-03": "REFUSE NUM-1/2/3: numeric source bindings; technical names and semantic fidelity "
+              "still need comparison with the source",
+    "TER-03": "REFUSE YAS-3: declared variants in canonical_terms.json; undeclared ambiguity "
+              "and justified distinctions need reading",
     # the PI
-    "no em dash": "STY-1, refuses",
-    "no dash as sentence punctuation": "STY-2, refuses",
-    "semicolons only where necessary": "STY-3, warns",
-    "colons only where necessary": "STY-4, warns",
-    "Results in the past tense": "YAS-2, present-tense reporting verbs",
-    "subheaders are noun phrases": "YAS-1",
-    "the most complete name, every time": "YAS-3",
-    "paragraph size 5.63 to 6.80 sentences": "PAR-1",
+    "no em dash": "REFUSE STY-1: em-dash characters",
+    "no dash as sentence punctuation": "REFUSE STY-2: hyphens/en dashes with surrounding spaces",
+    "semicolons only where necessary": "WARN STY-3: joins outside its short-clause exemption; "
+                                       "necessity requires reading",
+    "colons only where necessary": "WARN STY-4: prose colons; necessity requires reading",
+    "Results in the past tense": "REFUSE YAS-2: listed present-tense reporting verbs unless "
+                                 "the exact sentence is allowlisted as a standing truth",
+    "neutral published subheaders": "REFUSE YAS-1: listed finite verbs; semantic support and "
+                                   "claim-level purpose require reading",
+    "the most complete name, every time": "REFUSE YAS-3: declared variants only; WARN if the "
+                                         "canonical-term file is missing",
+    "bold Methods, figure and table callouts": "REFUSE YAS-5: parenthetical interiors and running "
+                                              "numbered figure/table references in body prose, "
+                                              "inspected across Word runs",
     # llm-speak
-    "no negation antithesis, all six forms": "STY-5, all six forms since 2026-08-28",
-    "22 to 24 words per sentence, median 23": "measured on every build, not yet a check",
-    "about a quarter of sentences under 15 words": "measured on every build, not yet a check",
+    "negation antithesis candidates": "WARN STY-5: declared forms; scientific negatives and "
+                                     "actual comparisons require reading",
     # coverage
-    "every inventory finding appears or is deferred": "COV-1",
-    "a claim written without its figure is a debt": "COV-2",
+    "citation metadata and field integrity": "REFUSE CIT-0/1/2/3/4: field, store, RIS and cached "
+                                             "rendering consistency; DOI metadata resolution "
+                                             "at import does not establish claim support",
+    "heading measurement presence": "REFUSE HED-1: a listed claim verb with no numeric token "
+                                    "under it; a number's presence does not establish the claim",
+    "inventory finding appears or is deferred": "WARN COV-1: bounded numeric-token presence "
+                                               "against the declared inventory",
+    "declared figure debt": "WARN COV-2: inventory findings recorded in figures_owed; actual "
+                            "figure completeness requires inspection",
+    "literature finding disposition": "WARN COV-3: declared disposition and citation presence; "
+                                      "source content requires reading",
+    "allowlist entry still present": "WARN YAS-4: an exact declared exemption missing from prose",
 }
 
-# Rules the sources state that NOTHING checks. Naming them is the point of the file.
+# No mechanical result certifies these requirements. Some have a partial check above.
 UNCOVERED = {
     "GOV-01": "language must not outrun the design; needs a claim-by-claim read",
+    "AGT-01": "understand the argument and evidence before sentence polishing",
+    "AGT-02": "support must exist for citations, analyses, samples, mechanisms and controls; "
+              "metadata resolution and record integrity are insufficient",
+    "AGT-03": "preserve technical terms, units, signs and direction by comparing edited claims "
+              "with their source, beyond numeric-token reproduction",
     "ARC-02": "Results ordered by logical dependency, not chronology",
     "ARC-03": "Introduction, Results, Discussion and Abstract describe one contribution",
     "ARC-04": "no orphan background, analysis, claim or figure",
+    "ARC-05": "each Results unit establishes its claim-level purpose",
     "RES-01": "each subsection is a question plus an evidence-supported answer",
     "RES-02": "observation stated before interpretation",
     "RES-03": "direction and magnitude, never a p value as the conclusion",
+    "RES-05": "heading wording stays within the design and subsection evidence",
     "RES-06": "denominators and observational units explicit",
     "RES-07": "biological against technical replication distinguished",
     "RES-08": "null results stated without false equivalence",
+    "PAR-01": "one dominant intellectual job; short transitions may bridge units and paragraph "
+              "length neither certifies nor refuses coherence",
     "PAR-02": "local context established before interpretation is demanded",
     "PAR-03": "paragraph exits on its local consequence",
     "PAR-04": "topic continuity across sentences",
     "PAR-06": "a caveat sits next to the claim it constrains",
     "SEN-01": "the grammatical skeleton is recoverable early",
     "SEN-08": "comparisons are grammatically explicit",
+    "SEN-09": "values name the correct targets, groups, units, signs, thresholds and definitions",
+    "TER-03": "operationally distinct constructs keep distinct names; undeclared synonym drift "
+              "and ambiguous referents need a reader",
+    "TER-04": "overloaded terms are defined operationally at first substantive use",
     "EPI-01": "observation, association, prediction and mechanism kept distinct",
     "EPI-04": "interpretability output described as model behaviour",
     "EPI-06": "the validation regime named every time",
     "no conclusion before its data": "the PI's most repeated comment, four separate times",
     "every method and transition motivated aloud": "his second most repeated",
-    "one integrated caveat per section, at a paragraph's end": "caveat DENSITY across a section",
-    "assertion-to-evidence ratio": "named as unmeasured in llm-speak.md itself",
-    "syntactic construction diversity": "grade 1 and real, uncheckable by eye",
+    "integrated limitations": "state the design bound and how it was handled; distinguish "
+                              "scope information from defensive caveat stacking",
+    "claim support": "read the primary source or artifact for what each material assertion says",
+    "syntactic construction diversity": "a writing disposition, not a document-quality certificate",
 }
 
 
 def standard_rules() -> dict[str, str]:
-    """Every rule id and title declared by the Standard, read from the file rather than listed."""
+    """Normative headings with adjacent STATUS metadata, excluding prose references."""
     if not STANDARD.exists():
         return {}
     root = etree.fromstring(zipfile.ZipFile(STANDARD).read("word/document.xml"))
     out = {}
-    for p in root.iter(W + "p"):
-        text = "".join(t.text or "" for t in p.iter(W + "t")).strip()
-        m = re.match(r"^([A-Z]{3}-\d{2})\s*[-–]\s*(.+)$", text)
-        if m:
+    paragraphs = ["".join(t.text or "" for t in p.iter(W + "t")).strip()
+                  for p in root.iter(W + "p")]
+    for index, text in enumerate(paragraphs[:-1]):
+        m = re.match(r"^([A-Z]{3}-\d{2})\s+[-–]\s+(.+)$", text)
+        status = re.match(r"^STATUS:\s*(?:MUST\s+NOT|MUST|SHOULD|PREFER|CONSIDER)\b",
+                          paragraphs[index + 1])
+        if m and status:
+            if m.group(1) in out:
+                raise ValueError(f"Duplicate normative rule heading: {m.group(1)}")
             out[m.group(1)] = m.group(2).strip()
     return out
 
@@ -118,17 +141,17 @@ def main() -> int:
     unclassified = sorted(set(rules) - covered - named_uncovered)
 
     if not a.uncovered_only:
-        print(f"ENFORCED  {len(COVERED)} rules across the three sources")
+        print(f"MECHANICAL CHECKS  {len(COVERED)} checked aspects, with actual severity and scope")
         for k in sorted(COVERED):
             print(f"    {k:38} {COVERED[k]}")
         print()
-    print(f"WRITTEN DOWN, NOT ENFORCED  {len(UNCOVERED)}")
+    print(f"REQUIRES READING  {len(UNCOVERED)} requirements not certified by a mechanical check")
     for k in sorted(UNCOVERED):
         print(f"    {k:38} {UNCOVERED[k]}")
     print()
-    print(f"The Standard declares {len(rules)} rules with ids. {len(covered)} have a check, "
-          f"{len(named_uncovered)} are named above as unenforced, and {len(unclassified)} are "
-          f"neither, which means nobody has decided about them:")
+    print(f"The Standard declares {len(rules)} rules with ids. {len(covered)} have a partial "
+          f"mechanical check, {len(named_uncovered)} are named above as reading requirements "
+          f"(these sets can overlap), and {len(unclassified)} remain unclassified:")
     for k in unclassified:
         print(f"    {k:10} {rules[k][:74]}")
     return 0

@@ -1234,3 +1234,20 @@ def test_retargeted_run_enters_the_staleness_basis(mod, tmp_path, monkeypatch):
     # quick-grep copy lands beside ``config`` rather than under it.
     assert prov["outcome_col"] == "slope_resid_fold0"
     assert prov["pathology_col"] == "gpath"
+
+
+def test_a_helper_override_the_helper_does_not_declare_raises(mod, monkeypatch):
+    monkeypatch.setattr(mod, "METHOD_DISPATCH", {"rec": (_recording_helper, False, [])})
+    n_subj = 10
+    rng = np.random.default_rng(7)
+    cohort_df = pd.DataFrame({
+        "ROSMAP_IndividualID": [f"S{i}" for i in range(n_subj)],
+        "cogn_global": rng.standard_normal(n_subj),
+        "gpath": rng.uniform(0.1, 4.0, n_subj),
+    })
+    with pytest.raises(ValueError, match="does not accept"):
+        mod._run_one_method(
+            method="rec", pseudobulk=rng.standard_normal((n_subj, 1, 2)), cohort_df=cohort_df,
+            cell_type_names=["CT0"], gene_names=["G0", "G1"], n_bootstrap=0, q_threshold=0.5,
+            n_jobs=1, seed=0, helper_overrides={"bca_ci": False},
+        )

@@ -1,13 +1,10 @@
-"""Panel 5A, the two estimands, as HTML/CSS with inline SVG rendered by headless Chrome.
+"""Panel 5A: prediction reliance and the mixed-method expression/pathology consensus.
 
-WHAT IT HAS TO DISSOLVE. Figures 3 and 4 rank cell types by how much the prediction needs them.
-Figure 5 ranks cell types by how much they change the slope from pathology to cognition. A reader
-who meets the second ranking after the first expects the two to agree, and they answer different
-questions from different inputs: the first never sees pathology at all. The footer under each half
-names the variables that enter it, which is the shortest statement of the difference.
-
-Blue is the model, as everywhere else. The moderation half carries no entity hue because no model
-is fitted in it; its two slopes separate by weight and dash, so the panel survives greyscale.
+The left arm zeros one cell type's expression at prediction time without retraining. Its model
+retains pathology and demographic inputs. The right arm combines four statistical fits across
+three estimand classes: partial association, mediation and two interaction tests. That aggregate
+does not identify interaction-specific evidence by itself. Panel 5D separately reports the external
+interaction-sign comparison.
 
 RUN: .venv/bin/python scripts/manuscript/figures/fig5a_estimands.py
 """
@@ -36,7 +33,7 @@ def html() -> str:
         f'stroke="{C["ink"] if i == 2 else "none"}" stroke-width="1.6" '
         f'stroke-dasharray="{"5 4" if i == 2 else "none"}"/>'
         for i in range(5))
-    strike = ""
+    zero = f'<text x="44" y="48" text-anchor="middle" font-size="13" fill="{C["ink"]}">0</text>'
     return f"""
 <style>
   :root {{ --model: {C['model']}; --ink: {C['ink']}; --field: {C['field']}; }}
@@ -53,17 +50,22 @@ def html() -> str:
           color: var(--model); font-weight: 600; white-space: nowrap; }}
   .out {{ border: 2.5px solid var(--model); border-radius: 7px; padding: 9px 15px;
           background: var(--model); color: #fff; font-weight: 600; white-space: nowrap; }}
-  .cap {{ font-size: 21px; color: #5c5c5c; white-space: nowrap; }}
+  .cap {{ font-size: 20px; color: #5c5c5c; white-space: nowrap; text-align: center; }}
   .stack {{ display: flex; flex-direction: column; align-items: center; gap: 6px; }}
+  .methods {{ display: flex; flex-direction: column; gap: 7px; }}
+  .method {{ border: 1.8px solid var(--ink); border-radius: 5px; padding: 6px 12px;
+             font-size: 22px; text-align: center; white-space: nowrap; }}
+  .consensus {{ border: 2.5px solid var(--ink); border-radius: 7px; padding: 10px 16px;
+                font-weight: 600; white-space: nowrap; }}
 </style>
 <div class="band">
 
   <div class="half">
-    <div class="title">Which cell types the prediction needs</div>
+    <div class="title">Cell-type reliance of the prediction</div>
     <div class="body">
       <div class="stack">
-        <svg width="92" height="92">{rows}{strike}</svg>
-        <div class="cap">one cell type held out</div>
+        <svg width="92" height="92">{rows}{zero}</svg>
+        <div class="cap">zero one cell type's expression<br>at prediction; no retraining</div>
       </div>
       <svg width="50" height="18"><line x1="0" y1="9" x2="36" y2="9" stroke="{C['ink']}"
         stroke-width="2.4"/><polygon points="36,3 48,9 36,15" fill="{C['ink']}"/></svg>
@@ -72,29 +74,28 @@ def html() -> str:
         stroke-width="2.4"/><polygon points="36,3 48,9 36,15" fill="{C['ink']}"/></svg>
       <div class="stack">
         <div class="out">cognition</div>
-        <div class="cap">loss in accuracy</div>
+        <div class="cap">change in accuracy</div>
       </div>
     </div>
-    <div class="foot">expression and cognition</div>
+    <div class="foot">expression, pathology and demographic inputs</div>
   </div>
 
   <div class="rule"></div>
 
   <div class="half">
-    <div class="title">Which cell types change what pathology costs</div>
+    <div class="title">Cell-type expression associated with pathology and cognition</div>
     <div class="body">
-      <svg width="620" height="188">
-        <line x1="46" y1="14" x2="46" y2="152" stroke="{C['ink']}" stroke-width="2.2"/>
-        <line x1="46" y1="152" x2="330" y2="152" stroke="{C['ink']}" stroke-width="2.2"/>
-        <line x1="56" y1="30" x2="322" y2="136" stroke="{C['ink']}" stroke-width="3.2"/>
-        <line x1="56" y1="30" x2="322" y2="62" stroke="{C['field']}" stroke-width="3.2"
-          stroke-dasharray="9 6"/>
-        <text x="336" y="144" font-size="22" fill="{C['ink']}">low expression</text>
-        <text x="336" y="68" font-size="22" fill="{C['field']}">high expression</text>
-        <text x="46" y="178" font-size="23" fill="{C['ink']}">pathology</text>
-        <text x="-120" y="24" font-size="23" fill="{C['ink']}"
-          transform="rotate(-90)">cognition</text>
-      </svg>
+      <div class="methods">
+        <div class="method">partial association</div>
+        <div class="method">mediation</div>
+        <div class="method">interaction tests (two methods)</div>
+      </div>
+      <svg width="50" height="18"><line x1="0" y1="9" x2="36" y2="9" stroke="{C['ink']}"
+        stroke-width="2.4"/><polygon points="36,3 48,9 36,15" fill="{C['ink']}"/></svg>
+      <div class="stack">
+        <div class="consensus">consensus</div>
+        <div class="cap">rank cell types</div>
+      </div>
     </div>
     <div class="foot">expression, pathology and cognition</div>
   </div>

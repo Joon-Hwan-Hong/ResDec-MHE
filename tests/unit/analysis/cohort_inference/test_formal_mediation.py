@@ -309,3 +309,17 @@ def test_joblib_parallel_matches_serial():
         out_serial["n_used"].to_numpy()
         == out_parallel["n_used"].to_numpy()
     ).all()
+
+
+def test_skipping_the_bca_jackknife_leaves_every_other_field_unchanged():
+    rng = np.random.default_rng(3)
+    n = 80
+    path = rng.standard_normal(n)
+    pb = (0.5 * path[:, None] + rng.standard_normal((n, 3))).reshape(n, 1, 3)
+    df = pd.DataFrame({"cogn_global": 0.4 * pb[:, 0, 0] + rng.standard_normal(n), "gpath": path})
+    full = fit_formal_mediation(pb, df, n_bootstrap=100, seed=1, n_jobs=1)
+    lean = fit_formal_mediation(pb, df, n_bootstrap=100, seed=1, n_jobs=1, bca_ci=False)
+    assert full[["acme_ci_lo_95", "acme_ci_hi_95"]].notna().all().all()
+    assert lean[["acme_ci_lo_95", "acme_ci_hi_95"]].isna().all().all()
+    rest = [c for c in full.columns if c not in ("acme_ci_lo_95", "acme_ci_hi_95")]
+    pd.testing.assert_frame_equal(full[rest], lean[rest])

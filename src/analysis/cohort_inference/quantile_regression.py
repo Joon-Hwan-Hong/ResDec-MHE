@@ -139,7 +139,7 @@ from statsmodels.tools.sm_exceptions import IterationLimitWarning
 
 from src.analysis.cohort_inference._bootstrap import empirical_two_sided_p
 from src.analysis.cohort_inference._design import is_ill_conditioned
-from src.analysis.cohort_inference._helpers import consensus_sign
+from src.analysis.cohort_inference._helpers import consensus_sign, covariate_blocks
 from src.analysis.cohort_inference._parallel import resolve_inner_n_jobs
 from src.analysis.cohort_inference.fdr import bh_fdr, storey_q_value
 
@@ -179,11 +179,20 @@ class _RowDict(TypedDict):
     n_used: int
 
 
-def _design_matrix(path: NDArray, gene: NDArray) -> NDArray:
-    """Build the (n, 4) design [1, gpath, gene, gpath*gene]."""
+def _design_matrix(
+    path: NDArray, gene: NDArray, covariates: NDArray | None = None,
+) -> NDArray:
+    """Build the (n, 4) design [1, gpath, gene, gpath*gene], or (n, 4 + k) with
+    covariates ``Z`` appended as main effects after the interaction, so the
+    interaction stays at index 3 (the column ``_analytic_var_delta_diff`` and
+    ``_fit_delta`` read). ``None`` builds exactly the four-column design."""
     n = path.size
+    if covariates is None:
+        return np.column_stack(
+            [np.ones(n, dtype=np.float64), path, gene, path * gene]
+        )
     return np.column_stack(
-        [np.ones(n, dtype=np.float64), path, gene, path * gene]
+        [np.ones(n, dtype=np.float64), path, gene, path * gene, covariates]
     )
 
 
@@ -312,6 +321,7 @@ def _bootstrap_delta_diff(
     seed: int,
     *,
     max_iter: int = 5000,
+    covariates: NDArray | None = None,
 ) -> NDArray:
     """Subject-level bootstrap of ``Delta_delta = delta_0.9 - delta_0.5``.
 
@@ -328,7 +338,9 @@ def _bootstrap_delta_diff(
         idx = rng.integers(0, n, size=n)
         path_b = path[idx]
         gene_b = gene[idx]
-        X_b = _design_matrix(path_b, gene_b)
+        X_b = _design_matrix(
+            path_b, gene_b, None if covariates is None else covariates[idx]
+        )
         # Same ill-conditioning guard as the point fit: a with-replacement
         # resample can be near-singular (near-constant gene within the resample)
         # even when the original design was well-conditioned, so screen it on the
@@ -344,7 +356,7 @@ def _bootstrap_delta_diff(
 
 def _bootstrap_delta_diff_with_se(
     cogn: NDArray, path: NDArray, gene: NDArray, n_bootstrap: int, seed: int,
-    *, max_iter: int = 5000,
+    *, max_iter: int = 5000, covariates: NDArray | None = None,
 ) -> tuple[NDArray, NDArray]:
     """Single-pass subject bootstrap returning per-draw ``(delta_diff, se)``.
 
@@ -366,7 +378,9 @@ def _bootstrap_delta_diff_with_se(
     ses: list[float] = []
     for _ in range(n_bootstrap):
         idx = rng.integers(0, n, size=n)
-        X_b = _design_matrix(path[idx], gene[idx])
+        X_b = _design_matrix(
+            path[idx], gene[idx], None if covariates is None else covariates[idx]
+        )
         if is_ill_conditioned(X_b):  # same guard as the point fit (see _bootstrap_delta_diff)
             continue
         fit = _fit_delta(cogn[idx], X_b, max_iter=max_iter)
@@ -389,6 +403,7 @@ def _process_one_pair(
     seed: int,
     se_method: str = "analytic",
     max_iter: int = 5000,
+    covariates: NDArray | None = None,
 ) -> _RowDict:
     """Compute QuantReg(tau=_TAU_HI) - QuantReg(tau=_TAU_LO) interaction-
     coefficient contrast for one (CT, gene) pair after NaN drop.
@@ -403,8 +418,15 @@ def _process_one_pair(
       p = two-sided add-one empirical p.
 
     Both paths populate the SAME row schema; ``p`` aliases ``p_diff``.
+
+    ``covariates`` (``(n_subj, k)`` or ``None``) are appended as main effects
+    to both quantile fits; a donor with a non-finite covariate is dropped.
     """
     valid = np.isfinite(cogn) & np.isfinite(path) & np.isfinite(gene_vec)
+    n_cov = 0
+    if covariates is not None:
+        valid &= np.all(np.isfinite(covariates), axis=1)
+        n_cov = int(covariates.shape[1])
     n_used = int(valid.sum())
     nan = float("nan")
     row: _RowDict = {
@@ -422,15 +444,17 @@ def _process_one_pair(
         "n_boot_used": 0,
         "n_used": n_used,
     }
-    # Design has 4 parameters; need n_used >= 5 for df_residual >= 1.
-    if n_used < 5:
+    # Design has 4 parameters; need n_used >= 5 for df_residual >= 1. Each
+    # covariate adds one parameter.
+    if n_used < 5 + n_cov:
         return row
 
     cogn_v = cogn[valid]
     path_v = path[valid]
     gene_v = gene_vec[valid]
+    cov_v = covariates[valid] if covariates is not None else None
 
-    X = _design_matrix(path_v, gene_v)
+    X = _design_matrix(path_v, gene_v, cov_v)
     # Ill-conditioning guard (shared with interaction_term_de): QuantReg may
     # silently return junk on degenerate designs. This SUBSUMES the prior
     # matrix_rank check: an exactly rank-deficient design (e.g. gene == gpath ⇒
@@ -467,7 +491,8 @@ def _process_one_pair(
         n_boot_used = 0
     else:  # se_method == "bootstrap"
         boot = _bootstrap_delta_diff(
-            cogn_v, path_v, gene_v, n_bootstrap, seed, max_iter=max_iter
+            cogn_v, path_v, gene_v, n_bootstrap, seed, max_iter=max_iter,
+            covariates=cov_v,
         )
         n_boot_used = int(boot.size)
         if boot.size > 0:
@@ -505,6 +530,8 @@ def fit_quantile_regression(
     seed: int = 42,
     n_jobs: int = -1,
     max_iter: int = 5000,
+    covariate_cols: tuple[str, ...] | list[str] = (),
+    ct_covariate_cols: dict[str, list[str]] | None = None,
 ) -> pd.DataFrame:
     """Per-(CT, gene) quantile-regression interaction-coefficient contrast.
 
@@ -607,6 +634,15 @@ def fit_quantile_regression(
         and each bootstrap refit). Default 5000 — exposed for auditability;
         lowering it would change which cells hit the limit and NaN out, a
         methodology change, so it is logged but unchanged by default.
+    covariate_cols
+        Donor-level columns of ``cohort_df`` added as main effects to both
+        quantile fits: ``cogn ~ [1, gpath, gene, gpath*gene, Z]``. The analytic
+        inter-quantile variance is then read from the interaction entry of the
+        full ``(X^T X)^{-1}``. Used as given; standardize before passing.
+        Default empty, which reproduces the unadjusted fit exactly.
+    ct_covariate_cols
+        ``{cell_type_name: [columns]}`` appended after ``covariate_cols`` for
+        that cell type only.
 
     Returns
     -------
@@ -670,6 +706,10 @@ def fit_quantile_regression(
             f"len(gene_names)={len(gene_names)} != n_gene={n_gene}"
         )
 
+    cov_by_ct = covariate_blocks(
+        cohort_df, cell_type_names,
+        covariate_cols=covariate_cols, ct_covariate_cols=ct_covariate_cols,
+    )
     pair_args = []
     for ct_idx, ct_name in enumerate(cell_type_names):
         for g_idx, gene_name in enumerate(gene_names):
@@ -684,6 +724,7 @@ def fit_quantile_regression(
                     "seed": seed + ct_idx * 7919 + g_idx,
                     "se_method": se_method,
                     "max_iter": max_iter,
+                    "covariates": cov_by_ct[ct_idx],
                 }
             )
 

@@ -629,3 +629,20 @@ def test_absent_sidecar_raises(tmp_path):
 
     with pytest.raises(FileNotFoundError, match="provenance"):
         csv_mod.main(_csv_args(tmp_path))
+
+
+def test_pathology_mode_defaults_to_composite_and_zeros_needs_its_own_out_dir():
+    """Fails if the default mode changes or a zeros run can write into the primary tree."""
+    import importlib.util
+    import pytest
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[4] / "scripts/resdec_mhe/whole_model/run_composite_predictions.py"
+    spec = importlib.util.spec_from_file_location("rcp_mode", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    args = mod.build_parser().parse_args(["--region", "DFC"])
+    assert args.pathology_mode == "composite"
+    zeros = mod.build_parser().parse_args(["--region", "DFC", "--pathology-mode", "zeros"])
+    with pytest.raises(ValueError, match="explicit --out-dir"):
+        mod.main(zeros)

@@ -71,7 +71,8 @@ OUT = ROOT / "outputs/canonical/interpretability/moderation_abundance_floor_repo
 ANCHOR_CELL_TYPE = "Deep-layer intratelencephalic"
 ANCHOR_MEDIAN_CELLS = 391.0
 
-# Stored arm values to reproduce before anything derived from them is computed.
+# Stored values of the default (unadjusted) arm, reproduced before anything derived from them
+# is computed. Another arm has no stored values; its identity draw certifies the arm file.
 ARM_EXPECTED = {
     "n_sig_rra_q": 0.7314,
     "n_sig_cct_q": 0.7676,
@@ -243,11 +244,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument(
         "--strict", action="store_true",
-        help="exit non-zero unless the abundance anchor reproduces, the arm's three "
+        help="exit non-zero unless the abundance anchor reproduces, the default arm's three "
              "correlations reproduce their stored values, the identity draw reproduces the "
              "arm's per-cell-type counts, and at least one floor draw is present",
     )
     parser.add_argument("--draws-dir", type=Path, default=DRAWS_DIR)
+    parser.add_argument("--arm-localization", type=Path, default=CONSENSUS,
+                        help="observed-arm per-cell-type localization the draws are compared with")
     parser.add_argument(
         "--out", type=Path, default=OUT,
         help="Where to write the artifact. Overridable so a dry run against synthetic draws "
@@ -267,7 +270,7 @@ def main() -> None:
             f"reports; refusing to compute anything derived from it."
         )
 
-    arm_rows = {r["cell_type"]: r for r in csv.DictReader(CONSENSUS.open())}
+    arm_rows = {r["cell_type"]: r for r in csv.DictReader(args.arm_localization.open())}
     arm_aux_path = args.draws_dir / "arm_aux.json"
     arm_threshold = None
     if arm_aux_path.is_file():
@@ -278,13 +281,16 @@ def main() -> None:
     present = [c for c in arm_rows if c in median_cells]
     abundance = np.array([median_cells[c] for c in present])
     arm_stats = statistics_from_rows(arm_rows, present)
+    expected_for_arm = (
+        ARM_EXPECTED if args.arm_localization.resolve() == Path(CONSENSUS).resolve() else {}
+    )
 
     # --- 1. the arm, reproduced from its own primary file -------------------------------
     arm_vs_abundance = {}
     for name, values in arm_stats.items():
         rho, pval = stats.spearmanr(abundance, values)
         arm_vs_abundance[name] = {"spearman": float(rho), "p": float(pval), "n": len(present)}
-        expected = ARM_EXPECTED.get(name)
+        expected = expected_for_arm.get(name)
         if expected is not None and abs(float(rho) - expected) > 5e-5:
             failures.append(
                 f"arm correlation {name} is {float(rho):+.4f}, stored value {expected:+.4f}"
@@ -507,6 +513,8 @@ def main() -> None:
             "alignment."
         ),
         "identity_reproduction": identity_check,
+        "arm_stored_correlations_checked": bool(expected_for_arm),
+        "arm_localization": str(args.arm_localization),
         "arm_vs_abundance": arm_vs_abundance,
         "floor": floor_block,
     }

@@ -74,6 +74,7 @@ cache/
 # UV
 uv.lock
 .agent/
+.codex/
 agent.md
 agent_prompt_scrap.txt
 

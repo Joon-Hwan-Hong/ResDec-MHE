@@ -1,0 +1,963 @@
+{
+  "version": "2026-10-05-six-supplements-editable-framework",
+  "design_plan": "docs/plans/2026-10-05-supplementary-six-figure-reduction.md",
+  "source_kind": "Reviewed caption/panel/estimand specification; numbers refer to current display labels",
+  "figures": [
+    {
+      "key": "figure1",
+      "caption": "Figure 1 | Parallel molecular modelling and biological investigation. A) Brain inputs comprise cell-type and regional expression, individual-nucleus profiles, presence masks and communication features. Blood comprises serum metabolome, lipidome and oxylipins, plasma proteins and monocyte RNA. Autopsy pathology and donor covariates enter the indicated models. B) Within ResDec-MHE, a foundation-model pathway uses selected expression, while the neural pathway combines gene/graph and nucleus representations through two independent cross-attention operations. Pathology weights pooling; donor covariates enter the readout. The tissue neural pathway learns residuals relative to foundation predictions, and their predictions are added. Neural-only blood variants encode assay-platform entities through graph/set fusion; blood composites use their own blood-feature foundation predictor. Solid alternative and dashed combined routes identify separately trained variants. Combined routes use assay-derived features or out-of-fold platform predictions in input, conditioning or representation training. Cognition and pathology-adjusted cognitive level are distinct targets. C) Blue model readouts address cellular predictive dependence and gene attribution. Gray observed-input analyses address expression–pathology–cognition associations and brain–blood molecular correspondence; assay-specific predictors are separately fitted. D) SEA-AD evaluates the full tissue framework and its foundation component; PsychAD transport evaluates the foundation component. Provider-stored Uniform Manifold Approximation and Projection (UMAP) layouts illustrate the ROSMAP multiregion input component, SEA-AD dorsolateral prefrontal cortex (DFC) and evaluated PsychAD Mount Sinai subset, retaining separate layouts. Circles, squares and triangles identify neuronal, glial/immune and other native classes. Unlabelled matrices show cached expression, with population or nucleus rows, gene columns and shared linear grayscale. Other feature and representation glyphs are schematic; named BioRender slots identify artwork replacements.",
+      "number": 1,
+      "display_number": 1,
+      "panels": {
+        "A": "Brain and blood inputs, source-atlas illustration and donor context",
+        "B": "Integrated foundation and neural architecture with alternative blood and combined-input routes",
+        "C": "Model interrogation and separately observed molecular relationships",
+        "D": "Independent SEA-AD full-framework and PsychAD foundation-component evaluation"
+      },
+      "sources": [
+        "configs/resdec_mhe/blood_encoder.yaml",
+        "configs/resdec_mhe/canonical.yaml",
+        "configs/resdec_mhe/stacked_key_tokens.yaml",
+        "outputs/canonical/coverage_selection_by_platform.json",
+        "outputs/canonical/manuscript_figures/display_data/figure1_atlas_sources.json",
+        "outputs/canonical/manuscript_figures/figure1_assets/asset_sources.json",
+        "outputs/canonical/modalities_snapshot/antemortem_surface.json",
+        "scripts/manuscript/figures/export_figure1_pptx.py",
+        "scripts/manuscript/figures/figure1_design.py",
+        "scripts/manuscript/figures/figure1_framework.html",
+        "scripts/manuscript/figures/figure1_html.py",
+        "scripts/manuscript/figures/render_figure1_html.mjs",
+        "src/analysis/replication/transport_metrics.py",
+        "src/data/datamodule.py",
+        "src/models/full_model.py",
+        "src/models/fusion/cross_attention_fusion.py",
+        "src/training/resdec_lightning_module.py"
+      ],
+      "panel_source_contracts": {
+        "A": {
+          "artifacts": [
+            "configs/resdec_mhe/blood_encoder.yaml",
+            "configs/resdec_mhe/canonical.yaml",
+            "configs/resdec_mhe/stacked_key_tokens.yaml",
+            "outputs/canonical/coverage_selection_by_platform.json",
+            "outputs/canonical/manuscript_figures/display_data/figure1_atlas_sources.json",
+            "outputs/canonical/manuscript_figures/figure1_assets/asset_sources.json",
+            "outputs/canonical/modalities_snapshot/antemortem_surface.json",
+            "scripts/manuscript/figures/export_figure1_pptx.py",
+            "scripts/manuscript/figures/figure1_design.py",
+            "scripts/manuscript/figures/figure1_framework.html",
+            "scripts/manuscript/figures/figure1_html.py",
+            "scripts/manuscript/figures/render_figure1_html.mjs",
+            "src/analysis/replication/transport_metrics.py",
+            "src/data/datamodule.py",
+            "src/models/full_model.py",
+            "src/models/fusion/cross_attention_fusion.py",
+            "src/training/resdec_lightning_module.py"
+          ],
+          "fields": [
+            "asset_sources.input_crops",
+            "asset_sources.nucleus_atlas_parameters",
+            "asset_sources.official_study_marks"
+          ],
+          "contract": "Brain and blood inputs, source-atlas illustration and donor context",
+          "figure_estimand_and_decoding": "Figure 1 | Parallel molecular modelling and biological investigation. A) Brain inputs comprise cell-type and regional expression, individual-nucleus profiles, presence masks and communication features. Blood comprises serum metabolome, lipidome and oxylipins, plasma proteins and monocyte RNA. Autopsy pathology and donor covariates enter the indicated models. B) Within ResDec-MHE, a foundation-model pathway uses selected expression, while the neural pathway combines gene/graph and nucleus representations through two independent cross-attention operations. Pathology weights pooling; donor covariates enter the readout. The tissue neural pathway learns residuals relative to foundation predictions, and their predictions are added. Neural-only blood variants encode assay-platform entities through graph/set fusion; blood composites use their own blood-feature foundation predictor. Solid alternative and dashed combined routes identify separately trained variants. Combined routes use assay-derived features or out-of-fold platform predictions in input, conditioning or representation training. Cognition and pathology-adjusted cognitive level are distinct targets. C) Blue model readouts address cellular predictive dependence and gene attribution. Gray observed-input analyses address expression–pathology–cognition associations and brain–blood molecular correspondence; assay-specific predictors are separately fitted. D) SEA-AD evaluates the full tissue framework and its foundation component; PsychAD transport evaluates the foundation component. Provider-stored Uniform Manifold Approximation and Projection (UMAP) layouts illustrate the ROSMAP multiregion input component, SEA-AD dorsolateral prefrontal cortex (DFC) and evaluated PsychAD Mount Sinai subset, retaining separate layouts. Circles, squares and triangles identify neuronal, glial/immune and other native classes. Unlabelled matrices show cached expression, with population or nucleus rows, gene columns and shared linear grayscale. Other feature and representation glyphs are schematic; named BioRender slots identify artwork replacements.",
+          "display_records": []
+        },
+        "B": {
+          "artifacts": [
+            "configs/resdec_mhe/blood_encoder.yaml",
+            "configs/resdec_mhe/canonical.yaml",
+            "configs/resdec_mhe/stacked_key_tokens.yaml",
+            "outputs/canonical/coverage_selection_by_platform.json",
+            "outputs/canonical/manuscript_figures/display_data/figure1_atlas_sources.json",
+            "outputs/canonical/manuscript_figures/figure1_assets/asset_sources.json",
+            "outputs/canonical/modalities_snapshot/antemortem_surface.json",
+            "scripts/manuscript/figures/export_figure1_pptx.py",
+            "scripts/manuscript/figures/figure1_design.py",
+            "scripts/manuscript/figures/figure1_framework.html",
+            "scripts/manuscript/figures/figure1_html.py",
+            "scripts/manuscript/figures/render_figure1_html.mjs",
+            "src/analysis/replication/transport_metrics.py",
+            "src/data/datamodule.py",
+            "src/models/full_model.py",
+            "src/models/fusion/cross_attention_fusion.py",
+            "src/training/resdec_lightning_module.py"
+          ],
+          "fields": [
+            "CognitiveResilienceModel.forward_fusion_only",
+            "CrossAttentionFusionLayer",
+            "model.blood_tokens.path",
+            "model.n_cell_types",
+            "data.cell_type_order"
+          ],
+          "contract": "Integrated foundation and neural architecture with alternative blood and combined-input routes",
+          "figure_estimand_and_decoding": "Figure 1 | Parallel molecular modelling and biological investigation. A) Brain inputs comprise cell-type and regional expression, individual-nucleus profiles, presence masks and communication features. Blood comprises serum metabolome, lipidome and oxylipins, plasma proteins and monocyte RNA. Autopsy pathology and donor covariates enter the indicated models. B) Within ResDec-MHE, a foundation-model pathway uses selected expression, while the neural pathway combines gene/graph and nucleus representations through two independent cross-attention operations. Pathology weights pooling; donor covariates enter the readout. The tissue neural pathway learns residuals relative to foundation predictions, and their predictions are added. Neural-only blood variants encode assay-platform entities through graph/set fusion; blood composites use their own blood-feature foundation predictor. Solid alternative and dashed combined routes identify separately trained variants. Combined routes use assay-derived features or out-of-fold platform predictions in input, conditioning or representation training. Cognition and pathology-adjusted cognitive level are distinct targets. C) Blue model readouts address cellular predictive dependence and gene attribution. Gray observed-input analyses address expression–pathology–cognition associations and brain–blood molecular correspondence; assay-specific predictors are separately fitted. D) SEA-AD evaluates the full tissue framework and its foundation component; PsychAD transport evaluates the foundation component. Provider-stored Uniform Manifold Approximation and Projection (UMAP) layouts illustrate the ROSMAP multiregion input component, SEA-AD dorsolateral prefrontal cortex (DFC) and evaluated PsychAD Mount Sinai subset, retaining separate layouts. Circles, squares and triangles identify neuronal, glial/immune and other native classes. Unlabelled matrices show cached expression, with population or nucleus rows, gene columns and shared linear grayscale. Other feature and representation glyphs are schematic; named BioRender slots identify artwork replacements.",
+          "display_records": []
+        },
+        "C": {
+          "artifacts": [
+            "configs/resdec_mhe/blood_encoder.yaml",
+            "configs/resdec_mhe/canonical.yaml",
+            "configs/resdec_mhe/stacked_key_tokens.yaml",
+            "outputs/canonical/coverage_selection_by_platform.json",
+            "outputs/canonical/manuscript_figures/display_data/figure1_atlas_sources.json",
+            "outputs/canonical/manuscript_figures/figure1_assets/asset_sources.json",
+            "outputs/canonical/modalities_snapshot/antemortem_surface.json",
+            "scripts/manuscript/figures/export_figure1_pptx.py",
+            "scripts/manuscript/figures/figure1_design.py",
+            "scripts/manuscript/figures/figure1_framework.html",
+            "scripts/manuscript/figures/figure1_html.py",
+            "scripts/manuscript/figures/render_figure1_html.mjs",
+            "src/analysis/replication/transport_metrics.py",
+            "src/data/datamodule.py",
+            "src/models/full_model.py",
+            "src/models/fusion/cross_attention_fusion.py",
+            "src/training/resdec_lightning_module.py"
+          ],
+          "fields": [],
+          "contract": "Model interrogation and separately observed molecular relationships",
+          "figure_estimand_and_decoding": "Figure 1 | Parallel molecular modelling and biological investigation. A) Brain inputs comprise cell-type and regional expression, individual-nucleus profiles, presence masks and communication features. Blood comprises serum metabolome, lipidome and oxylipins, plasma proteins and monocyte RNA. Autopsy pathology and donor covariates enter the indicated models. B) Within ResDec-MHE, a foundation-model pathway uses selected expression, while the neural pathway combines gene/graph and nucleus representations through two independent cross-attention operations. Pathology weights pooling; donor covariates enter the readout. The tissue neural pathway learns residuals relative to foundation predictions, and their predictions are added. Neural-only blood variants encode assay-platform entities through graph/set fusion; blood composites use their own blood-feature foundation predictor. Solid alternative and dashed combined routes identify separately trained variants. Combined routes use assay-derived features or out-of-fold platform predictions in input, conditioning or representation training. Cognition and pathology-adjusted cognitive level are distinct targets. C) Blue model readouts address cellular predictive dependence and gene attribution. Gray observed-input analyses address expression–pathology–cognition associations and brain–blood molecular correspondence; assay-specific predictors are separately fitted. D) SEA-AD evaluates the full tissue framework and its foundation component; PsychAD transport evaluates the foundation component. Provider-stored Uniform Manifold Approximation and Projection (UMAP) layouts illustrate the ROSMAP multiregion input component, SEA-AD dorsolateral prefrontal cortex (DFC) and evaluated PsychAD Mount Sinai subset, retaining separate layouts. Circles, squares and triangles identify neuronal, glial/immune and other native classes. Unlabelled matrices show cached expression, with population or nucleus rows, gene columns and shared linear grayscale. Other feature and representation glyphs are schematic; named BioRender slots identify artwork replacements.",
+          "display_records": []
+        },
+        "D": {
+          "artifacts": [
+            "configs/resdec_mhe/blood_encoder.yaml",
+            "configs/resdec_mhe/canonical.yaml",
+            "configs/resdec_mhe/stacked_key_tokens.yaml",
+            "outputs/canonical/coverage_selection_by_platform.json",
+            "outputs/canonical/manuscript_figures/display_data/figure1_atlas_sources.json",
+            "outputs/canonical/manuscript_figures/figure1_assets/asset_sources.json",
+            "outputs/canonical/modalities_snapshot/antemortem_surface.json",
+            "scripts/manuscript/figures/export_figure1_pptx.py",
+            "scripts/manuscript/figures/figure1_design.py",
+            "scripts/manuscript/figures/figure1_framework.html",
+            "scripts/manuscript/figures/figure1_html.py",
+            "scripts/manuscript/figures/render_figure1_html.mjs",
+            "src/analysis/replication/transport_metrics.py",
+            "src/data/datamodule.py",
+            "src/models/full_model.py",
+            "src/models/fusion/cross_attention_fusion.py",
+            "src/training/resdec_lightning_module.py"
+          ],
+          "fields": [
+            "asset_sources.nucleus_atlas_parameters.records",
+            "asset_sources.nucleus_atlas_plot_parameters.records"
+          ],
+          "contract": "Independent SEA-AD full-framework and PsychAD foundation-component evaluation",
+          "figure_estimand_and_decoding": "Figure 1 | Parallel molecular modelling and biological investigation. A) Brain inputs comprise cell-type and regional expression, individual-nucleus profiles, presence masks and communication features. Blood comprises serum metabolome, lipidome and oxylipins, plasma proteins and monocyte RNA. Autopsy pathology and donor covariates enter the indicated models. B) Within ResDec-MHE, a foundation-model pathway uses selected expression, while the neural pathway combines gene/graph and nucleus representations through two independent cross-attention operations. Pathology weights pooling; donor covariates enter the readout. The tissue neural pathway learns residuals relative to foundation predictions, and their predictions are added. Neural-only blood variants encode assay-platform entities through graph/set fusion; blood composites use their own blood-feature foundation predictor. Solid alternative and dashed combined routes identify separately trained variants. Combined routes use assay-derived features or out-of-fold platform predictions in input, conditioning or representation training. Cognition and pathology-adjusted cognitive level are distinct targets. C) Blue model readouts address cellular predictive dependence and gene attribution. Gray observed-input analyses address expression–pathology–cognition associations and brain–blood molecular correspondence; assay-specific predictors are separately fitted. D) SEA-AD evaluates the full tissue framework and its foundation component; PsychAD transport evaluates the foundation component. Provider-stored Uniform Manifold Approximation and Projection (UMAP) layouts illustrate the ROSMAP multiregion input component, SEA-AD dorsolateral prefrontal cortex (DFC) and evaluated PsychAD Mount Sinai subset, retaining separate layouts. Circles, squares and triangles identify neuronal, glial/immune and other native classes. Unlabelled matrices show cached expression, with population or nucleus rows, gene columns and shared linear grayscale. Other feature and representation glyphs are schematic; named BioRender slots identify artwork replacements.",
+          "display_records": []
+        }
+      }
+    },
+    {
+      "key": "figure2",
+      "number": 2,
+      "caption": "Figure 2 | Cell-population prediction dependence and expression associations. A) Sixteen median-present populations ordered by the stored five-run mean raw-cognition composite R² loss after prediction-time expression zeroing. The foundation-model prediction (TabPFN) is fixed; pooled and regional encoder expression changes while nucleus, presence and communication inputs remain. Five colours, shapes and within-row offsets identify technical Runs A–E; black ticks show their stored mean. All runs use the same 516 donors and frozen folds. B) Gene counts at robust rank aggregation (RRA) Storey q below 0.10 from partial association, mediation and two interaction procedures. C) Filled circles identify populations whose observed values exceed every sampling-depth-preserving donor-reassignment draw separately for gene count below the fixed observed-consensus raw RRA p threshold and minus log10 tenth-smallest raw RRA p; open circles identify the other populations. This control status uses twenty draws and distinct statistics from the q-threshold count. Rows align across A–C; prediction dependence, association counts and control status retain their separate definitions. Negative A values mean expression zeroing increased R². IT, intratelencephalic; NP, near-projecting; CT, corticothalamic; OPC, oligodendrocyte precursor; CGE/MGE, caudal/medial ganglionic eminence.",
+      "panels": {
+        "A": "80 recorded five-run expression-zeroing costs",
+        "B": "16 Storey-q gene counts",
+        "C": "separate two-statistic sampling-reference status"
+      },
+      "sources": [
+        "outputs/canonical/interpretability/loco_ordering_by_cohort_component.json",
+        "outputs/canonical/interpretability/loco_reporting_table.json",
+        "outputs/canonical/interpretability/moderation_abundance_floor_report.json"
+      ],
+      "display_number": 2,
+      "panel_source_contracts": {
+        "A": {
+          "artifacts": [
+            "outputs/canonical/interpretability/loco_ordering_by_cohort_component.json",
+            "outputs/canonical/interpretability/loco_reporting_table.json",
+            "outputs/canonical/interpretability/moderation_abundance_floor_report.json"
+          ],
+          "fields": [
+            "floor.clears_its_own_floor",
+            "floor.n_sig_rra_q",
+            "per_cell_type.loco_mean_5seeds",
+            "strata.all_donors.delta_r2_canonical_minus_occluded"
+          ],
+          "contract": "80 recorded five-run expression-zeroing costs",
+          "figure_estimand_and_decoding": "Figure 2 | Cell-population prediction dependence and expression associations. A) Sixteen median-present populations ordered by the stored five-run mean raw-cognition composite R² loss after prediction-time expression zeroing. The foundation-model prediction (TabPFN) is fixed; pooled and regional encoder expression changes while nucleus, presence and communication inputs remain. Five colours, shapes and within-row offsets identify technical Runs A–E; black ticks show their stored mean. All runs use the same 516 donors and frozen folds. B) Gene counts at robust rank aggregation (RRA) Storey q below 0.10 from partial association, mediation and two interaction procedures. C) Filled circles identify populations whose observed values exceed every sampling-depth-preserving donor-reassignment draw separately for gene count below the fixed observed-consensus raw RRA p threshold and minus log10 tenth-smallest raw RRA p; open circles identify the other populations. This control status uses twenty draws and distinct statistics from the q-threshold count. Rows align across A–C; prediction dependence, association counts and control status retain their separate definitions. Negative A values mean expression zeroing increased R². IT, intratelencephalic; NP, near-projecting; CT, corticothalamic; OPC, oligodendrocyte precursor; CGE/MGE, caudal/medial ganglionic eminence.",
+          "display_records": [
+            "population_information"
+          ]
+        },
+        "B": {
+          "artifacts": [
+            "outputs/canonical/interpretability/loco_ordering_by_cohort_component.json",
+            "outputs/canonical/interpretability/loco_reporting_table.json",
+            "outputs/canonical/interpretability/moderation_abundance_floor_report.json"
+          ],
+          "fields": [
+            "floor.clears_its_own_floor",
+            "floor.n_sig_rra_q",
+            "per_cell_type.loco_mean_5seeds",
+            "strata.all_donors.delta_r2_canonical_minus_occluded"
+          ],
+          "contract": "16 Storey-q gene counts",
+          "figure_estimand_and_decoding": "Figure 2 | Cell-population prediction dependence and expression associations. A) Sixteen median-present populations ordered by the stored five-run mean raw-cognition composite R² loss after prediction-time expression zeroing. The foundation-model prediction (TabPFN) is fixed; pooled and regional encoder expression changes while nucleus, presence and communication inputs remain. Five colours, shapes and within-row offsets identify technical Runs A–E; black ticks show their stored mean. All runs use the same 516 donors and frozen folds. B) Gene counts at robust rank aggregation (RRA) Storey q below 0.10 from partial association, mediation and two interaction procedures. C) Filled circles identify populations whose observed values exceed every sampling-depth-preserving donor-reassignment draw separately for gene count below the fixed observed-consensus raw RRA p threshold and minus log10 tenth-smallest raw RRA p; open circles identify the other populations. This control status uses twenty draws and distinct statistics from the q-threshold count. Rows align across A–C; prediction dependence, association counts and control status retain their separate definitions. Negative A values mean expression zeroing increased R². IT, intratelencephalic; NP, near-projecting; CT, corticothalamic; OPC, oligodendrocyte precursor; CGE/MGE, caudal/medial ganglionic eminence.",
+          "display_records": [
+            "population_information"
+          ]
+        },
+        "C": {
+          "artifacts": [
+            "outputs/canonical/interpretability/loco_ordering_by_cohort_component.json",
+            "outputs/canonical/interpretability/loco_reporting_table.json",
+            "outputs/canonical/interpretability/moderation_abundance_floor_report.json"
+          ],
+          "fields": [
+            "floor.clears_its_own_floor",
+            "floor.n_sig_rra_q",
+            "per_cell_type.loco_mean_5seeds",
+            "strata.all_donors.delta_r2_canonical_minus_occluded"
+          ],
+          "contract": "separate two-statistic sampling-reference status",
+          "figure_estimand_and_decoding": "Figure 2 | Cell-population prediction dependence and expression associations. A) Sixteen median-present populations ordered by the stored five-run mean raw-cognition composite R² loss after prediction-time expression zeroing. The foundation-model prediction (TabPFN) is fixed; pooled and regional encoder expression changes while nucleus, presence and communication inputs remain. Five colours, shapes and within-row offsets identify technical Runs A–E; black ticks show their stored mean. All runs use the same 516 donors and frozen folds. B) Gene counts at robust rank aggregation (RRA) Storey q below 0.10 from partial association, mediation and two interaction procedures. C) Filled circles identify populations whose observed values exceed every sampling-depth-preserving donor-reassignment draw separately for gene count below the fixed observed-consensus raw RRA p threshold and minus log10 tenth-smallest raw RRA p; open circles identify the other populations. This control status uses twenty draws and distinct statistics from the q-threshold count. Rows align across A–C; prediction dependence, association counts and control status retain their separate definitions. Negative A values mean expression zeroing increased R². IT, intratelencephalic; NP, near-projecting; CT, corticothalamic; OPC, oligodendrocyte precursor; CGE/MGE, caudal/medial ganglionic eminence.",
+          "display_records": [
+            "population_information"
+          ]
+        }
+      }
+    },
+    {
+      "key": "figure3",
+      "number": 3,
+      "caption": "Figure 3 | Molecular identity, input-source differences and independent tissue evidence. A) Within-person leadership of marker expression in the SST/NPY/NOS1 population across DLPFC-only, multiregion-only and overlapping RNA-input components. Shapes identify sources; orange consistently identifies the sparse population. Bars are stored Wilson 95% intervals where recorded. Counts are eligible donors, not nuclei. B) SST leadership in that population and CSF1R leadership in microglia across ten SEA-AD regions. Row counts give SST/CSF1R scored donors; bars are Wilson 95% intervals. Regions share donors. C) Spearman agreement of population orderings based on expression-zeroing R² effects with the foundation prediction fixed, under internal resampling, retraining and external transport. The random-order reference is stored mean plus or minus one SD. D) Concordance of fitted pathology-by-expression product-term signs in SEA-AD DFC, MEC and MTG. Diamonds show observed agreement; grey ticks mark stratum-permutation medians, and bands span median to the recorded 95th percentile. These external signs are a separate analysis from the mixed association consensus. DFC, dorsolateral prefrontal cortex; MEC, medial entorhinal cortex; MTG, middle temporal gyrus. Local labels name B's other regions.",
+      "panels": {
+        "A": "source-specific marker leadership",
+        "B": "ten-region marker identity",
+        "C": "R2-effect ordering transport; agreement measured by Spearman",
+        "D": "external product-term signs"
+      },
+      "sources": [
+        "outputs/canonical/interpretability/splatter_marker_identity_deployed_by_component.json",
+        "outputs/canonical/interpretability/marker_identity_across_cohorts.json",
+        "outputs/canonical/interpretability/row_content_transport_restriction.json",
+        "outputs/canonical/interpretability/loco_ordering_transport_seaad.json",
+        "outputs/replication/seaad_copath/reporting_decision.json"
+      ],
+      "display_number": 3,
+      "panel_source_contracts": {
+        "A": {
+          "artifacts": [
+            "outputs/canonical/interpretability/splatter_marker_identity_deployed_by_component.json",
+            "outputs/canonical/interpretability/marker_identity_across_cohorts.json",
+            "outputs/canonical/interpretability/row_content_transport_restriction.json",
+            "outputs/canonical/interpretability/loco_ordering_transport_seaad.json",
+            "outputs/replication/seaad_copath/reporting_decision.json"
+          ],
+          "fields": [
+            "benchmarks",
+            "by_component.*.target_markers/negative_markers",
+            "by_field.delta_r2_vs_canonical.mean_spearman"
+          ],
+          "contract": "source-specific marker leadership",
+          "figure_estimand_and_decoding": "Figure 3 | Molecular identity, input-source differences and independent tissue evidence. A) Within-person leadership of marker expression in the SST/NPY/NOS1 population across DLPFC-only, multiregion-only and overlapping RNA-input components. Shapes identify sources; orange consistently identifies the sparse population. Bars are stored Wilson 95% intervals where recorded. Counts are eligible donors, not nuclei. B) SST leadership in that population and CSF1R leadership in microglia across ten SEA-AD regions. Row counts give SST/CSF1R scored donors; bars are Wilson 95% intervals. Regions share donors. C) Spearman agreement of population orderings based on expression-zeroing R² effects with the foundation prediction fixed, under internal resampling, retraining and external transport. The random-order reference is stored mean plus or minus one SD. D) Concordance of fitted pathology-by-expression product-term signs in SEA-AD DFC, MEC and MTG. Diamonds show observed agreement; grey ticks mark stratum-permutation medians, and bands span median to the recorded 95th percentile. These external signs are a separate analysis from the mixed association consensus. DFC, dorsolateral prefrontal cortex; MEC, medial entorhinal cortex; MTG, middle temporal gyrus. Local labels name B's other regions.",
+          "display_records": [
+            "source_marker_identity",
+            "ordering_metric_selection"
+          ]
+        },
+        "B": {
+          "artifacts": [
+            "outputs/canonical/interpretability/splatter_marker_identity_deployed_by_component.json",
+            "outputs/canonical/interpretability/marker_identity_across_cohorts.json",
+            "outputs/canonical/interpretability/row_content_transport_restriction.json",
+            "outputs/canonical/interpretability/loco_ordering_transport_seaad.json",
+            "outputs/replication/seaad_copath/reporting_decision.json"
+          ],
+          "fields": [
+            "benchmarks",
+            "by_component.*.target_markers/negative_markers",
+            "by_field.delta_r2_vs_canonical.mean_spearman"
+          ],
+          "contract": "ten-region marker identity",
+          "figure_estimand_and_decoding": "Figure 3 | Molecular identity, input-source differences and independent tissue evidence. A) Within-person leadership of marker expression in the SST/NPY/NOS1 population across DLPFC-only, multiregion-only and overlapping RNA-input components. Shapes identify sources; orange consistently identifies the sparse population. Bars are stored Wilson 95% intervals where recorded. Counts are eligible donors, not nuclei. B) SST leadership in that population and CSF1R leadership in microglia across ten SEA-AD regions. Row counts give SST/CSF1R scored donors; bars are Wilson 95% intervals. Regions share donors. C) Spearman agreement of population orderings based on expression-zeroing R² effects with the foundation prediction fixed, under internal resampling, retraining and external transport. The random-order reference is stored mean plus or minus one SD. D) Concordance of fitted pathology-by-expression product-term signs in SEA-AD DFC, MEC and MTG. Diamonds show observed agreement; grey ticks mark stratum-permutation medians, and bands span median to the recorded 95th percentile. These external signs are a separate analysis from the mixed association consensus. DFC, dorsolateral prefrontal cortex; MEC, medial entorhinal cortex; MTG, middle temporal gyrus. Local labels name B's other regions.",
+          "display_records": [
+            "source_marker_identity",
+            "ordering_metric_selection"
+          ]
+        },
+        "C": {
+          "artifacts": [
+            "outputs/canonical/interpretability/splatter_marker_identity_deployed_by_component.json",
+            "outputs/canonical/interpretability/marker_identity_across_cohorts.json",
+            "outputs/canonical/interpretability/row_content_transport_restriction.json",
+            "outputs/canonical/interpretability/loco_ordering_transport_seaad.json",
+            "outputs/replication/seaad_copath/reporting_decision.json"
+          ],
+          "fields": [
+            "benchmarks",
+            "by_component.*.target_markers/negative_markers",
+            "by_field.delta_r2_vs_canonical.mean_spearman"
+          ],
+          "contract": "R2-effect ordering transport; agreement measured by Spearman",
+          "figure_estimand_and_decoding": "Figure 3 | Molecular identity, input-source differences and independent tissue evidence. A) Within-person leadership of marker expression in the SST/NPY/NOS1 population across DLPFC-only, multiregion-only and overlapping RNA-input components. Shapes identify sources; orange consistently identifies the sparse population. Bars are stored Wilson 95% intervals where recorded. Counts are eligible donors, not nuclei. B) SST leadership in that population and CSF1R leadership in microglia across ten SEA-AD regions. Row counts give SST/CSF1R scored donors; bars are Wilson 95% intervals. Regions share donors. C) Spearman agreement of population orderings based on expression-zeroing R² effects with the foundation prediction fixed, under internal resampling, retraining and external transport. The random-order reference is stored mean plus or minus one SD. D) Concordance of fitted pathology-by-expression product-term signs in SEA-AD DFC, MEC and MTG. Diamonds show observed agreement; grey ticks mark stratum-permutation medians, and bands span median to the recorded 95th percentile. These external signs are a separate analysis from the mixed association consensus. DFC, dorsolateral prefrontal cortex; MEC, medial entorhinal cortex; MTG, middle temporal gyrus. Local labels name B's other regions.",
+          "display_records": [
+            "source_marker_identity",
+            "ordering_metric_selection"
+          ]
+        },
+        "D": {
+          "artifacts": [
+            "outputs/canonical/interpretability/splatter_marker_identity_deployed_by_component.json",
+            "outputs/canonical/interpretability/marker_identity_across_cohorts.json",
+            "outputs/canonical/interpretability/row_content_transport_restriction.json",
+            "outputs/canonical/interpretability/loco_ordering_transport_seaad.json",
+            "outputs/replication/seaad_copath/reporting_decision.json"
+          ],
+          "fields": [
+            "benchmarks",
+            "by_component.*.target_markers/negative_markers",
+            "by_field.delta_r2_vs_canonical.mean_spearman"
+          ],
+          "contract": "external product-term signs",
+          "figure_estimand_and_decoding": "Figure 3 | Molecular identity, input-source differences and independent tissue evidence. A) Within-person leadership of marker expression in the SST/NPY/NOS1 population across DLPFC-only, multiregion-only and overlapping RNA-input components. Shapes identify sources; orange consistently identifies the sparse population. Bars are stored Wilson 95% intervals where recorded. Counts are eligible donors, not nuclei. B) SST leadership in that population and CSF1R leadership in microglia across ten SEA-AD regions. Row counts give SST/CSF1R scored donors; bars are Wilson 95% intervals. Regions share donors. C) Spearman agreement of population orderings based on expression-zeroing R² effects with the foundation prediction fixed, under internal resampling, retraining and external transport. The random-order reference is stored mean plus or minus one SD. D) Concordance of fitted pathology-by-expression product-term signs in SEA-AD DFC, MEC and MTG. Diamonds show observed agreement; grey ticks mark stratum-permutation medians, and bands span median to the recorded 95th percentile. These external signs are a separate analysis from the mixed association consensus. DFC, dorsolateral prefrontal cortex; MEC, medial entorhinal cortex; MTG, middle temporal gyrus. Local labels name B's other regions.",
+          "display_records": [
+            "source_marker_identity",
+            "ordering_metric_selection"
+          ]
+        }
+      }
+    },
+    {
+      "key": "figure4",
+      "number": 4,
+      "caption": "Figure 4 | Assay-specific relationships between blood and brain molecules. A) Monocyte RNA versus each of 31 brain populations in 136 paired donors, after sex, age, microglial nucleus count and monocyte read-depth adjustment. Shade shows mean own-donor minus other-donor cross-gene correlation after per-gene standardization. Columns use 1,633 microglia-expressed or all 1,714 shared genes. Microglia's gaps are 0.0209 and 0.0195; each has p 0.001 against the maximum-population gap across 1,000 donor permutations. Signs mark gap direction; zero identifies a stored rounded zero. Donors are the independent units. B) Serum prediction of all 67 targeted brain proteins, with fitting/scoring pools of 250/195 donors. Individual proteins use 240–250 fitting and 162–195 ROSMAP scoring donors outside the tissue-modelling cohort; the ten supported proteins use 194–195. Filled named points survive Benjamini-Hochberg (BH) correction; open points are the other proteins; the dashed line marks BH q=0.05. RNA correspondence and protein prediction are separate measurements. Protein symbols name measured proteins. IT, intratelencephalic; NP, near-projecting; CT, corticothalamic; OPC, oligodendrocyte precursor; CGE/MGE, caudal/medial ganglionic eminence.",
+      "panels": {
+        "A": "31 populations by two myeloid gene sets",
+        "B": "67 serum-to-brain proteins"
+      },
+      "sources": [
+        "outputs/canonical/modalities_snapshot/peripheral_vs_central_myeloid.json",
+        "outputs/canonical/modalities_snapshot/serum_predicts_brain_proteins_sexadj.json"
+      ],
+      "display_number": 4,
+      "panel_source_contracts": {
+        "A": {
+          "artifacts": [
+            "outputs/canonical/modalities_snapshot/peripheral_vs_central_myeloid.json",
+            "outputs/canonical/modalities_snapshot/serum_predicts_brain_proteins_sexadj.json"
+          ],
+          "fields": [
+            "arm_a_donor_identity.specificity_gap_per_cell_type.*.gap",
+            "n_heldout",
+            "n_train",
+            "rows"
+          ],
+          "contract": "31 populations by two myeloid gene sets",
+          "figure_estimand_and_decoding": "Figure 4 | Assay-specific relationships between blood and brain molecules. A) Monocyte RNA versus each of 31 brain populations in 136 paired donors, after sex, age, microglial nucleus count and monocyte read-depth adjustment. Shade shows mean own-donor minus other-donor cross-gene correlation after per-gene standardization. Columns use 1,633 microglia-expressed or all 1,714 shared genes. Microglia's gaps are 0.0209 and 0.0195; each has p 0.001 against the maximum-population gap across 1,000 donor permutations. Signs mark gap direction; zero identifies a stored rounded zero. Donors are the independent units. B) Serum prediction of all 67 targeted brain proteins, with fitting/scoring pools of 250/195 donors. Individual proteins use 240–250 fitting and 162–195 ROSMAP scoring donors outside the tissue-modelling cohort; the ten supported proteins use 194–195. Filled named points survive Benjamini-Hochberg (BH) correction; open points are the other proteins; the dashed line marks BH q=0.05. RNA correspondence and protein prediction are separate measurements. Protein symbols name measured proteins. IT, intratelencephalic; NP, near-projecting; CT, corticothalamic; OPC, oligodendrocyte precursor; CGE/MGE, caudal/medial ganglionic eminence.",
+          "display_records": [
+            "serum_brain_proteins",
+            "myeloid_specificity"
+          ]
+        },
+        "B": {
+          "artifacts": [
+            "outputs/canonical/modalities_snapshot/peripheral_vs_central_myeloid.json",
+            "outputs/canonical/modalities_snapshot/serum_predicts_brain_proteins_sexadj.json"
+          ],
+          "fields": [
+            "arm_a_donor_identity.specificity_gap_per_cell_type.*.gap",
+            "n_heldout",
+            "n_train",
+            "rows"
+          ],
+          "contract": "67 serum-to-brain proteins",
+          "figure_estimand_and_decoding": "Figure 4 | Assay-specific relationships between blood and brain molecules. A) Monocyte RNA versus each of 31 brain populations in 136 paired donors, after sex, age, microglial nucleus count and monocyte read-depth adjustment. Shade shows mean own-donor minus other-donor cross-gene correlation after per-gene standardization. Columns use 1,633 microglia-expressed or all 1,714 shared genes. Microglia's gaps are 0.0209 and 0.0195; each has p 0.001 against the maximum-population gap across 1,000 donor permutations. Signs mark gap direction; zero identifies a stored rounded zero. Donors are the independent units. B) Serum prediction of all 67 targeted brain proteins, with fitting/scoring pools of 250/195 donors. Individual proteins use 240–250 fitting and 162–195 ROSMAP scoring donors outside the tissue-modelling cohort; the ten supported proteins use 194–195. Filled named points survive Benjamini-Hochberg (BH) correction; open points are the other proteins; the dashed line marks BH q=0.05. RNA correspondence and protein prediction are separate measurements. Protein symbols name measured proteins. IT, intratelencephalic; NP, near-projecting; CT, corticothalamic; OPC, oligodendrocyte precursor; CGE/MGE, caudal/medial ganglionic eminence.",
+          "display_records": [
+            "serum_brain_proteins",
+            "myeloid_specificity"
+          ]
+        }
+      }
+    },
+    {
+      "key": "figure5",
+      "number": 5,
+      "caption": "Figure 5 | Alternative blood inputs and routing of assay-prediction signatures. A) Encoders use blood panels, autopsy pathology and donor covariates in 272 donors carrying at least two assays. Rows show raw-cognition and pathology-adjusted-level Spearman differences from their label-shuffled arms. Diamonds are means; open circles are run-averaged fold differences; bars are stored five-fold bootstrap 95% intervals. B) Blood-key attention versus matched content-shuffle raw-cognition R² contrast across four technical runs and five folds. Filled marks identify gene/communication queries, hollow marks nucleus queries; colours and shapes identify Runs A/B/C/E. Raw summaries are plotted; the exploratory association centres ranks within runs. Attention averages blood-covered donors, whereas gain scores the whole validation fold. The adjacent net contrast has its stored 95% t interval over four technical-run means. C) Real-minus-content-shuffled blood-key attention at sixteen mapped population-query positions, separately for the two operations. Each column averages five saved fold summaries within its technical run. D) Corresponding assay-key allocation contrasts averaged across gene/communication queries. C/D use separately labelled symmetric colour scales; plus/minus marks identify signs and zero marks exact zeros. These are separate marginals. Runs share donor folds. Covered donors number 69/67/65/68/77 by fold, totalling 346 among 516. Platform summaries retain absent-platform zeros. Queries include populations with no donor nuclei input. Keys contain standardized full-panel ridge predictions of co-pathology-adjusted cognition; their first-stage pathology fit used all assay-covered modelling donors. IT/NP/CT, intratelencephalic/near-projecting/corticothalamic; OPC, oligodendrocyte precursor; CGE/MGE, caudal/medial ganglionic eminence. Signature construction is given in Methods.",
+      "panels": {
+        "A": "two blood-input neural contrasts against their own label-shuffled arms",
+        "B": "exploratory attention/content association with functional uncertainty",
+        "C": "two16x4 population-query real-minus-control maps by technical run",
+        "D": "five4run assay-key real-minus-control marginal maps"
+      },
+      "sources": [
+        "outputs/canonical/blood_encoder_residual/arm_vs_null_cogn.json",
+        "outputs/canonical/blood_encoder_residual/arm_vs_null.json",
+        "outputs/canonical/blood_encoder_composite/arm_vs_null.json",
+        "outputs/canonical/am_tokens_attention_mass_seed42.json",
+        "outputs/canonical/am_tokens_shuffled_attention_mass_seed42.json",
+        "outputs/canonical/am_tokens_vs_shuffled_seed42.json",
+        "outputs/canonical/am_tokens_attention_mass_seed21.json",
+        "outputs/canonical/am_tokens_shuffled_attention_mass_seed21.json",
+        "outputs/canonical/am_tokens_vs_shuffled_seed21.json",
+        "outputs/canonical/am_tokens_attention_mass_seed67.json",
+        "outputs/canonical/am_tokens_shuffled_attention_mass_seed67.json",
+        "outputs/canonical/am_tokens_vs_shuffled_seed67.json",
+        "outputs/canonical/am_tokens_attention_mass_seed2000.json",
+        "outputs/canonical/am_tokens_shuffled_attention_mass_seed2000.json",
+        "outputs/canonical/am_tokens_vs_shuffled_seed2000.json"
+      ],
+      "display_number": 5,
+      "panel_source_contracts": {
+        "A": {
+          "artifacts": [
+            "outputs/canonical/blood_encoder_residual/arm_vs_null_cogn.json",
+            "outputs/canonical/blood_encoder_residual/arm_vs_null.json",
+            "outputs/canonical/am_tokens_attention_mass_seed42.json",
+            "outputs/canonical/am_tokens_shuffled_attention_mass_seed42.json",
+            "outputs/canonical/am_tokens_vs_shuffled_seed42.json",
+            "outputs/canonical/am_tokens_attention_mass_seed21.json",
+            "outputs/canonical/am_tokens_shuffled_attention_mass_seed21.json",
+            "outputs/canonical/am_tokens_vs_shuffled_seed21.json",
+            "outputs/canonical/am_tokens_attention_mass_seed67.json",
+            "outputs/canonical/am_tokens_shuffled_attention_mass_seed67.json",
+            "outputs/canonical/am_tokens_vs_shuffled_seed67.json",
+            "outputs/canonical/am_tokens_attention_mass_seed2000.json",
+            "outputs/canonical/am_tokens_shuffled_attention_mass_seed2000.json",
+            "outputs/canonical/am_tokens_vs_shuffled_seed2000.json"
+          ],
+          "fields": [
+            "encoder_increment_interval",
+            "encoder_increment_rho",
+            "interval",
+            "paired_difference",
+            "per_fold.*.hgt_from_ct/ct_from_hgt.mass_covered_per_celltype",
+            "per_fold.*.per_platform_mass_covered",
+            "per_fold_difference",
+            "saved fold marginals"
+          ],
+          "contract": "two blood-input neural contrasts against their own label-shuffled arms",
+          "figure_estimand_and_decoding": "Figure 5 | Alternative blood inputs and routing of assay-prediction signatures. A) Encoders use blood panels, autopsy pathology and donor covariates in 272 donors carrying at least two assays. Rows show raw-cognition and pathology-adjusted-level Spearman differences from their label-shuffled arms. Diamonds are means; open circles are run-averaged fold differences; bars are stored five-fold bootstrap 95% intervals. B) Blood-key attention versus matched content-shuffle raw-cognition R² contrast across four technical runs and five folds. Filled marks identify gene/communication queries, hollow marks nucleus queries; colours and shapes identify Runs A/B/C/E. Raw summaries are plotted; the exploratory association centres ranks within runs. Attention averages blood-covered donors, whereas gain scores the whole validation fold. The adjacent net contrast has its stored 95% t interval over four technical-run means. C) Real-minus-content-shuffled blood-key attention at sixteen mapped population-query positions, separately for the two operations. Each column averages five saved fold summaries within its technical run. D) Corresponding assay-key allocation contrasts averaged across gene/communication queries. C/D use separately labelled symmetric colour scales; plus/minus marks identify signs and zero marks exact zeros. These are separate marginals. Runs share donor folds. Covered donors number 69/67/65/68/77 by fold, totalling 346 among 516. Platform summaries retain absent-platform zeros. Queries include populations with no donor nuclei input. Keys contain standardized full-panel ridge predictions of co-pathology-adjusted cognition; their first-stage pathology fit used all assay-covered modelling donors. IT/NP/CT, intratelencephalic/near-projecting/corticothalamic; OPC, oligodendrocyte precursor; CGE/MGE, caudal/medial ganglionic eminence. Signature construction is given in Methods.",
+          "display_records": [
+            "blood_attention_marginals",
+            "blood_encoder_readouts",
+            "attention_display_means"
+          ]
+        },
+        "B": {
+          "artifacts": [
+            "outputs/canonical/blood_encoder_residual/arm_vs_null_cogn.json",
+            "outputs/canonical/blood_encoder_residual/arm_vs_null.json",
+            "outputs/canonical/blood_encoder_composite/arm_vs_null.json",
+            "outputs/canonical/am_tokens_attention_mass_seed42.json",
+            "outputs/canonical/am_tokens_shuffled_attention_mass_seed42.json",
+            "outputs/canonical/am_tokens_vs_shuffled_seed42.json",
+            "outputs/canonical/am_tokens_attention_mass_seed21.json",
+            "outputs/canonical/am_tokens_shuffled_attention_mass_seed21.json",
+            "outputs/canonical/am_tokens_vs_shuffled_seed21.json",
+            "outputs/canonical/am_tokens_attention_mass_seed67.json",
+            "outputs/canonical/am_tokens_shuffled_attention_mass_seed67.json",
+            "outputs/canonical/am_tokens_vs_shuffled_seed67.json",
+            "outputs/canonical/am_tokens_attention_mass_seed2000.json",
+            "outputs/canonical/am_tokens_shuffled_attention_mass_seed2000.json",
+            "outputs/canonical/am_tokens_vs_shuffled_seed2000.json"
+          ],
+          "fields": [
+            "encoder_increment_interval",
+            "encoder_increment_rho",
+            "interval",
+            "paired_difference",
+            "per_fold.*.hgt_from_ct/ct_from_hgt.mass_covered_per_celltype",
+            "per_fold.*.per_platform_mass_covered",
+            "per_fold_difference",
+            "saved fold marginals"
+          ],
+          "contract": "exploratory attention/content association with functional uncertainty",
+          "figure_estimand_and_decoding": "Figure 5 | Alternative blood inputs and routing of assay-prediction signatures. A) Encoders use blood panels, autopsy pathology and donor covariates in 272 donors carrying at least two assays. Rows show raw-cognition and pathology-adjusted-level Spearman differences from their label-shuffled arms. Diamonds are means; open circles are run-averaged fold differences; bars are stored five-fold bootstrap 95% intervals. B) Blood-key attention versus matched content-shuffle raw-cognition R² contrast across four technical runs and five folds. Filled marks identify gene/communication queries, hollow marks nucleus queries; colours and shapes identify Runs A/B/C/E. Raw summaries are plotted; the exploratory association centres ranks within runs. Attention averages blood-covered donors, whereas gain scores the whole validation fold. The adjacent net contrast has its stored 95% t interval over four technical-run means. C) Real-minus-content-shuffled blood-key attention at sixteen mapped population-query positions, separately for the two operations. Each column averages five saved fold summaries within its technical run. D) Corresponding assay-key allocation contrasts averaged across gene/communication queries. C/D use separately labelled symmetric colour scales; plus/minus marks identify signs and zero marks exact zeros. These are separate marginals. Runs share donor folds. Covered donors number 69/67/65/68/77 by fold, totalling 346 among 516. Platform summaries retain absent-platform zeros. Queries include populations with no donor nuclei input. Keys contain standardized full-panel ridge predictions of co-pathology-adjusted cognition; their first-stage pathology fit used all assay-covered modelling donors. IT/NP/CT, intratelencephalic/near-projecting/corticothalamic; OPC, oligodendrocyte precursor; CGE/MGE, caudal/medial ganglionic eminence. Signature construction is given in Methods.",
+          "display_records": [
+            "blood_attention_marginals",
+            "blood_encoder_readouts",
+            "attention_display_means"
+          ]
+        },
+        "C": {
+          "artifacts": [
+            "outputs/canonical/blood_encoder_residual/arm_vs_null_cogn.json",
+            "outputs/canonical/blood_encoder_residual/arm_vs_null.json",
+            "outputs/canonical/blood_encoder_composite/arm_vs_null.json",
+            "outputs/canonical/am_tokens_attention_mass_seed42.json",
+            "outputs/canonical/am_tokens_shuffled_attention_mass_seed42.json",
+            "outputs/canonical/am_tokens_vs_shuffled_seed42.json",
+            "outputs/canonical/am_tokens_attention_mass_seed21.json",
+            "outputs/canonical/am_tokens_shuffled_attention_mass_seed21.json",
+            "outputs/canonical/am_tokens_vs_shuffled_seed21.json",
+            "outputs/canonical/am_tokens_attention_mass_seed67.json",
+            "outputs/canonical/am_tokens_shuffled_attention_mass_seed67.json",
+            "outputs/canonical/am_tokens_vs_shuffled_seed67.json",
+            "outputs/canonical/am_tokens_attention_mass_seed2000.json",
+            "outputs/canonical/am_tokens_shuffled_attention_mass_seed2000.json",
+            "outputs/canonical/am_tokens_vs_shuffled_seed2000.json"
+          ],
+          "fields": [
+            "encoder_increment_interval",
+            "encoder_increment_rho",
+            "interval",
+            "paired_difference",
+            "per_fold.*.hgt_from_ct/ct_from_hgt.mass_covered_per_celltype",
+            "per_fold.*.per_platform_mass_covered",
+            "per_fold_difference",
+            "saved fold marginals"
+          ],
+          "contract": "two16x4 population-query real-minus-control maps by technical run",
+          "figure_estimand_and_decoding": "Figure 5 | Alternative blood inputs and routing of assay-prediction signatures. A) Encoders use blood panels, autopsy pathology and donor covariates in 272 donors carrying at least two assays. Rows show raw-cognition and pathology-adjusted-level Spearman differences from their label-shuffled arms. Diamonds are means; open circles are run-averaged fold differences; bars are stored five-fold bootstrap 95% intervals. B) Blood-key attention versus matched content-shuffle raw-cognition R² contrast across four technical runs and five folds. Filled marks identify gene/communication queries, hollow marks nucleus queries; colours and shapes identify Runs A/B/C/E. Raw summaries are plotted; the exploratory association centres ranks within runs. Attention averages blood-covered donors, whereas gain scores the whole validation fold. The adjacent net contrast has its stored 95% t interval over four technical-run means. C) Real-minus-content-shuffled blood-key attention at sixteen mapped population-query positions, separately for the two operations. Each column averages five saved fold summaries within its technical run. D) Corresponding assay-key allocation contrasts averaged across gene/communication queries. C/D use separately labelled symmetric colour scales; plus/minus marks identify signs and zero marks exact zeros. These are separate marginals. Runs share donor folds. Covered donors number 69/67/65/68/77 by fold, totalling 346 among 516. Platform summaries retain absent-platform zeros. Queries include populations with no donor nuclei input. Keys contain standardized full-panel ridge predictions of co-pathology-adjusted cognition; their first-stage pathology fit used all assay-covered modelling donors. IT/NP/CT, intratelencephalic/near-projecting/corticothalamic; OPC, oligodendrocyte precursor; CGE/MGE, caudal/medial ganglionic eminence. Signature construction is given in Methods.",
+          "display_records": [
+            "blood_attention_marginals",
+            "attention_per_run_contrasts"
+          ]
+        },
+        "D": {
+          "artifacts": [
+            "outputs/canonical/blood_encoder_residual/arm_vs_null_cogn.json",
+            "outputs/canonical/blood_encoder_residual/arm_vs_null.json",
+            "outputs/canonical/blood_encoder_composite/arm_vs_null.json",
+            "outputs/canonical/am_tokens_attention_mass_seed42.json",
+            "outputs/canonical/am_tokens_shuffled_attention_mass_seed42.json",
+            "outputs/canonical/am_tokens_vs_shuffled_seed42.json",
+            "outputs/canonical/am_tokens_attention_mass_seed21.json",
+            "outputs/canonical/am_tokens_shuffled_attention_mass_seed21.json",
+            "outputs/canonical/am_tokens_vs_shuffled_seed21.json",
+            "outputs/canonical/am_tokens_attention_mass_seed67.json",
+            "outputs/canonical/am_tokens_shuffled_attention_mass_seed67.json",
+            "outputs/canonical/am_tokens_vs_shuffled_seed67.json",
+            "outputs/canonical/am_tokens_attention_mass_seed2000.json",
+            "outputs/canonical/am_tokens_shuffled_attention_mass_seed2000.json",
+            "outputs/canonical/am_tokens_vs_shuffled_seed2000.json"
+          ],
+          "fields": [
+            "encoder_increment_interval",
+            "encoder_increment_rho",
+            "interval",
+            "paired_difference",
+            "per_fold.*.hgt_from_ct/ct_from_hgt.mass_covered_per_celltype",
+            "per_fold.*.per_platform_mass_covered",
+            "per_fold_difference",
+            "saved fold marginals"
+          ],
+          "contract": "five4run assay-key real-minus-control marginal maps",
+          "figure_estimand_and_decoding": "Figure 5 | Alternative blood inputs and routing of assay-prediction signatures. A) Encoders use blood panels, autopsy pathology and donor covariates in 272 donors carrying at least two assays. Rows show raw-cognition and pathology-adjusted-level Spearman differences from their label-shuffled arms. Diamonds are means; open circles are run-averaged fold differences; bars are stored five-fold bootstrap 95% intervals. B) Blood-key attention versus matched content-shuffle raw-cognition R² contrast across four technical runs and five folds. Filled marks identify gene/communication queries, hollow marks nucleus queries; colours and shapes identify Runs A/B/C/E. Raw summaries are plotted; the exploratory association centres ranks within runs. Attention averages blood-covered donors, whereas gain scores the whole validation fold. The adjacent net contrast has its stored 95% t interval over four technical-run means. C) Real-minus-content-shuffled blood-key attention at sixteen mapped population-query positions, separately for the two operations. Each column averages five saved fold summaries within its technical run. D) Corresponding assay-key allocation contrasts averaged across gene/communication queries. C/D use separately labelled symmetric colour scales; plus/minus marks identify signs and zero marks exact zeros. These are separate marginals. Runs share donor folds. Covered donors number 69/67/65/68/77 by fold, totalling 346 among 516. Platform summaries retain absent-platform zeros. Queries include populations with no donor nuclei input. Keys contain standardized full-panel ridge predictions of co-pathology-adjusted cognition; their first-stage pathology fit used all assay-covered modelling donors. IT/NP/CT, intratelencephalic/near-projecting/corticothalamic; OPC, oligodendrocyte precursor; CGE/MGE, caudal/medial ganglionic eminence. Signature construction is given in Methods.",
+          "display_records": [
+            "blood_attention_marginals",
+            "attention_per_run_contrasts"
+          ]
+        }
+      }
+    },
+    {
+      "key": "figure6",
+      "number": 6,
+      "caption": "Figure 6 | Attained cognition, timing and clinical reference information. A) Standalone ridge prediction of pathology-adjusted cognitive level in ROSMAP donors outside the tissue-modelling cohort. Serum/lipidome/oxylipins/plasma/monocyte score 194/155/192/710/107 donors and fit 253/214/252/173/136. Fixed-size marks identify labelled assays; stems connect zero to each estimate. The grey tick is the monocyte design's detectable correlation. Each assay has its own donor roster; the monocyte predictor additionally uses age and sex. B) Nested tissue prediction versus earlier pathology-adjusted cognitive level in the highest and lowest thirds of global pathology measured at death. C) Blood-stack and tissue-score partial correlations on the same donors in each lag bin, holding cognition at death. B/C use categorical lag-bin spacing; counts are scored donors. C starts at the one-to-two-year interval to keep the conditioning endpoint separate; bars are stored within-fold Fisher 95% intervals. D) Distinct post-draw estimates: unadjusted endpoint-excluded serum n=86, adjusted serum n=175, plasma n=528 and cognition-at-draw n=527. The adjusted serum point controls cognition at draw, age, sex, education and visit count; the other rows are unadjusted Pearson estimates.",
+      "panels": {
+        "A": "five heldout level-assay results",
+        "B": "earlier cognitive level by death-time pathology",
+        "C": "matched blood/tissue historical partials",
+        "D": "distinct postdraw estimands"
+      },
+      "sources": [
+        "outputs/canonical/brain_signal_in_time.json",
+        "outputs/canonical/blood_stacked_signal_in_time.json",
+        "outputs/canonical/modalities_snapshot/resilience_pred_vs_decline.json",
+        "outputs/canonical/blood_only_student_outside_the_cohort.json",
+        "outputs/canonical/cogn_residual/prognostic_cognitive_slope.json",
+        "outputs/canonical/cogn_residual/matched_clinical_vs_composite.json",
+        "outputs/canonical/modalities_snapshot/two_stage_cognition_plus_omics.json",
+        "outputs/canonical/modalities_snapshot/serum_heldout_corrected.json",
+        "outputs/monocyte_quant/resilience_arm.json"
+      ],
+      "display_number": 6,
+      "panel_source_contracts": {
+        "A": {
+          "artifacts": [
+            "outputs/canonical/brain_signal_in_time.json",
+            "outputs/canonical/blood_stacked_signal_in_time.json",
+            "outputs/canonical/modalities_snapshot/resilience_pred_vs_decline.json",
+            "outputs/canonical/blood_only_student_outside_the_cohort.json",
+            "outputs/canonical/cogn_residual/prognostic_cognitive_slope.json",
+            "outputs/canonical/cogn_residual/matched_clinical_vs_composite.json",
+            "outputs/canonical/modalities_snapshot/two_stage_cognition_plus_omics.json",
+            "outputs/canonical/modalities_snapshot/serum_heldout_corrected.json",
+            "outputs/monocyte_quant/resilience_arm.json"
+          ],
+          "fields": [
+            "*.arms.*.r",
+            "arms.*.bins.partial_r_holding_the_death_composite_fixed",
+            "bins.r_vs_residual_by_death_time_burden",
+            "per_fold.r2_cognitive_score/r2_composite_donor_matched"
+          ],
+          "contract": "five heldout level-assay results",
+          "figure_estimand_and_decoding": "Figure 6 | Attained cognition, timing and clinical reference information. A) Standalone ridge prediction of pathology-adjusted cognitive level in ROSMAP donors outside the tissue-modelling cohort. Serum/lipidome/oxylipins/plasma/monocyte score 194/155/192/710/107 donors and fit 253/214/252/173/136. Fixed-size marks identify labelled assays; stems connect zero to each estimate. The grey tick is the monocyte design's detectable correlation. Each assay has its own donor roster; the monocyte predictor additionally uses age and sex. B) Nested tissue prediction versus earlier pathology-adjusted cognitive level in the highest and lowest thirds of global pathology measured at death. C) Blood-stack and tissue-score partial correlations on the same donors in each lag bin, holding cognition at death. B/C use categorical lag-bin spacing; counts are scored donors. C starts at the one-to-two-year interval to keep the conditioning endpoint separate; bars are stored within-fold Fisher 95% intervals. D) Distinct post-draw estimates: unadjusted endpoint-excluded serum n=86, adjusted serum n=175, plasma n=528 and cognition-at-draw n=527. The adjusted serum point controls cognition at draw, age, sex, education and visit count; the other rows are unadjusted Pearson estimates.",
+          "display_records": [
+            "clinical_time_source_contract"
+          ]
+        },
+        "B": {
+          "artifacts": [
+            "outputs/canonical/brain_signal_in_time.json",
+            "outputs/canonical/blood_stacked_signal_in_time.json",
+            "outputs/canonical/modalities_snapshot/resilience_pred_vs_decline.json",
+            "outputs/canonical/blood_only_student_outside_the_cohort.json",
+            "outputs/canonical/cogn_residual/prognostic_cognitive_slope.json",
+            "outputs/canonical/cogn_residual/matched_clinical_vs_composite.json",
+            "outputs/canonical/modalities_snapshot/two_stage_cognition_plus_omics.json",
+            "outputs/canonical/modalities_snapshot/serum_heldout_corrected.json",
+            "outputs/monocyte_quant/resilience_arm.json"
+          ],
+          "fields": [
+            "*.arms.*.r",
+            "arms.*.bins.partial_r_holding_the_death_composite_fixed",
+            "bins.r_vs_residual_by_death_time_burden",
+            "per_fold.r2_cognitive_score/r2_composite_donor_matched"
+          ],
+          "contract": "earlier cognitive level by death-time pathology",
+          "figure_estimand_and_decoding": "Figure 6 | Attained cognition, timing and clinical reference information. A) Standalone ridge prediction of pathology-adjusted cognitive level in ROSMAP donors outside the tissue-modelling cohort. Serum/lipidome/oxylipins/plasma/monocyte score 194/155/192/710/107 donors and fit 253/214/252/173/136. Fixed-size marks identify labelled assays; stems connect zero to each estimate. The grey tick is the monocyte design's detectable correlation. Each assay has its own donor roster; the monocyte predictor additionally uses age and sex. B) Nested tissue prediction versus earlier pathology-adjusted cognitive level in the highest and lowest thirds of global pathology measured at death. C) Blood-stack and tissue-score partial correlations on the same donors in each lag bin, holding cognition at death. B/C use categorical lag-bin spacing; counts are scored donors. C starts at the one-to-two-year interval to keep the conditioning endpoint separate; bars are stored within-fold Fisher 95% intervals. D) Distinct post-draw estimates: unadjusted endpoint-excluded serum n=86, adjusted serum n=175, plasma n=528 and cognition-at-draw n=527. The adjusted serum point controls cognition at draw, age, sex, education and visit count; the other rows are unadjusted Pearson estimates.",
+          "display_records": [
+            "clinical_time_source_contract"
+          ]
+        },
+        "C": {
+          "artifacts": [
+            "outputs/canonical/brain_signal_in_time.json",
+            "outputs/canonical/blood_stacked_signal_in_time.json",
+            "outputs/canonical/modalities_snapshot/resilience_pred_vs_decline.json",
+            "outputs/canonical/blood_only_student_outside_the_cohort.json",
+            "outputs/canonical/cogn_residual/prognostic_cognitive_slope.json",
+            "outputs/canonical/cogn_residual/matched_clinical_vs_composite.json",
+            "outputs/canonical/modalities_snapshot/two_stage_cognition_plus_omics.json",
+            "outputs/canonical/modalities_snapshot/serum_heldout_corrected.json",
+            "outputs/monocyte_quant/resilience_arm.json"
+          ],
+          "fields": [
+            "*.arms.*.r",
+            "arms.*.bins.partial_r_holding_the_death_composite_fixed",
+            "bins.r_vs_residual_by_death_time_burden",
+            "per_fold.r2_cognitive_score/r2_composite_donor_matched"
+          ],
+          "contract": "matched blood/tissue historical partials",
+          "figure_estimand_and_decoding": "Figure 6 | Attained cognition, timing and clinical reference information. A) Standalone ridge prediction of pathology-adjusted cognitive level in ROSMAP donors outside the tissue-modelling cohort. Serum/lipidome/oxylipins/plasma/monocyte score 194/155/192/710/107 donors and fit 253/214/252/173/136. Fixed-size marks identify labelled assays; stems connect zero to each estimate. The grey tick is the monocyte design's detectable correlation. Each assay has its own donor roster; the monocyte predictor additionally uses age and sex. B) Nested tissue prediction versus earlier pathology-adjusted cognitive level in the highest and lowest thirds of global pathology measured at death. C) Blood-stack and tissue-score partial correlations on the same donors in each lag bin, holding cognition at death. B/C use categorical lag-bin spacing; counts are scored donors. C starts at the one-to-two-year interval to keep the conditioning endpoint separate; bars are stored within-fold Fisher 95% intervals. D) Distinct post-draw estimates: unadjusted endpoint-excluded serum n=86, adjusted serum n=175, plasma n=528 and cognition-at-draw n=527. The adjusted serum point controls cognition at draw, age, sex, education and visit count; the other rows are unadjusted Pearson estimates.",
+          "display_records": [
+            "clinical_time_source_contract"
+          ]
+        },
+        "D": {
+          "artifacts": [
+            "outputs/canonical/brain_signal_in_time.json",
+            "outputs/canonical/blood_stacked_signal_in_time.json",
+            "outputs/canonical/modalities_snapshot/resilience_pred_vs_decline.json",
+            "outputs/canonical/blood_only_student_outside_the_cohort.json",
+            "outputs/canonical/cogn_residual/prognostic_cognitive_slope.json",
+            "outputs/canonical/cogn_residual/matched_clinical_vs_composite.json",
+            "outputs/canonical/modalities_snapshot/two_stage_cognition_plus_omics.json",
+            "outputs/canonical/modalities_snapshot/serum_heldout_corrected.json",
+            "outputs/monocyte_quant/resilience_arm.json"
+          ],
+          "fields": [
+            "*.arms.*.r",
+            "arms.*.bins.partial_r_holding_the_death_composite_fixed",
+            "bins.r_vs_residual_by_death_time_burden",
+            "per_fold.r2_cognitive_score/r2_composite_donor_matched"
+          ],
+          "contract": "distinct postdraw estimands",
+          "figure_estimand_and_decoding": "Figure 6 | Attained cognition, timing and clinical reference information. A) Standalone ridge prediction of pathology-adjusted cognitive level in ROSMAP donors outside the tissue-modelling cohort. Serum/lipidome/oxylipins/plasma/monocyte score 194/155/192/710/107 donors and fit 253/214/252/173/136. Fixed-size marks identify labelled assays; stems connect zero to each estimate. The grey tick is the monocyte design's detectable correlation. Each assay has its own donor roster; the monocyte predictor additionally uses age and sex. B) Nested tissue prediction versus earlier pathology-adjusted cognitive level in the highest and lowest thirds of global pathology measured at death. C) Blood-stack and tissue-score partial correlations on the same donors in each lag bin, holding cognition at death. B/C use categorical lag-bin spacing; counts are scored donors. C starts at the one-to-two-year interval to keep the conditioning endpoint separate; bars are stored within-fold Fisher 95% intervals. D) Distinct post-draw estimates: unadjusted endpoint-excluded serum n=86, adjusted serum n=175, plasma n=528 and cognition-at-draw n=527. The adjusted serum point controls cognition at draw, age, sex, education and visit count; the other rows are unadjusted Pearson estimates.",
+          "display_records": [
+            "clinical_time_source_contract"
+          ]
+        }
+      }
+    },
+    {
+      "key": "supplementary2",
+      "number": 2,
+      "caption": "Supplementary Figure 2 | Native annotation mixtures across RNA-input resources. Existing nuclear-class shares for sixteen assigned populations in each of two RNA-input components are aggregated into neuronal, glial/immune and vascular groups. The ternary coordinates show these shares; the adjacent profile compares neuronal shares for the same populations. Circles identify the DLPFC resource and squares the multiregion resource. Connectors pair the same assigned population. All nuclei assigned to each population within its resource enter the shares, without further renormalization. Vertices and local colours identify annotation groups and population classes. IT, intratelencephalic; NP, near-projecting; CT, corticothalamic; OPC, oligodendrocyte precursor; CGE/MGE, caudal/medial ganglionic eminence.",
+      "panels": {
+        "A": "Native population-by-source annotation mixtures and aligned neuronal fractions"
+      },
+      "sources": [
+        "outputs/canonical/interpretability/native_class_crosswalk.json"
+      ],
+      "display_number": 2,
+      "scientific_family_id": "source_quality",
+      "panel_source_contracts": {
+        "A": {
+          "artifacts": [
+            "outputs/canonical/interpretability/native_class_crosswalk.json"
+          ],
+          "fields": [
+            "per_cell_type.*.DLPFC.shares",
+            "per_cell_type.*.multiregion.shares",
+            "per_cell_type.*.*.n_cells"
+          ],
+          "contract": "Native population-by-source annotation mixtures and aligned neuronal fractions",
+          "figure_estimand_and_decoding": "Supplementary Figure 2 | Native annotation mixtures across RNA-input resources. Existing nuclear-class shares for sixteen assigned populations in each of two RNA-input components are aggregated into neuronal, glial/immune and vascular groups. The ternary coordinates show these shares; the adjacent profile compares neuronal shares for the same populations. Circles identify the DLPFC resource and squares the multiregion resource. Connectors pair the same assigned population. All nuclei assigned to each population within its resource enter the shares, without further renormalization. Vertices and local colours identify annotation groups and population classes. IT, intratelencephalic; NP, near-projecting; CT, corticothalamic; OPC, oligodendrocyte precursor; CGE/MGE, caudal/medial ganglionic eminence.",
+          "display_records": [
+            "native_annotation_mixtures"
+          ]
+        }
+      }
+    },
+    {
+      "key": "supplementary3",
+      "number": 3,
+      "caption": "Supplementary Figure 3 | Attribution references, signal recovery and regional population ordering. A) Attribution–expression Spearman coupling: zero-reference mean across raw cognition, global-pathology-only residual and global-pathology/amyloid/tangle residual targets; donor-mean integrated gradients (IG) for the raw-cognition neural correction after square-root rescaling by cohort mean expression. Reference and rescaling change together. B) Sparse-group and astrocyte planting arms. The abscissa is achieved mean gene–latent-signal Spearman correlation on each gene's nonzero donor support. Planting reorders pooled gene values and copies the planted pooled row into regional inputs. Numerals give recovered population ranks; the ordinate standardizes each readout within its arm. A/B use 516 donors. C) Unrescaled donor-mean integrated gradients across sixteen populations and ten SEA-AD regions. Each value is the observed-minus-gene-shuffled cross-cohort population-ordering agreement with that position included, minus the same margin without it. Scores average absolute attribution over each population's fifty highest-ranked genes; the right column is the regional mean. Signs show direction; zero marks exact zeros. DFC, dorsolateral prefrontal cortex; MTG, middle temporal gyrus; MEC, medial entorhinal cortex; AnG, angular gyrus; FI, frontoinsular cortex; HIP, hippocampal formation; ITG, inferior temporal gyrus; LEC, lateral entorhinal cortex; STG, superior temporal gyrus; V1C, primary visual cortex. IT/NP/CT, intratelencephalic/near-projecting/corticothalamic; OPC, oligodendrocyte precursor; CGE/MGE, caudal/medial ganglionic eminence.",
+      "panels": {
+        "A": "separate-target zero-reference mean versus raw-cognition donor-mean plus square-root adjustment",
+        "B": "rank-reassigned signal recovery on nonzero gene support",
+        "C": "unrescaled donor-mean IG sixteen-population cross-cohort ordering contributions"
+      },
+      "sources": [
+        "outputs/canonical/manuscript_figures/display_data/empirical_display_contracts.json",
+        "outputs/audit_ig_baseline/transport_per_celltype_contribution_donor_mean.json",
+        "outputs/canonical/interpretability/plant_signal_readout.json"
+      ],
+      "display_number": 3,
+      "scientific_family_id": "attribution_reference",
+      "panel_source_contracts": {
+        "A": {
+          "artifacts": [
+            "outputs/canonical/manuscript_figures/display_data/empirical_display_contracts.json",
+            "outputs/audit_ig_baseline/transport_per_celltype_contribution_donor_mean.json",
+            "outputs/canonical/interpretability/plant_signal_readout.json"
+          ],
+          "fields": [
+            "Saved estimate/roster/uncertainty fields identified in the caption and producer"
+          ],
+          "contract": "separate-target zero-reference mean versus raw-cognition donor-mean plus square-root adjustment",
+          "figure_estimand_and_decoding": "Supplementary Figure 3 | Attribution references, signal recovery and regional population ordering. A) Attribution–expression Spearman coupling: zero-reference mean across raw cognition, global-pathology-only residual and global-pathology/amyloid/tangle residual targets; donor-mean integrated gradients (IG) for the raw-cognition neural correction after square-root rescaling by cohort mean expression. Reference and rescaling change together. B) Sparse-group and astrocyte planting arms. The abscissa is achieved mean gene–latent-signal Spearman correlation on each gene's nonzero donor support. Planting reorders pooled gene values and copies the planted pooled row into regional inputs. Numerals give recovered population ranks; the ordinate standardizes each readout within its arm. A/B use 516 donors. C) Unrescaled donor-mean integrated gradients across sixteen populations and ten SEA-AD regions. Each value is the observed-minus-gene-shuffled cross-cohort population-ordering agreement with that position included, minus the same margin without it. Scores average absolute attribution over each population's fifty highest-ranked genes; the right column is the regional mean. Signs show direction; zero marks exact zeros. DFC, dorsolateral prefrontal cortex; MTG, middle temporal gyrus; MEC, medial entorhinal cortex; AnG, angular gyrus; FI, frontoinsular cortex; HIP, hippocampal formation; ITG, inferior temporal gyrus; LEC, lateral entorhinal cortex; STG, superior temporal gyrus; V1C, primary visual cortex. IT/NP/CT, intratelencephalic/near-projecting/corticothalamic; OPC, oligodendrocyte precursor; CGE/MGE, caudal/medial ganglionic eminence.",
+          "display_records": []
+        },
+        "B": {
+          "artifacts": [
+            "outputs/canonical/manuscript_figures/display_data/empirical_display_contracts.json",
+            "outputs/audit_ig_baseline/transport_per_celltype_contribution_donor_mean.json",
+            "outputs/canonical/interpretability/plant_signal_readout.json"
+          ],
+          "fields": [
+            "Saved estimate/roster/uncertainty fields identified in the caption and producer"
+          ],
+          "contract": "rank-reassigned signal recovery on nonzero gene support",
+          "figure_estimand_and_decoding": "Supplementary Figure 3 | Attribution references, signal recovery and regional population ordering. A) Attribution–expression Spearman coupling: zero-reference mean across raw cognition, global-pathology-only residual and global-pathology/amyloid/tangle residual targets; donor-mean integrated gradients (IG) for the raw-cognition neural correction after square-root rescaling by cohort mean expression. Reference and rescaling change together. B) Sparse-group and astrocyte planting arms. The abscissa is achieved mean gene–latent-signal Spearman correlation on each gene's nonzero donor support. Planting reorders pooled gene values and copies the planted pooled row into regional inputs. Numerals give recovered population ranks; the ordinate standardizes each readout within its arm. A/B use 516 donors. C) Unrescaled donor-mean integrated gradients across sixteen populations and ten SEA-AD regions. Each value is the observed-minus-gene-shuffled cross-cohort population-ordering agreement with that position included, minus the same margin without it. Scores average absolute attribution over each population's fifty highest-ranked genes; the right column is the regional mean. Signs show direction; zero marks exact zeros. DFC, dorsolateral prefrontal cortex; MTG, middle temporal gyrus; MEC, medial entorhinal cortex; AnG, angular gyrus; FI, frontoinsular cortex; HIP, hippocampal formation; ITG, inferior temporal gyrus; LEC, lateral entorhinal cortex; STG, superior temporal gyrus; V1C, primary visual cortex. IT/NP/CT, intratelencephalic/near-projecting/corticothalamic; OPC, oligodendrocyte precursor; CGE/MGE, caudal/medial ganglionic eminence.",
+          "display_records": []
+        },
+        "C": {
+          "artifacts": [
+            "outputs/canonical/manuscript_figures/display_data/empirical_display_contracts.json",
+            "outputs/audit_ig_baseline/transport_per_celltype_contribution_donor_mean.json",
+            "outputs/canonical/interpretability/plant_signal_readout.json"
+          ],
+          "fields": [
+            "Saved estimate/roster/uncertainty fields identified in the caption and producer"
+          ],
+          "contract": "unrescaled donor-mean IG sixteen-population cross-cohort ordering contributions",
+          "figure_estimand_and_decoding": "Supplementary Figure 3 | Attribution references, signal recovery and regional population ordering. A) Attribution–expression Spearman coupling: zero-reference mean across raw cognition, global-pathology-only residual and global-pathology/amyloid/tangle residual targets; donor-mean integrated gradients (IG) for the raw-cognition neural correction after square-root rescaling by cohort mean expression. Reference and rescaling change together. B) Sparse-group and astrocyte planting arms. The abscissa is achieved mean gene–latent-signal Spearman correlation on each gene's nonzero donor support. Planting reorders pooled gene values and copies the planted pooled row into regional inputs. Numerals give recovered population ranks; the ordinate standardizes each readout within its arm. A/B use 516 donors. C) Unrescaled donor-mean integrated gradients across sixteen populations and ten SEA-AD regions. Each value is the observed-minus-gene-shuffled cross-cohort population-ordering agreement with that position included, minus the same margin without it. Scores average absolute attribution over each population's fifty highest-ranked genes; the right column is the regional mean. Signs show direction; zero marks exact zeros. DFC, dorsolateral prefrontal cortex; MTG, middle temporal gyrus; MEC, medial entorhinal cortex; AnG, angular gyrus; FI, frontoinsular cortex; HIP, hippocampal formation; ITG, inferior temporal gyrus; LEC, lateral entorhinal cortex; STG, superior temporal gyrus; V1C, primary visual cortex. IT/NP/CT, intratelencephalic/near-projecting/corticothalamic; OPC, oligodendrocyte precursor; CGE/MGE, caudal/medial ganglionic eminence.",
+          "display_records": []
+        }
+      }
+    },
+    {
+      "key": "supplementary4",
+      "number": 4,
+      "caption": "Supplementary Figure 1 | Gene-level evidence across the four association procedures. Sixteen gene–population pairs: the two lowest stored robust-rank-aggregation p-values within each of seven supported populations, with gene-name tie breaking, plus two sparse-population comparator pairs. Shade shows minus log10 stored p for partial association, mediation, product-term interaction and inter-quantile regression on one sequential scale. The separate consensus column shows Storey q; filled symbols are below 0.10 and hollow symbols otherwise. Tests use 516 modelling donors. Gene symbols name expression features; the displayed measures concern statistical support. Full 148,335 gene–population results and prefill method-coverage fields are in Table S2; unavailable method entries were filled with p=0.5. Original signed estimates and intervals are in Table S2. IT, intratelencephalic; NP, near-projecting; CT, corticothalamic; CGE/MGE, caudal/medial ganglionic eminence.",
+      "panels": {
+        "A": "16 selected pairs, four raw method p and separateRRAq"
+      },
+      "sources": [
+        "outputs/canonical/cogn_residual/resilience_operationalization/moderation_only_consensus/per_gene_consensus.csv"
+      ],
+      "display_number": 1,
+      "scientific_family_id": "gene_methods",
+      "panel_source_contracts": {
+        "A": {
+          "artifacts": [
+            "outputs/canonical/cogn_residual/resilience_operationalization/moderation_only_consensus/per_gene_consensus.csv"
+          ],
+          "fields": [
+            "Saved estimate/roster/uncertainty fields identified in the caption and producer"
+          ],
+          "contract": "16 selected pairs, four raw method p and separateRRAq",
+          "figure_estimand_and_decoding": "Supplementary Figure 1 | Gene-level evidence across the four association procedures. Sixteen gene–population pairs: the two lowest stored robust-rank-aggregation p-values within each of seven supported populations, with gene-name tie breaking, plus two sparse-population comparator pairs. Shade shows minus log10 stored p for partial association, mediation, product-term interaction and inter-quantile regression on one sequential scale. The separate consensus column shows Storey q; filled symbols are below 0.10 and hollow symbols otherwise. Tests use 516 modelling donors. Gene symbols name expression features; the displayed measures concern statistical support. Full 148,335 gene–population results and prefill method-coverage fields are in Table S2; unavailable method entries were filled with p=0.5. Original signed estimates and intervals are in Table S2. IT, intratelencephalic; NP, near-projecting; CT, corticothalamic; CGE/MGE, caudal/medial ganglionic eminence.",
+          "display_records": []
+        }
+      }
+    },
+    {
+      "key": "supplementary7",
+      "number": 7,
+      "caption": "Supplementary Figure 6 | Clinical reference comparisons. A) Braak IV–VI donors, cognitively normal versus dementia. Cached nested tissue raw-cognition scores and a diagnosis-trained serum logistic classifier are scored on the same 113 donors; a separate serum classifier uses the wider 209-donor roster. Bars are stored donor-bootstrap AUC 95% intervals. The tissue score is used without a diagnosis refit. B) Five paired folds compare the earlier global cognitive composite with a scoring-fold-selected tissue predictor of pathology-adjusted level. The visit is closest to three years before death and retained at lag at least one year. Scoring counts are 52/56/55/53/55, totalling 271. Connectors pair fold estimates; the tissue arm uses the same donors as the cognitive arm. The target/selection procedure differs from A's nested raw-cognition score. C) Four stored pathology-adjusted-level prediction arms. Serum fits 238/scores 186; SRM fits 256/scores 333. The two-stage increases in r over cognitive assessment are 0.0002 and 0.0111, respectively. Lines join recorded analysis conditions. Local shapes and colours identify the comparators. SRM, selected reaction monitoring.",
+      "panels": {
+        "A": "matched113 plus wider209 diagnosis",
+        "B": "five paired earlier-assessment folds",
+        "C": "four cognitive/molecular arms"
+      },
+      "sources": [
+        "outputs/canonical/cogn_residual/clinical_discrimination_model_vs_blood.json",
+        "outputs/canonical/cogn_residual/clinical_discrimination_resilient.json",
+        "outputs/canonical/cogn_residual/matched_clinical_vs_composite.json",
+        "outputs/canonical/modalities_snapshot/two_stage_cognition_plus_omics.json"
+      ],
+      "display_number": 6,
+      "scientific_family_id": "clinical_reference",
+      "panel_source_contracts": {
+        "A": {
+          "artifacts": [
+            "outputs/canonical/cogn_residual/clinical_discrimination_model_vs_blood.json",
+            "outputs/canonical/cogn_residual/clinical_discrimination_resilient.json",
+            "outputs/canonical/cogn_residual/matched_clinical_vs_composite.json",
+            "outputs/canonical/modalities_snapshot/two_stage_cognition_plus_omics.json"
+          ],
+          "fields": [
+            "*.arms.*.r",
+            "arms.*.bins.partial_r_holding_the_death_composite_fixed",
+            "bins.r_vs_residual_by_death_time_burden",
+            "per_fold.r2_cognitive_score/r2_composite_donor_matched"
+          ],
+          "contract": "matched113 plus wider209 diagnosis",
+          "figure_estimand_and_decoding": "Supplementary Figure 6 | Clinical reference comparisons. A) Braak IV–VI donors, cognitively normal versus dementia. Cached nested tissue raw-cognition scores and a diagnosis-trained serum logistic classifier are scored on the same 113 donors; a separate serum classifier uses the wider 209-donor roster. Bars are stored donor-bootstrap AUC 95% intervals. The tissue score is used without a diagnosis refit. B) Five paired folds compare the earlier global cognitive composite with a scoring-fold-selected tissue predictor of pathology-adjusted level. The visit is closest to three years before death and retained at lag at least one year. Scoring counts are 52/56/55/53/55, totalling 271. Connectors pair fold estimates; the tissue arm uses the same donors as the cognitive arm. The target/selection procedure differs from A's nested raw-cognition score. C) Four stored pathology-adjusted-level prediction arms. Serum fits 238/scores 186; SRM fits 256/scores 333. The two-stage increases in r over cognitive assessment are 0.0002 and 0.0111, respectively. Lines join recorded analysis conditions. Local shapes and colours identify the comparators. SRM, selected reaction monitoring.",
+          "display_records": [
+            "clinical_time_source_contract"
+          ]
+        },
+        "B": {
+          "artifacts": [
+            "outputs/canonical/cogn_residual/clinical_discrimination_model_vs_blood.json",
+            "outputs/canonical/cogn_residual/clinical_discrimination_resilient.json",
+            "outputs/canonical/cogn_residual/matched_clinical_vs_composite.json",
+            "outputs/canonical/modalities_snapshot/two_stage_cognition_plus_omics.json"
+          ],
+          "fields": [
+            "*.arms.*.r",
+            "arms.*.bins.partial_r_holding_the_death_composite_fixed",
+            "bins.r_vs_residual_by_death_time_burden",
+            "per_fold.r2_cognitive_score/r2_composite_donor_matched"
+          ],
+          "contract": "five paired earlier-assessment folds",
+          "figure_estimand_and_decoding": "Supplementary Figure 6 | Clinical reference comparisons. A) Braak IV–VI donors, cognitively normal versus dementia. Cached nested tissue raw-cognition scores and a diagnosis-trained serum logistic classifier are scored on the same 113 donors; a separate serum classifier uses the wider 209-donor roster. Bars are stored donor-bootstrap AUC 95% intervals. The tissue score is used without a diagnosis refit. B) Five paired folds compare the earlier global cognitive composite with a scoring-fold-selected tissue predictor of pathology-adjusted level. The visit is closest to three years before death and retained at lag at least one year. Scoring counts are 52/56/55/53/55, totalling 271. Connectors pair fold estimates; the tissue arm uses the same donors as the cognitive arm. The target/selection procedure differs from A's nested raw-cognition score. C) Four stored pathology-adjusted-level prediction arms. Serum fits 238/scores 186; SRM fits 256/scores 333. The two-stage increases in r over cognitive assessment are 0.0002 and 0.0111, respectively. Lines join recorded analysis conditions. Local shapes and colours identify the comparators. SRM, selected reaction monitoring.",
+          "display_records": [
+            "clinical_time_source_contract"
+          ]
+        },
+        "C": {
+          "artifacts": [
+            "outputs/canonical/cogn_residual/clinical_discrimination_model_vs_blood.json",
+            "outputs/canonical/cogn_residual/clinical_discrimination_resilient.json",
+            "outputs/canonical/cogn_residual/matched_clinical_vs_composite.json",
+            "outputs/canonical/modalities_snapshot/two_stage_cognition_plus_omics.json"
+          ],
+          "fields": [
+            "*.arms.*.r",
+            "arms.*.bins.partial_r_holding_the_death_composite_fixed",
+            "bins.r_vs_residual_by_death_time_burden",
+            "per_fold.r2_cognitive_score/r2_composite_donor_matched"
+          ],
+          "contract": "four cognitive/molecular arms",
+          "figure_estimand_and_decoding": "Supplementary Figure 6 | Clinical reference comparisons. A) Braak IV–VI donors, cognitively normal versus dementia. Cached nested tissue raw-cognition scores and a diagnosis-trained serum logistic classifier are scored on the same 113 donors; a separate serum classifier uses the wider 209-donor roster. Bars are stored donor-bootstrap AUC 95% intervals. The tissue score is used without a diagnosis refit. B) Five paired folds compare the earlier global cognitive composite with a scoring-fold-selected tissue predictor of pathology-adjusted level. The visit is closest to three years before death and retained at lag at least one year. Scoring counts are 52/56/55/53/55, totalling 271. Connectors pair fold estimates; the tissue arm uses the same donors as the cognitive arm. The target/selection procedure differs from A's nested raw-cognition score. C) Four stored pathology-adjusted-level prediction arms. Serum fits 238/scores 186; SRM fits 256/scores 333. The two-stage increases in r over cognitive assessment are 0.0002 and 0.0111, respectively. Lines join recorded analysis conditions. Local shapes and colours identify the comparators. SRM, selected reaction monitoring.",
+          "display_records": [
+            "clinical_time_source_contract"
+          ]
+        }
+      }
+    },
+    {
+      "key": "supplementary8",
+      "number": 8,
+      "caption": "Supplementary Figure 5 | Molecular-input functional comparisons. All rows score raw global cognition in 516 donors, with 346 blood-covered or 487 brain-protein-covered donors. Composite-trained neural arms add the fixed foundation prediction to the learned correction before scoring. Blood and selected reaction monitoring (SRM) brain-protein columns compare content shuffle; conditioning compares cached scored-fold-selected ResDec-MHE. Platform/full-panel tokens compare matched content shuffle; alignment compares permuted donor pairings. Alignment uses final-epoch checkpoints; the other neural contrasts use scored-fold-selected checkpoints. The synthetic positive control supplies standardized co-pathology-adjusted cognition in every platform slot, retaining coverage masks. Column, conditioning and positive-control bars are stored fold-and-donor bootstrap 95% intervals. The platform-token interval uses four technical-run means and a t procedure. Alignment and full-panel intervals use two-stage fold-and-donor cluster bootstrap. Row labels identify each comparator. These contrasts evaluate the input routes illustrated in the framework.",
+      "panels": {
+        "A": "complete relevant content/cached/pairing/synthetic controls"
+      },
+      "sources": [
+        "outputs/canonical/multiassay_fused_arms_with_scramble.json",
+        "outputs/canonical/srm_fused_arms_with_scramble.json",
+        "outputs/canonical/seam_plumbing_vs_tokens.json",
+        "outputs/canonical/multiassay_film_vs_deployed.json",
+        "outputs/canonical/srm_film_vs_deployed.json",
+        "outputs/canonical/am_tokens_attention_vs_gain.json",
+        "outputs/canonical/am_align_vs_permuted_control_seed42.json",
+        "outputs/canonical/am_panels_vs_shuffled_seed42.json"
+      ],
+      "display_number": 5,
+      "scientific_family_id": "input_controls",
+      "panel_source_contracts": {
+        "A": {
+          "artifacts": [
+            "outputs/canonical/multiassay_fused_arms_with_scramble.json",
+            "outputs/canonical/srm_fused_arms_with_scramble.json",
+            "outputs/canonical/seam_plumbing_vs_tokens.json",
+            "outputs/canonical/multiassay_film_vs_deployed.json",
+            "outputs/canonical/srm_film_vs_deployed.json",
+            "outputs/canonical/am_tokens_attention_vs_gain.json",
+            "outputs/canonical/am_align_vs_permuted_control_seed42.json",
+            "outputs/canonical/am_panels_vs_shuffled_seed42.json"
+          ],
+          "fields": [
+            "Saved estimate/roster/uncertainty fields identified in the caption and producer"
+          ],
+          "contract": "complete relevant content/cached/pairing/synthetic controls",
+          "figure_estimand_and_decoding": "Supplementary Figure 5 | Molecular-input functional comparisons. All rows score raw global cognition in 516 donors, with 346 blood-covered or 487 brain-protein-covered donors. Composite-trained neural arms add the fixed foundation prediction to the learned correction before scoring. Blood and selected reaction monitoring (SRM) brain-protein columns compare content shuffle; conditioning compares cached scored-fold-selected ResDec-MHE. Platform/full-panel tokens compare matched content shuffle; alignment compares permuted donor pairings. Alignment uses final-epoch checkpoints; the other neural contrasts use scored-fold-selected checkpoints. The synthetic positive control supplies standardized co-pathology-adjusted cognition in every platform slot, retaining coverage masks. Column, conditioning and positive-control bars are stored fold-and-donor bootstrap 95% intervals. The platform-token interval uses four technical-run means and a t procedure. Alignment and full-panel intervals use two-stage fold-and-donor cluster bootstrap. Row labels identify each comparator. These contrasts evaluate the input routes illustrated in the framework.",
+          "display_records": []
+        }
+      }
+    },
+    {
+      "key": "supplementary10",
+      "number": 10,
+      "caption": "Supplementary Figure 4 | Controls on same-donor RNA correspondence. A) Own-donor minus other-donor cross-gene correlation between monocytes and microglia after raw, sex/age and additional nucleus/read-count adjustments in 136 paired donors. The fourth row includes all 141 donors, with batch also adjusted and its gene filter recomputed. Diamonds are observed gaps; ticks and bands show the saved donor-permutation mean and plus/minus one SD, not confidence intervals. Each uses 1,000 permutations and has add-one p rounded to 0.001. B) Corresponding oligodendrocyte–microglia gaps within the same nuclei preparations. The axes retain their different numerical scales. This reference shares preparation-level depth/composition and measures a different relationship from two tissues sampled at different times. Independent units are donors; genes and pairwise matrix entries are features and dependent comparisons.",
+      "panels": {
+        "A": "three136 stages plus141 sensitivity",
+        "B": "within-preparation brain reference"
+      },
+      "sources": [
+        "outputs/canonical/modalities_snapshot/peripheral_vs_central_myeloid.json"
+      ],
+      "display_number": 4,
+      "scientific_family_id": "myeloid_sensitivity",
+      "panel_source_contracts": {
+        "A": {
+          "artifacts": [
+            "outputs/canonical/modalities_snapshot/peripheral_vs_central_myeloid.json"
+          ],
+          "fields": [
+            "arm_a_donor_identity.specificity_gap_per_cell_type.*.gap"
+          ],
+          "contract": "three136 stages plus141 sensitivity",
+          "figure_estimand_and_decoding": "Supplementary Figure 4 | Controls on same-donor RNA correspondence. A) Own-donor minus other-donor cross-gene correlation between monocytes and microglia after raw, sex/age and additional nucleus/read-count adjustments in 136 paired donors. The fourth row includes all 141 donors, with batch also adjusted and its gene filter recomputed. Diamonds are observed gaps; ticks and bands show the saved donor-permutation mean and plus/minus one SD, not confidence intervals. Each uses 1,000 permutations and has add-one p rounded to 0.001. B) Corresponding oligodendrocyte–microglia gaps within the same nuclei preparations. The axes retain their different numerical scales. This reference shares preparation-level depth/composition and measures a different relationship from two tissues sampled at different times. Independent units are donors; genes and pairwise matrix entries are features and dependent comparisons.",
+          "display_records": [
+            "myeloid_specificity"
+          ]
+        },
+        "B": {
+          "artifacts": [
+            "outputs/canonical/modalities_snapshot/peripheral_vs_central_myeloid.json"
+          ],
+          "fields": [
+            "arm_a_donor_identity.specificity_gap_per_cell_type.*.gap"
+          ],
+          "contract": "within-preparation brain reference",
+          "figure_estimand_and_decoding": "Supplementary Figure 4 | Controls on same-donor RNA correspondence. A) Own-donor minus other-donor cross-gene correlation between monocytes and microglia after raw, sex/age and additional nucleus/read-count adjustments in 136 paired donors. The fourth row includes all 141 donors, with batch also adjusted and its gene filter recomputed. Diamonds are observed gaps; ticks and bands show the saved donor-permutation mean and plus/minus one SD, not confidence intervals. Each uses 1,000 permutations and has add-one p rounded to 0.001. B) Corresponding oligodendrocyte–microglia gaps within the same nuclei preparations. The axes retain their different numerical scales. This reference shares preparation-level depth/composition and measures a different relationship from two tissues sampled at different times. Independent units are donors; genes and pairwise matrix entries are features and dependent comparisons.",
+          "display_records": [
+            "myeloid_specificity"
+          ]
+        }
+      }
+    }
+  ],
+  "supplementary_family_to_display": {
+    "source_quality": 2,
+    "attribution_reference": 3,
+    "gene_methods": 1,
+    "clinical_reference": 6,
+    "input_controls": 5,
+    "myeloid_sensitivity": 4
+  },
+  "caption_limit": 260,
+  "max_supplementary_figures": 6,
+  "excluded_figure_families": [
+    "predictive_validation",
+    "timing_controls",
+    "rate_windows",
+    "attention_variation"
+  ],
+  "selection_reason": "Biological interpretation and clinical information determine figure space. Raw foundation-versus-full prediction comparisons are excluded; deleted figures are not relocated.",
+  "figure1_design_plan": "docs/plans/2026-10-05-figure1-editable-powerpoint.md",
+  "reviewer_revision_plan": "docs/plans/2026-10-05-reviewer-revision-implementation.md"
+}

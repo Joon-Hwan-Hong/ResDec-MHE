@@ -1,0 +1,164 @@
+{
+  "schema": "reader-revision-render-selection-v1",
+  "version": "2026-10-07-reviewed-clinical-interval-and-temporal-displays",
+  "design_plan": "docs/plans/2026-10-07-scientific-story-and-visual-revision.md",
+  "routes": {
+    "figure1": {
+      "family_key": "figure1",
+      "display_key": "figure1",
+      "mode": "base",
+      "renderer": "build_portfolio.framework"
+    },
+    "figure2": {
+      "family_key": "figure2",
+      "display_key": "figure2",
+      "mode": "external",
+      "renderer": "gene_interval_view_20261007.py",
+      "output_arg": "--out",
+      "arguments": [
+        "--data-root",
+        {
+          "bundle": "original_reader"
+        },
+        "--base-source-manifest",
+        {
+          "source_file": "base_sources"
+        }
+      ],
+      "contract_file": "figure2_contract.json",
+      "caption_file": "figure2.caption.txt",
+      "asset_stem": "figure2"
+    },
+    "figure3": {
+      "family_key": "figure3",
+      "display_key": "figure3",
+      "mode": "external",
+      "renderer": "clinical_anatomical_views_20261007.py",
+      "output_arg": "--output",
+      "arguments": [
+        "--bundle",
+        {
+          "bundle": "clinical_f3"
+        }
+      ],
+      "contract_file": "figure3.contract.json",
+      "caption_file": "figure3.caption.txt",
+      "asset_stem": "figure3"
+    },
+    "figure4": {
+      "family_key": "figure4",
+      "display_key": "figure4",
+      "mode": "base",
+      "renderer": "framework_blood_bridge_time_20261006.py"
+    },
+    "figure5": {
+      "family_key": "figure5",
+      "display_key": "figure5",
+      "mode": "base",
+      "renderer": "reader_refinement_20261007.py"
+    },
+    "figure6": {
+      "family_key": "figure6",
+      "display_key": "figure6",
+      "mode": "base",
+      "renderer": "framework_blood_bridge_time_20261006.py"
+    },
+    "supplementary4": {
+      "family_key": "supplementary4",
+      "display_key": "supplementary/figure_S1",
+      "mode": "base",
+      "renderer": "six_figure_support_20261006.gene_methods"
+    },
+    "supplementary2": {
+      "family_key": "supplementary2",
+      "display_key": "supplementary/figure_S2",
+      "mode": "base",
+      "renderer": "reader_supplement_20261007.py"
+    },
+    "supplementary3": {
+      "family_key": "supplementary3",
+      "display_key": "supplementary/figure_S3",
+      "mode": "base",
+      "renderer": "biological_story_views.attribution_support"
+    },
+    "supplementary8": {
+      "family_key": "supplementary8",
+      "display_key": "supplementary/figure_S4",
+      "mode": "base",
+      "renderer": "six_figure_support_20261006.input_support"
+    },
+    "supplementary10": {
+      "family_key": "supplementary10",
+      "display_key": "supplementary/figure_S5",
+      "mode": "base",
+      "renderer": "framework_blood_bridge_time_20261006.supplementary4"
+    },
+    "supplementary7": {
+      "family_key": "supplementary7",
+      "display_key": "supplementary/figure_S6",
+      "mode": "external",
+      "renderer": "temporal_blood_support_20261007.py",
+      "output_arg": "--output",
+      "arguments": [
+        "--bundle",
+        {
+          "bundle": "temporal_s6"
+        },
+        "--base-source-manifest",
+        {
+          "source_file": "base_sources"
+        }
+      ],
+      "contract_file": "figure_S6.contract.json",
+      "caption_file": "figure_S6.caption.txt",
+      "asset_stem": "figure_S6"
+    }
+  },
+  "code_sha256": {
+    "scripts/manuscript/figures/framework_portfolio.py": "03e4f00df72357839a737f068ebddd3d74b7f1d60fb74394b9fd2649001b27ee",
+    "scripts/manuscript/figures/build_portfolio.py": "1c99aa43b07e24051a481af10a29ff11f63152cb6065a45614c5e01e2b97e6c5",
+    "scripts/manuscript/figures/portfolio_captions.py": "de409db209753dc02c0b48eaacc1d8c405c56daa4c0ad8894355f849f5ae59c7",
+    "scripts/manuscript/figures/portfolio_sources.py": "f9059589fbad70153092f5cd2ad901dc497174b042d89e599afc395331814124",
+    "scripts/manuscript/figures/render_selection_20261007.py": "d5e4005bd1ed275783ce4d239bae29d611ac860f6a59da286c93652d4d145033",
+    "scripts/manuscript/figures/gene_interval_view_20261007.py": "47dda56d46c2ca5ef3ae9da721f5295fe27afdfefcb3fc48c922d7681e48000e",
+    "scripts/manuscript/figures/clinical_anatomical_views_20261007.py": "8ce87d56d7dccbb7dc2153175f41f8b5f5d0391123bee2b0cf67136ef54fac27",
+    "scripts/manuscript/figures/temporal_blood_support_20261007.py": "e099f1d18dff0fa7d5fade8f3c8a11be9455d01815c1cbaf73c49956869bea19",
+    "scripts/manuscript/figures/style.py": "e6a865e6501b9e1dad959256a81bdbc734ef57591a4f650876027cbfe5369ba5",
+    "scripts/manuscript/figures/cvd_check.py": "525f9bf1f82debe3a2ce69f3c77f50b2020b2c472089009bc39fe8f07c8e3ad9",
+    "scripts/manuscript/figures/empirical_views.py": "b65dd6ed2f8a2b86d2b8b79b220ef9681bf8db410746e893eeb7d8f97de710d6",
+    "scripts/manuscript/figures/reader_refinement_20261007.py": "8aff9e3c5a6591bb2d999a5bd4bb7b2ae4154a38bb16f3c5187c69a7e3d506fc",
+    "scripts/manuscript/figures/reader_supplement_20261007.py": "7efb60d5133c204280c1f98812933d54af442cce8ab0201f19759ff12a5e07f7",
+    "scripts/manuscript/figures/framework_blood_bridge_time_20261006.py": "be89a3d35e7c913a29c0a813ec5933da353fbdfeaa7dc309b2aaa0bb665b8fee",
+    "scripts/manuscript/figures/biological_story_views.py": "4f81fd8f0fc5b72977b4960fa60af114551f277d5212fe210ff2acd691b4b628",
+    "scripts/manuscript/figures/six_figure_support_20261006.py": "06ae749119c38d0a2d9013e7b01cb76faacb50fc3be7f1f02cbee613aad56e2b",
+    "scripts/manuscript/figures/biological_rna_timing_20261006.py": "680fad5f08349aa4a2301e35d5e8b40bb721fb5ec8349e568d03138f7417bee1"
+  },
+  "source_bundles": {
+    "original_reader": {
+      "path": "outputs/canonical/manuscript_figures/framework_display/reader_refinement_20261007",
+      "manifest_sha256": "57d84c21871756a97ada1b300beea26353b821156e5482d63d04879ed1d85a07"
+    },
+    "clinical_f3": {
+      "path": "outputs/canonical/manuscript_figures/framework_display/reader_revision_20261007/clinical_f3",
+      "manifest_sha256": "b9fbfefa0816c7eafa5881bca89060a9c86360250291459210481b98de1c2f85"
+    },
+    "temporal_s6": {
+      "path": "outputs/canonical/manuscript_figures/framework_display/reader_revision_20261007/temporal_s6",
+      "manifest_sha256": "ab74cf4a443f0d22b44e797b1055bb3898873559350d1c59880957c2130426ad"
+    }
+  },
+  "source_files": {
+    "base_sources": {
+      "path": "outputs/canonical/manuscript_figures/framework_display/reader_revision_20261007/base_sources.json",
+      "sha256": "6e5d05de9dc310f87cce15fcd0f72d7c8a7345ac532cd7b5ce35df56c5210f4e"
+    },
+    "figure1_curated_assets": {
+      "path": "outputs/canonical/manuscript_figures/framework_display/figure1_assets_distinct_entorhinal_20261007/asset_sources.json",
+      "sha256": "90a4a634c3b58d44499a4896b97a5315de535a8d5cca7b790b4fb1d36a41e719"
+    }
+  },
+  "scientific_fits": false,
+  "new_intervals": false,
+  "immutable_original_data_preserved": true,
+  "caption_policy": "Renderer archival/data guards remain exact; selected published text requires exact source/published override hashes in the publication catalogue."
+}

@@ -187,8 +187,15 @@ def load_donors() -> tuple[pd.DataFrame, pd.DataFrame]:
 
 
 def build(arm: pd.DataFrame, tpm: pd.DataFrame, pb: np.ndarray, pos: dict,
-          panel: list[str], id2sym: dict) -> tuple:
-    """Monocyte TPM, brain pseudobulk and the shared-gene views, all on one donor order."""
+          panel: list[str], id2sym: dict,
+          exclude_symbols: frozenset[str] | set[str] | None = None) -> tuple:
+    """Monocyte TPM, brain pseudobulk and the shared-gene views, all on one donor order.
+
+    `exclude_symbols` removes those gene symbols from the SHARED set only, before the microglial
+    expression filter, which acts on each gene independently, so excluding first or after selects
+    the same genes. The monocyte retention filter and `mono_all` are untouched, so the predictive
+    arm is unaffected. None or empty is the published analysis.
+    """
     ids = arm["individualID"].astype(str).tolist()
     raw = tpm[arm["sample"]].T.to_numpy(float)
     keep = (raw >= MIN_TPM).mean(0) >= MIN_FRAC
@@ -196,12 +203,55 @@ def build(arm: pd.DataFrame, tpm: pd.DataFrame, pb: np.ndarray, pos: dict,
 
     pset = {s: j for j, s in enumerate(panel)}
     brain = pb[[pos[i] for i in ids]]
-    shared = [(c, pset[s]) for c, s in enumerate(kept_syms) if s in pset]
+    drop = exclude_symbols or frozenset()
+    shared = [(c, pset[s]) for c, s in enumerate(kept_syms) if s in pset and s not in drop]
     mono_cols = [c for c, _ in shared]
     brain_cols = [b for _, b in shared]
     mg = brain[:, MICROGLIA, :][:, brain_cols]
     expressed = (mg > 0).mean(0) >= MIN_BRAIN_FRAC
     return (ids, raw, np.log2(raw[:, keep] + 1.0), mono_cols, brain_cols, expressed, brain)
+
+
+def population_search(mono_shared_all: np.ndarray, brain: np.ndarray, brain_cols: list[int],
+                      mask: np.ndarray, Zt: np.ndarray, n_perm: int = N_PERM,
+                      seed: int = SEED) -> tuple[dict, dict]:
+    """The same-minus-other gap against every brain population, and the null of its maximum.
+
+    Both sides are residualized on `Zt` per population; the multiplicity across populations is
+    carried by the distribution of the MAXIMUM gap over `n_perm` donor-label permutations, one
+    permutation shared by all populations per draw. Returns the rounded summary `main` records and
+    the unrounded per-population gaps and null draws.
+    """
+    n = len(mono_shared_all)
+    mg_name = CELL_TYPE_ORDER[MICROGLIA]
+    cols = np.asarray(brain_cols)[mask]
+    Mr = residualize(mono_shared_all[:, mask], Zt)
+    mats, gaps, names_ct, full = [], {}, [], {}
+    for c in range(brain.shape[1]):
+        T = brain[:, c, :][:, cols]
+        if T.std() == 0:
+            continue
+        Cx, st = match_statistics(Mr, residualize(T, Zt))
+        nm = CELL_TYPE_ORDER[c] if c < len(CELL_TYPE_ORDER) else f"celltype_{c}"
+        mats.append(Cx); names_ct.append(nm); gaps[nm] = round(st["gap"], 4); full[nm] = st["gap"]
+    rng = np.random.default_rng(seed)
+    rows_i = np.arange(n)
+    offs = np.array([Cx[~np.eye(n, dtype=bool)].mean() for Cx in mats])
+    nmax = np.empty(n_perm)
+    for i in range(n_perm):
+        p = rng.permutation(n)
+        nmax[i] = np.max([Cx[rows_i, p].mean() for Cx in mats] - offs)
+    ranked = sorted(gaps.items(), key=lambda kv: -kv[1])
+    rk = 1 + [k for k, _ in ranked].index(mg_name)
+    entry = {
+        "n_genes": int(mask.sum()), "microglia_rank": rk, "n_cell_types": len(ranked),
+        "microglia_gap": gaps[mg_name], "runner_up": ranked[1] if rk == 1 else ranked[0],
+        "null_of_the_max": {"mean": round(float(nmax.mean()), 4),
+                            "sd": round(float(nmax.std()), 4),
+                            "p_for_microglia": round(p_add_one(nmax, gaps[mg_name]), 4),
+                            "n_perm": n_perm},
+        "gap": dict(ranked)}
+    return entry, {"gap_unrounded": full, "null_max_draws": nmax, "populations": names_ct}
 
 
 def main() -> None:
@@ -284,40 +334,14 @@ def main() -> None:
     # favours microglia; the sensitivity drops that filter and keeps every shared gene. The
     # multiplicity across 31 cell types is carried by the distribution of the MAXIMUM gap.
     Zt = stages["demographics_and_technical_removed"]
-    mg_name = CELL_TYPE_ORDER[MICROGLIA]
     specificity = {}
     for gset, mask in (("microglia_expressed_genes", expressed),
                        ("every_shared_gene", np.ones(len(brain_cols), dtype=bool))):
-        cols = np.asarray(brain_cols)[mask]
-        Mr = residualize(mono_shared_all[:, mask], Zt)
-        mats, gaps, names_ct = [], {}, []
-        for c in range(brain.shape[1]):
-            T = brain[:, c, :][:, cols]
-            if T.std() == 0:
-                continue
-            Cx, st = match_statistics(Mr, residualize(T, Zt))
-            nm = CELL_TYPE_ORDER[c] if c < len(CELL_TYPE_ORDER) else f"celltype_{c}"
-            mats.append(Cx); names_ct.append(nm); gaps[nm] = round(st["gap"], 4)
-        rng = np.random.default_rng(SEED)
-        rows_i = np.arange(n)
-        offs = np.array([Cx[~np.eye(n, dtype=bool)].mean() for Cx in mats])
-        nmax = np.empty(N_PERM)
-        for i in range(N_PERM):
-            p = rng.permutation(n)
-            nmax[i] = np.max([Cx[rows_i, p].mean() for Cx in mats] - offs)
-        ranked = sorted(gaps.items(), key=lambda kv: -kv[1])
-        rk = 1 + [k for k, _ in ranked].index(mg_name)
-        specificity[gset] = {
-            "n_genes": int(mask.sum()), "microglia_rank": rk, "n_cell_types": len(ranked),
-            "microglia_gap": gaps[mg_name], "runner_up": ranked[1] if rk == 1 else ranked[0],
-            "null_of_the_max": {"mean": round(float(nmax.mean()), 4),
-                                "sd": round(float(nmax.std()), 4),
-                                "p_for_microglia": round(p_add_one(nmax, gaps[mg_name]), 4),
-                                "n_perm": N_PERM},
-            "gap": dict(ranked)}
+        specificity[gset], detail = population_search(mono_shared_all, brain, brain_cols, mask, Zt)
         s = specificity[gset]
+        rk, nmax, ranked = s["microglia_rank"], detail["null_max_draws"], s["gap"]
         print(f"  SPECIFICITY on {gset} ({int(mask.sum())} genes): microglia ranks {rk} of "
-              f"{len(ranked)} at {gaps[mg_name]:+.4f}, next {s['runner_up'][0]} "
+              f"{len(ranked)} at {s['microglia_gap']:+.4f}, next {s['runner_up'][0]} "
               f"{s['runner_up'][1]:+.4f}; vs null-of-the-max {nmax.mean():+.4f} "
               f"+/- {nmax.std():.4f}, p {s['null_of_the_max']['p_for_microglia']:.4f}")
 

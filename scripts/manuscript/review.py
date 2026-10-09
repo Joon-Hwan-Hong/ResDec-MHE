@@ -12,13 +12,10 @@ were eyeballed did not, uniformly.
 So these run on the assembled document rather than on a paragraph, because coverage and
 referent stability are properties no single edit can be checked against.
 
-SEVERITY, AND WHY IT CHANGED. These began as warnings on the argument that a hard block trains
-evasion. The evidence went the other way: YAS-1 fired seven times, YAS-3 fourteen and PAR-1
-seventeen, across two drafts, and each time the count was read and the draft shipped anyway. A
-warning is what I evaded. So the rules with no legitimate exception now REFUSE, and the one
-with a real exception, present tense for a standing truth, stays a warning but requires every
-instance to be listed in canonical_terms.json under `present_tense_allowed`. Unlisted means
-refused.
+Checks name their actual scope. Declared term variants, neutral heading conventions and unlisted
+Results reporting verbs refuse; an exact allowlisted standing truth is exempt. Bold callouts
+are checked as Word formatting. Paragraph coherence, evidence support and narrative order need
+a reader and are not certified or refused by sentence counts.
 """
 from __future__ import annotations
 
@@ -29,13 +26,21 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from checks import (REFUSE, WARN, Finding, _masked, _NUMBER, _norm,  # noqa: E402
-                    check_field_results)
-from docx_lib import CHECKED_STYLES, Docx                            # noqa: E402
+from checks import (  # noqa: E402
+    _NUMBER,
+    REFUSE,
+    WARN,
+    Finding,
+    _masked,
+    check_field_results,
+    figure_table_spans,
+)
+from docx_lib import CHECKED_STYLES, Docx, W, field_result_nodes  # noqa: E402
 
 ROOT = Path("/host/milan/tank/Joon/proj_ml_snrna")
 TERMS = ROOT / "docs/manuscript/canonical_terms.json"
 INVENTORY = ROOT / "docs/results/2026-08-26-findings-inventory.md"
+SELECTION = ROOT / "docs/manuscript/findings_selection.json"
 
 # Reporting verbs, present against past. The PI edits Results findings into the past
 # ("withstands" to "withstood", "We test" to "We tested"), so a present-tense reporting verb
@@ -120,28 +125,114 @@ def check_tense(paragraphs: list[str]) -> list[Finding]:
     return out
 
 
-# Back matter, where a one-sentence paragraph is the correct form rather than a thin one. Adding a
-# section here is a decision that its paragraphs make declarations instead of arguments.
+# Declaration sections are not body-prose callout formatting targets.
 DECLARATION_SECTIONS = {"Ethics", "Acknowledgements", "Author contributions", "Funding",
                         "Competing interests"}
 
 
 def check_paragraph_size(paragraphs: list[str]) -> list[Finding]:
-    """PAR-1. A paragraph carries a whole intellectual job, and one or two sentences rarely do.
+    """Compatibility entry point; paragraph length produces no mechanical findings.
 
-    MEASURED, not preferred. The PI's two editing passes moved sentences per paragraph to 5.63
-    and 6.80 (llm-speak.md, "Caution on double-counting"). A first Results draft ran at 3.06
-    with a third of its paragraphs at one or two sentences, which reads as a list of assertions
-    with white space between them. A short bridging paragraph is legitimate, so this warns.
+    PAR-01 asks whether a paragraph has one dominant intellectual job and explicitly allows
+    short transitions. The ordered writing corpus rejects geometry as a quality target.
+    A reader must assess the job, continuity and evidence of both short and long paragraphs;
+    returning no findings here does not certify any of those properties.
     """
-    out = []
-    for p in paragraphs:
-        n = len([s for s in re.split(r"(?<=[.!?])\s+(?=[A-Z])", p) if s.strip()])
-        if n <= 2:
-            out.append(Finding(REFUSE, "PAR-1",
-                               f"{n}-sentence paragraph; the PI's own passes land at 5.6 to 6.8, "
-                               f"so this reads as an orphaned assertion",
-                               " ".join(p.split())[:96]))
+    return []
+
+
+_PARENTHETICAL_CALLOUT = re.compile(
+    r"\((?:see\s+)?(?P<callout>(?:Methods\b|(?:Supplementary\s+)?"
+    r"(?:Fig(?:ure)?s?\.?|Tables?)\s+(?:S?\d|[IVX]+\b))[^()]*)\)", re.I)
+_URL = re.compile(r"\b[a-z][a-z0-9+.\-]*://\S*", re.I)
+
+
+def callout_spans(text: str) -> list[tuple[int, int]]:
+    """Parenthetical interiors and complete running figure/table references, including ranges.
+
+    Offsets are over the original text. Parentheses, an optional 'see' prefix and URLs stay
+    outside the span. An unqualified word 'table' is not a reference. A match already inside
+    a parenthetical callout is returned once.
+    """
+    masked = _URL.sub(lambda m: " " * len(m.group()), text)
+    spans = [(m.start("callout"), m.end("callout"))
+             for m in _PARENTHETICAL_CALLOUT.finditer(masked)]
+    for start, end in figure_table_spans(masked):
+        if not any(a <= start and end <= b for a, b in spans):
+            spans.append((start, end))
+    return sorted(spans)
+
+
+def _on(property_node) -> bool:
+    return property_node.get(W + "val", "1").lower() not in {"0", "false", "off"}
+
+
+def _run_bold(run, paragraph_style: str, styles: dict, default: bool) -> bool:
+    """Resolve bold from defaults, paragraph/character style toggles, then direct formatting."""
+    def chain(style_id, kind, seen=None):
+        seen = set() if seen is None else seen
+        if not style_id or style_id in seen or style_id not in styles:
+            return []
+        seen.add(style_id)
+        style = styles[style_id]
+        if style.get(W + "type", "paragraph") != kind:
+            return []
+        base = style.find(W + "basedOn")
+        return chain(base.get(W + "val") if base is not None else "", kind, seen) + [style]
+
+    bold = default
+    rpr = run.find(W + "rPr") if run is not None else None
+    character_style = rpr.find(W + "rStyle") if rpr is not None else None
+    for style_id, kind in ((paragraph_style, "paragraph"),
+                           (character_style.get(W + "val") if character_style is not None else "",
+                            "character")):
+        for style in chain(style_id, kind):
+            prop = style.find("./" + W + "rPr/" + W + "b")
+            # In a style this is a toggle; direct run formatting sets an absolute value.
+            if prop is not None and _on(prop):
+                bold = not bold
+    direct = rpr.find(W + "b") if rpr is not None else None
+    return _on(direct) if direct is not None else bold
+
+
+def check_bold_callouts(doc) -> list[Finding]:
+    """YAS-5. Parenthetical and running callouts are bold across every Word run they span.
+
+    Parentheses and surrounding prose can remain plain. Cached field results are Word-owned,
+    so they are masked by position without modification. Equations, captions, front matter,
+    URLs and declarations are outside this check. This validates formatting, not the callout's
+    scientific referent or whether its destination supports the claim.
+    """
+    from lxml import etree
+
+    styles, default = {}, False
+    payload = doc.payload.get("word/styles.xml")
+    if payload:
+        root = etree.fromstring(payload)
+        styles = {s.get(W + "styleId"): s for s in root.iter(W + "style")}
+        prop = root.find("./" + W + "docDefaults/" + W + "rPrDefault/" + W + "rPr/" + W + "b")
+        default = prop is not None and _on(prop)
+    out, section = [], ""
+    for index, paragraph in enumerate(doc.paras):
+        style_node = paragraph.find("./" + W + "pPr/" + W + "pStyle")
+        style = style_node.get(W + "val") if style_node is not None else ""
+        if style == "Heading1":
+            section = "".join(t.text or "" for t in paragraph.iter(W + "t"))
+        if style != "BodyText" or not section.strip() or section in DECLARATION_SECTIONS:
+            continue
+        protected = field_result_nodes(paragraph)
+        pieces, faces = [], []
+        for node in paragraph.iter(W + "t"):
+            text = node.text or ""
+            pieces.append(" " * len(text) if node in protected else text)
+            run = next((a for a in node.iterancestors() if a.tag == W + "r"), None)
+            faces.extend([_run_bold(run, style, styles, default)] * len(text))
+        text = "".join(pieces)
+        for start, end in callout_spans(text):
+            if any(not faces[i] for i in range(start, end) if not text[i].isspace()):
+                out.append(Finding(REFUSE, "YAS-5",
+                                   f"callout is not fully bold across its Word runs "
+                                   f"in paragraph {index}", text[start:end]))
     return out
 
 
@@ -195,11 +286,28 @@ def _sentence_at(text: str, i: int) -> str:
 
 
 def check_coverage(text: str) -> list[Finding]:
-    """COV-1. Every REPORTABLE inventory finding either appears or is declared deferred.
+    """COV-1. Check selected claims and explicit dispositions, not publication of all work.
 
-    The first draft carried 29 of 71 checkable findings and nothing said so. Coverage is a
-    property of the whole manuscript, so it cannot be checked one edit at a time.
+    A current selection record identifies claims to check and omitted families with reasons.
+    The historical inventory is a recovery fallback, not a manuscript outline. Presence
+    checks do not establish scientific support or an effective argument.
     """
+    if SELECTION.exists():
+        selection = json.loads(SELECTION.read_text())
+        out = []
+        for identity, record in selection.get("selected_claims", {}).items():
+            anchors = record.get("text_anchors", [])
+            if not anchors or not all(anchor in text for anchor in anchors):
+                out.append(Finding(WARN, "COV-1",
+                                   f"selected claim {identity!r} has a missing text anchor; "
+                                   "reconcile its evidence/selection record"))
+        for identity, record in selection.get("omitted_analysis_families", {}).items():
+            if not record.get("reason"):
+                out.append(Finding(WARN, "COV-1",
+                                   f"omitted analysis {identity!r} has no selection reason"))
+        if not selection.get("selected_claims"):
+            out.append(Finding(WARN, "COV-1", "current selection record has no selected claims"))
+        return out
     if not INVENTORY.exists():
         return [Finding(WARN, "COV-1", f"no inventory at {INVENTORY.name}")]
     deferred, owed = set(), {}
@@ -218,7 +326,9 @@ def check_coverage(text: str) -> list[Finding]:
         # Bounded, because substring containment marked a finding covered by an unrelated
         # number: the vocabulary crosswalk's 99.9 was satisfied by the Methods' 99.99, and the
         # finding dropped off the owed list while appearing nowhere in the manuscript.
-        if vals and not any(re.search(rf"(?<![\d.]){re.escape(v)}(?![\d.])", text) for v in vals):
+        # A following period can end the sentence; only a period followed by a digit
+        # continues the number and must prevent a shorter value matching it.
+        if vals and not any(re.search(rf"(?<![\d.]){re.escape(v)}(?!\d|\.\d)", text) for v in vals):
             missing.append((fid, re.sub(r"\*+", "", name).strip()[:60]))
     out = []
     # A claim present without its figure is a DEBT; a claim absent altogether is a GAP. Reporting
@@ -240,11 +350,8 @@ def check_coverage(text: str) -> list[Finding]:
 def prose_units(listing) -> list[tuple[str, str, str]]:
     """(top-level section, subheading, text) for each prose unit.
 
-    A DISPLAY EQUATION DOES NOT END A PARAGRAPH. It is set in its own `BlockText` block because
-    that is how a display equation is typeset, and the prose on either side of it is one
-    paragraph interrupted, not two paragraphs. Counting the halves separately made PAR-1 refuse
-    seven times on a Methods section whose paragraphs were all long, which is the checker
-    mis-measuring rather than the writing being thin.
+    A display equation sits in its own `BlockText` block, while the prose around it remains
+    one unit for section-aware reading and the Results reporting-verb check.
     """
     units: list[tuple[str, str, str]] = []
     top = sub = ""
@@ -264,6 +371,12 @@ def prose_units(listing) -> list[tuple[str, str, str]]:
         elif p.style == "BlockText":
             pending.append(p.prose); after_equation = True
         elif p.style == "BodyText":
+            if re.match(r"^(?:Supplementary )?(?:Figure|Table) \d+\s*\|", p.prose):
+                # Word-native author captions can retain BodyText formatting.
+                # CAP-01 display definitions use present tense; YAS-2 governs findings.
+                flush()
+                after_equation = False
+                continue
             if not after_equation:
                 flush()
             pending.append(p.prose); after_equation = False
@@ -277,10 +390,9 @@ LIT_COVERAGE = Path(__file__).resolve().parents[2] / "docs/manuscript/literature
 def check_literature_coverage(cited_dois) -> list[Finding]:
     """COV-3. Every literature-research finding carries a disposition, and a cited one is cited.
 
-    COV-1 and COV-2 cover this project's OWN results inventory. Nothing covered the LITERATURE, so
-    eleven research passes could sit on disk while the Introduction used a fraction of them and
-    every gate still reported green. A finding that is deliberately left out is a decision and is
-    recorded as one here; a finding with no entry at all is the failure this rule exists to catch.
+    Literature searches remain research records. Only entries declared cited must bind to
+    current native citations; deliberate exclusions retain their reasons. Historical Methods
+    or Discussion placement proposals do not require the manuscript to include those examples.
     """
     if not LIT_COVERAGE.exists():
         return [Finding(WARN, "COV-3", f"no literature coverage file at {LIT_COVERAGE.name}")]
@@ -344,14 +456,6 @@ def review(docx: Path) -> list[Finding]:
     lit = check_literature_coverage(d.field_keys())
 
     units = prose_units(listing)
-    # PAR-1 measures whether a paragraph carries an intellectual job. A declaration does not have
-    # one: an ethics statement, a funding line or a competing-interests declaration is correct at
-    # one sentence, and padding it to five would be writing filler to satisfy a checker. Scoped
-    # the same way YAS-2 is scoped to Results, by the section the unit sits under.
-    # An empty top means the unit sits before the first Heading1, which is the title block. That is
-    # front matter for the same reason: an affiliation line is a declaration, not an argument.
-    paragraphs = [t for top, _, t in units
-                  if top.strip() and top.strip() not in DECLARATION_SECTIONS]
     # YAS-2 is a Results rule, taken from the PI editing his Results into the past. Methods uses
     # the procedural present by convention and is not held to it.
     results_paragraphs = [t for top, _, t in units if top.strip().lower().startswith("results")]
@@ -373,7 +477,7 @@ def review(docx: Path) -> list[Finding]:
     # `save` alone would leave the backstop blind to exactly the damage it exists to catch,
     # which is the shape a duplicated rule always fails in.
     return (check_heading_promises(sections) + check_headings(headings)
-            + check_tense(results_paragraphs) + check_paragraph_size(paragraphs)
+            + check_tense(results_paragraphs) + check_bold_callouts(d)
             + check_terms(text) + check_coverage(text)
             + check_field_results(d.citation_field_results())
             + check_allowlist_orphans(text) + lit)

@@ -81,7 +81,7 @@ def per_ct_aux(consensus: pd.DataFrame, threshold: float) -> dict[str, dict]:
     return out
 
 
-def arm_threshold_and_aux() -> dict:
+def arm_threshold_and_aux(arm_per_gene: Path = ARM_CONSENSUS_DIR / "per_gene_consensus.csv") -> dict:
     """Calibrate the absolute RRA p threshold on the arm, and score the arm with it.
 
     The threshold is the LARGEST RRA p among the arm's genes at Storey q < 0.10, which is the
@@ -90,7 +90,7 @@ def arm_threshold_and_aux() -> dict:
     and a strict comparison drops it on float drift alone.
     """
     per_gene = pd.read_csv(
-        ARM_CONSENSUS_DIR / "per_gene_consensus.csv",
+        arm_per_gene,
         usecols=["cell_type", "gene", "rra_p", "rra_q_storey"],
     )
     sig = per_gene[per_gene["rra_q_storey"] < _MODERATE_Q]
@@ -123,11 +123,13 @@ def main() -> int:
     parser.add_argument(
         "--force", action="store_true", help="recompute aux files that already exist"
     )
+    parser.add_argument("--arm-per-gene", type=Path, default=ARM_CONSENSUS_DIR / "per_gene_consensus.csv",
+                        help="observed-arm per-gene consensus the threshold is calibrated on")
     args = parser.parse_args()
 
     arm_aux_path = args.draws_dir / ARM_AUX.name
     if args.force or not arm_aux_path.is_file():
-        arm = arm_threshold_and_aux()
+        arm = arm_threshold_and_aux(args.arm_per_gene)
         args.draws_dir.mkdir(parents=True, exist_ok=True)
         arm_aux_path.write_text(json.dumps(arm, indent=2))
         print(f"arm threshold {arm['arm_realized_rra_p_threshold']:.6e} "

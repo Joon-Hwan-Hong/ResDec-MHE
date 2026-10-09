@@ -26,8 +26,11 @@ VARIANT="${VARIANT:?set VARIANT, e.g. gpath_only}"
 SEEDS="${SEEDS:-42 21}"
 GPU="${GPU:-0}"          # which card to place this variant on; two variants can run at once
 FOLDS="${FOLDS:-0}"
-NESTED_SPLITS=outputs/splits_nested.json
-CANON_SPLITS=outputs/splits.json
+# A variant on a DERIVED cohort (the 468-donor decline target) passes its own pair, e.g.
+# outputs/splits_slope468_nested.json and outputs/splits_slope468.json; the defaults are the
+# 516-donor pair every earlier run used.
+NESTED_SPLITS="${NESTED_SPLITS:-outputs/splits_nested.json}"
+CANON_SPLITS="${CANON_SPLITS:-outputs/splits.json}"
 VDIR="outputs/canonical/cogn_residual/$VARIANT"
 RESID_CACHE="$VDIR/cache"                  # canonical residual target, deliberately reused
 NT="$VDIR/nested_tabpfn_cache"
@@ -35,8 +38,11 @@ NR="$VDIR/nested_rf_cache"
 NS="$VDIR/nested_stacked_cache"
 CS="$VDIR/stacked_cache"                   # canonical stacked cache, for the reinfer
 CFG="configs/resdec_mhe/cogn_residual/${VARIANT}.yaml"
-OUT="outputs/audit_nested_variants/$VARIANT"
-LOG=.scratchpad/evidence
+OUT="${OUT:-outputs/audit_nested_variants/$VARIANT}"
+LOG="${LOG:-.scratchpad/evidence}"
+# CACHE_ONLY=1 builds and guards the nested caches, then exits, so two seed lanes can then train
+# on separate cards without racing on the build.
+CACHE_ONLY="${CACHE_ONLY:-0}"
 mkdir -p "$OUT" "$LOG" "$NT" "$NR" "$NS"
 say(){ printf '[%s] %s\n' "$(date -Is)" "$*"; }
 
@@ -104,6 +110,7 @@ if missing:
 GUARD
   [ $? -ne 0 ] && { say "FATAL: nested stacked cache does not cover fold $F's inner val"; exit 1; }
 done
+if [ "$CACHE_ONLY" = 1 ]; then say "CACHE_ONLY: nested caches built and guarded; exiting"; exit 0; fi
 
 for F in $FOLDARG; do
  for SEED in $SEEDS; do

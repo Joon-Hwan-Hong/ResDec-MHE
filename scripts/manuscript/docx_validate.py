@@ -19,6 +19,7 @@ Word-visible consequence. This is not a schema validator and does not pretend to
 from __future__ import annotations
 
 import argparse
+from collections import defaultdict
 import re
 import sys
 import zipfile
@@ -29,6 +30,73 @@ from lxml import etree
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 PR = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+CT = "{http://schemas.openxmlformats.org/package/2006/content-types}"
+W14 = "{http://schemas.microsoft.com/office/word/2010/wordml}"
+MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
+
+
+def opc_name_key(name: str) -> str:
+    """OPC names compare without ASCII case, even on a case-sensitive filesystem."""
+    return name.translate(str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+                                       "abcdefghijklmnopqrstuvwxyz"))
+
+
+def check_package_names(zf: zipfile.ZipFile) -> list[str]:
+    """Reject ambiguous ZIP members and content-type declarations before Word sees them.
+
+    A historical figure_s2.png survived beside the active figure_S2.png. ZIP and
+    LibreOffice accepted it; Word reported unreadable content. OPC part names and
+    content-type overrides are case-insensitive (ECMA-376 Part 2, 7.2.3.5).
+    """
+    bad = []
+    names = defaultdict(list)
+    for name in zf.namelist():
+        if not name.endswith("/"):
+            names[opc_name_key(name)].append(name)
+    for group in names.values():
+        if len(group) > 1:
+            bad.append(f"OPC package names collide ignoring ASCII case: {group!r}")
+    if "[Content_Types].xml" in zf.namelist():
+        root = etree.fromstring(zf.read("[Content_Types].xml"))
+        for tag, attr in (("Override", "PartName"), ("Default", "Extension")):
+            declarations = defaultdict(list)
+            for node in root.iter(CT + tag):
+                name = node.get(attr)
+                if name is not None:
+                    declarations[opc_name_key(name)].append(name)
+            for group in declarations.values():
+                if len(group) > 1:
+                    bad.append(f"content-type {tag} declarations collide ignoring ASCII "
+                               f"case: {group!r}")
+    return bad
+
+
+def _exclusive_alternatives(first, second) -> bool:
+    """Sibling Choice/Fallback branches are not simultaneously visible paragraphs."""
+    def branches(node):
+        return {parent.getparent(): parent for parent in node.iterancestors()
+                if parent.tag in {MC + "Choice", MC + "Fallback"}
+                and parent.getparent() is not None
+                and parent.getparent().tag == MC + "AlternateContent"}
+    a, b = branches(first), branches(second)
+    return any(a[parent] is not b[parent] for parent in a.keys() & b.keys())
+
+
+def check_paragraph_ids(root, part: str) -> list[str]:
+    """Word paragraph IDs must be valid and unique within a part (MS-DOCX 2.6.2.3)."""
+    bad, used = [], defaultdict(list)
+    for node in root.iter(W + "p"):
+        raw = node.get(W14 + "paraId")
+        if raw is None:
+            continue
+        if not re.fullmatch(r"[0-9A-Fa-f]{8}", raw) or not 0 < int(raw, 16) < 0x80000000:
+            bad.append(f"{part} has invalid w14:paraId {raw!r}")
+            continue
+        value = int(raw, 16)
+        if any(not _exclusive_alternatives(prior, node) for prior in used[value]):
+            bad.append(f"{part} repeats paragraph w14:paraId {raw!r}")
+        used[value].append(node)
+    return bad
 
 
 def _tag(e) -> str:
@@ -111,6 +179,9 @@ def validate(path: Path) -> list[str]:
                 problems.append(f"{part} is not well-formed XML: {e}")
         if problems:
             return problems
+        problems += check_package_names(zf)
+        for part in [n for n in zf.namelist() if n.startswith("word/") and n.endswith(".xml")]:
+            problems += check_paragraph_ids(etree.fromstring(zf.read(part)), part)
         problems += check_tree(etree.fromstring(zf.read("word/document.xml")))
         problems += check_references(zf, "word/document.xml")
         problems += check_notes(zf)

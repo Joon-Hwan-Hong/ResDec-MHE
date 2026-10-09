@@ -24,7 +24,7 @@ from numpy.typing import NDArray
 from scipy.stats import norm
 
 from src.analysis.cohort_inference._bootstrap import empirical_two_sided_p
-from src.analysis.cohort_inference._helpers import consensus_sign
+from src.analysis.cohort_inference._helpers import consensus_sign, covariate_blocks
 from src.analysis.cohort_inference._parallel import resolve_inner_n_jobs
 from src.analysis.cohort_inference.fdr import bh_fdr, storey_q_value
 
@@ -52,6 +52,7 @@ def _fit_one_pair(
     cogn: NDArray,
     path: NDArray,
     gene: NDArray,
+    covariates: NDArray | None = None,
 ) -> tuple[float, float, float, float, float] | None:
     """Fit the two OLS regressions and return ``(a, b, c_prime, se_a, se_b)``.
 
@@ -61,9 +62,20 @@ def _fit_one_pair(
     ``Y = c_0 + c_prime * path + b * M``. Both fits use ``cov_type='HC3'``
     so the standard errors are heteroskedasticity-consistent (MacKinnon-White)
     in line with the rest of the cohort-inference helpers.
+
+    ``covariates`` (``Z``, shape ``(n, k)``) enter BOTH models as added main
+    effects, after the named terms: ``M ~ [1, path, Z]`` and
+    ``Y ~ [1, path, M, Z]``, so ``a``, ``c_prime`` and ``b`` keep their column
+    indices. ``None`` builds exactly the unadjusted designs.
     """
-    X_m = sm.add_constant(path, has_constant="add")
-    X_y = sm.add_constant(np.column_stack([path, gene]), has_constant="add")
+    if covariates is None:
+        X_m = sm.add_constant(path, has_constant="add")
+        X_y = sm.add_constant(np.column_stack([path, gene]), has_constant="add")
+    else:
+        X_m = sm.add_constant(np.column_stack([path, covariates]), has_constant="add")
+        X_y = sm.add_constant(
+            np.column_stack([path, gene, covariates]), has_constant="add"
+        )
     # Rank check up-front: statsmodels does not raise on rank-deficient
     # designs (it silently splits collinear coefficients and reports finite
     # SEs), so we guard against it explicitly here.
@@ -101,19 +113,104 @@ def _bootstrap_acme(
     gene: NDArray,
     n_bootstrap: int,
     seed: int,
+    covariates: NDArray | None = None,
 ) -> NDArray:
-    """Subject-level bootstrap of ACME = a*b. Returns finite ACME draws."""
+    """Subject-level bootstrap of ACME = a*b. Returns finite ACME draws.
+
+    Covariate rows are resampled with the same donor indices; the RNG draws are
+    the same with or without covariates, so the resamples match.
+    """
     rng = np.random.default_rng(seed)
     n = cogn.size
     out = np.empty(n_bootstrap, dtype=np.float64)
     out.fill(np.nan)
     for i in range(n_bootstrap):
         idx = rng.integers(0, n, size=n)
-        fit = _fit_one_pair(cogn[idx], path[idx], gene[idx])
+        fit = _fit_one_pair(
+            cogn[idx], path[idx], gene[idx],
+            None if covariates is None else covariates[idx],
+        )
         if fit is None:
             continue
         a_b, b_b, _, _, _ = fit
         out[i] = a_b * b_b
+    return out[np.isfinite(out)]
+
+
+def _batched_ols_hc3(X: NDArray, y: NDArray) -> tuple[NDArray, NDArray]:
+    """statsmodels' ``OLS(y, X).fit(cov_type="HC3")`` over a stack of designs.
+
+    ``X`` is ``(B, n, k)`` and ``y`` is ``(B, n)``. Returns ``(params, ok)`` where
+    ``ok`` is the per-replicate acceptance rule of :func:`_fit_one_pair`: full
+    column rank at ``np.linalg.matrix_rank``'s tolerance, and finite params and
+    HC3 SEs. The arithmetic follows statsmodels 0.14 (``pinv_extended`` at rcond
+    1e-15, leverage ``diag(X ncov X')``, scale ``(resid / (1 - h))**2``) as
+    stacked LAPACK/BLAS calls, so values agree to rounding, not bit for bit.
+    """
+    n, k = X.shape[1:]
+    u, s, vt = np.linalg.svd(X, full_matrices=False)
+    # np.linalg.matrix_rank's tolerance, applied to the same singular values.
+    s_max = s.max(axis=1, keepdims=True)
+    ok = (s > s_max * max(n, k) * np.finfo(X.dtype).eps).sum(axis=1) == k
+    cutoff = 1e-15 * s_max
+    s_inv = np.where(s > cutoff, 1.0 / np.where(s > cutoff, s, 1.0), 0.0)
+    pinv = np.matmul(np.swapaxes(vt, 1, 2), s_inv[:, :, None] * np.swapaxes(u, 1, 2))
+    params = np.einsum("bkn,bn->bk", pinv, y)
+    ncov = np.matmul(pinv, np.swapaxes(pinv, 1, 2))
+    h = np.einsum("bij,bij->bi", np.matmul(X, ncov), X)
+    # Where a donor's leverage is near 1, whether statsmodels' 1 - h is exactly
+    # zero (replicate dropped) depends on summation order, so those replicates
+    # take statsmodels' own _abat_diagonal expression.
+    for b in np.flatnonzero(np.any(np.abs(1.0 - h) < 1e-6, axis=1)):
+        h[b] = np.einsum("ij,ik,kj->i", X[b], X[b], ncov[b])
+    resid = y - np.einsum("bnk,bk->bn", X, params)
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        scale = (resid / (1.0 - h)) ** 2
+        var = np.einsum("bkn,bn->bk", pinv * pinv, scale)
+        se = np.sqrt(var)
+    ok &= np.all(np.isfinite(se), axis=1) & np.all(np.isfinite(params), axis=1)
+    return params, ok
+
+
+def _bootstrap_acme_batched(
+    cogn: NDArray,
+    path: NDArray,
+    gene: NDArray,
+    n_bootstrap: int,
+    seed: int,
+    covariates: NDArray | None = None,
+    chunk: int = 8,
+) -> NDArray:
+    """:func:`_bootstrap_acme` with the replicates fitted as stacked arrays.
+
+    The resample indices are the same stream (``Generator.integers`` yields the
+    same values drawn row by row or as one ``(B, n)`` block) and a replicate is
+    kept under the same rule, so the returned draws match the reference to
+    floating-point rounding. A chunk whose stacked SVD fails falls back to the
+    reference refits for that chunk.
+    """
+    rng = np.random.default_rng(seed)
+    n = cogn.size
+    idx_all = rng.integers(0, n, size=(n_bootstrap, n))
+    cov = np.empty((n, 0)) if covariates is None else covariates
+    X_m_full = np.column_stack([np.ones(n), path, cov])
+    X_y_full = np.column_stack([np.ones(n), path, gene, cov])
+    out = np.full(n_bootstrap, np.nan)
+    for lo in range(0, n_bootstrap, chunk):
+        idx = idx_all[lo:lo + chunk]
+        try:
+            pm, ok_m = _batched_ols_hc3(X_m_full[idx], gene[idx])
+            py, ok_y = _batched_ols_hc3(X_y_full[idx], cogn[idx])
+        except np.linalg.LinAlgError:
+            for j, row in enumerate(idx):
+                fit = _fit_one_pair(cogn[row], path[row], gene[row],
+                                    None if covariates is None else covariates[row])
+                if fit is not None:
+                    out[lo + j] = fit[0] * fit[1]
+            continue
+        keep = ok_m & ok_y & np.isfinite(py[:, 1])
+        ab = pm[:, 1] * py[:, 2]
+        out[lo:lo + len(idx)] = np.where(keep, ab, np.nan)
     return out[np.isfinite(out)]
 
 
@@ -192,7 +289,10 @@ def _bca_interval(
     return (lo, hi)
 
 
-def _jackknife_acme(cogn: NDArray, path: NDArray, gene: NDArray) -> NDArray:
+def _jackknife_acme(
+    cogn: NDArray, path: NDArray, gene: NDArray,
+    covariates: NDArray | None = None,
+) -> NDArray:
     """Leave-one-subject-out jackknife of ACME = a*b. Returns finite replicates.
 
     One refit per held-out subject via :func:`_fit_one_pair` (same estimator as
@@ -205,7 +305,10 @@ def _jackknife_acme(cogn: NDArray, path: NDArray, gene: NDArray) -> NDArray:
     keep = np.ones(n, dtype=bool)
     for i in range(n):
         keep[i] = False
-        fit = _fit_one_pair(cogn[keep], path[keep], gene[keep])
+        fit = _fit_one_pair(
+            cogn[keep], path[keep], gene[keep],
+            None if covariates is None else covariates[keep],
+        )
         keep[i] = True
         if fit is None:
             continue
@@ -223,10 +326,22 @@ def _process_one_pair(
     gene_vec: NDArray,
     n_bootstrap: int,
     seed: int,
+    covariates: NDArray | None = None,
+    bca_ci: bool = True,
+    batched_bootstrap: bool = False,
 ) -> _RowDict:
     """Compute Imai-Tingley ACME/ADE + bootstrap CI + Sobel cross-check for
-    one (CT, gene) pair after NaN drop."""
+    one (CT, gene) pair after NaN drop. ``covariates`` (``(n_subj, k)`` or
+    ``None``) enter the mediator and outcome models; a donor with a non-finite
+    covariate is dropped. ``bca_ci=False`` skips the jackknife and leaves the BCa
+    endpoints NaN; every other field, ``p`` included, is unchanged.
+    ``batched_bootstrap=True`` fits the bootstrap with
+    :func:`_bootstrap_acme_batched`."""
     valid = np.isfinite(cogn) & np.isfinite(path) & np.isfinite(gene_vec)
+    n_cov = 0
+    if covariates is not None:
+        valid &= np.all(np.isfinite(covariates), axis=1)
+        n_cov = int(covariates.shape[1])
     n_used = int(valid.sum())
     nan = float("nan")
     row: _RowDict = {
@@ -248,15 +363,16 @@ def _process_one_pair(
         "n_used": n_used,
     }
     # Y-model has 3 parameters (intercept, path, gene); need >= 4 finite obs
-    # for df_residual >= 1.
-    if n_used < 4:
+    # for df_residual >= 1. Each covariate adds one parameter.
+    if n_used < 4 + n_cov:
         return row
 
     cogn_v = cogn[valid]
     path_v = path[valid]
     gene_v = gene_vec[valid]
+    cov_v = covariates[valid] if covariates is not None else None
 
-    fit = _fit_one_pair(cogn_v, path_v, gene_v)
+    fit = _fit_one_pair(cogn_v, path_v, gene_v, cov_v)
     if fit is None:
         return row
     a, b, c_prime, se_a, se_b = fit
@@ -265,12 +381,16 @@ def _process_one_pair(
     total = acme + ade
     prop = acme / total if np.isfinite(total) and total != 0.0 else float("nan")
 
-    boot_acme = _bootstrap_acme(cogn_v, path_v, gene_v, n_bootstrap, seed)
+    bootstrap = _bootstrap_acme_batched if batched_bootstrap else _bootstrap_acme
+    boot_acme = bootstrap(cogn_v, path_v, gene_v, n_bootstrap, seed, cov_v)
     if boot_acme.size > 0:
         ci_pct_lo = float(np.percentile(boot_acme, 2.5))
         ci_pct_hi = float(np.percentile(boot_acme, 97.5))
-        jack = _jackknife_acme(cogn_v, path_v, gene_v)
-        ci_lo, ci_hi = _bca_interval(boot_acme, theta_hat=acme, jack=jack)
+        if bca_ci:
+            jack = _jackknife_acme(cogn_v, path_v, gene_v, cov_v)
+            ci_lo, ci_hi = _bca_interval(boot_acme, theta_hat=acme, jack=jack)
+        else:
+            ci_lo = ci_hi = float("nan")
         acme_p = empirical_two_sided_p(boot_acme)
     else:
         ci_lo = ci_hi = ci_pct_lo = ci_pct_hi = acme_p = float("nan")
@@ -308,6 +428,10 @@ def fit_formal_mediation(
     n_bootstrap: int = 1000,
     seed: int = 42,
     n_jobs: int = -1,
+    covariate_cols: tuple[str, ...] | list[str] = (),
+    ct_covariate_cols: dict[str, list[str]] | None = None,
+    bca_ci: bool = True,
+    batched_bootstrap: bool = False,
 ) -> pd.DataFrame:
     """Per-(CT, gene) Imai-Tingley nonparametric mediation analysis.
 
@@ -376,6 +500,23 @@ def fit_formal_mediation(
         :func:`src.analysis.cohort_inference._parallel.resolve_inner_n_jobs`)
         to avoid loky-inside-loky oversubscription. Per-pair deterministic
         seeds make the result backend-independent.
+    covariate_cols
+        Donor-level columns of ``cohort_df`` added as main effects to BOTH the
+        mediator model ``M ~ [1, path, Z]`` and the outcome model
+        ``Y ~ [1, path, M, Z]``, and carried through every bootstrap and
+        jackknife refit. Used as given; standardize before passing. Default
+        empty, which reproduces the unadjusted analysis exactly.
+    ct_covariate_cols
+        ``{cell_type_name: [columns]}`` appended after ``covariate_cols`` for
+        that cell type only.
+    bca_ci
+        ``False`` skips the leave-one-out jackknife, which feeds only the BCa
+        endpoints (then NaN). ``p``, ``effect_sign`` and the percentile CI are
+        unchanged, so a caller that reads only those can save its cost.
+    batched_bootstrap
+        ``True`` fits the bootstrap replicates as stacked arrays
+        (:func:`_bootstrap_acme_batched`): the same resamples and acceptance
+        rule, equal to the reference to floating-point rounding.
 
     Returns
     -------
@@ -438,6 +579,10 @@ def fit_formal_mediation(
             f"len(gene_names)={len(gene_names)} != n_gene={n_gene}"
         )
 
+    cov_by_ct = covariate_blocks(
+        cohort_df, cell_type_names,
+        covariate_cols=covariate_cols, ct_covariate_cols=ct_covariate_cols,
+    )
     pair_args = []
     for ct_idx, ct_name in enumerate(cell_type_names):
         for g_idx, gene_name in enumerate(gene_names):
@@ -450,6 +595,9 @@ def fit_formal_mediation(
                     "gene_vec": pseudobulk_arr[:, ct_idx, g_idx],
                     "n_bootstrap": n_bootstrap,
                     "seed": seed + ct_idx * 7919 + g_idx,
+                    "covariates": cov_by_ct[ct_idx],
+                    "bca_ci": bca_ci,
+                    "batched_bootstrap": batched_bootstrap,
                 }
             )
 

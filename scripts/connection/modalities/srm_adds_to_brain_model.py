@@ -12,8 +12,8 @@ Both readouts are out-of-fold on the SAME project folds so neither is advantaged
                  encoder behind the retracted T2 "+0.0757").
   * SRM        = ridge over the panel, alpha by inner 5-fold CV on the training split only, scored
                  out-of-fold on the same folds. No log (the release is already log-scale and centred);
-                 NaNs imputed at the FOLD-WISE training column mean, so a donor's imputation never
-                 depends on the fold they are scored in -- the leakage discipline of EXP-160/D542.
+                 NaNs imputed at the FOLD-WISE training column mean, without using scoring-donor
+                 values to set that mean -- the leakage discipline of EXP-160/D542.
 
 Asked as a partial correlation rather than a stacked model, for the reason given in EXP-160: stacking
 two predictors and quoting the gain invites optimism unless the stack is itself cross-validated, and
@@ -21,7 +21,7 @@ the partial correlation answers "is there independent information" directly with
 machinery as every other arm.
 """
 from __future__ import annotations
-import json, os, sys
+import argparse, hashlib, json, os, sys, tempfile
 from pathlib import Path
 for _v in ("OMP_NUM_THREADS","OPENBLAS_NUM_THREADS","MKL_NUM_THREADS","NUMEXPR_NUM_THREADS"):
     os.environ.setdefault(_v,"1")
@@ -45,7 +45,81 @@ def partial_r(x,y,C):
     C=np.asarray(C).reshape(len(C),-1)
     rx=x-LinearRegression().fit(C,x).predict(C); ry=y-LinearRegression().fit(C,y).predict(C)
     return float(stats.pearsonr(rx,ry)[0])
-def main():
+
+def prepare_fold(X, tr, va):
+    """Use fresh raw rows and the existing mean/eligibility criteria on training rows only.
+
+    Preprocessing belongs to the outer training fold, as in the source procedure;
+    the shared ridge helper retains its existing inner-CV preprocessing boundary.
+    No half-minimum, detection threshold or additional variance threshold is used.
+    """
+    Xtr = np.array(X[tr], dtype=float, copy=True)
+    Xva = np.array(X[va], dtype=float, copy=True)
+    mu = np.nanmean(Xtr, axis=0)
+    for block in (Xtr, Xva):
+        rows, cols = np.where(~np.isfinite(block))
+        block[rows, cols] = mu[cols]
+    keep = np.isfinite(Xtr).all(0) & (Xtr.std(0) > 0)
+    return Xtr[:, keep], Xva[:, keep], keep, mu
+
+def predict_oof(X, y, folds):
+    """Score the supplied frozen folds without carrying imputations between folds."""
+    ps = np.full(len(y), np.nan)
+    metadata = []
+    for f, (tr, va) in enumerate(folds):
+        Xtr, Xva, keep, mu = prepare_fold(X, tr, va)
+        ps[va] = fitpred(Xtr, y[tr], Xva)
+        metadata.append({
+            "fold": f,
+            "n_train": int(len(tr)),
+            "n_scored": int(len(va)),
+            "n_feat": int(keep.sum()),
+            "training_indices": tr.tolist(),
+            "scoring_indices": va.tolist(),
+            "retained_feature_indices": np.flatnonzero(keep).tolist(),
+            "training_column_means": mu[keep].tolist(),
+            "imputed_training_cells_retained_features": int(
+                (~np.isfinite(X[tr][:, keep])).sum()),
+            "imputed_scoring_cells_retained_features": int(
+                (~np.isfinite(X[va][:, keep])).sum()),
+        })
+    return ps, metadata
+
+def file_provenance(path):
+    path = Path(path)
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return {"path": str(path.resolve()), "sha256": digest.hexdigest()}
+
+def build_parser():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--output", type=Path,
+        default=ROOT/"outputs/canonical/modalities_snapshot/srm_adds_to_brain_model.json",
+        help="Result JSON; use a separate candidate path before canonical promotion.")
+    return parser
+
+def write_result(path, out):
+    """Replace only the requested result after its complete JSON has been written."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", dir=path.parent, prefix=f".{path.name}.", suffix=".tmp",
+            delete=False, encoding="utf-8",
+        ) as stream:
+            temporary = Path(stream.name)
+            json.dump(out, stream, indent=2)
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
     rng=np.random.default_rng(42)
     splits=json.loads((ROOT/"outputs/splits.json").read_text())
     ids0=[str(s) for s in np.load(CACHE/"residual_target_fold0.npz",allow_pickle=True)["subject_ids"]]
@@ -60,6 +134,18 @@ def main():
         for s,p in zip(z["subject_ids"],z["predictions"]): model[str(s)]=float(p)
     clin=pd.read_csv(B/"metadata/synapse_canonical/ROSMAP_clinical.csv",low_memory=False)
     p2i={int(p):str(i) for p,i in zip(clin["projid"],clin["individualID"].astype(str)) if pd.notna(p) and str(i)!="nan"}
+    provenance = {
+        "producer": file_provenance(__file__),
+        "shared_ridge_helper": file_provenance(
+            ROOT/"scripts/connection/modalities/serum_heldout_corrected.py"),
+        "splits": file_provenance(ROOT/"outputs/splits.json"),
+        "clinical_donor_mapping": file_provenance(
+            B/"metadata/synapse_canonical/ROSMAP_clinical.csv"),
+        "target_caches": [file_provenance(CACHE/f"residual_target_fold{f}.npz")
+                          for f in range(5)],
+        "model_prediction_caches": [file_provenance(
+            PRED/f"fold{f}"/"val_predictions_best.npz") for f in range(5)],
+    }
     out={}
     for fn,label in (("srm_data_1226.txt","SRM_round1_67prot"),("final_srm_data.txt","SRM_round2_119pep")):
         d=pd.read_csv(D/fn,sep="\t",low_memory=False)
@@ -71,33 +157,37 @@ def main():
         idx=np.array([pos[i] for i in donors]); y=oof[idx]; fs=fold_of[idx]
         X=d.loc[donors,feat].apply(pd.to_numeric,errors="coerce").to_numpy(float)
         folds=[(np.flatnonzero(fs!=f),np.flatnonzero(fs==f)) for f in range(5)]
-        for tr,va in folds:                      # FOLD-WISE imputation (EXP-160 discipline)
-            mu=np.nanmean(X[tr],axis=0)
-            for blk in (tr,va):
-                bad=np.where(~np.isfinite(X[np.ix_(blk,range(X.shape[1]))]))
-                if bad[0].size:
-                    rows=blk[bad[0]]; X[rows,bad[1]]=np.take(mu,bad[1])
-        keep=np.isfinite(X).all(0)&(X.std(0)>0); X=X[:,keep]
-        ps=np.full(len(donors),np.nan)
-        for tr,va in folds: ps[va]=fitpred(X[tr],y[tr],X[va])
+        ps, fold_preprocessing = predict_oof(X, y, folds)
+        feature_counts = [fold["n_feat"] for fold in fold_preprocessing]
         pm=np.array([model[i] for i in donors])
         rm=float(stats.pearsonr(y,pm)[0]); rs=float(stats.pearsonr(y,ps)[0]); rr=float(stats.pearsonr(pm,ps)[0])
         a=partial_r(ps,y,pm.reshape(-1,1)); b=partial_r(pm,y,ps.reshape(-1,1))
         na=np.array([partial_r(ps,rng.permutation(y),pm.reshape(-1,1)) for _ in range(N_NULL)])
         nb=np.array([partial_r(pm,rng.permutation(y),ps.reshape(-1,1)) for _ in range(N_NULL)])
-        out[label]={"n":len(donors),"n_feat":int(keep.sum()),
+        out[label]={"n":len(donors),
+                    "n_feat":feature_counts[0] if len(set(feature_counts)) == 1 else None,
+                    "n_feat_per_fold":feature_counts,
                     "model_r":round(rm,4),"srm_r":round(rs,4),"model_vs_srm_r":round(rr,4),
                     "srm_given_model":{"partial_r":round(a,4),"z":round(float((a-na.mean())/na.std(ddof=1)),3),
                         "p":round((int((na>=a).sum())+1)/(N_NULL+1),4)},
                     "model_given_srm":{"partial_r":round(b,4),"z":round(float((b-nb.mean())/nb.std(ddof=1)),3),
-                        "p":round((int((nb>=b).sum())+1)/(N_NULL+1),4)}}
+                        "p":round((int((nb>=b).sum())+1)/(N_NULL+1),4)},
+                    "preprocessing":{
+                        "method":"outer-fold training column mean; finite/nonconstant training features",
+                        "n_feat_schema":"common fold count when equal; null otherwise; see n_feat_per_fold",
+                        "donor_ids":donors,"feature_names":feat,
+                        "raw_nonfinite_cells":int((~np.isfinite(X)).sum()),
+                        "folds":fold_preprocessing},
+                    "protocol":{"seed":42,"n_null_per_direction":N_NULL,
+                                "null_order":"srm_given_model then model_given_srm, sequential across panels"},
+                    "provenance":{**provenance,"srm_input":file_provenance(D/fn)}}
         o=out[label]
         print(f"{label}: n {o['n']} feats {o['n_feat']}",flush=True)
         print(f"   snRNA model OOF r {o['model_r']:+.4f} | SRM OOF r {o['srm_r']:+.4f} | between {o['model_vs_srm_r']:+.4f}",flush=True)
         print(f"   SRM given MODEL : partial r {o['srm_given_model']['partial_r']:+.4f} z {o['srm_given_model']['z']:+.2f} p {o['srm_given_model']['p']:.4f}",flush=True)
         print(f"   MODEL given SRM : partial r {o['model_given_srm']['partial_r']:+.4f} z {o['model_given_srm']['z']:+.2f} p {o['model_given_srm']['p']:.4f}",flush=True)
-    Path("outputs/canonical/modalities_snapshot/srm_adds_to_brain_model.json").write_text(json.dumps(out,indent=2))
-    print("\nwrote outputs/canonical/modalities_snapshot/srm_adds_to_brain_model.json")
+    write_result(args.output, out)
+    print(f"\nwrote {args.output}")
 
 
 if __name__ == "__main__":

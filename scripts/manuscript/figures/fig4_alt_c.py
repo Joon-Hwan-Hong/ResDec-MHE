@@ -1,12 +1,7 @@
-"""Alternative panel 4C: the region-by-cell-type matrix the lollipop collapses.
+"""Regional integrated-gradients rank-margin contributions and their recorded means.
 
-The live panel shows one mean contribution per cell type and a count of how many of the ten
-region-method cells were positive. The producer already computes that per-cell value, it just
-does not record WHICH region each came from before averaging. This recomputes with the labels
-kept, reusing the producer's own helpers so the numbers are the producer's, not a second
-implementation, and asserts the recovered means against the artifact on record.
-
-RUN: .venv/bin/python scripts/manuscript/figures/fig4_alt_c.py
+The matrix uses the producer's observed/shuffled trace helpers and its exact leave-one-type
+contrast. Recorded cell-type means are checked before drawing the regional values.
 """
 
 from __future__ import annotations
@@ -64,6 +59,52 @@ def matrix():
         got = float(np.mean(list(row.values())))
         assert abs(got - want) < 1e-9, f"{c}: recomputed {got:.6f} against stored {want:.6f}"
     return cells, covered, stored
+
+
+def draw_matrix(heat, means, cax, cells, regions, stored):
+    """Draw the signed regional matrix and a common-row zero-to-mean profile."""
+    import empirical_views as E
+
+    order = sorted(cells, key=lambda c: -stored[c]["mean_contribution"])
+    values = np.array([[cells[c].get(r, np.nan) for r in regions] for c in order])
+    lim = float(np.nanmax(np.abs(values)))
+    assert lim > 0
+    im = heat.imshow(values, cmap="PuOr_r", vmin=-lim, vmax=lim, aspect="auto")
+    for row, column in np.ndindex(values.shape):
+        value = values[row, column]
+        if np.isfinite(value):
+            heat.text(column, row, "+" if value > 0 else "−" if value < 0 else "0",
+                      ha="center", va="center", fontsize=7.5,
+                      color="white" if abs(value) > 0.45 * lim else S.C["ink"])
+    heat.set_yticks(range(len(order)), [S.short(c) for c in order])
+    for t, c in zip(heat.get_yticklabels(), order):
+        t.set_color(S.cell_color(c))
+        if c == S.LEAD:
+            t.set_fontweight("bold")
+    heat.set_xticks(range(len(regions)), regions, rotation=45, ha="right")
+    heat.set_xlabel("Region")
+    S.heatmap_frame(heat)
+    mean_values = np.array([stored[c]["mean_contribution"] for c in order])
+    for j, (c, value) in enumerate(zip(order, mean_values)):
+        means.plot([0, value], [j, j], color=S.cell_color(c), lw=0.8)
+        means.plot(value, j, S.cell_marker(c), color=S.cell_color(c), ms=3.5)
+    means.set_ylim(len(order) - 0.5, -0.5)
+    means.set_yticks([])
+    means.axvline(0, color=S.C["field"], lw=0.7)
+    means.set_xlabel("Mean")
+    means.set_xticks([-0.01, 0, 0.02], ["−.01", "0", ".02"])
+    S.grid(means, "x")
+    cb = heat.figure.colorbar(im, cax=cax)
+    cb.set_label("")
+    E.DISPLAY_DATA["regional_ig_contributions"] = {
+        "source": "outputs/audit_ig_baseline/transport_per_celltype_contribution_donor_mean.json",
+        "trace_producer": "scripts/audit/transport_per_celltype_contribution.py",
+        "rows": order, "regions": regions, "values": values.tolist(),
+        "means": mean_values.tolist(),
+        "metric": "observed-minus-shuffled rank margin with cell type minus margin without it",
+        "means_reproduced_tolerance": 1e-9,
+    }
+    return order
 
 
 def main() -> None:

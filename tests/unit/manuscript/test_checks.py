@@ -151,6 +151,38 @@ def test_a_semicolon_inside_a_citation_field_is_the_reference_style_and_not_a_ch
     assert "STY-3" not in rules(checks.check_style(text))
 
 
+def test_a_semicolon_between_callouts_is_the_house_callout_style_and_not_a_choice():
+    """Fails on the rule that masked only citation fields and addresses."""
+    text = ("The cohort table reports clinical measures, sex, pathology and regional overlap for "
+            "each donor set (Fig. 1A; Table S1; Methods, External cohort and longitudinal tissue "
+            "analyses).")
+    assert "STY-3" not in rules(checks.check_style(text))
+
+
+def test_semicolons_between_figure_callouts_alone_are_house_style():
+    """Fails on a callout mask that needs a word boundary after the abbreviation "Fig."."""
+    text = ("The donor-by-population map and both gene-set mean summaries show this specificity "
+            "alongside variation among paired donors (Fig. 5A; Fig. S5).")
+    assert "STY-3" not in rules(checks.check_style(text))
+
+
+def test_a_caption_abbreviation_glossary_is_not_a_welded_clause():
+    """Fails on the rule that read every glossary separator as a semicolon between clauses."""
+    text = ("Each point represents one donor's population-average profile across the three input "
+            "sources. CDR, clinical dementia rating; DFC, dorsolateral prefrontal; MTG/ITG/STG, "
+            "middle/inferior/superior temporal; MEC/LEC, medial/lateral entorhinal; AnG, angular "
+            "gyrus; FI, frontoinsular; HIP, hippocampus; V1C, primary visual cortex.")
+    assert "STY-3" not in rules(checks.check_style(text))
+
+
+def test_a_prose_semicolon_beside_a_callout_is_still_read():
+    """The callout mask must remove the parenthetical group and nothing else."""
+    text = ("Serum metabolome profiles predicted pathology-adjusted cognition in donors outside "
+            "the tissue-modelling sample at the reported strength (Fig. 4C); the lipidome and "
+            "oxylipin panels gave weaker estimates in their own separately scored donor samples.")
+    assert "STY-3" in rules(checks.check_style(text))
+
+
 def test_a_colon_inside_a_url_scheme_is_an_address_and_not_punctuation():
     """Fails on the old rule. The data-availability section carries exactly one of these."""
     text = "Data were taken from the public bucket at s3://sea-ad-single-cell-profiling."
@@ -381,6 +413,16 @@ def test_a_power_of_ten_written_for_print_still_traces_to_its_artifact(tmp_path)
         assert checks.check_numbers(form, led, tmp_path) == [], form
 
 
+def test_typeset_minus_preserves_a_negative_estimate_and_rejects_a_sign_change(tmp_path):
+    art = tmp_path / "transport.json"
+    art.write_text(json.dumps({"ordering_agreement": -0.07617647058823529}))
+    led = _ledger(tmp_path, {"-0.0762": {"artifact": art.name, "key": ["ordering_agreement"]}})
+    assert checks.check_numbers("Ordering agreement was −0.0762.", led, tmp_path) == []
+    wrong = _ledger(tmp_path, {"-0.0762": {"artifact": art.name, "key": ["ordering_agreement"], "scale": -1}})
+    assert rules(checks.check_numbers("Ordering agreement was −0.0762.", wrong, tmp_path)) == ["NUM-2"]
+    assert rules(checks.check_numbers("Ordering agreement was 0.0762.", led, tmp_path)) == ["NUM-1"]
+
+
 def test_a_version_number_does_not_swallow_the_measurement_beside_it():
     """The version mask must not become a way to smuggle a number past the ledger."""
     found = checks.check_numbers("TabPFN-2.6 reaches 0.4189 on the same folds.",
@@ -393,6 +435,23 @@ def test_a_measurement_beside_a_figure_reference_is_still_checked():
     found = checks.check_numbers("Figure 3 shows the ordering at 0.4266.",
                                  "/nonexistent/ledger.json", ROOT)
     assert rules(found) == ["NUM-1"], "0.4266 is a claim even next to a figure callout"
+
+
+@pytest.mark.parametrize("reference", [
+    "Supplementary Figures 5 and 6",
+    "Supplementary Figures 7 to 9",
+    "Tables S2–S4 and S7–S8",
+    "Figures 2A to 2C and 3D–F",
+])
+def test_complete_reference_ranges_mask_labels_but_not_caption_measurements(reference):
+    text = f"See ({reference}; r 0.0255 in 47 donors)."
+    masked = checks._masked(text)
+    assert "0.0255" in masked and "47" in masked
+    found = checks.check_numbers(text, "/nonexistent/ledger.json", ROOT)
+    assert rules(found) == ["NUM-1", "NUM-1"]
+    assert any("0.0255" in finding.message for finding in found)
+    assert any("47" in finding.message for finding in found)
+    assert checks.check_numbers(reference, "/nonexistent/ledger.json", ROOT) == []
 
 
 # --------------------------------------------------------------------------- docx assembly
@@ -411,16 +470,26 @@ def _docx(tmp_path):
 def test_a_new_paragraph_inherits_the_style_and_none_of_the_donor_content(tmp_path):
     """THE DEFECT: cloning the donor whole carried its hyperlink and its footnote reference.
 
-    The template's only BodyText example is pandoc's sampler, "Body Text. Hyperlink. Footnote.".
-    Cloning it gave every inserted paragraph an empty hyperlink and a reference to footnote 31,
-    which is invisible in the extracted text and renders as a superscript marker in Word. This
-    asserts on the XML because that is the only place the defect was ever visible.
+    Supply the donor content explicitly so the probe survives author template changes.
+    Preserve paragraph formatting, while excluding donor hyperlinks and footnotes.
     """
     docx_lib = importlib.import_module("docx_lib")
+    from lxml import etree
+
     d = docx_lib.Docx(_docx(tmp_path))
+    donor = next(p for p in d.paras if docx_lib._style(p) == "BodyText")
+    hyperlink = etree.SubElement(donor, docx_lib.W + "hyperlink")
+    etree.SubElement(etree.SubElement(hyperlink, docx_lib.W + "r"),
+                     docx_lib.W + "t").text = "Donor-only hyperlink."
+    etree.SubElement(etree.SubElement(donor, docx_lib.W + "r"),
+                     docx_lib.W + "footnoteReference").set(docx_lib.W + "id", "31")
+    properties = etree.tostring(donor.find(docx_lib.W + "pPr"), method="c14n")
     i = d.add_paragraph("BodyText", "A paragraph that owns its own content.")
-    tags = {e.tag.split("}")[-1] for e in d.paras[i].iter()}
-    assert tags == {"p", "pPr", "pStyle", "r", "t"}, f"carried {sorted(tags - {'p','pPr','pStyle','r','t'})}"
+    new = d.paras[i]
+    assert not list(new.iter(docx_lib.W + "hyperlink"))
+    assert not list(new.iter(docx_lib.W + "footnoteReference"))
+    assert [t.text for t in new.iter(docx_lib.W + "t")] == ["A paragraph that owns its own content."]
+    assert etree.tostring(new.find(docx_lib.W + "pPr"), method="c14n") == properties
     assert d.paras[i].find(docx_lib.W + "pPr").find(docx_lib.W + "pStyle").get(
         docx_lib.W + "val") == "BodyText"
 
@@ -583,4 +652,3 @@ def test_a_literature_entry_with_no_ris_at_all_refuses(tmp_path):
     checks = importlib.import_module("checks")
     ok, detail = checks._reproduces({"literature": "10.1002/ana.25123"}, "43", tmp_path)
     assert not ok and "does not exist" in detail
-

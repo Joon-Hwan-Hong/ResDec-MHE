@@ -500,6 +500,9 @@ def _run_one_method(
     quant_se_method: str = "analytic",
     outcome_col: str = _DEFAULT_OUTCOME_COL,
     pathology_col: str = _DEFAULT_PATHOLOGY_COL,
+    covariate_cols: tuple[str, ...] | list[str] = (),
+    ct_covariate_cols: dict[str, list[str]] | None = None,
+    helper_overrides: dict[str, object] | None = None,
 ) -> tuple[dict[str, pd.DataFrame], pd.DataFrame | None, float]:
     """Dispatch to the named helper, apply with_stability, return outputs.
 
@@ -519,6 +522,15 @@ def _run_one_method(
     none of which declare ``se_method``. The production caller in ``main()``
     always passes it explicitly, so behavior is unchanged; the default only
     keeps the helper callable without the kwarg.
+
+    ``covariate_cols`` / ``ct_covariate_cols`` name cohort_df columns added as
+    main effects (donor-level, and per cell type). Only the helpers that declare
+    them accept them; naming a covariate for any other helper raises rather than
+    being dropped by the kwarg filter, because a silently unadjusted fit would
+    be labelled adjusted. Empty (the default) forwards nothing.
+
+    ``helper_overrides`` are extra keyword arguments for the leaf helper, held to
+    the same rule: a name the helper does not declare raises.
     """
     if method not in METHOD_DISPATCH:
         raise ValueError(
@@ -553,7 +565,27 @@ def _run_one_method(
     }
     if not per_ct_only:
         helper_kwargs["gene_names"] = gene_names
+    covariate_kwargs: dict[str, object] = {}
+    if covariate_cols:
+        covariate_kwargs["covariate_cols"] = list(covariate_cols)
+    if ct_covariate_cols:
+        covariate_kwargs["ct_covariate_cols"] = dict(ct_covariate_cols)
+    if covariate_kwargs:
+        accepted = _filter_kwargs_for_helper(helper_fn, covariate_kwargs)
+        if accepted.keys() != covariate_kwargs.keys():
+            raise ValueError(
+                f"{method} does not accept covariates "
+                f"{sorted(set(covariate_kwargs) - set(accepted))}"
+            )
+        helper_kwargs.update(covariate_kwargs)
     helper_kwargs = _filter_kwargs_for_helper(helper_fn, helper_kwargs)
+    if helper_overrides:
+        accepted = _filter_kwargs_for_helper(helper_fn, dict(helper_overrides))
+        if accepted.keys() != helper_overrides.keys():
+            raise ValueError(
+                f"{method} does not accept {sorted(set(helper_overrides) - set(accepted))}"
+            )
+        helper_kwargs.update(accepted)
 
     # Time the full method cost: the per-CT native fit (for per-CT helpers) plus
     # the stability-wrapped call. Timing only the wrapped call would report ~0 for
